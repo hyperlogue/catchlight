@@ -105,6 +105,24 @@ fn posed_lip(p: DVec2, hole: &Hole, form: f64, opening: f64, lip: Lip) -> DVec2 
     p + pose(edge, hole, form, opening) - dvec2(x, hole.seam_y(x))
 }
 
+// Spread the paint along the lower edge before fitting the drawn
+// contour. Pin the corners and keep the lip full when it puckers.
+fn stretch_lip(p: DVec2, hole: &Hole, opening: f64, width: f64) -> DVec2 {
+    let depth = p.y - hole.seam_y(p.x);
+    let tension = smoothstep(opening / 0.4) * (1.0 + width.min(0.0));
+    if depth <= 0.0 || tension == 0.0 {
+        return p;
+    }
+    let u = across(p.x, hole);
+    let along = (1.0 - u * u).max(0.0).powi(2);
+    // The shadow below the lip lifts with it but keeps its own thickness.
+    let distance = depth / hole.span();
+    let lip = smoothstep(distance / 0.035) * smoothstep((0.20 - distance) / 0.11);
+    let x = p.x + (p.x - hole.centre()) * 0.85 * tension * along * lip;
+    let lift = 0.5 * tension * along * depth.min(0.11 * hole.span());
+    dvec2(x, hole.seam_y(x) + depth - lift)
+}
+
 fn shape(p: DVec2, hole: &Hole, width: f64, press: f64) -> DVec2 {
     let x = p.x - hole.centre();
     let scale = 1.0 + width * if width < 0.0 { 0.48 } else { 0.5 };
@@ -574,7 +592,11 @@ impl Mouth {
                 (top, bottom)
             }
         };
-        let rows = if lip.is_some() { [1, 0, 1] } else { [1, 1, 1] };
+        let rows = match lip {
+            Some(Lip::Lower) if self.guide.is_some() => [1, 0, 8],
+            Some(_) => [1, 0, 1],
+            None => [1, 1, 1],
+        };
         match &self.guide {
             None => {
                 part.deforms.push(self.deform(speech(), move |points, v| {
@@ -584,8 +606,17 @@ impl Mouth {
             }
             Some(guide) => {
                 let posed = move |points: &[DVec2], opening, width, form| {
-                    let closed: Vec<DVec2> =
-                        points.iter().map(|&p| field(p, 0.0, opening)).collect();
+                    let closed: Vec<DVec2> = points
+                        .iter()
+                        .map(|&p| {
+                            let p = if lip == Some(Lip::Lower) {
+                                stretch_lip(p, hole, opening, width)
+                            } else {
+                                p
+                            };
+                            field(p, 0.0, opening)
+                        })
+                        .collect();
                     guide.mouth_pose(&closed, hole, opening, width, form, lip)
                 };
                 let fitted = |drawn: &MouthGuide| {
@@ -797,6 +828,55 @@ mod tests {
         assert!(moved[0].x < lip.x - 1.0, "{}", moved[0]);
         for (before, after) in shadow.iter().zip(&moved[1..]) {
             assert!(before.distance(*after) < 0.05, "{before} {after}");
+        }
+    }
+
+    #[test]
+    fn the_lower_lip_stretches_along_the_opening_but_stays_full_on_a_pucker() {
+        use crate::rig::{compact, layers::Stack, material::bind, tree::flatten};
+        use crate::rigmeasure::geometry;
+        use catchlight_core::{Model, NodeId, ParamId};
+
+        let roll = measure(&portrait()).unwrap().roll;
+        let mouth = Mouth::new(roll, hole(), Some(guide()));
+        let image = Rgba8::new(40, 80, [120, 40, 40, 255]);
+        let lip = Layer::new("mouth-lower", [-10., 40., 40., 20.], image);
+        let stack = Stack::new(dvec2(20., 100.), vec![lip]);
+        let lip = &stack.layers[0];
+        let part = Part::new(lip, mesh(lip, Detail::Feature, None));
+        let rig = flatten(&mouth.rig(vec![part]), &stack).unwrap();
+        let textures = vec![compact::png(&lip.image).unwrap()];
+        let file = crate::clm::file(rig.structure().unwrap(), textures).unwrap();
+        let model = Model::from_clm_file(&file).unwrap();
+        let lower = NodeId::new("mouth-lower").unwrap();
+        let rest = geometry(&model, &[], [&lower]).unwrap();
+        let tris = crate::rigmeasure::mesh(&model, &lower).unwrap().tris;
+        let paint = [
+            DVec2::ZERO,
+            dvec2(0., -2.),
+            dvec2(-1., -2.),
+            dvec2(1., -2.),
+            dvec2(0., -5.),
+            dvec2(0., -7.),
+        ];
+        let track = bind(&rest[&lower], &tris, &paint);
+        let [opening, width] = ["mouth_open", "mouth_width"].map(|s| ParamId::new(s).unwrap());
+        for (gap, wide) in [(0., 0.), (0.5, 0.), (1., 0.), (0.5, 1.), (0.3, -1.)] {
+            let pose = geometry(&model, &[(&opening, gap), (&width, wide)], [&lower]).unwrap();
+            let p = track.evaluate(&pose[&lower]);
+            let depth = p[0].unwrap().y - p[1].unwrap().y;
+            let spread = p[3].unwrap().x - p[2].unwrap().x;
+            let shadow = p[4].unwrap().y - p[5].unwrap().y;
+            assert!((shadow - 2.).abs() < 0.05, "{p:?}");
+            if gap == 0. || wide < 0. {
+                assert!((depth - 2.).abs() < 0.05, "{p:?}");
+                assert!(
+                    (spread - if gap == 0. { 2. } else { 1. }).abs() < 0.05,
+                    "{p:?}"
+                );
+            } else {
+                assert!((0.6..1.4).contains(&depth) && spread > 2.6, "{p:?}");
+            }
         }
     }
 

@@ -152,7 +152,7 @@ impl Character {
         fitted.apply(&fit.tuning);
         let misdrawn: Vec<bool> = fit.views.iter().map(head_fit::ViewPose::misdrawn).collect();
         let shown: Vec<headgraph::Pose> = fit.views.iter().map(head_fit::ViewPose::shown).collect();
-        let track = head_track::track(
+        let mut track = head_track::track(
             &anchors,
             &read.rest,
             &read.views,
@@ -160,6 +160,11 @@ impl Character {
             middle.as_ref().map(|front| &front.silhouette),
             &fitted,
         );
+        if let (Some(track), Some(face), Some(front)) =
+            (&mut track, stack.get("face"), middle.as_ref())
+        {
+            track.fit_forehead(&anchors, face, &front.silhouette);
+        }
         fit.tracked = track.as_ref().map(|track| {
             head_fit::tracked_miss(&anchors, &read.rest, &read.views, &shown, &fitted, track)
         });

@@ -10,9 +10,10 @@ use glam::{DMat2, DMat3, DVec2, DVec3, dvec2};
 
 use super::fields::{self, Feature, Tuning};
 use super::frame::Anchors;
+use super::layers::Layer;
 use crate::face_landmarks::POINTS;
 use crate::headgraph::{Pose, Silhouette, View};
-use crate::ops::math::{least_squares, smoothstep};
+use crate::ops::math::{least_squares, median, smoothstep};
 
 /// The landmarks of the jaw line, and of each part that moves as one with
 /// what kind of feature it is.
@@ -205,6 +206,7 @@ pub struct Track {
     cranium: fields::Cranium,
     /// The rows between which the face leaves the ball for the skin.
     crown: (f64, f64),
+    pub(super) forehead: Forehead,
     /// The skull's rest outline, and how far out each view pushes the hair
     /// there so the skull keeps under it.
     rims: Vec<DVec2>,
@@ -442,7 +444,62 @@ fn drawn_edge(a: &Anchors, silhouette: &Silhouette, from: DVec2, out: DVec2) -> 
         .min_by(|a, b| a.abs().total_cmp(&b.abs()))
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(super) struct Forehead {
+    drop: f64,
+    pinch: f64,
+}
+
+impl Forehead {
+    pub(super) fn offset(self, a: &Anchors, p: DVec2) -> DVec2 {
+        let brow = fields::crown_rows(a).1;
+        let t = ((brow - p.y) / (brow - a.face.y0).max(1.0)).clamp(0.0, 1.0);
+        dvec2(
+            (a.cx - p.x) * self.pinch * smoothstep(t),
+            self.drop * t * t * (2.0 - t),
+        )
+    }
+}
+
 impl Track {
+    // The motion fit measures *changes* relative to the middle view. Use
+    // the middle view itself to fit the bare scalp in its rest frame.
+    pub(crate) fn fit_forehead(&mut self, a: &Anchors, face: &Layer, guide: &Silhouette) {
+        let top = dvec2(a.cx, a.face.y0);
+        let height = fields::crown_rows(a).1 - top.y;
+        if guide.clipped_top() || height <= 1.0 {
+            return;
+        }
+        let Some(edge) = drawn_edge(a, guide, top, -DVec2::Y) else {
+            return;
+        };
+        if -edge < 0.01 * a.rx {
+            return;
+        }
+        self.forehead.drop = (-edge).min(0.4 * height);
+        // Fit one smooth taper to several cross-sections. The height
+        // correction alone can leave a round scalp wide at the temples.
+        let mut pinches = Vec::new();
+        for t in [0.55, 0.62, 0.69, 0.76, 0.83] {
+            let p = top + DVec2::Y * (height * (1.0 - t));
+            let q = p + self.forehead.offset(a, p);
+            let half = |out: DVec2| {
+                let width = (1..=250)
+                    .rev()
+                    .map(|i| f64::from(i) * a.rx * 0.005)
+                    .find(|&w| face.sample(a.roll.to_canvas(p + out * w)) >= 0.5)?;
+                let shift = drawn_edge(a, guide, q + out * width, out)?;
+                (width > 0.3 * a.rx).then_some((width, shift))
+            };
+            if let (Some((l, dl)), Some((r, dr))) = (half(-DVec2::X), half(DVec2::X)) {
+                pinches.push(-(dl + dr) / ((l + r) * smoothstep(t)));
+            }
+        }
+        if pinches.len() >= 3 {
+            self.forehead.pinch = median(&pinches).clamp(0.0, 0.25);
+        }
+    }
+
     /// How much a piece `far` from `p` counts there: all of it at the piece,
     /// fading to nothing well past [`REACH`].
     fn weight(&self, far: f64) -> f64 {
@@ -758,6 +815,7 @@ pub fn track(
         half: a.rx,
         cranium: fields::Cranium::of(a),
         crown: fields::crown_rows(a),
+        forehead: Forehead::default(),
         rims: rims.iter().map(|rim| rim.at).collect(),
         pushes,
         span,

@@ -6,6 +6,77 @@ use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{Polynomial, percentile, percentile_f32, smoothstep};
 
+// A piece of the ear or neck sometimes stays attached to the cheek as
+// a second fork of the outline. Follow the inner ink through the fork,
+// leaving a single heavy or softly shaded stroke alone.
+pub(super) fn trim_double_line(face: &mut Layer) {
+    let Some(bounds) = face.bbox(SOLID) else {
+        return;
+    };
+    let (h, w) = face.image.shape();
+    let origin = face.to_texel(dvec2(bounds.x0, bounds.y0));
+    let size = face.to_texel(dvec2(bounds.x1, bounds.y1)) - origin;
+    let reach = (0.04 * size.x).round() as usize;
+    if reach < 8 {
+        return;
+    }
+    let rows = |t: f64| ((origin.y + size.y * t) as usize).min(h);
+    for left in [true, false] {
+        let x = |i: usize| if left { i } else { w - 1 - i };
+        let mut rim = Vec::new();
+        for y in rows(0.63)..rows(0.85) {
+            let row = face.image.row(y);
+            let Some(edge) = (0..w / 2).find(|&i| row[x(i)][3] >= 128) else {
+                continue;
+            };
+            let light = |d| {
+                let [r, g, b, _] = row[x(edge + d)];
+                luma([r, g, b].map(f32::from))
+            };
+            let skin = light(reach);
+            let mut ink = (0..reach).filter(|&d| light(d) < 0.34 * skin);
+            let Some(first) = ink.next() else { continue };
+            let last = ink.next_back().unwrap_or(first);
+            let split = last >= first + 4 && (first..last).any(|d| light(d) > 0.44 * skin);
+            rim.push((y, edge, last as f64, split));
+        }
+        if rim.len() < 8 {
+            continue;
+        }
+        let inner = rim.iter().map(|r| r.2).collect::<Vec<_>>();
+        let normal = percentile(&inner, 50.);
+        let doubled = |r: &(usize, usize, f64, bool)| r.3 && r.2 >= normal + 2.5;
+        let forks = rim
+            .windows(3)
+            .filter(|part| part.iter().all(doubled))
+            .map(|p| p[1].0)
+            .collect::<Vec<_>>();
+        if forks.is_empty() {
+            continue;
+        }
+        let feather = normal.max(1.);
+        let smooth = gaussian_1d(&inner, feather * 0.5, Edge::Nearest);
+        for ((y, edge, last, _), depth) in rim.into_iter().zip(smooth) {
+            let distance = forks.iter().fold(h, |d, &row| d.min(y.abs_diff(row))) as f64;
+            let weight = smoothstep((0.04 * size.y - distance) / (0.02 * size.y));
+            // A fork can end abruptly. Never carry its width into
+            // the single stroke on the following row.
+            let trim = (depth.min(last) - normal) * weight;
+            if trim <= 0.5 {
+                continue;
+            }
+            let cut = edge as f64 + trim;
+            for i in edge.saturating_sub(reach)..=(cut.ceil() as usize) {
+                let at = (y, x(i));
+                let alpha = smoothstep((i as f64 - cut + 1.) * 0.5);
+                let pixel = &mut face.image[at];
+                pixel[3] = pixel[3].min((255. * alpha).round() as u8);
+                face.alpha[at] = f32::from(pixel[3]) / 255.;
+            }
+        }
+    }
+}
+
 /// Continue a straight medial cut under the cheek. The painted outer rim,
 /// cartilage and lobe stay in their original texels.
 pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
@@ -179,6 +250,24 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_extra_ear_stroke_comes_off_without_cutting_the_main_cheek_ink() {
+        let skin = [228, 193, 177, 255];
+        let ink = [35, 22, 18, 255];
+        let image = Rgba8::from_fn(300, 240, |y, x| match (x, y) {
+            (5..7 | 222..228, 218..234) | (10..13 | 228..230, _) => ink,
+            (7..10, 218..234) | (13..228, _) => skin,
+            _ => [0; 4],
+        });
+        let mut face = Layer::new("face", [0., 0., 240., 300.], image.clone());
+        trim_double_line(&mut face);
+        assert_eq!(face.image[(225, 5)][3], 0);
+        assert_eq!(face.sample(dvec2(5.5, 225.5)), 0.);
+        for y in 0..300 {
+            assert_eq!(&face.image.row(y)[11..], &image.row(y)[11..]);
+        }
+    }
 
     fn sample(ink: bool, on_right: bool) -> (Layer, Layer) {
         let image = Rgba8::from_fn(36, 16, |y, x| {

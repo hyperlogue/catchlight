@@ -100,6 +100,10 @@ impl Silhouette {
         ) + self.shift
     }
 
+    pub(crate) fn clipped_top(&self) -> bool {
+        self.head.h() == 0 || self.head.row(0).contains(&true)
+    }
+
     /// Whether the head covers `p` on the canvas.
     #[must_use]
     pub fn covers(&self, p: DVec2) -> bool {

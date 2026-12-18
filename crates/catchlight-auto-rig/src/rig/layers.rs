@@ -409,6 +409,14 @@ pub(crate) fn with_head_guide(
         stack.layers[face_at] = face;
         anchors = frame::measure(&stack).ok();
     }
+    if guide.is_some()
+        && stack
+            .layers
+            .iter()
+            .any(|l| matches!(l.tag.as_str(), "ears-l" | "ears-r"))
+    {
+        super::ear::trim_double_line(&mut stack.layers[face_at]);
+    }
     let face = &stack.layers[face_at];
     let sx = face.texels_per_unit().x;
     let face_alpha = face.image.alpha_unit();
@@ -860,6 +868,101 @@ fn sample_row(image: &Grid<[f32; 4]>, y: usize, x: f64) -> [f64; 4] {
     std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f)
 }
 
+// Ear fragments and stray jaw ink in a separated neck are hidden at
+// rest but can turn into spurs and dark streaks when the cheek moves.
+// Trace each side up from the throat and carry its ink around a smooth
+// taper, blending out in the undisturbed paint below.
+fn smooth_neck_cap(out: &mut Grid<[f32; 4]>, neck: &Layer, face: &Layer, extra: usize, head: Rect) {
+    use crate::ops::color::luma;
+    use crate::ops::filter::{Edge, gaussian_1d};
+    if neck.rank >= face.rank {
+        return;
+    }
+    let texels = neck.texels_per_unit();
+    let height = head.h() * texels.y;
+    let at = neck.to_texel(dvec2(head.cx(), head.y1));
+    let row = |up: f64| ((at.y + extra as f64 - up * height) as usize).min(out.h());
+    // A short neck can start just above the chin. Sample below the
+    // rounded top of the source so the fringe belongs to a clean side.
+    let start = ((head.y1 - neck.place[1]) / head.h() - 0.065).clamp(0.115, 0.18);
+    let (top, base, end) = (row(0.43), row(start), row(start - 0.05));
+    if end < base + 3 || base <= top || !(0.0..out.w() as f64).contains(&at.x) {
+        return;
+    }
+    let cx = at.x as usize;
+    for inward in [1.0, -1.0] {
+        let limit = if inward > 0.0 { cx + 1 } else { out.w() - cx };
+        let column = |d: usize| if inward > 0.0 { cx - d } else { cx + d };
+        let span = |y| {
+            (0..limit)
+                .take_while(|&d| out[(y, column(d))][3] >= 128.)
+                .count()
+        };
+        let widths: Vec<_> = (top..end).map(|y| span(y) as f64).collect();
+        let radius = math::median(&widths[base - top..]);
+        if radius < 12. || radius >= 0.44 * head.w() * texels.x {
+            continue;
+        }
+        let mut taper = widths.clone();
+        let mut live = radius;
+        let mut defect = false;
+        for width in taper.iter_mut().rev() {
+            live = live.min(*width);
+            defect |= *width > live + (0.02 * radius).max(1.0);
+            *width = live;
+        }
+        let dark = |y| {
+            let light = |r: f64| {
+                let [r, g, b, _] = out[(y, column((radius * r) as usize))];
+                luma([r, g, b])
+            };
+            widths[y - top] > 0.95 * radius
+                && (74..90)
+                    .filter(|&d| light(f64::from(d) / 100.) < 0.65 * light(0.55))
+                    .count()
+                    >= 3
+        };
+        if !defect && !(top..base).any(dark) {
+            continue;
+        }
+        let depth = (0.075 * radius).ceil() as usize;
+        let Some(ink) = side_outline(out, base..end, (0, out.w()), inward, depth, end - base)
+        else {
+            continue;
+        };
+        let taper = gaussian_1d(&taper, 0.02 * height, Edge::Nearest);
+        for y in top..end {
+            let amount = smoothstep((end - y) as f64 / (end - base) as f64);
+            let raw = widths[y - top];
+            let width = raw + (taper[y - top] - raw) * amount;
+            if width < 0.48 * radius {
+                continue;
+            }
+            // Replace the old rim right through its antialiased fringe.
+            // Clipping the repair to the face can leave a detached sliver.
+            let to = ((raw.max(width) + OUTSIDE + ink.depth()).ceil() as usize).min(limit);
+            let sample = (0.48 * width) as usize..(0.62 * width) as usize;
+            let tone = math::median_rgb(&sample.map(|d| out[(y, column(d))]).collect::<Vec<_>>());
+            for d in (0.6 * width) as usize..to {
+                let x = column(d);
+                let inside = width - d as f64 - 0.5;
+                if inside <= -OUTSIDE {
+                    out[(y, x)] = [0.; 4];
+                    continue;
+                }
+                let stroke = ink.across(inside);
+                let body = smoothstep((inside / ink.depth() - 0.35) / 0.65);
+                let weight = amount * smoothstep((d as f64 / width - 0.60) / 0.13);
+                let pixel = &mut out[(y, x)];
+                for i in 0..4 {
+                    let paint = stroke[i] * (1.0 - body) + f64::from(tone[i]) * body;
+                    pixel[i] += (paint as f32 - pixel[i]) * weight as f32;
+                }
+            }
+        }
+    }
+}
+
 fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let index = stack.position("neck")?;
     let (neck, face) = (&stack.layers[index], stack.get("face")?);
@@ -1000,6 +1103,7 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
             }
         }
     }
+    smooth_neck_cap(&mut out, neck, face, extra, bounds);
     let [x, y, w, height] = neck.place;
     let grown = extra as f64 / texels.y;
     let neck = Layer {
@@ -1170,6 +1274,47 @@ mod tests {
             }
         }
         assert!(grown > 100, "{grown}");
+    }
+
+    #[test]
+    fn the_hidden_neck_tapers_without_carrying_ear_paint_into_the_turn() {
+        let skin = [182, 121, 96, 255];
+        let ink = [45, 24, 18, 255];
+        let face = Layer::new(
+            "face",
+            [0., 0., 140., 160.],
+            Rgba8::from_fn(160, 140, |y, x| {
+                if y > 104 && !(32..108).contains(&x) {
+                    [0; 4]
+                } else {
+                    [221, 193, 166, 255]
+                }
+            }),
+        );
+        let image = Rgba8::from_fn(96, 140, |y, x| {
+            let edge = x.min(139 - x);
+            match (edge, y) {
+                (23..32, 11..15) => skin,
+                (0..32, _) => [0; 4],
+                (32, _) | (36..41, 0..28) => ink,
+                (_, 48..55) => [113, 72, 51, 255],
+                _ => skin,
+            }
+        });
+        let neck = Layer::new("neck", [0., 96., 140., 96.], image.clone());
+        let stack = with_neck_under_face(Stack::new(dvec2(140., 192.), vec![neck, face]));
+        let neck = stack.get("neck").unwrap();
+        let added = neck.image.h() - image.h();
+        for y in 10..28 {
+            let row = neck.image.row(y + added);
+            assert!(row[29][3] < 32 && row[110][3] < 32);
+            assert!(row[32][0] < 100 && row[107][0] < 100);
+            assert_eq!(row[38], skin);
+            assert_eq!(row[101], skin);
+        }
+        for y in 46..96 {
+            assert_eq!(neck.image.row(y + added), image.row(y));
+        }
     }
 
     #[test]

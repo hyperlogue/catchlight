@@ -561,8 +561,15 @@ impl Rig {
                     if contact == 0.0 {
                         return throat;
                     }
-                    let placed = place(a.roll.to_aligned(*p));
-                    throat.lerp(a.roll.to_canvas(placed), contact)
+                    let mut placed = a.roll.to_canvas(place(a.roll.to_aligned(*p)));
+                    if shadow.is_some() {
+                        // The jaw slides past the sides of the neck as it
+                        // turns. Only the hidden cap follows the skull whole.
+                        let cap = smoothstep(((pivot.y - p.y) / a.face.h() - 0.33) / 0.11);
+                        let front = (1.0 - side * side).powi(2);
+                        placed.x = p.x + (placed.x - p.x) * (front + (1.0 - front) * cap);
+                    }
+                    throat.lerp(placed, contact)
                 })
                 .collect()
         })
@@ -1333,6 +1340,20 @@ impl<'a> Builder<'a> {
         ))
     }
 
+    // Fit both sides of the skull in their shared rest frame. Fade the
+    // compression to zero slope before reaching any of the facial features.
+    fn fit_forehead(&self, part: &mut Part<'_>) {
+        let Some(track) = &self.rig.track else { return };
+        let a = self.a;
+        for p in &mut part.mesh.verts {
+            let q = a.roll.to_aligned(*p);
+            let offset = track.forehead.offset(a, q) * self.tuning.head_track;
+            if offset != DVec2::ZERO {
+                *p = a.roll.to_canvas(q + offset);
+            }
+        }
+    }
+
     fn face(&mut self) -> Group<'a> {
         let blushes = ["blush-l", "blush-r", "blush-deep-l", "blush-deep-r"];
         let mut blush = self.take(Detail::Skin, &blushes);
@@ -1362,9 +1383,23 @@ impl<'a> Builder<'a> {
         }
         let carried = self.on_skin();
         for part in &mut members {
+            self.fit_forehead(part);
             part.deforms.extend(carried.iter().cloned());
         }
-        let turned = self.turned(Rig::shell);
+        // Keep the crown on the same ball above the shifted seam.
+        let (top, brow) = fields::crown_rows(self.a);
+        let seam = self.rig.track.as_ref().map_or(top, |track| {
+            top + track.forehead.offset(self.a, dvec2(self.a.cx, top)).y * self.tuning.head_track
+        });
+        let turned = self.turned(move |rig, p, yaw, pitch| {
+            let shell = rig.shell(p, yaw, pitch);
+            if seam <= top || p.y >= brow {
+                return shell;
+            }
+            let ball = fields::ball(&rig.anchors, p, yaw, pitch, &rig.tuning)
+                + rig.correction(Follow::Ball, p, yaw, pitch);
+            shell.lerp(ball, fields::on_ball_between((seam, brow), p.y))
+        });
         // Fine enough that the jaw's line bends as smoothly as the field
         // moving it.
         Group::new("Face", [turned], (48, 48), nodes(members))
@@ -1631,7 +1666,8 @@ impl<'a> Builder<'a> {
     }
 
     fn headback(&mut self) -> Option<Group<'a>> {
-        let part = self.part(self.stack.get(HEADBACK)?, Detail::Skin);
+        let mut part = self.part(self.stack.get(HEADBACK)?, Detail::Skin);
+        self.fit_forehead(&mut part);
         let turned = self.tracked(Follow::Ball, fields::ball);
         Some(Group::new(
             "Head Side",
@@ -2155,6 +2191,62 @@ mod tests {
     }
 
     #[test]
+    fn the_middle_drawing_fits_both_skull_surfaces_without_scaling_the_hair_or_features() {
+        use crate::headgraph::Silhouette;
+        use crate::rig::head_fit::tests::{rest, views};
+        use crate::rig::layers::with_side_face;
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+
+        let mut stack = character();
+        let fringe = stack.position("front hair").unwrap();
+        stack.layers[fringe].opacity = 0.95;
+        let stack = with_side_face(stack);
+        let fitted = |crop: usize| {
+            let rig = Rig::new(&stack, None).unwrap();
+            let marks = rest(&rig.anchors);
+            let poses = views(&rig.anchors, &marks, &rig.tuning);
+            let mask = Grid::from_fn(200, 300, |y, x| {
+                let u = (x as f64 + 0.5 - 150.) / 45.;
+                let v = ((y + crop) as f64 + 0.5 - 105.) / 55.;
+                u * u + v * v < 1.
+            });
+            let front = Silhouette::new(mask, DVec2::X, dvec2(0., -(crop as f64)));
+            let mut track = crate::rig::head_track::track(
+                &rig.anchors,
+                &marks,
+                &poses,
+                &[false; 8],
+                Some(&front),
+                &rig.tuning,
+            )
+            .unwrap();
+            track.fit_forehead(&rig.anchors, stack.get("face").unwrap(), &front);
+            Loaded::from_clm_file(&document(&rig.with_track(Some(track))).unwrap()).unwrap()
+        };
+        let (whole, clipped) = (fitted(0), fitted(50));
+        let parts = ["face", "headback", "eyebrow-r", "irides-l", "front-hair"]
+            .map(|s| NodeId::new(s).unwrap());
+        let before = geometry(&clipped, &[], &parts).unwrap();
+        let after = geometry(&whole, &[], &parts).unwrap();
+        for part in &parts[..2] {
+            let tip = dvec2(0., 159.);
+            let temple = dvec2(29., 148.);
+            let probe = bind(
+                &before[part],
+                &mesh(&clipped, part).unwrap().tris,
+                &[tip, temple],
+            );
+            let p = probe.evaluate(&after[part]);
+            assert!((p[0].unwrap().y - 150.).abs() < 1.5, "{part} {p:?}");
+            assert!((22.0..27.5).contains(&p[1].unwrap().x), "{part} {p:?}");
+        }
+        for part in &parts[2..] {
+            assert_eq!(before[part], after[part]);
+        }
+    }
+
+    #[test]
     fn a_fitted_turn_slides_the_painted_cast_between_stable_neck_contours() {
         use crate::rig::head_fit::tests::{rest, views};
         use crate::rig::material::bind;
@@ -2182,6 +2274,8 @@ mod tests {
             dvec2(0., 37.),
             dvec2(19.9, 37.),
             dvec2(0., 12.),
+            dvec2(-19.9, 60.),
+            dvec2(19.9, 60.),
         ];
         let tracked = bind(&neutral[&neck], &mesh(&model, &neck).unwrap().tris, &at);
         let [yaw, pitch, roll] =
@@ -2204,8 +2298,11 @@ mod tests {
             for axis in [&yaw, &pitch, &roll] {
                 let posed = geometry(&model, &[(axis, degrees)], [&neck]).unwrap();
                 let probes = tracked.evaluate(&posed[&neck]);
-                let d = std::array::from_fn::<_, 4, _>(|i| probes[i].unwrap() - at[i]);
+                let d = std::array::from_fn::<_, 6, _>(|i| probes[i].unwrap() - at[i]);
                 assert!(d[3].length() < 1.0, "{axis:?} {degrees} {d:?}");
+                if axis == &yaw {
+                    assert!(d[4].x.abs() < 2. && d[5].x.abs() < 2., "{degrees} {d:?}");
+                }
                 if axis == &roll {
                     assert!(d[0].y * d[2].y < 0.0);
                     assert!(d[1].x * degrees.signum() < -0.1);
