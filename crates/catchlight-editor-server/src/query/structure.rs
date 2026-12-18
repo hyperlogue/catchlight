@@ -111,5 +111,9 @@ mod tests {
             structure.pointer("/bindings/1/values/Opacity/cells/0/value"),
             Some(&json!(0.5))
         );
+        let bytes = serde_json::to_vec(&structure).unwrap();
+        let refused = crate::ops::clm_file_from_json(&bytes, &[], Vec::new(), Vec::new());
+        let why = refused.unwrap_err().to_string();
+        assert!(why.contains("structure get --detail"), "{why}");
     }
 }

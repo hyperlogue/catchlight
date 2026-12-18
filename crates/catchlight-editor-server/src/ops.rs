@@ -285,6 +285,12 @@ pub fn clm_file_from_json(
         EditorError::BadRequest(format!("the structure attachment is not UTF-8: {e}"))
     })?;
     let doc: clm::ClmStructure = serde_json::from_str(json).map_err(|e| {
+        if json.contains("\"triangles\"") {
+            return EditorError::BadRequest(
+                "the structure's meshes are only counted: get it with `structure get --detail`"
+                    .into(),
+            );
+        }
         EditorError::BadRequest(format!("the attachment is not a .clm structure: {e}"))
     })?;
 
