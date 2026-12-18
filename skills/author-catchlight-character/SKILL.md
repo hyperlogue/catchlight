@@ -116,7 +116,22 @@ When a notice arrives, run the `review fetch` it names, with
 - A spot names the parts under it, front to back: start with the first.
 - A reference video the person gives ("move like this") becomes a clip
   through `review clip video` (clips.md).
-- <!-- NUDGE: a nudge (per-part target offsets at a moment) lands here. -->
+- A nudge is "like this": the person dragged the art into the shape they
+  want at that moment, or at the thread's pose, and `review show` lists the
+  parts it moved. Draw it with `review nudge show <thread> --comment <id>
+  --out nudge.png --offsets nudge` and open `nudge.png`: the frame it was
+  made on, then the nudged one. Each `nudge/<part>.json` holds the part's
+  offsets per vertex, in its own frame. Find the cause in the model, not in
+  the offsets. A shape that belongs to the pose is a deform key: add the
+  offsets, vertex by vertex, to what `deform get --param <p> --node <part>
+  --cell <i>` prints for the cell nearest the moment's value, write the sum
+  with `deform vertices … --file`, and ease the cells beside it. A part
+  with `approximate_under` in `--json` sits under that mesh group, which
+  warps it after the nudge: its offsets redraw the nudge exactly at that
+  pose, but as distances they are approximate, so to move the whole region
+  key the group's deform by eye against `nudge.png`. A shape wrong at every
+  pose is a tuning or mesh change; art that cannot bend that far needs a
+  new drawing.
 - Find the matching entry in [playbooks.md](references/playbooks.md).
 
 Done when each comment has a cause you can name in the model, or a
