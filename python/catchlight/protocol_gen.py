@@ -353,11 +353,13 @@ class CharacterJobGet:
 @dataclass(frozen=True, kw_only=True)
 class CharacterJobCreate:
     """Start the session's character job, named after the session. Attach
-    a `drawing`; or layers: `psd`, or `info` with each layer as
-    `texture:<layer>`, with any of `drawing`, `head`, `mouth_sheet`,
-    `closed_eyes` and `head_graph`; or each file of a folder of layers as
-    `folder:<folder>/<file>`, which the editor sorts. Nothing attached
-    starts an empty job. `file_name` is where they came from.
+    a `drawing`; or layers: `psd`, `info` with each layer as
+    `texture:<layer>`, or a layer folder's `layers.json` as `layers` with
+    each file it names as `texture:<file>`, with any of `drawing`,
+    `head`, `mouth_sheet`, `closed_eyes` and `head_graph`; or each file of
+    a folder of layers as `folder:<folder>/<file>`, which the editor
+    sorts. Nothing attached starts an empty job. `file_name` is where
+    they came from.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -473,7 +475,7 @@ class CharacterJobFileGive:
     """Add attachment `file` as the current, given version of the file
     `key`. With `layers/`, the layers attached as for
     [`Command::CharacterJobCreate`] become the current layer set. A
-    layer is as large as the canvas or as its current box.
+    layer is as large as the canvas or as its current picture.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -3159,6 +3161,7 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "drawing"),
             Attachment(AttachmentKind.OPTIONAL, "psd"),
             Attachment(AttachmentKind.OPTIONAL, "info"),
+            Attachment(AttachmentKind.OPTIONAL, "layers"),
             Attachment(AttachmentKind.FAMILY, "texture"),
             Attachment(AttachmentKind.OPTIONAL, "head"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
@@ -3174,6 +3177,7 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "drawing"),
             Attachment(AttachmentKind.OPTIONAL, "psd"),
             Attachment(AttachmentKind.OPTIONAL, "info"),
+            Attachment(AttachmentKind.OPTIONAL, "layers"),
             Attachment(AttachmentKind.FAMILY, "texture"),
             Attachment(AttachmentKind.OPTIONAL, "head"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),

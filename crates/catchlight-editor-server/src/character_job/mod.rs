@@ -286,9 +286,10 @@ pub struct Rigged {
 }
 
 /// Layers the person gives, named as
-/// [`crate::split::attachments`] names them: `psd`, or
-/// `info` and each `texture:<layer>`, then any of `drawing`, `head`,
-/// `mouth_sheet`, `closed_eyes` and `head_graph`.
+/// [`crate::split::folder_attachments`] names them: `psd`, `info` and each
+/// `texture:<layer>`, or a layer folder's `layers` and each
+/// `texture:<file>`, then any of `drawing`, `head`, `mouth_sheet`,
+/// `closed_eyes` and `head_graph`.
 #[derive(Debug, Clone, Default)]
 pub struct GivenLayers {
     /// The PSD's file name or the folder's, recorded as where the layers
@@ -317,14 +318,20 @@ enum Unreadable {
 }
 
 /// A record read from `bytes`, refused when another Catchlight's format.
+/// One of an older format this editor reads is raised to its own.
 fn parse_record(bytes: &[u8]) -> Result<Record, Unreadable> {
     let format = serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()
         .and_then(|value| value.get("format")?.as_u64());
     match format {
         Some(format) if format > u64::from(record::FORMAT) => Err(Unreadable::Newer(format)),
-        Some(format) if format < u64::from(record::FORMAT) => Err(Unreadable::Older(format)),
-        _ => serde_json::from_slice(bytes).map_err(|e| Unreadable::Damaged(e.to_string())),
+        Some(format) if format < u64::from(record::OLDEST) => Err(Unreadable::Older(format)),
+        _ => {
+            let mut record: Record =
+                serde_json::from_slice(bytes).map_err(|e| Unreadable::Damaged(e.to_string()))?;
+            record.format = record::FORMAT;
+            Ok(record)
+        }
     }
 }
 
@@ -582,8 +589,13 @@ impl CharacterJob {
             }
             None => files.push(self.file(LAYER_INFO, None, false, false)),
         }
+        let supplied = |unit| record.current_set().is_some_and(|set| set.supplies(unit));
         for key in [HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH] {
-            let optional = matches!(key, HEAD | HEAD_GRAPH);
+            let optional = match key {
+                MOUTH_SHEET => supplied(Unit::MouthSheet),
+                CLOSED_EYES => supplied(Unit::ClosedEyes),
+                _ => true,
+            };
             files.push(self.file(key, record.track(key), optional, false));
         }
         files
@@ -710,17 +722,18 @@ impl CharacterJob {
     }
 
     /// Whether the job can be rigged: a layer set, mouth shapes and closed
-    /// eyes.
+    /// eyes, unless the layers carry their own.
     pub fn can_rig(&self) -> Result<(), String> {
         let record = &self.record;
+        let supplied = |unit| record.current_set().is_some_and(|set| set.supplies(unit));
         let mut missing = Vec::new();
         if record.current_set.is_none() {
             missing.push("layers");
         }
-        if record.mouth_sheet.current.is_none() {
+        if record.mouth_sheet.current.is_none() && !supplied(Unit::MouthSheet) {
             missing.push("mouth shapes");
         }
-        if record.closed_eyes.current.is_none() {
+        if record.closed_eyes.current.is_none() && !supplied(Unit::ClosedEyes) {
             missing.push("closed eyes");
         }
         match missing.as_slice() {
@@ -1037,9 +1050,9 @@ impl<'a> CharacterJobs<'a> {
     /// Takes the person's file as `key`'s current version: any of the plain
     /// files, `layers/info` or one layer of the current set. A layer must be
     /// as large as the canvas, when it is cut to what it draws and placed
-    /// where it was, or as large as the layer's current box, when it stays
-    /// in that box. Giving bytes a version already holds makes that version
-    /// current. Returns the current version.
+    /// where it was, or as large as the layer's current picture, when it
+    /// stays in that picture's box. Giving bytes a version already holds
+    /// makes that version current. Returns the current version.
     pub fn give(
         &self,
         session: SessionId,
@@ -1065,6 +1078,12 @@ impl<'a> CharacterJobs<'a> {
                 bad("there are no layers yet: give a layer set or split the drawing")
             })?;
             let (content, xyxy) = if key == LAYER_INFO {
+                if set.stack.is_some() {
+                    return Err(bad(
+                        "a layer folder's layers are placed by its layers.json: give the \
+                         folder again, or a layer",
+                    ));
+                }
                 source::check_info(bytes, set.frame)?;
                 (writer.put(bytes)?, None)
             } else {
@@ -1072,7 +1091,16 @@ impl<'a> CharacterJobs<'a> {
                     .strip_prefix(LAYERS)
                     .filter(|tag| set.layer(tag).is_some());
                 let tag = tag.ok_or_else(|| bad(format!("this job has no file {key}")))?;
-                let current = layer_box(writer.files(), set, tag)?;
+                let version = set.layer(tag).and_then(|layer| layer.track.current());
+                let current = match (layer_box(writer.files(), set, tag)?, version) {
+                    (Some(at), Some(version)) => {
+                        let png = content(writer.files(), &version.content)?;
+                        let shape =
+                            pil::shape(&png).map_err(|e| crate::see_through::refused(&e))?;
+                        Some((at, shape))
+                    }
+                    _ => None,
+                };
                 let (bytes, xyxy) = source::placed_layer(bytes, key, set.frame, current)?;
                 (writer.put(&bytes)?, Some(xyxy))
             };
@@ -1148,7 +1176,7 @@ impl<'a> CharacterJobs<'a> {
         if let Some(png) = lock(&self.caches().composed).get(&cached) {
             return Ok(png);
         }
-        let composed = source::effective(&held.files, set)?.composed(max_side)?;
+        let composed = source::composed(&held.files, set, max_side)?;
         let png = pil::encode_png(&composed).map_err(|e| crate::see_through::refused(&e))?;
         lock(&self.caches().composed).put(cached, png.clone());
         Ok(png)
@@ -1280,10 +1308,9 @@ impl<'a> CharacterJobs<'a> {
         let tuning = tuning_overrides(&record.rig.tuning).map_err(bad)?;
         let options = crate::see_through::rig_options(record.rig.options);
         let (model, warnings) = crate::see_through::rig_source(
-            &source,
+            source.character(options)?,
             &art,
             graph.as_deref(),
-            options,
             tuning,
             landmarker,
         )?;
@@ -1360,7 +1387,9 @@ impl<'a> CharacterJobs<'a> {
             found
         });
         for (unit, available) in &mut units {
-            if let Some((_, drawable)) = drawable.iter().find(|(u, _)| u == unit) {
+            if available.is_ok()
+                && let Some((_, drawable)) = drawable.iter().find(|(u, _)| u == unit)
+            {
                 available.clone_from(drawable);
             }
         }
@@ -1372,7 +1401,8 @@ impl<'a> CharacterJobs<'a> {
             .editor
             .with_session(job.session, |s| Ok(s.files.snapshot()))
             .and_then(|files| source::source(&files, &job.record))
-            .and_then(|source| crate::see_through::art_requests_of(&source));
+            .and_then(|source| source.character(catchlight_auto_rig::Options::default()))
+            .map(|character| crate::see_through::art_requests_of(&character));
         let pictures = Unit::ALL
             .into_iter()
             .filter(|unit| unit.picture().is_some());
@@ -1484,6 +1514,20 @@ fn take_layers(
         contents.push((*key, writer.put(bytes)?));
     }
     let info = writer.put(&given.info)?;
+    let stack = match &given.stack {
+        Some(stack) => {
+            let mut files = std::collections::BTreeMap::new();
+            for (key, bytes) in &stack.files {
+                files.insert(key.clone(), writer.put(bytes)?);
+            }
+            Some(record::StackFiles {
+                manifest: writer.put(&stack.manifest)?,
+                files,
+                supplies: stack.supplies.clone(),
+            })
+        }
+        None => None,
+    };
     let mut images = Vec::new();
     for (tag, png) in &given.images {
         images.push((tag.clone(), writer.put(png)?));
@@ -1540,6 +1584,7 @@ fn take_layers(
         frame: given.frame,
         info,
         layers,
+        stack,
     });
     record.current_set = Some(set);
     check_current_set(writer.files(), record)?;

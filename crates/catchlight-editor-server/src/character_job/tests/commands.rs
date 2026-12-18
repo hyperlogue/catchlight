@@ -743,6 +743,201 @@ fn files_are_given_chosen_and_read_back_and_layers_come_as_a_folder() {
 }
 
 #[test]
+fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
+    let agent = Agent::new();
+    let folder = tempfile::tempdir().unwrap();
+    let attached = lans_layer_folder(folder.path());
+    let stack = folder.path().join("lan");
+    let given = |name: &str| std::fs::read(stack.join(name)).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&given("layers.json")).unwrap();
+    let names: Vec<&str> = manifest["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|layer| layer["name"].as_str().unwrap())
+        .collect();
+    let session = agent.session("lan");
+    agent.ok_with(
+        Command::CharacterJobCreate {
+            session,
+            file_name: None,
+        },
+        attached,
+    );
+
+    let job = agent.job(session);
+    assert_eq!(job.layer_sets.len(), 1);
+    assert_eq!(job.layer_sets[0].size, [256, 970]);
+    assert_eq!(
+        job.layer_sets[0].origin,
+        JobOrigin::Given {
+            file_name: "lan".to_owned()
+        }
+    );
+    let layers: Vec<&str> = job
+        .files
+        .iter()
+        .filter(|file| file.key != LAYER_INFO)
+        .filter_map(|file| file.key.strip_prefix(LAYERS))
+        .collect();
+    assert_eq!(layers, names, "each layer by its name, in paint order");
+    assert_eq!(file(&job, DRAWING).state, JobFileState::Given);
+    for picture in [JobUnit::MouthSheet, JobUnit::ClosedEyes, JobUnit::HeadGraph] {
+        assert_eq!(unit(&job, picture).unavailable, None, "{picture:?}");
+    }
+    let set = agent.jobs_record(session).current_set().unwrap().id;
+    let small = agent
+        .editor
+        .character_jobs()
+        .layer_set_picture(session, set, 128)
+        .unwrap();
+    assert_eq!(pil::shape(&small).unwrap(), (128, 34));
+    let (_, info) = agent.send_with(
+        Command::CharacterJobFileGet {
+            session,
+            key: LAYER_INFO.to_owned(),
+            version: None,
+        },
+        Vec::new(),
+    );
+    let info: serde_json::Value = serde_json::from_slice(&info.unwrap().bytes).unwrap();
+    for layer in manifest["layers"].as_array().unwrap() {
+        let name = layer["name"].as_str().unwrap();
+        let blended =
+            layer["opacity"] == 0.0 || layer["blend"].as_str().is_some_and(|b| b != "Normal");
+        let hidden = info["parts"][name]["hidden"].as_bool().unwrap_or(false);
+        assert_eq!(hidden, blended, "only a plain layer is composed: {name}");
+    }
+
+    // The rig reads the folder as `catchlight-editor rig` does: its
+    // manifest, files and drawing, each layer's file under the layer's key.
+    let source = |agent: &Agent| {
+        let files = agent
+            .editor
+            .with_session(session, |s| Ok(s.files.snapshot()))
+            .unwrap();
+        match source::source(&files, &agent.jobs_record(session)).unwrap() {
+            source::Source::Stack {
+                manifest,
+                textures,
+                drawing,
+            } => {
+                let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+                (manifest, textures, drawing)
+            }
+            source::Source::SeeThrough(_) => panic!("not a layer folder"),
+        }
+    };
+    let (rebuilt, textures, drawing) = source(&agent);
+    assert_eq!(drawing, given("drawing.png"));
+    let mut expected = manifest.clone();
+    for layer in expected["layers"].as_array_mut().unwrap() {
+        let key = format!("{LAYERS}{}", layer["name"].as_str().unwrap());
+        assert_eq!(
+            textures[&key],
+            given(layer["file"].as_str().unwrap()),
+            "{key}"
+        );
+        layer["file"] = key.into();
+        if let Some(drawn) = layer["drawn"].as_str() {
+            assert_eq!(textures[drawn], given(drawn), "{drawn}");
+        }
+    }
+    assert_eq!(rebuilt, expected);
+
+    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
+    for (key, name) in [
+        (MOUTH_SHEET, "mouth-sheet.png"),
+        (CLOSED_EYES, "closed-eyes.png"),
+    ] {
+        agent.ok_with(
+            Command::CharacterJobFileGive {
+                session,
+                key: key.to_owned(),
+                file_name: Some(name.to_owned()),
+            },
+            vec![("file".to_owned(), std::fs::read(lan.join(name)).unwrap())],
+        );
+    }
+    agent
+        .settings(
+            session,
+            JobSettings {
+                tune_hair: Some(false),
+                ..JobSettings::default()
+            },
+        )
+        .unwrap();
+    let rigged = agent.ok(Command::CharacterJobRig {
+        session,
+        replace_hand_edits: false,
+    });
+    assert!(
+        matches!(rigged, ResponseBody::CharacterJobRigged { .. }),
+        "{rigged:?}"
+    );
+    let parts = agent
+        .editor
+        .with_model(session, |model| {
+            model
+                .node_ids()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(parts.iter().any(|id| id == "torso"), "{parts:?}");
+
+    // A layer moved on the canvas is placed where it now is; the others
+    // keep their places.
+    let mouth = manifest["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["name"] == "mouth")
+        .unwrap();
+    let picture = pil::decode_rgba(&given(mouth["file"].as_str().unwrap())).unwrap();
+    let [left, top] = [0, 1].map(|i| mouth["place"][i].as_f64().unwrap().round() as usize + 10);
+    let moved = Rgba8::from_fn(970, 256, |y, x| {
+        let (ly, lx) = (y.wrapping_sub(top), x.wrapping_sub(left));
+        if ly < picture.h() && lx < picture.w() {
+            picture[(ly, lx)]
+        } else {
+            [0; 4]
+        }
+    });
+    agent.ok_with(
+        Command::CharacterJobFileGive {
+            session,
+            key: "layers/mouth".to_owned(),
+            file_name: Some("mouth.png".to_owned()),
+        },
+        vec![("file".to_owned(), pil::encode_png(&moved).unwrap())],
+    );
+    let (rebuilt, ..) = source(&agent);
+    for (layer, given) in rebuilt["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(manifest["layers"].as_array().unwrap())
+    {
+        let place: Vec<f64> = (0..4)
+            .map(|i| layer["place"][i].as_f64().unwrap())
+            .collect();
+        let was: Vec<f64> = (0..4)
+            .map(|i| given["place"][i].as_f64().unwrap())
+            .collect();
+        if layer["name"] == "mouth" {
+            assert!(
+                place[0] >= left as f64 && place[1] >= top as f64,
+                "{place:?} from {was:?}"
+            );
+        } else {
+            assert_eq!(place, was, "{}", layer["name"]);
+        }
+    }
+}
+
+#[test]
 fn a_rig_by_command_is_one_undoable_edit_and_asks_before_replacing_hand_edits() {
     let agent = Agent::new();
     let session = agent.session("akari");

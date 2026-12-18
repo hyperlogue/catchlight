@@ -1743,11 +1743,11 @@ class Client:
         layers: str | os.PathLike[str] | None = None,
         file_name: str | None = None,
     ) -> None:
-        """Starts the session's job from a drawing, from `layers` (a colour PSD
-        or a See-through folder), or from nothing. `file_name` is where they
-        came from, as the versions list says; the drawing's or the layers'
-        own name when absent. The session must be kept in a `.clp` project
-        before anything is generated."""
+        """Starts the session's job from a drawing, from `layers` (a colour PSD,
+        a See-through folder or a layer folder with `layers.json`), or from
+        nothing. `file_name` is where they came from, as the versions list
+        says; the drawing's or the layers' own name when absent. The session
+        must be kept in a `.clp` project before anything is generated."""
         attachments: dict[str, bytes] = {}
         if drawing is not None:
             attachments["drawing"] = _bytes_of(drawing)
@@ -1806,7 +1806,8 @@ class Client:
         file_name: str | None = None,
     ) -> ResponseBodyCharacterJobFile:
         """Gives `source`, a path or bytes, as the current version of the file
-        `key`. For `layers/`, `source` is a colour PSD or a See-through folder."""
+        `key`. For `layers/`, `source` is a colour PSD, a See-through folder or
+        a layer folder with `layers.json`."""
         if key in ("layers/", "layers"):
             if isinstance(source, (bytes, bytearray)):
                 attachments = {"psd": bytes(source)}
@@ -1968,8 +1969,8 @@ def _bytes_of(source: ReviewAttachment) -> bytes:
 
 
 def _layer_attachments(layers: str | os.PathLike[str]) -> dict[str, bytes]:
-    """A colour PSD as `psd`, or each file of a See-through folder the editor
-    may take, named from the folder as a folder picker names them."""
+    """A colour PSD as `psd`, or each file of a See-through or layer folder the
+    editor may take, named from the folder as a folder picker names them."""
     root = Path(_absolute(layers))
     if not root.is_dir():
         return {"psd": root.read_bytes()}

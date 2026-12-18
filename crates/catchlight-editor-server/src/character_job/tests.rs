@@ -594,7 +594,7 @@ impl Jobs {
         self.jobs().update(*id, |record, _| change(record))
     }
 
-    fn source(&self, id: &SessionId, record: &Record) -> Result<SeeThrough, EditorError> {
+    fn source(&self, id: &SessionId, record: &Record) -> Result<source::Source, EditorError> {
         source::source(&self.files(id), record)
     }
 
@@ -650,6 +650,56 @@ fn give_lans_pictures(jobs: &Jobs, id: &SessionId) {
         let bytes = std::fs::read(lan.join(file)).unwrap();
         jobs.give(id, key, &bytes, file).unwrap();
     }
+}
+
+/// Lan's See-through export at a quarter of its size, written into `dir` as
+/// `lan`, the layer folder `catchlight-editor rig` reads, with its files as
+/// the CLI attaches them; an LFS fixture. Full size, a debug build takes
+/// minutes to prepare and rig it.
+fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    const SCALE: f64 = 0.25;
+    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
+    let optimized = lan.join("optimized");
+    let mut info: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(optimized.join("info.json")).unwrap()).unwrap();
+    let small = |v: f64| (v * SCALE).round().max(1.0) as usize;
+    let mut images = std::collections::BTreeMap::new();
+    for (name, part) in info["parts"].as_object_mut().unwrap() {
+        let path = optimized.join(format!("{name}.png"));
+        let layer = pil::decode_rgba(&std::fs::read(path).unwrap()).unwrap();
+        let (h, w) = (small(layer.h() as f64), small(layer.w() as f64));
+        let [x0, y0] = [0, 1].map(|i| (part["xyxy"][i].as_f64().unwrap() * SCALE).round() as usize);
+        part["xyxy"] = serde_json::json!([x0, y0, x0 + w, y0 + h]);
+        let layer = pil::resize(&layer, (h, w), pil::Filter::Lanczos);
+        images.insert(name.clone(), pil::encode_png(&layer).unwrap());
+    }
+    let [h, w] = [0, 1].map(|i| small(info["frame_size"][i].as_f64().unwrap()));
+    info["frame_size"] = serde_json::json!([h, w]);
+    let drawing = pil::decode_rgba(&std::fs::read(lan.join("src_img.png")).unwrap()).unwrap();
+    let export = SeeThrough {
+        export: split::Export::Optimized {
+            info: serde_json::to_vec(&info).unwrap(),
+            images,
+        },
+        drawing: Some(
+            pil::encode_png(&pil::resize(&drawing, (h, w), pil::Filter::Lanczos)).unwrap(),
+        ),
+        head: None,
+    };
+    let folder = dir.join("lan");
+    export.write_stack(&folder).unwrap();
+    let mut files: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            (format!("folder:lan/{name}"), std::fs::read(path).unwrap())
+        })
+        .collect()
 }
 
 /// The given face, with a drawing among its files, so its layers are made
@@ -1090,7 +1140,7 @@ fn a_record_of_another_format_is_refused_and_a_refused_file_makes_no_job() {
     jobs.write_file(
         &id,
         RECORD,
-        text.replace("\"format\": 3", "\"format\": 99").as_bytes(),
+        text.replace("\"format\": 4", "\"format\": 99").as_bytes(),
     );
     let error = jobs.open(&id).unwrap_err().to_string();
     assert!(error.contains("newer Catchlight"), "{error}");
@@ -1109,6 +1159,34 @@ fn a_record_of_another_format_is_refused_and_a_refused_file_makes_no_job() {
     assert!(jobs.jobs().create_from_layers(id, &broken).is_err());
     assert!(!jobs.jobs().has(id).unwrap());
     assert!(jobs.names(&id).is_empty());
+}
+
+#[test]
+fn a_record_of_format_3_is_read_and_written_back_as_this_editors() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    let text = String::from_utf8(jobs.file(&id, RECORD)).unwrap();
+    assert!(text.contains("\"format\": 4"), "{text}");
+    jobs.write_file(
+        &id,
+        RECORD,
+        text.replace("\"format\": 4", "\"format\": 3").as_bytes(),
+    );
+    let job = jobs.open(&id).unwrap();
+    assert_eq!(job.record.format, record::FORMAT);
+    assert!(job.record.current_set().unwrap().stack.is_none());
+    assert_eq!(job.layer_sets().len(), 1);
+    jobs.give(&id, HEAD, &head(), "head.png").unwrap();
+    let text = String::from_utf8(jobs.file(&id, RECORD)).unwrap();
+    assert!(text.contains("\"format\": 4"), "{text}");
+
+    jobs.write_file(
+        &id,
+        RECORD,
+        text.replace("\"format\": 4", "\"format\": 2").as_bytes(),
+    );
+    let error = jobs.open(&id).unwrap_err().to_string();
+    assert!(error.contains("older Catchlight"), "{error}");
 }
 
 fn store() -> (tempfile::TempDir, Jobs) {
@@ -1379,7 +1457,9 @@ fn a_layer_takes_the_canvas_size_or_its_own_box_and_can_be_reverted() {
     let job = jobs.open(&id).unwrap();
     let mouth = job.file_of("layers/mouth").unwrap();
     assert_eq!((mouth.current, mouth.versions.len()), (Some(first), 3));
-    let source = jobs.source(&id, &job.record).unwrap();
+    let source::Source::SeeThrough(source) = jobs.source(&id, &job.record).unwrap() else {
+        panic!("not See-through's layers");
+    };
     source.layers().unwrap();
 
     let error = jobs.give(&id, LAYER_INFO, b"{}", "info.json").unwrap_err();

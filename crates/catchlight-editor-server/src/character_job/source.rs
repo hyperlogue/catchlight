@@ -1,15 +1,19 @@
 //! Source artwork kept by the editor before conversion to a rigging stack.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::split::{self, Export, SeeThrough};
 use catchlight_auto_rig::expressions::{decode, small_enough};
 use catchlight_auto_rig::grid::{Grid, Rgba8, Window};
+use catchlight_auto_rig::layers::{Blend, MAX_SIDE};
 use catchlight_auto_rig::ops::pil;
+use catchlight_auto_rig::{Character, Options};
 use serde::Deserialize;
 
-use super::record::{Record, Set};
-use super::{CLOSED_EYES, DRAWING, GivenLayers, HEAD, HEAD_GRAPH, MOUTH_SHEET, bad, content};
+use super::record::{Record, Set, StackFiles};
+use super::{
+    CLOSED_EYES, DRAWING, GivenLayers, HEAD, HEAD_GRAPH, MOUTH_SHEET, Unit, bad, content, layer_key,
+};
 use crate::EditorError;
 use crate::kept::KeptFiles;
 use crate::see_through::refused;
@@ -25,6 +29,63 @@ struct InfoPart {
     xyxy: [i64; 4],
     #[serde(rename = "depth_median")]
     depth: f64,
+    /// A layer folder's layer that is invisible or blended, which a plain
+    /// composite of the layers would misdraw.
+    #[serde(default)]
+    hidden: bool,
+}
+
+/// What the job reads of a layer folder's `layers.json`, which
+/// `Character::from_layer_stack` reads whole.
+#[derive(Deserialize)]
+struct Manifest {
+    /// Width and height, in drawing pixels.
+    world: [usize; 2],
+    layers: Vec<StackLayer>,
+    drawing: Option<String>,
+    #[serde(default)]
+    mouths: BTreeMap<String, String>,
+    blinks: Option<[String; 2]>,
+}
+
+#[derive(Deserialize)]
+struct StackLayer {
+    name: String,
+    file: String,
+    drawn: Option<String>,
+    /// Left, top, width and height in drawing pixels, whatever the size of
+    /// the picture drawn there.
+    place: [f64; 4],
+    opacity: Option<f64>,
+    blend: Option<Blend>,
+}
+
+impl Manifest {
+    fn read(bytes: &[u8]) -> Result<Self, EditorError> {
+        serde_json::from_slice(bytes)
+            .map_err(|e| bad(format!("not a layer folder's layers.json: {e}")))
+    }
+
+    /// The files it names besides the layers' own pictures.
+    fn extras(&self) -> BTreeSet<&str> {
+        let drawn = self
+            .layers
+            .iter()
+            .filter_map(|layer| layer.drawn.as_deref());
+        let mouths = self.mouths.values().map(String::as_str);
+        let blinks = self.blinks.iter().flatten().map(String::as_str);
+        drawn.chain(mouths).chain(blinks).collect()
+    }
+}
+
+/// `bytes` as a PNG of the canvas's height and width.
+fn at_canvas(bytes: Vec<u8>, [h, w]: [usize; 2]) -> Result<Vec<u8>, EditorError> {
+    let drawing =
+        decode(&bytes, "drawing", small_enough, pil::decode_rgba).map_err(|e| refused(&e))?;
+    if drawing.shape() == (h, w) {
+        return Ok(bytes);
+    }
+    pil::encode_png(&pil::resize(&drawing, (h, w), pil::Filter::Lanczos)).map_err(|e| refused(&e))
 }
 
 fn read_info(bytes: &[u8]) -> Result<Info, EditorError> {
@@ -53,13 +114,13 @@ pub fn info_box(info: &[u8], tag: &str) -> Result<Option<[i64; 4]>, EditorError>
 }
 
 /// A layer the person gave as `key`, as the PNG to keep and its box: a
-/// canvas-sized one is cut to what it draws, and one the size of `current`
-/// stays there.
+/// canvas-sized one is cut to what it draws, and one the size of the
+/// current picture, `current`'s height and width, stays in its box.
 pub fn placed_layer(
     bytes: &[u8],
     key: &str,
     [h, w]: [usize; 2],
-    current: Option<[i64; 4]>,
+    current: Option<([i64; 4], (usize, usize))>,
 ) -> Result<(Vec<u8>, [i64; 4]), EditorError> {
     let pixels = decode(bytes, key, small_enough, pil::decode_rgba).map_err(|e| refused(&e))?;
     let (given_h, given_w) = pixels.shape();
@@ -70,15 +131,13 @@ pub fn placed_layer(
         let xyxy = [window.x0, window.y0, window.x1, window.y1].map(|v| v as i64);
         return Ok((png, xyxy));
     }
-    let size = |[x0, y0, x1, y1]: [i64; 4]| (y1 - y0, x1 - x0);
-    if let Some(at) = current
-        && size(at) == (given_h as i64, given_w as i64)
+    if let Some((at, shape)) = current
+        && shape == (given_h, given_w)
     {
         return Ok((bytes.to_vec(), at));
     }
-    let own = current.map_or_else(String::new, |at| {
-        let (bh, bw) = size(at);
-        format!(" or {bw}×{bh}, the size of the layer's own box")
+    let own = current.map_or_else(String::new, |(_, (ph, pw))| {
+        format!(" or {pw}×{ph}, the size of the layer's own picture")
     });
     Err(bad(format!(
         "{key} must be {w}×{h}, the size of the whole canvas,{own}; this picture is \
@@ -86,10 +145,21 @@ pub fn placed_layer(
     )))
 }
 
-/// The layer `png` with its corner at `xyxy`'s, on a transparent canvas of
+/// The layer `png` filling the box `xyxy`, on a transparent canvas of
 /// `frame`'s height and width, as a PNG.
 pub fn on_canvas(png: &[u8], xyxy: [i64; 4], [h, w]: [usize; 2]) -> Result<Vec<u8>, EditorError> {
     let layer = pil::decode_rgba(png).map_err(|e| refused(&e))?;
+    let (box_w, box_h) = size(xyxy);
+    let fits = layer.shape() == (box_h as usize, box_w as usize);
+    let layer = if fits || box_w < 1 || box_h < 1 {
+        layer
+    } else {
+        pil::resize(
+            &layer,
+            (box_h as usize, box_w as usize),
+            pil::Filter::Lanczos,
+        )
+    };
     let (left, top) = (xyxy[0], xyxy[1]);
     let canvas: Rgba8 = Grid::from_fn(h, w, |y, x| {
         let (ly, lx) = (y as i64 - top, x as i64 - left);
@@ -113,11 +183,21 @@ pub struct GivenSet {
     pub picture: Option<Vec<u8>>,
     /// The files given with the layers, by key.
     pub pictures: Vec<(&'static str, Vec<u8>)>,
+    /// What a layer folder holds besides its layers, when the set is one.
+    pub stack: Option<GivenStack>,
+}
+
+/// A layer folder's `layers.json`, the files it names besides the layers'
+/// own pictures, by their key in it, and the pictures it carries itself.
+pub struct GivenStack {
+    pub manifest: Vec<u8>,
+    pub files: Vec<(String, Vec<u8>)>,
+    pub supplies: BTreeSet<Unit>,
 }
 
 impl GivenSet {
     pub fn read(given: &GivenLayers) -> Result<Self, EditorError> {
-        let (mut psd, mut info) = (None, None);
+        let (mut psd, mut info, mut stack) = (None, None, None);
         let mut images = BTreeMap::new();
         let mut pictures = Vec::new();
         for (name, bytes) in &given.files {
@@ -125,6 +205,7 @@ impl GivenSet {
             match name.as_str() {
                 "psd" => psd = Some(bytes),
                 "info" => info = Some(bytes),
+                "layers" => stack = Some(bytes),
                 DRAWING => pictures.push((DRAWING, bytes)),
                 HEAD => pictures.push((HEAD, bytes)),
                 MOUTH_SHEET => pictures.push((MOUTH_SHEET, bytes)),
@@ -136,10 +217,15 @@ impl GivenSet {
                 },
             }
         }
-        let export = match (info, psd) {
-            (Some(info), None) => Export::Optimized { info, images },
-            (None, Some(psd)) if images.is_empty() => Export::Psd(psd),
-            _ => return Err(bad("expected one colour PSD or a folder with info.json")),
+        let export = match (info, psd, stack) {
+            (None, None, Some(manifest)) => return Self::read_stack(manifest, images, pictures),
+            (Some(info), None, None) => Export::Optimized { info, images },
+            (None, Some(psd), None) if images.is_empty() => Export::Psd(psd),
+            _ => {
+                return Err(bad(
+                    "expected one colour PSD, a folder with info.json or one with layers.json",
+                ));
+            }
         };
         let exported = SeeThrough {
             export,
@@ -156,15 +242,8 @@ impl GivenSet {
                 .map(|(_, bytes)| bytes.clone())
         };
         let picture = found(DRAWING)
-            .map(|bytes| {
-                let drawing = decode(&bytes, "drawing", small_enough, pil::decode_rgba)?;
-                if drawing.shape() == (h, w) {
-                    return Ok(bytes);
-                }
-                pil::encode_png(&pil::resize(&drawing, (h, w), pil::Filter::Lanczos))
-            })
-            .transpose()
-            .map_err(|e| refused(&e))?;
+            .map(|bytes| at_canvas(bytes, [h, w]))
+            .transpose()?;
         let checked = SeeThrough {
             export: Export::Optimized {
                 info: info.clone(),
@@ -194,6 +273,99 @@ impl GivenSet {
             frame: [h, w],
             picture,
             pictures,
+            stack: None,
+        })
+    }
+
+    /// A layer folder: `manifest` and the files it names, by their key in
+    /// it, its drawing among them or given as `drawing`. Checked by
+    /// building the character as the rig builds it, and laid out with an
+    /// info of its own: each layer by its name, in its place's box, deeper
+    /// the earlier it is painted.
+    fn read_stack(
+        manifest: Vec<u8>,
+        mut files: BTreeMap<String, Vec<u8>>,
+        mut pictures: Vec<(&'static str, Vec<u8>)>,
+    ) -> Result<Self, EditorError> {
+        let read = Manifest::read(&manifest)?;
+        let [w, h] = read.world;
+        if !(1..=MAX_SIDE).contains(&w) || !(1..=MAX_SIDE).contains(&h) {
+            return Err(bad("layers.json needs a usable world width and height"));
+        }
+        let key = read.drawing.as_deref().unwrap_or("drawing.png");
+        let given = pictures.iter().position(|(k, _)| *k == DRAWING);
+        let drawing = match (files.remove(key), given) {
+            (Some(bytes), None) => {
+                pictures.push((DRAWING, bytes.clone()));
+                bytes
+            }
+            (None, Some(at)) => pictures[at].1.clone(),
+            (Some(_), Some(_)) => {
+                return Err(bad(format!("the folder holds a drawing already, {key}")));
+            }
+            (None, None) => return Err(bad(format!("a layer folder needs its drawing, {key}"))),
+        };
+        let picture = at_canvas(drawing, [h, w])?;
+        let file = |key: &str| {
+            if key.contains(['/', '\\']) {
+                return Err(bad(format!("layers.json names {key:?}, not a file's name")));
+            }
+            let bytes = files.get(key);
+            let bytes =
+                bytes.ok_or_else(|| bad(format!("layers.json names {key}, which is missing")))?;
+            Ok((key.to_owned(), bytes.clone()))
+        };
+        let layer_files = read.layers.iter().map(|layer| file(&layer.file));
+        let textures = layer_files.collect::<Result<BTreeMap<_, _>, EditorError>>()?;
+        let extras: Vec<(String, Vec<u8>)> = read
+            .extras()
+            .into_iter()
+            .map(file)
+            .collect::<Result<_, _>>()?;
+        let mut all = textures.clone();
+        all.extend(extras.iter().cloned());
+        Character::from_layer_stack(&manifest, &all, &picture, false).map_err(|e| refused(&e))?;
+        let count = read.layers.len().max(1) as f64;
+        let mut parts = serde_json::Map::new();
+        let mut images = Vec::new();
+        for (index, layer) in read.layers.iter().enumerate() {
+            let [left, top, width, height] = layer.place;
+            let [x0, y0] = [left, top].map(|v| v.round() as i64);
+            let xyxy = [
+                x0,
+                y0,
+                ((left + width).round() as i64).max(x0 + 1),
+                ((top + height).round() as i64).max(y0 + 1),
+            ];
+            let depth = 1.0 - index as f64 / count;
+            let mut part = serde_json::json!({ "xyxy": xyxy, "depth_median": depth });
+            if layer.opacity == Some(0.0) || layer.blend.is_some_and(|b| b != Blend::Normal) {
+                part["hidden"] = true.into();
+            }
+            parts.insert(layer.name.clone(), part);
+            images.push((layer.name.clone(), textures[&layer.file].clone()));
+        }
+        let info = serde_json::json!({ "frame_size": [h, w], "parts": parts });
+        let info = serde_json::to_vec_pretty(&info).map_err(|e| bad(e.to_string()))?;
+        read_info(&info)?;
+        let supplies = [
+            (Unit::MouthSheet, !read.mouths.is_empty()),
+            (Unit::ClosedEyes, read.blinks.is_some()),
+        ];
+        Ok(Self {
+            info,
+            images,
+            frame: [h, w],
+            picture: Some(picture),
+            pictures,
+            stack: Some(GivenStack {
+                manifest,
+                files: extras,
+                supplies: supplies
+                    .into_iter()
+                    .filter_map(|(unit, carried)| carried.then_some(unit))
+                    .collect(),
+            }),
         })
     }
 }
@@ -264,6 +436,25 @@ impl Effective {
     }
 }
 
+/// `set`'s layers composed as [`Effective::composed`] composes them, but
+/// for those a plain composite would misdraw.
+pub(super) fn composed(
+    files: &KeptFiles,
+    set: &Set,
+    max_side: usize,
+) -> Result<Rgba8, EditorError> {
+    let mut effective = effective(files, set)?;
+    let info = set
+        .info
+        .current()
+        .ok_or_else(|| bad("the layers have no info"))?;
+    let info = read_info(&content(files, &info.content)?)?;
+    effective
+        .parts
+        .retain(|(name, ..)| !info.parts.get(name).is_some_and(|part| part.hidden));
+    effective.composed(max_side)
+}
+
 const fn size([x0, y0, x1, y1]: [i64; 4]) -> (i64, i64) {
     (x1 - x0, y1 - y0)
 }
@@ -271,8 +462,9 @@ const fn size([x0, y0, x1, y1]: [i64; 4]) -> (i64, i64) {
 /// `set`'s current info and layers as the rig reads them: each layer in
 /// its own box where it has one, else the info's, at the info's depth
 /// or the split's. Refused, naming the part, unless every layer with a
-/// file has a box its picture fills exactly and every part of the info
-/// has a file, but for a known-empty optional one.
+/// file has a box its picture fills exactly, or for a layer folder is
+/// drawn scaled into, and every part of the info has a file, but for a
+/// known-empty optional one.
 pub(super) fn effective(files: &KeptFiles, set: &Set) -> Result<Effective, EditorError> {
     let info = set
         .info
@@ -301,7 +493,7 @@ pub(super) fn effective(files: &KeptFiles, set: &Set) -> Result<Effective, Edito
         let png = content(files, &version.content)?;
         let (h, w) = pil::shape(&png).map_err(|e| refused(&e))?;
         let (box_w, box_h) = size(xyxy);
-        if (box_w, box_h) != (w as i64, h as i64) {
+        if set.stack.is_none() && (box_w, box_h) != (w as i64, h as i64) {
             return Err(bad(format!(
                 "the part {:?} is {box_w}×{box_h} in the info, but its picture is {w}×{h}",
                 layer.tag
@@ -320,13 +512,45 @@ pub(super) fn effective(files: &KeptFiles, set: &Set) -> Result<Effective, Edito
     })
 }
 
-/// The current layer set as the export the rig reads, with the set's
-/// drawing and the job's head.
-pub(super) fn source(files: &KeptFiles, record: &Record) -> Result<SeeThrough, EditorError> {
+/// The current layer set as the rig reads it.
+pub enum Source {
+    SeeThrough(SeeThrough),
+    /// A layer folder's manifest, the files it names by their key in it,
+    /// and its drawing.
+    Stack {
+        manifest: Vec<u8>,
+        textures: BTreeMap<String, Vec<u8>>,
+        drawing: Vec<u8>,
+    },
+}
+
+impl Source {
+    /// The character to rig, a layer folder's as `catchlight-editor rig`
+    /// builds it, which takes only `options.tune_hair`.
+    pub fn character(&self, options: Options) -> Result<Character, EditorError> {
+        match self {
+            Self::SeeThrough(source) => source.character(options),
+            Self::Stack {
+                manifest,
+                textures,
+                drawing,
+            } => Character::from_layer_stack(manifest, textures, drawing, options.tune_hair),
+        }
+        .map_err(|e| refused(&e))
+    }
+}
+
+/// The current layer set as the rig reads it: an export with the set's
+/// drawing and the job's head, or a layer folder with its layers' current
+/// pictures.
+pub(super) fn source(files: &KeptFiles, record: &Record) -> Result<Source, EditorError> {
     let set = record
         .current_set()
         .ok_or_else(|| bad("there are no layers yet"))?;
     let effective = effective(files, set)?;
+    if let Some(stack) = &set.stack {
+        return stack_source(files, set, stack);
+    }
     let info = effective.info();
     let images = effective
         .parts
@@ -338,9 +562,58 @@ pub(super) fn source(files: &KeptFiles, record: &Record) -> Result<SeeThrough, E
             .map(|content| super::content(files, content))
             .transpose()
     };
-    Ok(SeeThrough {
+    Ok(Source::SeeThrough(SeeThrough {
         export: Export::Optimized { info, images },
         drawing: read(set.picture.as_ref())?,
         head: read(record.head.current().map(|version| &version.content))?,
+    }))
+}
+
+/// The layer folder's manifest with each layer's current picture, placed
+/// where the person put it when that is not where the folder did.
+fn stack_source(files: &KeptFiles, set: &Set, stack: &StackFiles) -> Result<Source, EditorError> {
+    let info = set
+        .info
+        .current()
+        .ok_or_else(|| bad("the layers have no info"))?;
+    let info = read_info(&content(files, &info.content)?)?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&content(files, &stack.manifest)?)
+        .map_err(|e| bad(format!("the layer folder's layers.json: {e}")))?;
+    let mut textures = BTreeMap::new();
+    for (key, hash) in &stack.files {
+        textures.insert(key.clone(), content(files, hash)?);
+    }
+    let unlisted = || bad("the layer folder's layers.json lists no layers");
+    let layers = manifest
+        .get_mut("layers")
+        .and_then(serde_json::Value::as_array_mut);
+    for entry in layers.ok_or_else(unlisted)? {
+        let entry = entry.as_object_mut().ok_or_else(unlisted)?;
+        let name = entry.get("name").and_then(serde_json::Value::as_str);
+        let name = name.ok_or_else(unlisted)?.to_owned();
+        let version = set.layer(&name).and_then(|layer| layer.track.current());
+        let version = version.ok_or_else(|| bad(format!("the layer {name:?} has no picture")))?;
+        if let Some([x0, y0, x1, y1]) = version.xyxy
+            && info.parts.get(&name).map(|part| part.xyxy) != version.xyxy
+        {
+            entry.insert(
+                "place".to_owned(),
+                serde_json::json!([x0, y0, x1 - x0, y1 - y0]),
+            );
+        }
+        // Layer names are unique and file keys are names without a slash,
+        // so no other file is keyed so.
+        let key = layer_key(&name);
+        entry.insert("file".to_owned(), key.clone().into());
+        textures.insert(key, content(files, &version.content)?);
+    }
+    let drawing = set
+        .picture
+        .as_ref()
+        .ok_or_else(|| bad("the layer folder has no drawing"))?;
+    Ok(Source::Stack {
+        manifest: serde_json::to_vec(&manifest).map_err(|e| bad(e.to_string()))?,
+        textures,
+        drawing: content(files, drawing)?,
     })
 }

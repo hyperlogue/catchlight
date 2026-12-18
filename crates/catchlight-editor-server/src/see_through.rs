@@ -136,16 +136,15 @@ pub const fn rig_options(options: RigOptions) -> Options {
     }
 }
 
-/// The rigged model, and why `graph` went unused: it never fails the rig.
+/// The model rigged from `character`, and why `graph` went unused: it
+/// never fails the rig.
 pub fn rig_source(
-    source: &SeeThrough,
+    character: Character,
     art: &ExpressionArt,
     graph: Option<&[u8]>,
-    options: Options,
     tuning: Vec<Override>,
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
 ) -> Result<(ProjectModel, Vec<String>), EditorError> {
-    let character = source.character(options).map_err(|error| refused(&error))?;
     rig_character(
         character.with_tuning(tuning),
         art,
@@ -193,15 +192,21 @@ pub fn expression_art_requests(mut attachments: Attachments) -> Result<ArtReques
         Some(&SessionSource::SeeThrough { options: None }),
         &attachments,
     )?;
-    art_requests_of(&layers(&mut attachments)?)
-}
-
-/// What an image model is asked for to draw each kind of art from `source`.
-pub fn art_requests_of(source: &SeeThrough) -> Result<ArtRequests, EditorError> {
-    let character = source
+    let character = layers(&mut attachments)?
         .character(Options::default())
         .map_err(|error| refused(&error))?;
+    Ok(art_requests_of(&character))
+}
+
+/// What an image model is asked for to draw each kind of art for
+/// `character`.
+pub fn art_requests_of(character: &Character) -> ArtRequests {
     let request = |drawing, missing: &str| {
+        if character.has_picture(drawing) {
+            return Err(EditorError::BadRequest(
+                "the layers carry this picture themselves".to_owned(),
+            ));
+        }
         let found = character
             .request(drawing)
             .map_err(|error| refused(&error))?;
@@ -209,7 +214,7 @@ pub fn art_requests_of(source: &SeeThrough) -> Result<ArtRequests, EditorError> 
             EditorError::BadRequest(format!("this character has no {missing} to draw from"))
         })
     };
-    Ok(vec![
+    vec![
         (
             ExpressionArtKind::MouthSheet,
             request(Drawing::MouthSheet, "mouth"),
@@ -222,7 +227,7 @@ pub fn art_requests_of(source: &SeeThrough) -> Result<ArtRequests, EditorError> 
             ExpressionArtKind::HeadGraph,
             request(Drawing::HeadGraph, "head"),
         ),
-    ])
+    ]
 }
 
 /// Which request of a drawing's split runs.

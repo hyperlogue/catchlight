@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use super::{CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
 
 /// Raised whenever a record changes in a way an older editor would misread.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
+/// The oldest format this editor still reads. Format 3 knows no layer
+/// folders, which 4 adds as [`Set::stack`].
+pub const OLDEST: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -139,6 +142,23 @@ pub struct Set {
     pub info: Track,
     /// Back to front.
     pub layers: Vec<Layer>,
+    /// What a layer folder holds besides its layers, when the set is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<StackFiles>,
+}
+
+/// A layer folder's `layers.json` and the files it names that are not a
+/// layer's own picture, each by its content file's hash. The layers' names
+/// are the set's layers', and their pictures the set's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackFiles {
+    pub manifest: String,
+    /// Drawn originals, mouth shapes and blinks, by their key in the
+    /// manifest.
+    pub files: BTreeMap<String, String>,
+    /// The pictures the folder carries itself, which no unit draws.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub supplies: BTreeSet<Unit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +257,13 @@ impl Set {
         Some(&mut layer.track)
     }
 
+    /// Whether the set carries `unit`'s picture itself.
+    pub fn supplies(&self, unit: Unit) -> bool {
+        self.stack
+            .as_ref()
+            .is_some_and(|stack| stack.supplies.contains(&unit))
+    }
+
     pub fn fingerprint(&self) -> Option<Fingerprint> {
         Some(Fingerprint {
             set: self.id,
@@ -298,11 +325,19 @@ impl Record {
             .flat_map(|track| &track.versions)
             .map(|version| version.content.as_str());
         let pictures = self.sets.iter().filter_map(|set| set.picture.as_deref());
+        let stacks = self.sets.iter().filter_map(|set| set.stack.as_ref());
+        let stacks = stacks.flat_map(|stack| {
+            std::iter::once(stack.manifest.as_str()).chain(stack.files.values().map(String::as_str))
+        });
         let responses = self
             .responses
             .iter()
             .flat_map(|response| response.content.iter().map(String::as_str));
-        versions.chain(pictures).chain(responses).collect()
+        versions
+            .chain(pictures)
+            .chain(stacks)
+            .chain(responses)
+            .collect()
     }
 
     /// The prompt `unit` is sent with: the person's, or the default.
@@ -456,6 +491,12 @@ impl Record {
             Unit::Body => Ok(()),
             Unit::Face if self.usable_body().is_some() => Ok(()),
             Unit::Face => self.availability(Unit::Body),
+            Unit::MouthSheet if self.current_set().is_some_and(|set| set.supplies(unit)) => {
+                Err("The layers carry their own mouth shapes.".to_owned())
+            }
+            Unit::ClosedEyes if self.current_set().is_some_and(|set| set.supplies(unit)) => {
+                Err("The layers carry their own closed eyes.".to_owned())
+            }
             _ if self.current_set.is_some() => Ok(()),
             _ => self.availability(Unit::Face),
         }

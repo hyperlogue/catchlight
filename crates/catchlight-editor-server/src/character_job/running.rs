@@ -253,6 +253,7 @@ impl Running<'_> {
                 frame,
                 info,
                 layers,
+                stack: None,
             });
             record.current_set = Some(set);
             Ok(())
@@ -455,8 +456,9 @@ impl CharacterJobs<'_> {
             .and_then(Set::fingerprint)
             .ok_or_else(|| bad("there are no layers to draw from"))
             .and_then(|from| {
-                let source = super::source::source(&files, &job.record)?;
-                Ok((from, crate::see_through::art_requests_of(&source)?))
+                let character = super::source::source(&files, &job.record)?
+                    .character(catchlight_auto_rig::Options::default())?;
+                Ok((from, crate::see_through::art_requests_of(&character)))
             });
         let (from, requests) = match prepared {
             Ok(prepared) => prepared,

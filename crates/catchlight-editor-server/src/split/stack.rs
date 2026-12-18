@@ -5,10 +5,52 @@ use std::path::Path;
 use catchlight_auto_rig::grid::Rgb8;
 use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::rig::layers::Stack;
-use catchlight_auto_rig::{Character, Clothing, Options, Result, expressions, with_clothing};
+use catchlight_auto_rig::{
+    Character, Clothing, Options, Result, RigError, expressions, with_clothing,
+};
 use serde_json::json;
 
-use super::{SeeThrough, garments};
+use super::{SeeThrough, attachments, garments};
+
+/// The attachments a folder's files make, by the index of the name each
+/// takes: when the top of the folder holds `layers.json`, a layer folder,
+/// that manifest as `layers` and every file beside it as `texture:<file>`;
+/// else a See-through export's, as [`attachments`] names them.
+pub fn folder_attachments(names: &[String]) -> Result<Vec<(String, usize)>> {
+    let names: Vec<String> = names.iter().map(|name| name.replace('\\', "/")).collect();
+    let split = |name: &str| -> (String, String) {
+        match name.rsplit_once('/') {
+            Some((folder, file)) => (folder.to_owned(), file.to_owned()),
+            None => (String::new(), name.to_owned()),
+        }
+    };
+    let files: Vec<(String, String)> = names.iter().map(|name| split(name)).collect();
+    let depth = |folder: &str| folder.split('/').filter(|part| !part.is_empty()).count();
+    let top = files.iter().map(|(folder, _)| depth(folder)).min();
+    let Some(manifest) = (0..files.len())
+        .find(|&index| files[index].1 == "layers.json" && Some(depth(&files[index].0)) == top)
+    else {
+        return attachments(&names);
+    };
+    let export = files.iter().any(|(_, file)| {
+        let file = file.to_lowercase();
+        file == "info.json" || (file.ends_with(".psd") && !file.ends_with("_depth.psd"))
+    });
+    if export {
+        return Err(RigError::Source(
+            "expected a layer folder with layers.json or a See-through export, not both".into(),
+        ));
+    }
+    let folder = &files[manifest].0;
+    let beside = files
+        .iter()
+        .enumerate()
+        .filter(|&(index, (at, _))| at == folder && index != manifest)
+        .map(|(index, (_, file))| (format!("texture:{file}"), index));
+    Ok(std::iter::once(("layers".to_owned(), manifest))
+        .chain(beside)
+        .collect())
+}
 
 fn piece(name: &str) -> &str {
     match name {
@@ -77,5 +119,54 @@ impl SeeThrough {
             serde_json::to_vec_pretty(&manifest)?,
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(names: &[&str]) -> Result<Vec<(String, String)>> {
+        let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+        Ok(folder_attachments(&names)?
+            .into_iter()
+            .map(|(attachment, index)| (attachment, names[index].clone()))
+            .collect())
+    }
+
+    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|&(a, b)| (a.to_owned(), b.to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_layer_folder_takes_its_manifest_and_every_file_beside_it() {
+        assert_eq!(
+            named(&[
+                "lan/00.png",
+                "lan/drawing.png",
+                "lan/layers.json",
+                "lan/old/layers.json",
+                "lan/old/00.png",
+            ])
+            .unwrap(),
+            pairs(&[
+                ("layers", "lan/layers.json"),
+                ("texture:00.png", "lan/00.png"),
+                ("texture:drawing.png", "lan/drawing.png"),
+            ])
+        );
+        assert_eq!(
+            named(&["girl/optimized/info.json", "girl/optimized/face.png"]).unwrap(),
+            pairs(&[
+                ("info", "girl/optimized/info.json"),
+                ("texture:face", "girl/optimized/face.png"),
+            ]),
+            "a See-through export is sorted as before"
+        );
+        assert!(named(&["lan/layers.json", "lan/optimized/info.json"]).is_err());
+        assert!(named(&["lan/layers.json", "lan/girl.psd"]).is_err());
     }
 }

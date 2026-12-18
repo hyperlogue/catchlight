@@ -18,15 +18,17 @@ fn is_layers(key: &str) -> bool {
 /// The pictures that may come with layers, by their attachments' names.
 const PICTURES: [&str; 5] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH];
 
-/// The layers attached: `psd`, or `info` and each `texture:<layer>`, with
-/// any of the pictures; or each file of a folder as `folder:<path>`, sorted
-/// as a See-through export is. `None` when no layers are attached.
+/// The layers attached: `psd`, `info` and each `texture:<layer>`, or a
+/// layer folder's `layers.json` as `layers` and each `texture:<file>`,
+/// with any of the pictures; or each file of a folder as `folder:<path>`,
+/// sorted as a See-through export or a layer folder is. `None` when no
+/// layers are attached.
 fn given_layers(
     attachments: &mut Attachments,
     file_name: Option<&str>,
 ) -> Result<Option<GivenLayers>, EditorError> {
     let folder = attachments.take_family("folder");
-    let named = ["psd", "info"]
+    let named = ["psd", "info", "layers"]
         .iter()
         .any(|name| attachments.names().contains(name))
         || attachments
@@ -38,7 +40,7 @@ fn given_layers(
             return Ok(None);
         }
         let mut files = Vec::new();
-        for name in ["psd", "info"] {
+        for name in ["psd", "info", "layers"] {
             if let Some(bytes) = attachments.take(name) {
                 files.push((name.to_owned(), bytes));
             }
@@ -54,7 +56,8 @@ fn given_layers(
             ));
         }
         let names: Vec<String> = folder.iter().map(|(name, _)| name.clone()).collect();
-        let sorted = split::attachments(&names).map_err(|e| crate::see_through::refused(&e))?;
+        let sorted =
+            split::folder_attachments(&names).map_err(|e| crate::see_through::refused(&e))?;
         let files: Vec<(String, Vec<u8>)> = sorted
             .into_iter()
             .map(|(attachment, at)| (attachment, folder[at].1.clone()))
@@ -225,7 +228,10 @@ impl CharacterJobs<'_> {
         if is_layers(key) {
             let layers = given_layers(attachments, file_name.as_deref())?;
             let layers = layers.ok_or_else(|| {
-                bad("attach the layers: `psd`, or `info` and `texture:<layer>`, or a folder's files")
+                bad(
+                    "attach the layers: `psd`, `info` and `texture:<layer>`, `layers` and \
+                     `texture:<file>`, or a folder's files",
+                )
             })?;
             return self.give_layers(session, &layers);
         }

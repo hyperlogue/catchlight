@@ -16,6 +16,7 @@ mod see_through;
 mod stack;
 
 pub use see_through::{Export, SeeThrough, attachments};
+pub use stack::folder_attachments;
 
 /// Layers each request returns, its background first.
 pub const LAYERS: usize = 10;
