@@ -1,0 +1,128 @@
+# Review clips
+
+A review clip is a short performance you write: lanes on controls,
+expressions, visemes or params, an optional moving camera and an optional
+sound whose lip sync moves the mouth. It plays on the character, so the
+same clip replays on any version, and Compare plays it on two versions in
+sync. Review clips are kept with the review, never in the model, and only
+you write them.
+
+Start from the clip library, which writes clips from what the model has,
+for the newest version. It prints each clip with the moments worth a frame
+and the `clip render` line that draws them. `--list` prints what it would
+write and writes nothing; making a clip again for the same version writes
+nothing.
+
+## The standard clips
+
+Every round 1 brings all eight (`review clip standard`; `--only head,body`
+for some). Each moves only the controls the model maps, to both extremes
+its mapping reaches; what the model lacks is left out.
+
+| Clip | Shows | Watch |
+|---|---|---|
+| `rest` | the defaults, full body then face | that it looks like the drawing |
+| `head` | turn, nod and tilt to each extreme, then two corners | the neck, the ears, the far side of the face |
+| `eyes` | gaze around, blinks, half blink, winks, wide, squint, brows | the lids, the whites, the lashes |
+| `visemes` | a sentence, then each viseme held | the mouth's shape, the teeth, the face around it |
+| `expressions` | each expression in turn | that each reads at a glance and stays on model |
+| `body` | torso, arms and legs to each extreme, arms raised, crossed, hands together | the shoulders, elbows, sleeves and hands |
+| `motion` | quick steps, each left to settle | hair and clothes lag, swing and settle without jitter |
+| `idle` | the model's `idle` animation, or breathing, blinking and glancing | alive without drifting |
+
+signatures.md says which moment of which clip shows each common failure.
+
+## The use clip and talk clips
+
+`review clip use` writes a template of the brief's use: streaming (head and
+shoulders, 20 s), a game (full body, 12 s) or a video (waist up, 20 s),
+talking, idling, glancing, with an expression or two. Make it fit the
+brief: `review clip get <id> > use.json`, edit it, `review clip put
+use.json --clip <id>`. With `--sound line.wav` it talks to that line and
+takes its length.
+
+`review clip talk --sound line.wav --text "<what it says>"` writes a clip
+whose visemes come from the WAV's lip sync, and the clip carries the sound;
+`--expression happy@0.5-3:0.8` holds an expression over a span. Catchlight
+has no speech synthesiser. Record or synthesise the line with what the
+machine has (`say` on macOS, `espeak-ng`, `flite` or a voice the person
+gives), as 16-bit or float PCM WAV, mono or stereo, any rate. `ffmpeg -i
+line.m4a -ac 1 line.wav` converts other audio. Write a line the character
+would say in its use, in the brief's voice.
+
+<!-- VIDEO: `review clip video` (a clip from a reference video, through tracking) lands here. -->
+
+## Clips of your own
+
+Write one when no library clip shows what a comment asked for or what you
+changed: a wave, a nod while talking, a tight span around one moment. Start
+from a library clip's JSON (`review clip get <id>`) and cut it down. The
+shape is `title`, `timestep` (seconds a frame, 1/60), `length` in frames,
+`lanes` and an optional `note` and `camera` (keys of `frame`, `center`,
+`height` in world units, straight between keys):
+
+```json
+{
+  "title": "Wave hello",
+  "timestep": 0.016666668,
+  "length": 180,
+  "note": "Left arm up, three waves at the elbow. Watch the sleeve at the elbow.",
+  "lanes": [
+    {"control": "shoulder_left_swing", "interpolation": "Cubic",
+     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": -0.9}, {"frame": 150, "value": -0.9}, {"frame": 179, "value": 0}]},
+    {"control": "elbow_left_bend", "interpolation": "Cubic",
+     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": -0.6}, {"frame": 60, "value": -1}, {"frame": 90, "value": -0.6}, {"frame": 179, "value": 0}]},
+    {"expression": "happy", "interpolation": "Linear",
+     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": 0.8}, {"frame": 179, "value": 0.8}]}
+  ]
+}
+```
+
+```sh
+catchlight-editor-cli review clip put wave.json --key wave-1
+catchlight-editor-cli review clip put wave.json --clip 15   # replace clip 15 whole
+```
+
+A lane holds its first key's value before it, so start every lane at frame
+0. Without a camera, each frame is framed on what the clip's first frame
+draws. When the person wants a clip in the model, as its idle say, `clip
+set` writes the model's animation from the same lanes, under a `name`.
+
+## Replays
+
+`review clip replay --commented` puts each clip the person commented on in
+an open thread again, as it is, for the newest version; `replay <id>...`
+names clips. The person sees the old and the new side by side, and their
+comments keep naming the old one. A replay keeps the old clip's camera: if
+a re-rig moved or rescaled the character, write that standard clip again
+for the new version instead.
+
+## Looking at clips
+
+`clip render` draws a review clip, or the model's own animation with
+`--animation`, at one time or as a review sheet with each cell's time in
+its corner. A time always draws the same frame.
+
+```sh
+catchlight-editor-cli clip render --clip 2 --times 1.2,2.6,4.35 --size 240x480 --out head.png
+catchlight-editor-cli clip render --clip 7 --from 0.7 --to 3.4 --frames 6 --focus head --out span.png
+catchlight-editor-cli clip render --clip 7 --at 1.4 --still --out still.png
+catchlight-editor-cli clip render --clip 7 --clip-revision 1 --version 1 --at 1.4 --out seen.png
+```
+
+`--version` draws a saved version (the live model without it),
+`--clip-revision` the revision a comment was made on, `--focus head` or
+`full_body` frames a marked zone, `--still` holds hair and cloth still, and
+`--camera-center`/`--camera-height` replace the camera. Each cell's line
+names its camera, which turns a pixel into a world point.
+
+## Placing your own comments
+
+Any comment can name a place in a clip: a moment `--clip <id> --at <t>`, a
+span `--from <t> --to <t>`, a spot in world units (`--spot x,y`, `--box
+x0,y0,x1,y1`) or as a pixel of a rendered cell (`--pixel x,y` with that
+cell's `--camera` and `--frame-size`), and `--part <node>` for what it is
+about. A reply with `--version N --compare M` lets the person's Show play
+the clip on both versions side by side; `--option N` (repeated) makes the
+comment a question, and the person's pick comes back as a reply pointing
+at one version.
