@@ -103,10 +103,125 @@ fn travel(segment: Segment, side: &str) -> f64 {
 
 /// The shoulder group turns the whole arm. Turn the sewn part of the sleeve
 /// back, so it stays on the body and the cloth between stretches.
-fn sewn<'a>(segment: Segment, side: &str, pivot: DVec2, seam: &'a Seam) -> Deform<'a> {
+fn sewn<'a>(
+    segment: Segment,
+    side: &str,
+    pivot: DVec2,
+    seam: &'a Seam,
+    fold: Option<Fold>,
+) -> Deform<'a> {
+    let field = move |angle: f64| move |p: DVec2| turn(p, pivot, angle * (seam.free(p) - 1.0));
+    if let Some(fold) = fold {
+        return Deform::new(fold.axes(side), move |points, v| {
+            let [angle, _] = fold.angles(v);
+            points.iter().map(|&p| field(angle)(p)).collect()
+        });
+    }
     let angle = travel(segment, side);
     Deform::each([axis(segment, side, KEYS)], move |p, v| {
-        turn(p, pivot, angle * v[0] * (seam.free(p) - 1.0))
+        field(angle * v[0])(p)
+    })
+}
+
+/// How much of a reach past where the hand may go is eased out.
+const FOLD_EASE: f64 = 0.2;
+
+/// How far in an arm's shoulder and elbow together may carry its hand: no
+/// further past the body's middle than either joint takes it alone, so
+/// two arms brought in and bent meet in front instead of crossing.
+#[derive(Clone, Copy)]
+struct Fold {
+    shoulder: DVec2,
+    elbow: DVec2,
+    /// The hand's inner lower corner.
+    tip: DVec2,
+    middle: f64,
+    /// Radians each joint turns at 1.
+    travel: [f64; 2],
+}
+
+impl Fold {
+    fn measure(stack: &Stack, side: &str) -> Option<Self> {
+        let [shoulder, elbow] = [0, 1].map(|i| pivot(stack, side, &ARM, i));
+        let [l, r] = SIDES.map(|side| pivot(stack, side, &ARM, 0));
+        let middle = f64::midpoint(l?.x, r?.x);
+        let hand = ARM[1..].iter().rev().find_map(|segment| {
+            stack
+                .piece(&format!("{}-{side}", segment.name))?
+                .bbox(SOLID)
+        })?;
+        let inner = if hand.cx() > middle { hand.x0 } else { hand.x1 };
+        let tip = dvec2(inner, hand.y1);
+        if (tip.x - middle).abs() < 1.0 {
+            return None;
+        }
+        Some(Self {
+            shoulder: shoulder?,
+            elbow: elbow?,
+            tip,
+            middle,
+            travel: [ARM[0], ARM[1]].map(|segment| travel(segment, side)),
+        })
+    }
+
+    fn axes(self, side: &str) -> [Axis; 2] {
+        [ARM[0], ARM[1]].map(|segment| axis(segment, side, KEYS))
+    }
+
+    /// How far toward the middle the tip moves, in canvas units.
+    fn reach(self, [shoulder, elbow]: [f64; 2]) -> f64 {
+        let tip = turn(turn(self.tip, self.elbow, elbow), self.shoulder, shoulder);
+        (self.tip.x - tip.x) * (self.tip.x - self.middle).signum()
+    }
+
+    /// The shoulder and elbow turns for control values `v`, their inward
+    /// parts scaled back alike until the hand is within its reach.
+    fn angles(self, v: &[f64]) -> [f64; 2] {
+        let full = [0, 1].map(|i| self.travel[i] * v[i]);
+        let scaled = |by: f64| [0, 1].map(|i| if v[i] > 0.0 { full[i] * by } else { full[i] });
+        let limit = (self.tip.x - self.middle)
+            .abs()
+            .max(self.reach([full[0], 0.0]))
+            .max(self.reach([0.0, full[1]]));
+        let ease = FOLD_EASE * limit;
+        let (reach, knee) = (self.reach(full), limit - ease);
+        if reach <= knee {
+            return full;
+        }
+        let target = knee + ease * ((reach - knee) / ease).tanh();
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..40 {
+            let by = f64::midpoint(low, high);
+            if self.reach(scaled(by)) > target {
+                high = by;
+            } else {
+                low = by;
+            }
+        }
+        scaled(low)
+    }
+}
+
+/// A joint's pivot: the drawn joint, or where the piece meets the one
+/// before it.
+fn pivot(stack: &Stack, side: &str, segments: &[Segment; 3], i: usize) -> Option<DVec2> {
+    let layer = stack.piece(&format!("{}-{side}", segments[i].name))?;
+    layer.pivot.or_else(|| {
+        let bounds = layer.bbox(SOLID)?;
+        let previous = i.checked_sub(1).and_then(|j| {
+            stack
+                .piece(&format!("{}-{side}", segments[j].name))?
+                .bbox(SOLID)
+        });
+        Some(previous.map_or_else(
+            || dvec2(bounds.cx(), bounds.y0),
+            |p| {
+                dvec2(
+                    f64::midpoint(p.x0.max(bounds.x0), p.x1.min(bounds.x1)),
+                    f64::midpoint(p.y1, bounds.y0),
+                )
+            },
+        ))
     })
 }
 
@@ -150,6 +265,24 @@ fn reach<'a>(joints: &[Segment], side: &str) -> Fade<'a> {
 pub(super) fn tucked<'a>(side: &str) -> Fade<'a> {
     let Fade { axes, value } = reach(&ARM[..2], side);
     Fade::new(axes, move |v| 1.0 - value(v))
+}
+
+/// The shoulder (`i` 0) or elbow (1) of an arm, turning as `fold` allows.
+fn folded<'a>(fold: Fold, side: &str, i: usize, pivot: DVec2, blend: f64) -> Deform<'a> {
+    Deform::new(fold.axes(side), move |points, v| {
+        let angle = fold.angles(v)[i];
+        points
+            .iter()
+            .map(|&p| {
+                let weight = if blend > 0.0 {
+                    smoothstep((p.y - pivot.y) / blend)
+                } else {
+                    1.0
+                };
+                turn(p, pivot, angle * weight)
+            })
+            .collect()
+    })
 }
 
 fn joint<'a>(
@@ -196,6 +329,9 @@ fn chain<'a>(
     stance: Option<Stance>,
     seam: Option<&'a Seam>,
 ) -> Vec<Node<'a>> {
+    let fold = (segments[0].joint == ARM[0].joint)
+        .then(|| Fold::measure(stack, side))
+        .flatten();
     let mut children = Vec::new();
     for (i, segment) in segments.iter().enumerate().rev() {
         let name = format!("{}-{side}", segment.name);
@@ -204,27 +340,11 @@ fn chain<'a>(
         };
         let mut part = rest.remove(at);
         let layer = part.layer;
-        let pivot = layer.pivot.or_else(|| {
-            let bounds = layer.bbox(SOLID)?;
-            let previous = i.checked_sub(1).and_then(|j| {
-                stack
-                    .piece(&format!("{}-{side}", segments[j].name))?
-                    .bbox(SOLID)
-            });
-            Some(previous.map_or_else(
-                || dvec2(bounds.cx(), bounds.y0),
-                |p| {
-                    dvec2(
-                        f64::midpoint(p.x0.max(bounds.x0), p.x1.min(bounds.x1)),
-                        f64::midpoint(p.y1, bounds.y0),
-                    )
-                },
-            ))
-        });
+        let pivot = layer.pivot.or_else(|| pivot(stack, side, &segments, i));
         if i == 0
             && let (Some(pivot), Some(seam)) = (pivot, seam)
         {
-            part.deforms.push(sewn(*segment, side, pivot, seam));
+            part.deforms.push(sewn(*segment, side, pivot, seam, fold));
         }
         let copies = arm_front::copies(&name).map(|copy| {
             let at = rest.iter().position(|p| p.layer.name == copy)?;
@@ -253,7 +373,10 @@ fn chain<'a>(
             } else {
                 0.0
             };
-            let bend = joint(*segment, side, pivot, blend, stance);
+            let bend = match fold {
+                Some(fold) if i < 2 => folded(fold, side, i, pivot, blend),
+                _ => joint(*segment, side, pivot, blend, stance),
+            };
             // The body reaches a sewn sleeve through this lattice. Any
             // coarser than the body's own, and the hold on the seam is lost.
             let cells = if i == 0 && seam.is_some() {
@@ -301,4 +424,49 @@ pub(super) fn legs<'a>(rest: &mut Vec<Part<'a>>, stack: &Stack) -> Vec<Node<'a>>
         .into_iter()
         .flat_map(|side| chain(rest, stack, side, LEG, stance, None))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::Rgba8;
+    use crate::rig::layers::Layer;
+
+    #[test]
+    fn two_arms_brought_in_and_bent_meet_instead_of_crossing() {
+        let piece = |name: String, x: f64, y: f64, h: f64| {
+            Layer::new(
+                name,
+                [x, y, 20.0, h],
+                Rgba8::new(h as usize, 20, [9, 9, 9, 255]),
+            )
+        };
+        let layers = [("l", 190.0), ("r", 90.0)]
+            .into_iter()
+            .flat_map(|(side, x)| {
+                [
+                    piece(format!("upper-arm-{side}"), x, 50.0, 60.0),
+                    piece(format!("forearm-{side}"), x, 110.0, 60.0),
+                    piece(format!("hand-{side}"), x, 170.0, 20.0),
+                ]
+            });
+        let stack = Stack::new(dvec2(300.0, 300.0), layers.collect());
+        let [left, right] = SIDES.map(|side| Fold::measure(&stack, side).unwrap());
+        let full = |v: [f64; 2]| [0, 1].map(|i| left.travel[i] * v[i]);
+        // Either joint alone carries the hand past the middle, the
+        // shoulder furthest.
+        let alone = left.reach(full([1.0, 0.0]));
+        assert!(alone > left.reach(full([0.0, 1.0])) && alone > left.tip.x - left.middle);
+
+        let both = left.angles(&[1.0, 1.0]);
+        let by = both[0] / full([1.0, 1.0])[0];
+        assert!(by < 0.8 && (both[1] / full([1.0, 1.0])[1] - by).abs() < 1e-9);
+        assert!(left.reach(both) <= alone);
+        let mirrored = right.angles(&[1.0, 1.0]);
+        assert!((mirrored[0] + both[0]).abs() < 1e-9 && (mirrored[1] + both[1]).abs() < 1e-9);
+        for v in [[0.2, 0.2], [-1.0, -1.0], [0.0, -1.0]] {
+            assert_eq!(left.angles(&v), full(v));
+        }
+        assert_eq!(left.angles(&[1.0, -1.0])[1], full([1.0, -1.0])[1]);
+    }
 }
