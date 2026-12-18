@@ -102,7 +102,10 @@ mod tests {
             structure.pointer("/nodes/1/kind/Part/mesh"),
             Some(&json!({"vertices": 3, "triangles": 1, "origin": [0.5, 0.5]}))
         );
-        assert_eq!(structure.pointer("/nodes/1/kind/Part/opacity"), Some(&json!(1.0)));
+        assert_eq!(
+            structure.pointer("/nodes/1/kind/Part/opacity"),
+            Some(&json!(1.0))
+        );
         assert_eq!(
             structure.pointer("/bindings/0/values/Deform/cells/0/value"),
             Some(&json!({"vertices": 3}))

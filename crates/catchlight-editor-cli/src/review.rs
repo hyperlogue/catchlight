@@ -410,10 +410,7 @@ impl PlaceArgs {
                 })
             }
         };
-        let pixels = self
-            .pixel
-            .map(|[x, y]| [x, y, x, y])
-            .or(self.pixel_box);
+        let pixels = self.pixel.map(|[x, y]| [x, y, x, y]).or(self.pixel_box);
         let world = match (pixels, self.camera) {
             (Some([x0, y0, x1, y1]), Some(camera)) => {
                 let [a0, a1] = world_of(camera, self.frame_size, [x0, y0]);
@@ -2235,6 +2232,9 @@ mod pixels {
         };
         assert_eq!(world_of(camera, [512, 512], [256.0, 256.0]), [10.0, 900.0]);
         assert_eq!(world_of(camera, [512, 512], [0.0, 0.0]), [-190.0, 1100.0]);
-        assert_eq!(world_of(camera, [1024, 512], [1024.0, 512.0]), [410.0, 700.0]);
+        assert_eq!(
+            world_of(camera, [1024, 512], [1024.0, 512.0]),
+            [410.0, 700.0]
+        );
     }
 }

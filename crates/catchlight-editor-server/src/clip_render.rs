@@ -318,13 +318,14 @@ impl Editor {
                 let first = seek.seek(model, 0);
                 let geometry = catchlight_core::geometry::EvaluatedGeometry::new(model, first)
                     .map_err(|e| bad(format!("measuring zone {zone}: {e}")))?;
-                let bounds = catchlight_extension_humanoid::Body::zone_named(model, &geometry, zone)
-                    .map_err(|e| bad(format!("measuring zone {zone}: {e}")))?
-                    .ok_or_else(|| {
-                        bad(format!(
-                            "the model marks no zone {zone:?}; `humanoid list` shows its zones"
-                        ))
-                    })?;
+                let bounds =
+                    catchlight_extension_humanoid::Body::zone_named(model, &geometry, zone)
+                        .map_err(|e| bad(format!("measuring zone {zone}: {e}")))?
+                        .ok_or_else(|| {
+                            bad(format!(
+                                "the model marks no zone {zone:?}; `humanoid list` shows its zones"
+                            ))
+                        })?;
                 Some(framing_of(bounds, [width, height]))
             }
             None => None,
@@ -443,7 +444,13 @@ fn sheet(
             .into_rgba8();
         image::imageops::replace(&mut out, &frame, cell.x.into(), cell.y.into());
         if let Some(cell_height) = labelled {
-            label(&mut out, cell.x, cell.y, cell_height, &format!("{:.2}s", cell.time));
+            label(
+                &mut out,
+                cell.x,
+                cell.y,
+                cell_height,
+                &format!("{:.2}s", cell.time),
+            );
         }
     }
     let mut png = Vec::new();

@@ -361,7 +361,9 @@ pub fn clip_links(body: &str, clips: &[ReviewClipInfo]) -> Vec<ClipLink> {
         .iter()
         .filter_map(|clip| {
             let title = clip.title.trim().to_lowercase();
-            let by_title = (title.chars().count() >= 3).then(|| first(&title)).flatten();
+            let by_title = (title.chars().count() >= 3)
+                .then(|| first(&title))
+                .flatten();
             let by_number = ["clip ", "clip #"]
                 .iter()
                 .filter_map(|lead| first(&format!("{lead}{}", clip.clip)))

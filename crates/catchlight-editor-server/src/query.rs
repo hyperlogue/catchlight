@@ -83,16 +83,16 @@ fn answer(model: &Model, command: &Command, capped: bool) -> Result<ResponseBody
                 structure::summarize(&mut value);
             }
             if capped {
-                crate::limits::json_size(&value, "reply_bytes", MAX_QUERY_BYTES).map_err(|e| {
-                    match (e, detail) {
+                crate::limits::json_size(&value, "reply_bytes", MAX_QUERY_BYTES).map_err(
+                    |e| match (e, detail) {
                         (EditorError::Limit { .. }, true) => EditorError::BadRequest(
                             "the structure with every mesh and offset is over the reply limit; \
                              ask for one node's subtree at a time"
                                 .into(),
                         ),
                         (e, _) => e,
-                    }
-                })?;
+                    },
+                )?;
             }
             let textures = model
                 .texture_ids()

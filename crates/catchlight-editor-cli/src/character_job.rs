@@ -812,7 +812,11 @@ fn tuning_keys(keys: &[JobTuningInfo]) -> String {
         line.push(')');
         let _ = writeln!(out, "{line}");
         if !key.doc.is_empty() {
-            let _ = writeln!(out, "    {}", key.doc.split_whitespace().collect::<Vec<_>>().join(" "));
+            let _ = writeln!(
+                out,
+                "    {}",
+                key.doc.split_whitespace().collect::<Vec<_>>().join(" ")
+            );
         }
     }
     out

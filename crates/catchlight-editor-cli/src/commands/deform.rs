@@ -2,8 +2,8 @@
 
 use anyhow::{Result, bail};
 use catchlight_editor_protocol::{
-    BindingCellRead, BindingCellValue, BindingCellWrite, BindingTarget, Command, EditOp,
-    MeshInfo, NodeId,
+    BindingCellRead, BindingCellValue, BindingCellWrite, BindingTarget, Command, EditOp, MeshInfo,
+    NodeId,
 };
 use clap::Subcommand;
 
@@ -223,7 +223,10 @@ mod tests {
             derived: None,
         };
         let writes = scaled(
-            vec![read(BindingCellValue::Offsets(vec![[2.0, -4.0], [0.5, 1.0]]))],
+            vec![read(BindingCellValue::Offsets(vec![
+                [2.0, -4.0],
+                [0.5, 1.0],
+            ]))],
             [0.5, 0.25],
         )
         .unwrap();

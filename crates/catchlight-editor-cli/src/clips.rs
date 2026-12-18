@@ -652,7 +652,8 @@ impl RenderArgs {
     }
 
     fn command(&self, session: SessionId) -> Command {
-        let sheet = self.at.is_none() && (self.times.len() > 1 || self.frames.is_some_and(|n| n > 1));
+        let sheet =
+            self.at.is_none() && (self.times.len() > 1 || self.frames.is_some_and(|n| n > 1));
         Command::ClipRender {
             session,
             clip: self.source.clip,
@@ -737,7 +738,17 @@ mod tests {
             Ok(Command::ClipRender { labels: false, still: true, focus: Some(zone), clip_revision: Some(1), .. }) if zone == "head"
         ));
         assert!(
-            render(&["--clip", "2", "--at", "1", "--focus", "head", "--camera-height", "300"]).is_err(),
+            render(&[
+                "--clip",
+                "2",
+                "--at",
+                "1",
+                "--focus",
+                "head",
+                "--camera-height",
+                "300"
+            ])
+            .is_err(),
             "a zone or a camera"
         );
         assert!(matches!(
@@ -975,8 +986,15 @@ mod listed {
         ];
         let text = describe(&ResponseBody::ReviewClips { clips }, None).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[0].contains(", a fixed camera, for version 3 (older: the newest clips are for 5)"), "{text}");
-        assert!(lines[1].contains(", a fixed camera, for version 5"), "{text}");
+        assert!(
+            lines[0]
+                .contains(", a fixed camera, for version 3 (older: the newest clips are for 5)"),
+            "{text}"
+        );
+        assert!(
+            lines[1].contains(", a fixed camera, for version 5"),
+            "{text}"
+        );
         assert!(!lines[1].contains("older"), "{text}");
         assert!(lines[2].contains(", a moving camera (2 keys)"), "{text}");
         assert!(!lines[3].contains("camera"), "{text}");

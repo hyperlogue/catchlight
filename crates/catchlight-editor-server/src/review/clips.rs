@@ -206,7 +206,10 @@ impl ReviewState {
             .revisions()
             .find(|(clip, _)| clip.revision == revision)
             .ok_or_else(|| {
-                let first = stored.older.first().map_or(stored.clip.revision, |o| o.clip.revision);
+                let first = stored
+                    .older
+                    .first()
+                    .map_or(stored.clip.revision, |o| o.clip.revision);
                 bad(format!(
                     "review clip {id} keeps revisions {first} to {}",
                     stored.clip.revision

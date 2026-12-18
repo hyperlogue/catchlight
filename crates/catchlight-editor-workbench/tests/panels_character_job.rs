@@ -594,10 +594,7 @@ fn a_drawing_asks_where_its_project_goes_then_starts_a_job_in_its_tab() {
     assert!(head.marks.iter().any(|m| m.text == "optional"));
     let steps = &view.steps;
     assert!(steps[0].current && !steps[1].enabled);
-    assert_eq!(
-        steps[1].reason.as_deref(),
-        Some("Rigging needs layers.")
-    );
+    assert_eq!(steps[1].reason.as_deref(), Some("Rigging needs layers."));
 
     let other = panel.drawing_file("boy.png", 200);
     panel.open_with(vec![other]);

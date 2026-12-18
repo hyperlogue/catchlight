@@ -356,9 +356,13 @@ fn a_sheet_writes_each_time_when_asked_and_a_zone_frames_it_close() {
         }
     });
     let (bare, labelled) = (pixels(&bare), pixels(&labelled));
-    let corner = |image: &image::RgbaImage, cell: &SheetCell| *image.get_pixel(cell.x + 1, cell.y + 1);
+    let corner =
+        |image: &image::RgbaImage, cell: &SheetCell| *image.get_pixel(cell.x + 1, cell.y + 1);
     for cell in &info.cells {
-        assert_eq!(corner(&labelled, cell), image::Rgba([0x20, 0x20, 0x20, 0xff]));
+        assert_eq!(
+            corner(&labelled, cell),
+            image::Rgba([0x20, 0x20, 0x20, 0xff])
+        );
         assert_ne!(corner(&bare, cell), corner(&labelled, cell));
         let far = (cell.x + SIZE[0] - 2, cell.y + SIZE[1] - 2);
         assert_eq!(
@@ -378,7 +382,10 @@ fn a_sheet_writes_each_time_when_asked_and_a_zone_frames_it_close() {
         near.height < whole.height * 0.6,
         "the head fills the frame: {near:?} against {whole:?}"
     );
-    assert_eq!(close.cells[0].camera, close.cells[1].camera, "one camera for the sheet");
+    assert_eq!(
+        close.cells[0].camera, close.cells[1].camera,
+        "one camera for the sheet"
+    );
 }
 
 #[test]

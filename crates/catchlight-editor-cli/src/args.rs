@@ -422,7 +422,15 @@ mod tests {
         ),
         (
             &[
-                "review", "reply", "1", "-m", "x", "--camera", "0,1,2", "--pixel-box", "-1,-2,3,4",
+                "review",
+                "reply",
+                "1",
+                "-m",
+                "x",
+                "--camera",
+                "0,1,2",
+                "--pixel-box",
+                "-1,-2,3,4",
             ],
             "pixel_box",
             &[-1.0, -2.0, 3.0, 4.0],
@@ -436,7 +444,15 @@ mod tests {
         ),
         (
             &[
-                "review", "open", "--model", "-m", "x", "--camera", "0,1,2", "--pixel-box", "-1,-2,3,4",
+                "review",
+                "open",
+                "--model",
+                "-m",
+                "x",
+                "--camera",
+                "0,1,2",
+                "--pixel-box",
+                "-1,-2,3,4",
             ],
             "pixel_box",
             &[-1.0, -2.0, 3.0, 4.0],

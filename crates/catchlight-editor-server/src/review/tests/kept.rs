@@ -436,7 +436,12 @@ fn an_earlier_clip_revision_and_its_sound_are_kept_with_the_project() {
     g.save("m.clp");
     assert_eq!(
         names(&path),
-        ["clips/1.json", "clips/1.r1.wav", "clips/1.wav", "review.json"],
+        [
+            "clips/1.json",
+            "clips/1.r1.wav",
+            "clips/1.wav",
+            "review.json"
+        ],
         "the sound revision 1 played is kept beside the latest"
     );
     let older = match g.ok(Command::ReviewClipGet {
@@ -475,7 +480,12 @@ fn an_earlier_clip_revision_and_its_sound_are_kept_with_the_project() {
     h.save("m.clp");
     assert_eq!(
         names(&path),
-        ["clips/1.json", "clips/1.r1.wav", "clips/1.r2.wav", "review.json"]
+        [
+            "clips/1.json",
+            "clips/1.r1.wav",
+            "clips/1.r2.wav",
+            "review.json"
+        ]
     );
     assert_eq!(played(&h, Some(2)), second);
     h.ok(Command::ReviewClipRemove { session, clip: 1 });
