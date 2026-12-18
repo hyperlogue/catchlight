@@ -50,8 +50,9 @@ fn key_of(made: &Made, version: Option<u64>, sound: Option<&[u8]>) -> String {
     format!("make:{}:{version}:{digest}", made.name)
 }
 
-fn listed(made: &Made, version: Option<u64>, sound: bool) -> MadeClip {
+fn listed(made: &Made, version: Option<u64>, sound: bool, tracked: Option<f32>) -> MadeClip {
     MadeClip {
+        tracked,
         name: made.name.clone(),
         clip: None,
         revision: None,
@@ -181,6 +182,71 @@ impl Editor {
         }
     }
 
+    /// A clip following `video`, as a video recipe asks, with the sound it
+    /// carries and the share of frames a face was tracked in.
+    #[cfg(all(feature = "tracking", not(target_arch = "wasm32")))]
+    fn follow_video(
+        &self,
+        session: SessionId,
+        version: Option<u64>,
+        recipe: &ClipRecipe,
+        video: &[u8],
+    ) -> Result<(Made, Option<Vec<u8>>, f32), EditorError> {
+        let ClipRecipe::Video {
+            title,
+            from,
+            to,
+            face,
+            body,
+            sound,
+        } = recipe
+        else {
+            return Err(bad("not a video recipe"));
+        };
+        if !face && !body {
+            return Err(bad("a video clip follows the face, the body or both"));
+        }
+        let followed = crate::video::follow(video, *from, *to, *sound)?;
+        let voice = followed
+            .sound
+            .as_deref()
+            .map(catchlight_player::read_wav)
+            .transpose()
+            .map_err(|e| bad(format!("the video's sound: {e}")))?;
+        let cast = Cast::of(&self.made_from(session, version)?);
+        let (made, tracked) = clip_library::video(
+            &cast,
+            &followed.seen,
+            followed.seconds,
+            clip_library::Parts {
+                face: *face,
+                body: *body,
+            },
+            voice.as_ref(),
+            title.as_deref(),
+            followed.span,
+        )?;
+        Ok((made, followed.sound, tracked))
+    }
+
+    #[cfg(not(all(feature = "tracking", not(target_arch = "wasm32"))))]
+    fn follow_video(
+        &self,
+        _session: SessionId,
+        _version: Option<u64>,
+        _recipe: &ClipRecipe,
+        _video: &[u8],
+    ) -> Result<(Made, Option<Vec<u8>>, f32), EditorError> {
+        Err(bad(
+            "this editor host cannot follow a video: it runs in a browser, or was built \
+             without face tracking (the editor server's `tracking` feature)",
+        ))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the command's fields and its two attachments"
+    )]
     pub(super) fn make_clips(
         &self,
         session: SessionId,
@@ -189,6 +255,7 @@ impl Editor {
         version: Option<u64>,
         dry_run: bool,
         sound: Option<Vec<u8>>,
+        video: Option<Vec<u8>>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let version = match version {
             Some(version) => {
@@ -204,7 +271,10 @@ impl Editor {
                 .transpose()
                 .map_err(|e| bad(format!("the sound: {e}")))
         };
-        let (made, skipped) = match recipe {
+        if video.is_some() && !matches!(recipe, ClipRecipe::Video { .. }) {
+            return Err(bad("only a video clip takes the attachment \"video\""));
+        }
+        let (made, skipped, followed) = match recipe {
             ClipRecipe::Replay { clips, commented } => {
                 if sound.is_some() {
                     return Err(bad("a replay carries each clip's own sound; send none"));
@@ -230,7 +300,7 @@ impl Editor {
                         }),
                     }
                 }
-                (made, skipped)
+                (made, skipped, None)
             }
             ClipRecipe::Talk {
                 title,
@@ -247,7 +317,7 @@ impl Editor {
                     text.as_deref(),
                     &expressions,
                 )?;
-                (vec![made], Vec::new())
+                (vec![made], Vec::new(), None)
             }
             ClipRecipe::Use { purpose, seconds } => {
                 let purpose = match purpose {
@@ -257,15 +327,33 @@ impl Editor {
                 let voice = voice()?;
                 let cast = Cast::of(&self.made_from(session, version)?);
                 let made = clip_library::made_for(&cast, purpose, seconds, voice.as_ref())?;
-                (vec![made], Vec::new())
+                (vec![made], Vec::new(), None)
             }
+            ClipRecipe::Video { .. } => {
+                if sound.is_some() {
+                    return Err(bad(
+                        "a video clip takes its sound from the video; send none, and ask \
+                         for it with sound",
+                    ));
+                }
+                let video = video.as_deref().ok_or_else(|| {
+                    bad("a video clip needs the attachment \"video\", the video to follow")
+                })?;
+                let (made, carried, tracked) =
+                    self.follow_video(session, version, &recipe, video)?;
+                (vec![made], Vec::new(), Some((carried, tracked)))
+            }
+        };
+        let (sound, tracked) = match followed {
+            Some((carried, tracked)) => (carried, Some(tracked)),
+            None => (sound, None),
         };
         if dry_run {
             return self.with_session_captured(session, |_| {
                 Ok(ResponseBody::ReviewClipsMade {
                     clips: made
                         .iter()
-                        .map(|m| listed(m, version, sound.is_some()))
+                        .map(|m| listed(m, version, sound.is_some(), tracked))
                         .collect(),
                     skipped: skipped.clone(),
                 })
@@ -295,7 +383,7 @@ impl Editor {
                     clip: Some(clip),
                     revision: Some(revision),
                     wrote,
-                    ..listed(made, version, sound.is_some())
+                    ..listed(made, version, sound.is_some(), tracked)
                 });
             }
             Ok((
@@ -353,6 +441,7 @@ impl Editor {
                 revision: clip.revision,
             }),
             threads: threads.to_vec(),
+            tracked: None,
         };
         if dry_run {
             return self.with_session_captured(session, |_| {

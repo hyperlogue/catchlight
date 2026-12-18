@@ -2630,7 +2630,9 @@ class ReviewClipMake:
     the version's model, or the live one when the session has no
     version. The same author making the same clip for the same version
     again gets it back and writes nothing. Attachment `sound` is a WAV
-    file, as for [`Command::ReviewClipPut`], for a talk or use recipe.
+    file, as for [`Command::ReviewClipPut`], for a talk or use recipe;
+    attachment `video` is the video a video recipe follows, in any format
+    ffmpeg reads.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -3589,6 +3591,7 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
     "review_clip_make": CommandBytes(
         (
             Attachment(AttachmentKind.OPTIONAL, "sound"),
+            Attachment(AttachmentKind.OPTIONAL, "video"),
         ),
         False,
     ),
@@ -5716,6 +5719,36 @@ class ClipRecipeUse:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ClipRecipeVideo:
+    """A person's motion in the attachment `video`, a short reference video:
+    each frame's face is tracked as Stage tracks a camera, and written
+    as lanes on the controls the model has, the face's and head's with
+    `face`, the body's with `body`. With `sound`, the clip carries the
+    video's sound, and the visemes lip sync hears in it are written over
+    the tracked mouth.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "video"
+    WIRE: ClassVar[Mapping[str, str]] = {
+        "from_": "from",
+    }
+
+    title: str | None = None
+    # Seconds into the video the clip starts at; its start when absent.
+    from_: float | None = None
+    # Seconds into the video the clip ends at; its end when absent.
+    to: float | None = None
+    face: bool = False
+    body: bool = False
+    sound: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ClipRecipeReplay:
     """Each clip in `clips`, and with `commented` each clip the person
     commented on in an open thread, put again as it is for the version,
@@ -5739,6 +5772,7 @@ ClipRecipe = (
     ClipRecipeStandard
     | ClipRecipeTalk
     | ClipRecipeUse
+    | ClipRecipeVideo
     | ClipRecipeReplay
 )
 
@@ -5746,6 +5780,7 @@ CLIP_RECIPE_VARIANTS: dict[str, type[ClipRecipe]] = {
     "standard": ClipRecipeStandard,
     "talk": ClipRecipeTalk,
     "use": ClipRecipeUse,
+    "video": ClipRecipeVideo,
     "replay": ClipRecipeReplay,
 }
 
@@ -5859,7 +5894,7 @@ class MadeClip:
     """
 
     # What the recipe calls it: a standard clip's name, `talk`, the use,
-    # or `replay`.
+    # `video` or `replay`.
     name: str
     # Absent when only listed.
     clip: int | None = None
@@ -5884,6 +5919,9 @@ class MadeClip:
     replays: ClipReplay | None = None
     # The open threads whose person's comments name the replayed clip.
     threads: list[ThreadId] = field(default_factory=list)
+    # For a clip made from a video, the share of its frames, 0 to 1, a
+    # face was tracked in.
+    tracked: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -9090,6 +9128,7 @@ __all__ = [
     "ClipRecipeStandard",
     "ClipRecipeTalk",
     "ClipRecipeUse",
+    "ClipRecipeVideo",
     "ClipRecipeReplay",
     "ClipRecipe",
     "CLIP_RECIPE_VARIANTS",

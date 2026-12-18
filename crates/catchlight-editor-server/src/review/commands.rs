@@ -414,7 +414,8 @@ impl Editor {
                 dry_run,
             } => {
                 let sound = attachments.take("sound");
-                self.make_clips(session, recipe, author, version, dry_run, sound)
+                let video = attachments.take("video");
+                self.make_clips(session, recipe, author, version, dry_run, sound, video)
             }
             other => Err(EditorError::BadRequest(format!(
                 "{} is not a review command",

@@ -1313,9 +1313,11 @@ pub enum Command {
     /// the version's model, or the live one when the session has no
     /// version. The same author making the same clip for the same version
     /// again gets it back and writes nothing. Attachment `sound` is a WAV
-    /// file, as for [`Command::ReviewClipPut`], for a talk or use recipe.
+    /// file, as for [`Command::ReviewClipPut`], for a talk or use recipe;
+    /// attachment `video` is the video a video recipe follows, in any format
+    /// ffmpeg reads.
     #[serde(rename = "review_clip_make")]
-    #[command(Review, attach(Optional("sound")))]
+    #[command(Review, attach(Optional("sound"), Optional("video")))]
     ReviewClipMake {
         session: SessionId,
         recipe: ClipRecipe,

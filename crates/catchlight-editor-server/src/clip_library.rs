@@ -9,6 +9,7 @@ mod talk;
 #[cfg(test)]
 pub mod tests;
 mod uses;
+mod video;
 
 use std::collections::BTreeMap;
 
@@ -22,6 +23,11 @@ pub use frames::{Frames, Poses, Shot};
 pub use standard::standard;
 pub use talk::talk;
 pub use uses::made_for;
+#[cfg_attr(
+    not(all(feature = "tracking", not(target_arch = "wasm32"))),
+    expect(unused_imports, reason = "only the tracker follows a video yet")
+)]
+pub use video::{Parts, Seen, Span, video};
 
 /// Frames a second of every clip the library writes: the fixed clock a
 /// review clip is seeked on.
