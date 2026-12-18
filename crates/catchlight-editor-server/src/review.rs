@@ -6,6 +6,7 @@ mod clips;
 mod commands;
 mod document;
 mod images;
+mod make;
 mod state;
 #[cfg(test)]
 mod tests;

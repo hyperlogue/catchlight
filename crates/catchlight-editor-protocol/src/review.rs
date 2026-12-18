@@ -394,6 +394,19 @@ pub struct ReviewClip {
     /// What to look at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The clip it plays again, for its own version, as a replay wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replays: Option<ClipReplay>,
+}
+
+/// The clip and revision a replay plays again. Comments made at its moments
+/// still name it, so the two show side by side.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ClipReplay {
+    pub clip: u64,
+    pub revision: u64,
 }
 
 /// A review clip as [`Command::ReviewClipList`] lists it: what each lane
@@ -416,6 +429,194 @@ pub struct ReviewClipInfo {
     pub version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replays: Option<ClipReplay>,
+}
+
+/// Which clips of the clip library a [`Command::ReviewClipMake`] writes.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ClipRecipe {
+    /// The standard clips, or those of them named, in their order. Each
+    /// plays only the controls, expressions and visemes the model has, to
+    /// the extremes its control mappings move, through a camera framed on
+    /// the model's zones and landmarks.
+    Standard {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        only: Vec<StandardClip>,
+    },
+    /// Talking to the attachment `sound`, a WAV file: its visemes are read
+    /// from the sound by lip sync and written as lanes, the clip carries the
+    /// sound, and the face blinks and breathes. `text` is what is said.
+    Talk {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expressions: Vec<ExpressionCue>,
+    },
+    /// A template of the character at its use, for the agent to edit:
+    /// talking (to the attachment `sound` when there is one), idling,
+    /// glancing and an expression or two.
+    Use {
+        purpose: ClipUse,
+        /// The length; without a sound, the use's own, and with one, the
+        /// sound's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds: Option<f32>,
+    },
+    /// Each clip in `clips`, and with `commented` each clip the person
+    /// commented on in an open thread, put again as it is for the version,
+    /// naming the clip it replays. A clip already written for the version,
+    /// or already replayed for it, is skipped.
+    Replay {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clips: Vec<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        commented: bool,
+    },
+}
+
+/// One clip of the standard set, written once on the standard controls so
+/// it plays on any mapped character.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum StandardClip {
+    /// The rest pose held, the full body and then the face.
+    Rest,
+    /// Head turn, nod and tilt, each to both extremes.
+    Head,
+    /// Looking around, blinks, winks, wide and squinting eyes, brow travel.
+    Eyes,
+    /// A spoken sentence, then each viseme held.
+    Visemes,
+    /// Each expression in turn.
+    Expressions,
+    /// Torso, arms and legs to their extremes, arms raised and crossed.
+    Body,
+    /// Hair and clothes: quick steps that set the motion responses going,
+    /// each left to settle.
+    Motion,
+    /// The model's `idle` animation, or a breathing, blinking idle.
+    Idle,
+}
+
+impl StandardClip {
+    pub const ALL: [Self; 8] = [
+        Self::Rest,
+        Self::Head,
+        Self::Eyes,
+        Self::Visemes,
+        Self::Expressions,
+        Self::Body,
+        Self::Motion,
+        Self::Idle,
+    ];
+
+    /// The name it is asked for by.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Rest => "rest",
+            Self::Head => "head",
+            Self::Eyes => "eyes",
+            Self::Visemes => "visemes",
+            Self::Expressions => "expressions",
+            Self::Body => "body",
+            Self::Motion => "motion",
+            Self::Idle => "idle",
+        }
+    }
+}
+
+/// What the character is for, as the brief says.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ClipUse {
+    /// Talking to a stream, framed head and shoulders.
+    Streaming,
+    /// Reacting in a game, the full body.
+    Game,
+    /// Presenting in a video, from the waist up.
+    Video,
+}
+
+/// An expression faded in at `from` and out at `to`, in seconds from the
+/// clip's start; to the clip's end without `to`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ExpressionCue {
+    pub name: String,
+    pub from: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<f32>,
+    /// 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f32>,
+}
+
+/// A clip a [`Command::ReviewClipMake`] wrote, found it had written, or
+/// with `dry_run` would write.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MadeClip {
+    /// What the recipe calls it: a standard clip's name, `talk`, the use,
+    /// or `replay`.
+    pub name: String,
+    /// Absent when only listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// False when the same clip was already written for the version.
+    pub wrote: bool,
+    pub title: String,
+    pub timestep: f32,
+    /// In frames.
+    pub length: u32,
+    pub lanes: Vec<LaneInfo>,
+    pub camera: Vec<CameraKey>,
+    /// The size in pixels of a review sheet's cell its camera fills: as
+    /// tall as what it frames and as wide, never wider than square.
+    pub cell: [u32; 2],
+    pub sound: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The moments worth a frame of a review sheet, such as each extreme
+    /// held.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ClipMark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replays: Option<ClipReplay>,
+    /// The open threads whose person's comments name the replayed clip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<ThreadId>,
+}
+
+/// A moment of a made clip and what it holds there, such as
+/// `shoulder_left_swing -1`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ClipMark {
+    /// Seconds from the clip's start.
+    pub time: f32,
+    pub label: String,
+}
+
+/// A clip a recipe names that was not written, and why: the model lacks
+/// what it plays, or it was already replayed.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SkippedClip {
+    pub name: String,
+    pub why: String,
 }
 
 /// Where a review clip's camera looks at `frame`. Between keys the centre

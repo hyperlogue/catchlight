@@ -350,6 +350,11 @@ impl Versions {
         Ok(true)
     }
 
+    /// The last version saved.
+    pub(crate) fn newest(&self) -> Option<u64> {
+        self.records.last().map(|r| r.info.version)
+    }
+
     pub(crate) fn has(&self, version: u64) -> bool {
         self.record(version).is_ok()
     }

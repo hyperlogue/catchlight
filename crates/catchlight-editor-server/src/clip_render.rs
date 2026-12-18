@@ -92,7 +92,7 @@ impl Seeks {
 /// What a render plays.
 enum Source {
     Review {
-        clip: ReviewClip,
+        clip: Box<ReviewClip>,
         sound: Option<crate::review::Wav>,
     },
     Animation(String),
@@ -186,7 +186,10 @@ impl Editor {
             (Some(clip), None) => {
                 let (clip, sound) =
                     self.with_session(ask.session, |s| Self::review_clip(s, clip))?;
-                Source::Review { clip, sound }
+                Source::Review {
+                    clip: Box::new(clip),
+                    sound,
+                }
             }
             (None, Some(name)) => Source::Animation(name.clone()),
             _ => return Err(bad("render a review clip or an animation, one of them")),

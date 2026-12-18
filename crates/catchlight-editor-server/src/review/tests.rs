@@ -273,4 +273,5 @@ impl Fixture {
 mod clips;
 mod images;
 mod kept;
+mod make;
 mod state;

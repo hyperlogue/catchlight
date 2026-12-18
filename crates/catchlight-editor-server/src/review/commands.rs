@@ -14,7 +14,11 @@ use super::state::{Draft, LEASE, ReviewState, identity};
 impl Editor {
     /// Versions are never removed, so one found here is there when the
     /// comment naming it lands.
-    fn check_version(&self, session: SessionId, version: Option<u64>) -> Result<(), EditorError> {
+    pub(super) fn check_version(
+        &self,
+        session: SessionId,
+        version: Option<u64>,
+    ) -> Result<(), EditorError> {
         let Some(version) = version else {
             return Ok(());
         };
@@ -53,7 +57,7 @@ impl Editor {
 
     /// Runs `f`, which may change what is kept, under the session lock and,
     /// when it reports a change, tells observers once the lock is released.
-    fn review_session(
+    pub(super) fn review_session(
         &self,
         id: SessionId,
         f: impl FnOnce(&mut ReviewState, &Model, u64) -> Result<(ResponseBody, bool), EditorError>,
@@ -347,6 +351,7 @@ impl Editor {
                     version,
                     note,
                     key,
+                    replays: None,
                 };
                 self.review_session(session, |review, _, _| {
                     let (clip, revision, wrote) = review.put_clip(draft, sound)?;
@@ -389,6 +394,16 @@ impl Editor {
                     value: ResponseBody::ReviewClipSound { clip, sound },
                     rev: captured.rev,
                 })
+            }
+            Command::ReviewClipMake {
+                session,
+                recipe,
+                author,
+                version,
+                dry_run,
+            } => {
+                let sound = attachments.take("sound");
+                self.make_clips(session, recipe, author, version, dry_run, sound)
             }
             other => Err(EditorError::BadRequest(format!(
                 "{} is not a review command",

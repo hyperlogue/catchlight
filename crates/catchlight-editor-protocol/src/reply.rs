@@ -511,6 +511,13 @@ pub enum ResponseBody {
         clip: u64,
         sound: ReviewSound,
     },
+    /// What a [`Command::ReviewClipMake`] wrote, or would write, in order,
+    /// and what its recipe named but the model or review did not call for.
+    ReviewClipsMade {
+        clips: Vec<MadeClip>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped: Vec<SkippedClip>,
+    },
     /// What the PNG payload shows.
     ClipRender {
         render: ClipRenderInfo,

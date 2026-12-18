@@ -1,0 +1,406 @@
+//! `review_clip_make`: clips from the clip library put for a version, and
+//! the clips the person commented on put again for a new one.
+
+use std::collections::BTreeMap;
+
+use catchlight_core::Model;
+use catchlight_editor_protocol::*;
+use sha2::{Digest, Sha256};
+
+use crate::clip_library::{self, Cast, Made};
+use crate::session::Captured;
+use crate::{Editor, EditorError};
+
+use super::clips::{ClipDraft, lane_info};
+use super::state::ReviewState;
+
+/// The clips a replay puts again, each with the threads that commented on
+/// it, and what it skips.
+type Replays = (Vec<(u64, Vec<ThreadId>)>, Vec<SkippedClip>);
+
+/// Replays a chain longer than this are not followed back further.
+const MAX_CHAIN: usize = 256;
+
+fn bad(why: impl Into<String>) -> EditorError {
+    EditorError::BadRequest(why.into())
+}
+
+/// A put's retry key: the recipe's name, the version and what is put, so
+/// making the same clip again finds it and a changed one is written anew.
+fn key_of(made: &Made, version: Option<u64>, sound: Option<&[u8]>) -> String {
+    let content = serde_json::json!({
+        "title": made.title,
+        "timestep": made.timestep,
+        "length": made.length,
+        "lanes": made.lanes,
+        "camera": made.camera,
+        "note": made.note,
+    })
+    .to_string();
+    let mut hash = Sha256::new();
+    for part in [content.as_bytes(), sound.unwrap_or_default()] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    let digest: String = hash.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let version = version.map_or_else(|| "live".to_owned(), |v| format!("v{v}"));
+    format!("make:{}:{version}:{digest}", made.name)
+}
+
+fn listed(made: &Made, version: Option<u64>, sound: bool) -> MadeClip {
+    MadeClip {
+        name: made.name.clone(),
+        clip: None,
+        revision: None,
+        wrote: false,
+        title: made.title.clone(),
+        timestep: made.timestep,
+        length: made.length,
+        lanes: made.lanes.iter().filter_map(lane_info).collect(),
+        camera: made.camera.clone(),
+        cell: made.cell,
+        sound,
+        version,
+        note: made.note.clone(),
+        marks: made.marks.clone(),
+        replays: None,
+        threads: Vec::new(),
+    }
+}
+
+impl ReviewState {
+    /// The clip `id` replays, and the one that replays, back to the first.
+    fn origin(&self, mut id: u64) -> u64 {
+        for _ in 0..MAX_CHAIN {
+            match self.stored_clip(id).ok().and_then(|c| c.clip.replays) {
+                Some(replayed) if self.stored_clip(replayed.clip).is_ok() => id = replayed.clip,
+                _ => break,
+            }
+        }
+        id
+    }
+
+    /// The open threads with a person's sent comment at a moment of each
+    /// clip, by clip.
+    fn commented(&self) -> BTreeMap<u64, Vec<ThreadId>> {
+        let mut found: BTreeMap<u64, Vec<ThreadId>> = BTreeMap::new();
+        for thread in self
+            .threads
+            .iter()
+            .filter(|t| t.status == ThreadStatus::Open)
+        {
+            for comment in &thread.comments {
+                let by_person = matches!(comment.author, ReviewAuthor::Human { .. });
+                let moment = comment.place.as_ref().and_then(|p| p.moment);
+                if let (true, Some(moment)) = (by_person, moment)
+                    && comment.delivery != ReviewDelivery::Unsent
+                    && self.stored_clip(moment.clip).is_ok()
+                {
+                    let threads = found.entry(moment.clip).or_default();
+                    if !threads.contains(&thread.id) {
+                        threads.push(thread.id);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// What a replay for `version` puts again, oldest first: for each clip
+    /// named or commented on, the newest of it and the clips replaying it,
+    /// with the open threads whose person's comments name them; and what it
+    /// skips, already written for the version.
+    fn to_replay(
+        &self,
+        named: &[u64],
+        commented: bool,
+        version: u64,
+    ) -> Result<Replays, EditorError> {
+        let threads = self.commented();
+        let mut wanted: Vec<u64> = Vec::new();
+        for &id in named {
+            self.stored_clip(id)?;
+            wanted.push(id);
+        }
+        if commented {
+            wanted.extend(threads.keys());
+        }
+        let mut by_origin: BTreeMap<u64, Vec<ThreadId>> = BTreeMap::new();
+        for id in wanted {
+            let named = by_origin.entry(self.origin(id)).or_default();
+            for thread in threads.get(&id).into_iter().flatten() {
+                if !named.contains(thread) {
+                    named.push(*thread);
+                }
+            }
+        }
+        let mut replays = Vec::new();
+        let mut skipped = Vec::new();
+        for (origin, mut named) in by_origin {
+            let chain: Vec<&ReviewClip> = self
+                .clips
+                .iter()
+                .map(|c| &c.clip)
+                .filter(|c| self.origin(c.clip) == origin)
+                .collect();
+            let newest = chain.iter().map(|c| c.clip).max().unwrap_or(origin);
+            let done = chain.iter().find(|c| c.version == Some(version));
+            match done {
+                Some(done) => skipped.push(SkippedClip {
+                    name: format!("clip {origin}"),
+                    why: if done.clip == origin {
+                        format!("already for version {version}")
+                    } else {
+                        format!("replayed for version {version} as clip {}", done.clip)
+                    },
+                }),
+                None => {
+                    named.sort_unstable_by_key(|t| t.0);
+                    replays.push((newest, named));
+                }
+            }
+        }
+        replays.sort_unstable_by_key(|(id, _)| *id);
+        Ok((replays, skipped))
+    }
+}
+
+impl Editor {
+    /// The model clips are made from: the version's, or the live one.
+    fn made_from(&self, session: SessionId, version: Option<u64>) -> Result<Model, EditorError> {
+        match version {
+            Some(version) => {
+                let (_, bytes) =
+                    self.with_session(session, |s| s.versions.bytes(&s.files, version))?;
+                Ok(Model::from_clm_bytes(&bytes)?)
+            }
+            None => self.with_session(session, |s| Ok(s.model.clone())),
+        }
+    }
+
+    pub(super) fn make_clips(
+        &self,
+        session: SessionId,
+        recipe: ClipRecipe,
+        author: ReviewAuthor,
+        version: Option<u64>,
+        dry_run: bool,
+        sound: Option<Vec<u8>>,
+    ) -> Result<Captured<ResponseBody>, EditorError> {
+        let version = match version {
+            Some(version) => {
+                self.check_version(session, Some(version))?;
+                Some(version)
+            }
+            None => self.with_session(session, |s| Ok(s.versions.newest()))?,
+        };
+        let voice = || {
+            sound
+                .as_deref()
+                .map(catchlight_player::read_wav)
+                .transpose()
+                .map_err(|e| bad(format!("the sound: {e}")))
+        };
+        let (made, skipped) = match recipe {
+            ClipRecipe::Replay { clips, commented } => {
+                if sound.is_some() {
+                    return Err(bad("a replay carries each clip's own sound; send none"));
+                }
+                let version =
+                    version.ok_or_else(|| bad("a replay is for a version; save one first"))?;
+                return self.replay(session, &clips, commented, version, author, dry_run);
+            }
+            ClipRecipe::Standard { only } => {
+                if sound.is_some() {
+                    return Err(bad("the standard clips take no sound"));
+                }
+                let cast = Cast::of(&self.made_from(session, version)?);
+                let mut made = Vec::new();
+                let mut skipped = Vec::new();
+                let asked = |c: &StandardClip| only.is_empty() || only.contains(c);
+                for which in StandardClip::ALL.into_iter().filter(asked) {
+                    match clip_library::standard(&cast, which) {
+                        Ok(clip) => made.push(clip),
+                        Err(why) => skipped.push(SkippedClip {
+                            name: which.name().to_owned(),
+                            why,
+                        }),
+                    }
+                }
+                (made, skipped)
+            }
+            ClipRecipe::Talk {
+                title,
+                text,
+                expressions,
+            } => {
+                let voice = voice()?
+                    .ok_or_else(|| bad("a talk clip needs the attachment \"sound\", a WAV file"))?;
+                let cast = Cast::of(&self.made_from(session, version)?);
+                let made = clip_library::talk(
+                    &cast,
+                    &voice,
+                    title.as_deref(),
+                    text.as_deref(),
+                    &expressions,
+                )?;
+                (vec![made], Vec::new())
+            }
+            ClipRecipe::Use { purpose, seconds } => {
+                let voice = voice()?;
+                let cast = Cast::of(&self.made_from(session, version)?);
+                let made = clip_library::made_for(&cast, purpose, seconds, voice.as_ref())?;
+                (vec![made], Vec::new())
+            }
+        };
+        if dry_run {
+            return self.with_session_captured(session, |_| {
+                Ok(ResponseBody::ReviewClipsMade {
+                    clips: made
+                        .iter()
+                        .map(|m| listed(m, version, sound.is_some()))
+                        .collect(),
+                    skipped: skipped.clone(),
+                })
+            });
+        }
+        self.review_session(session, |review, _, _| {
+            let mut clips = Vec::with_capacity(made.len());
+            let mut changed = false;
+            for made in &made {
+                let key = key_of(made, version, sound.as_deref());
+                let draft = ClipDraft {
+                    clip: None,
+                    title: made.title.clone(),
+                    timestep: made.timestep,
+                    length: made.length,
+                    lanes: made.lanes.clone(),
+                    camera: made.camera.clone(),
+                    author: author.clone(),
+                    version,
+                    note: made.note.clone(),
+                    key: Some(key),
+                    replays: None,
+                };
+                let (clip, revision, wrote) = review.put_clip(draft, sound.clone())?;
+                changed |= wrote;
+                clips.push(MadeClip {
+                    clip: Some(clip),
+                    revision: Some(revision),
+                    wrote,
+                    ..listed(made, version, sound.is_some())
+                });
+            }
+            Ok((
+                ResponseBody::ReviewClipsMade {
+                    clips,
+                    skipped: skipped.clone(),
+                },
+                changed,
+            ))
+        })
+    }
+
+    fn replay(
+        &self,
+        session: SessionId,
+        named: &[u64],
+        commented: bool,
+        version: u64,
+        author: ReviewAuthor,
+        dry_run: bool,
+    ) -> Result<Captured<ResponseBody>, EditorError> {
+        if named.is_empty() && !commented {
+            return Err(bad(
+                "name the clips to replay, or replay the ones the person commented on",
+            ));
+        }
+        let (copies, skipped) = self.with_session(session, |s| {
+            let (wanted, skipped) = s.review.to_replay(named, commented, version)?;
+            let copies = wanted
+                .into_iter()
+                .map(|(id, threads)| {
+                    let (clip, sound) = Self::review_clip(s, id)?;
+                    Ok((clip, sound, threads))
+                })
+                .collect::<Result<Vec<_>, EditorError>>()?;
+            Ok((copies, skipped))
+        })?;
+        let shown = |clip: &ReviewClip, threads: &[ThreadId]| MadeClip {
+            name: "replay".to_owned(),
+            clip: None,
+            revision: None,
+            wrote: false,
+            title: clip.title.clone(),
+            timestep: clip.timestep,
+            length: clip.length,
+            lanes: clip.lanes.iter().filter_map(lane_info).collect(),
+            camera: clip.camera.clone(),
+            cell: [480, 480],
+            sound: clip.sound.is_some(),
+            version: Some(version),
+            note: clip.note.clone(),
+            marks: Vec::new(),
+            replays: Some(ClipReplay {
+                clip: clip.clip,
+                revision: clip.revision,
+            }),
+            threads: threads.to_vec(),
+        };
+        if dry_run {
+            return self.with_session_captured(session, |_| {
+                Ok(ResponseBody::ReviewClipsMade {
+                    clips: copies
+                        .iter()
+                        .map(|(clip, _, threads)| shown(clip, threads))
+                        .collect(),
+                    skipped: skipped.clone(),
+                })
+            });
+        }
+        self.review_session(session, |review, _, _| {
+            let mut clips = Vec::with_capacity(copies.len());
+            let mut changed = false;
+            for (clip, sound, threads) in &copies {
+                let draft = ClipDraft {
+                    clip: None,
+                    title: clip.title.clone(),
+                    timestep: clip.timestep,
+                    length: clip.length,
+                    lanes: clip.lanes.clone(),
+                    camera: clip.camera.clone(),
+                    author: author.clone(),
+                    version: Some(version),
+                    note: clip.note.clone(),
+                    key: Some(format!(
+                        "replay:{}:r{}:v{version}",
+                        clip.clip, clip.revision
+                    )),
+                    replays: Some(ClipReplay {
+                        clip: clip.clip,
+                        revision: clip.revision,
+                    }),
+                };
+                let sound = sound.as_ref().map(|bytes| bytes.to_vec());
+                let (id, revision, wrote) = review.put_clip(draft, sound)?;
+                changed |= wrote;
+                clips.push(MadeClip {
+                    clip: Some(id),
+                    revision: Some(revision),
+                    wrote,
+                    ..shown(clip, threads)
+                });
+            }
+            Ok((
+                ResponseBody::ReviewClipsMade {
+                    clips,
+                    skipped: skipped.clone(),
+                },
+                changed,
+            ))
+        })
+    }
+}

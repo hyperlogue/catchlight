@@ -2532,6 +2532,33 @@ class ReviewClipSoundGet:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ReviewClipMake:
+    """Write review clips from the clip library, as `recipe` says, made from
+    the version's model, or the live one when the session has no
+    version. The same author making the same clip for the same version
+    again gets it back and writes nothing. Attachment `sound` is a WAV
+    file, as for [`Command::ReviewClipPut`], for a talk or use recipe.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_clip_make"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.REVIEW
+
+    session: SessionId
+    recipe: ClipRecipe
+    author: ReviewAuthor
+    # The version the clips are for: the newest when absent.
+    version: int | None = None
+    # Write nothing; answer with what would be written.
+    dry_run: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ClipRender:
     """Draw review clip `clip`, or the model's own `animation`, as the
     reply's PNG payload: one frame, or a review sheet. The clip plays from
@@ -2831,6 +2858,7 @@ Command = (
     | ReviewClipList
     | ReviewClipRemove
     | ReviewClipSoundGet
+    | ReviewClipMake
     | ClipRender
     | VersionSave
     | VersionList
@@ -2959,6 +2987,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "review_clip_list": ReviewClipList,
     "review_clip_remove": ReviewClipRemove,
     "review_clip_sound_get": ReviewClipSoundGet,
+    "review_clip_make": ReviewClipMake,
     "clip_render": ClipRender,
     "version_save": VersionSave,
     "version_list": VersionList,
@@ -3100,6 +3129,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "review_clip_list": CommandKind.SERVER_QUERY,
     "review_clip_remove": CommandKind.REVIEW,
     "review_clip_sound_get": CommandKind.SERVER_QUERY,
+    "review_clip_make": CommandKind.REVIEW,
     "clip_render": CommandKind.SERVER_QUERY,
     "version_save": CommandKind.VERSION,
     "version_list": CommandKind.SERVER_QUERY,
@@ -3246,6 +3276,12 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
         (),
         True,
     ),
+    "review_clip_make": CommandBytes(
+        (
+            Attachment(AttachmentKind.OPTIONAL, "sound"),
+        ),
+        False,
+    ),
     "clip_render": CommandBytes(
         (),
         True,
@@ -3348,6 +3384,7 @@ ReviewCommand = (
     | ReviewStatus
     | ReviewClipPut
     | ReviewClipRemove
+    | ReviewClipMake
 )
 
 # A command that changes a session's saved versions.
@@ -5003,6 +5040,8 @@ class ReviewClip:
     version: int | None = None
     # What to look at.
     note: str | None = None
+    # The clip it plays again, for its own version, as a replay wrote it.
+    replays: ClipReplay | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5022,6 +5061,225 @@ class ReviewClipInfo:
     author: ReviewAuthor
     version: int | None = None
     note: str | None = None
+    replays: ClipReplay | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipReplay:
+    """The clip and revision a replay plays again. Comments made at its moments
+    still name it, so the two show side by side.
+    """
+
+    clip: int
+    revision: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipRecipeStandard:
+    """The standard clips, or those of them named, in their order. Each
+    plays only the controls, expressions and visemes the model has, to
+    the extremes its control mappings move, through a camera framed on
+    the model's zones and landmarks.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "standard"
+
+    only: list[StandardClip] = field(default_factory=list)
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipRecipeTalk:
+    """Talking to the attachment `sound`, a WAV file: its visemes are read
+    from the sound by lip sync and written as lanes, the clip carries the
+    sound, and the face blinks and breathes. `text` is what is said.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "talk"
+
+    title: str | None = None
+    text: str | None = None
+    expressions: list[ExpressionCue] = field(default_factory=list)
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipRecipeUse:
+    """A template of the character at its use, for the agent to edit:
+    talking (to the attachment `sound` when there is one), idling,
+    glancing and an expression or two.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "use"
+
+    purpose: ClipUse
+    # The length; without a sound, the use's own, and with one, the
+    # sound's.
+    seconds: float | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipRecipeReplay:
+    """Each clip in `clips`, and with `commented` each clip the person
+    commented on in an open thread, put again as it is for the version,
+    naming the clip it replays. A clip already written for the version,
+    or already replayed for it, is skipped.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "replay"
+
+    clips: list[int] = field(default_factory=list)
+    commented: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# Which clips of the clip library a [`Command::ReviewClipMake`] writes.
+ClipRecipe = (
+    ClipRecipeStandard
+    | ClipRecipeTalk
+    | ClipRecipeUse
+    | ClipRecipeReplay
+)
+
+CLIP_RECIPE_VARIANTS: dict[str, type[ClipRecipe]] = {
+    "standard": ClipRecipeStandard,
+    "talk": ClipRecipeTalk,
+    "use": ClipRecipeUse,
+    "replay": ClipRecipeReplay,
+}
+
+
+def parse_clip_recipe(message: Mapping[str, Any]) -> ClipRecipe:
+    """One JSON object as the ClipRecipe it is, by its "kind" tag."""
+    tag = message.get("kind")
+    found = CLIP_RECIPE_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no ClipRecipe carries the kind {tag!r}")
+    return _decode_class(found, message)
+
+
+class StandardClip(StrEnum):
+    """One clip of the standard set, written once on the standard controls so
+    it plays on any mapped character.
+    """
+
+    # The rest pose held, the full body and then the face.
+    REST = "rest"
+    # Head turn, nod and tilt, each to both extremes.
+    HEAD = "head"
+    # Looking around, blinks, winks, wide and squinting eyes, brow travel.
+    EYES = "eyes"
+    # A spoken sentence, then each viseme held.
+    VISEMES = "visemes"
+    # Each expression in turn.
+    EXPRESSIONS = "expressions"
+    # Torso, arms and legs to their extremes, arms raised and crossed.
+    BODY = "body"
+    # Hair and clothes: quick steps that set the motion responses going,
+    # each left to settle.
+    MOTION = "motion"
+    # The model's `idle` animation, or a breathing, blinking idle.
+    IDLE = "idle"
+
+
+class ClipUse(StrEnum):
+    """What the character is for, as the brief says."""
+
+    # Talking to a stream, framed head and shoulders.
+    STREAMING = "streaming"
+    # Reacting in a game, the full body.
+    GAME = "game"
+    # Presenting in a video, from the waist up.
+    VIDEO = "video"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExpressionCue:
+    """An expression faded in at `from` and out at `to`, in seconds from the
+    clip's start; to the clip's end without `to`.
+    """
+
+    WIRE: ClassVar[Mapping[str, str]] = {
+        "from_": "from",
+    }
+
+    name: str
+    from_: float
+    to: float | None = None
+    # 1 when absent.
+    weight: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class MadeClip:
+    """A clip a [`Command::ReviewClipMake`] wrote, found it had written, or
+    with `dry_run` would write.
+    """
+
+    # What the recipe calls it: a standard clip's name, `talk`, the use,
+    # or `replay`.
+    name: str
+    # Absent when only listed.
+    clip: int | None = None
+    revision: int | None = None
+    # False when the same clip was already written for the version.
+    wrote: bool
+    title: str
+    timestep: float
+    # In frames.
+    length: int
+    lanes: list[LaneInfo]
+    camera: list[CameraKey]
+    # The size in pixels of a review sheet's cell its camera fills: as
+    # tall as what it frames and as wide, never wider than square.
+    cell: tuple[int, int]
+    sound: bool
+    version: int | None = None
+    note: str | None = None
+    # The moments worth a frame of a review sheet, such as each extreme
+    # held.
+    marks: list[ClipMark] = field(default_factory=list)
+    replays: ClipReplay | None = None
+    # The open threads whose person's comments name the replayed clip.
+    threads: list[ThreadId] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipMark:
+    """A moment of a made clip and what it holds there, such as
+    `shoulder_left_swing -1`.
+    """
+
+    # Seconds from the clip's start.
+    time: float
+    label: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class SkippedClip:
+    """A clip a recipe names that was not written, and why: the model lacks
+    what it plays, or it was already replayed.
+    """
+
+    name: str
+    why: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -6680,6 +6938,23 @@ class ResponseBodyReviewClipSound:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyReviewClipsMade:
+    """What a [`Command::ReviewClipMake`] wrote, or would write, in order,
+    and what its recipe named but the model or review did not call for.
+    """
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "review_clips_made"
+
+    clips: list[MadeClip]
+    skipped: list[SkippedClip] = field(default_factory=list)
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyClipRender:
     """What the PNG payload shows."""
 
@@ -6807,6 +7082,7 @@ ResponseBody = (
     | ResponseBodyReviewClip
     | ResponseBodyReviewClips
     | ResponseBodyReviewClipSound
+    | ResponseBodyReviewClipsMade
     | ResponseBodyClipRender
     | ResponseBodyVersion
     | ResponseBodyVersions
@@ -6877,6 +7153,7 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "review_clip": ResponseBodyReviewClip,
     "review_clips": ResponseBodyReviewClips,
     "review_clip_sound": ResponseBodyReviewClipSound,
+    "review_clips_made": ResponseBodyReviewClipsMade,
     "clip_render": ResponseBodyClipRender,
     "version": ResponseBodyVersion,
     "versions": ResponseBodyVersions,
@@ -7849,6 +8126,7 @@ __all__ = [
     "ReviewClipList",
     "ReviewClipRemove",
     "ReviewClipSoundGet",
+    "ReviewClipMake",
     "ClipRender",
     "VersionSave",
     "VersionList",
@@ -7996,6 +8274,20 @@ __all__ = [
     "ReviewSpot",
     "ReviewClip",
     "ReviewClipInfo",
+    "ClipReplay",
+    "ClipRecipeStandard",
+    "ClipRecipeTalk",
+    "ClipRecipeUse",
+    "ClipRecipeReplay",
+    "ClipRecipe",
+    "CLIP_RECIPE_VARIANTS",
+    "parse_clip_recipe",
+    "StandardClip",
+    "ClipUse",
+    "ExpressionCue",
+    "MadeClip",
+    "ClipMark",
+    "SkippedClip",
     "CameraKey",
     "ReviewSound",
     "ClipFramesAt",
@@ -8121,6 +8413,7 @@ __all__ = [
     "ResponseBodyReviewClip",
     "ResponseBodyReviewClips",
     "ResponseBodyReviewClipSound",
+    "ResponseBodyReviewClipsMade",
     "ResponseBodyClipRender",
     "ResponseBodyVersion",
     "ResponseBodyVersions",

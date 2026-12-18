@@ -1264,6 +1264,24 @@ pub enum Command {
         session: SessionId,
         clip: u64,
     },
+    /// Write review clips from the clip library, as `recipe` says, made from
+    /// the version's model, or the live one when the session has no
+    /// version. The same author making the same clip for the same version
+    /// again gets it back and writes nothing. Attachment `sound` is a WAV
+    /// file, as for [`Command::ReviewClipPut`], for a talk or use recipe.
+    #[serde(rename = "review_clip_make")]
+    #[command(Review, attach(Optional("sound")))]
+    ReviewClipMake {
+        session: SessionId,
+        recipe: ClipRecipe,
+        author: ReviewAuthor,
+        /// The version the clips are for: the newest when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        /// Write nothing; answer with what would be written.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
     /// Draw review clip `clip`, or the model's own `animation`, as the
     /// reply's PNG payload: one frame, or a review sheet. The clip plays from
     /// its start on the fixed 60 Hz clock, with its sound's lip sync, so a
@@ -1560,6 +1578,7 @@ impl Command {
             | Self::ReviewClipList { session }
             | Self::ReviewClipRemove { session, .. }
             | Self::ReviewClipSoundGet { session, .. }
+            | Self::ReviewClipMake { session, .. }
             | Self::ClipRender { session, .. }
             | Self::VersionSave { session, .. }
             | Self::VersionList { session }

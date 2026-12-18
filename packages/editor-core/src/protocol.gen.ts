@@ -903,6 +903,20 @@ export type Command =
     clip: number,
   }
   | {
+    "cmd": "review_clip_make",
+    session: SessionId,
+    recipe: ClipRecipe,
+    author: ReviewAuthor,
+    /**
+     * The version the clips are for: the newest when absent.
+     */
+    version?: number | null,
+    /**
+     * Write nothing; answer with what would be written.
+     */
+    dry_run?: boolean,
+  }
+  | {
     "cmd": "clip_render",
     session: SessionId,
     clip?: number | null,
@@ -2032,6 +2046,10 @@ export type ReviewClip = {
    * What to look at.
    */
   note?: string | null,
+  /**
+   * The clip it plays again, for its own version, as a replay wrote it.
+   */
+  replays?: ClipReplay | null,
 };
 
 /**
@@ -2050,6 +2068,149 @@ export type ReviewClipInfo = {
   author: ReviewAuthor,
   version?: number | null,
   note?: string | null,
+  replays?: ClipReplay | null,
+};
+
+/**
+ * The clip and revision a replay plays again. Comments made at its moments
+ * still name it, so the two show side by side.
+ */
+export type ClipReplay = {
+  clip: number,
+  revision: number,
+};
+
+/**
+ * Which clips of the clip library a [`Command::ReviewClipMake`] writes.
+ */
+export type ClipRecipe =
+  | {
+    "kind": "standard",
+    only?: Array<StandardClip>,
+  }
+  | {
+    "kind": "talk",
+    title?: string | null,
+    text?: string | null,
+    expressions?: Array<ExpressionCue>,
+  }
+  | {
+    "kind": "use",
+    purpose: ClipUse,
+    /**
+     * The length; without a sound, the use's own, and with one, the
+     * sound's.
+     */
+    seconds?: number | null,
+  }
+  | {
+    "kind": "replay",
+    clips?: Array<number>,
+    commented?: boolean,
+  };
+
+/**
+ * One clip of the standard set, written once on the standard controls so
+ * it plays on any mapped character.
+ */
+export type StandardClip =
+  | "rest"
+  | "head"
+  | "eyes"
+  | "visemes"
+  | "expressions"
+  | "body"
+  | "motion"
+  | "idle";
+
+/**
+ * What the character is for, as the brief says.
+ */
+export type ClipUse =
+  | "streaming"
+  | "game"
+  | "video";
+
+/**
+ * An expression faded in at `from` and out at `to`, in seconds from the
+ * clip's start; to the clip's end without `to`.
+ */
+export type ExpressionCue = {
+  name: string,
+  from: number,
+  to?: number | null,
+  /**
+   * 1 when absent.
+   */
+  weight?: number | null,
+};
+
+/**
+ * A clip a [`Command::ReviewClipMake`] wrote, found it had written, or
+ * with `dry_run` would write.
+ */
+export type MadeClip = {
+  /**
+   * What the recipe calls it: a standard clip's name, `talk`, the use,
+   * or `replay`.
+   */
+  name: string,
+  /**
+   * Absent when only listed.
+   */
+  clip?: number | null,
+  revision?: number | null,
+  /**
+   * False when the same clip was already written for the version.
+   */
+  wrote: boolean,
+  title: string,
+  timestep: number,
+  /**
+   * In frames.
+   */
+  length: number,
+  lanes: Array<LaneInfo>,
+  camera: Array<CameraKey>,
+  /**
+   * The size in pixels of a review sheet's cell its camera fills: as
+   * tall as what it frames and as wide, never wider than square.
+   */
+  cell: [number, number],
+  sound: boolean,
+  version?: number | null,
+  note?: string | null,
+  /**
+   * The moments worth a frame of a review sheet, such as each extreme
+   * held.
+   */
+  marks?: Array<ClipMark>,
+  replays?: ClipReplay | null,
+  /**
+   * The open threads whose person's comments name the replayed clip.
+   */
+  threads?: Array<ThreadId>,
+};
+
+/**
+ * A moment of a made clip and what it holds there, such as
+ * `shoulder_left_swing -1`.
+ */
+export type ClipMark = {
+  /**
+   * Seconds from the clip's start.
+   */
+  time: number,
+  label: string,
+};
+
+/**
+ * A clip a recipe names that was not written, and why: the model lacks
+ * what it plays, or it was already replayed.
+ */
+export type SkippedClip = {
+  name: string,
+  why: string,
 };
 
 /**
@@ -2939,6 +3100,11 @@ export type ResponseBody =
     sound: ReviewSound,
   }
   | {
+    "result": "review_clips_made",
+    clips: Array<MadeClip>,
+    skipped?: Array<SkippedClip>,
+  }
+  | {
     "result": "clip_render",
     render: ClipRenderInfo,
   }
@@ -3741,7 +3907,8 @@ export type ReviewCommandTag =
   | "review_release"
   | "review_status"
   | "review_clip_put"
-  | "review_clip_remove";
+  | "review_clip_remove"
+  | "review_clip_make";
 export type ReviewCommand = Extract<Command, { cmd: ReviewCommandTag }>;
 
 /**
@@ -3976,6 +4143,12 @@ export const COMMAND_BYTES: Record<
   review_clip_sound_get: {
     attachments: [],
     payload: true,
+  },
+  review_clip_make: {
+    attachments: [
+      { kind: "optional", name: "sound" },
+    ],
+    payload: false,
   },
   clip_render: {
     attachments: [],

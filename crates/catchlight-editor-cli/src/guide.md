@@ -442,6 +442,44 @@ catchlight-editor-cli review clip get 2 > turn.json   # what put reads back
 catchlight-editor-cli review clip remove 2
 ```
 
+Start from the clip library rather than keyframes by hand. It makes clips
+from what the model has, for the newest version (`--version N` for another;
+the live model while none is saved), and prints each with the moments worth
+a frame and the `clip render` line that draws them. `--list` prints what it
+would write and writes nothing:
+
+```sh
+catchlight-editor-cli review clip standard                 # the standard clips
+catchlight-editor-cli review clip standard --only head,body --list
+catchlight-editor-cli review clip talk --sound line.wav --text "Hello there" --expression happy@0.5-3:0.8
+catchlight-editor-cli review clip use --for streaming      # or game, video; --seconds N, or --sound line.wav
+catchlight-editor-cli review clip replay --commented       # for the new version
+```
+
+Present every first round with the standard clips and one use clip from the
+brief, and later rounds with clips for what changed and a replay. The
+standard clips are `rest` (the rest pose, full body then face), `head` (turn,
+nod and tilt to each extreme), `eyes` (looking around, blinks, winks, wide,
+squint, brows), `visemes` (a sentence, then each viseme held),
+`expressions`, `body` (torso, each arm and leg to both extremes, arms
+raised, crossed and hands together), `motion` (quick steps left to settle,
+for hair and clothes) and `idle` (the model's `idle` animation, or a
+breathing one). Each moves only the controls the model maps, as far as each
+mapping reaches; what the model lacks is left out, and a clip it cannot
+play at all is printed as skipped. Face clips are framed close on the head
+and body clips on the full body, from the marked zones and landmarks or,
+unmarked, from what the head controls move. Making a clip again for the
+same version writes nothing.
+
+`talk` writes the visemes lip sync reads from the WAV as lanes, and the clip
+carries the sound. There is no speech synthesiser here: record or
+synthesise the line with what your machine has, and pass what it says with
+`--text`. `use` is a template: `get` it, edit it and `put` it back with
+`--clip`. `replay` puts each clip the user commented on in an open thread
+(or each clip named) again as it is for the newest version, naming the clip
+it replays; their comments keep naming the old one, so they see the two side
+by side.
+
 Look at a clip before you send it. `clip render` draws a review clip, or one
 of the model's animations with `--animation`, at one time or as a review
 sheet: a grid of frames, each cell's time printed in reading order. A time

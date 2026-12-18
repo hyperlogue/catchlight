@@ -292,6 +292,7 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::ReviewClip { .. }
         | ResponseBody::ReviewClips { .. }
         | ResponseBody::ReviewClipSound { .. }
+        | ResponseBody::ReviewClipsMade { .. }
         | ResponseBody::ClipRender { .. } => {
             print!("{}", crate::clips::describe(body, None).unwrap_or_default());
         }

@@ -45,6 +45,173 @@ pub enum ReviewClipCmd {
         #[arg(long, value_name = "FILE.wav")]
         out: String,
     },
+    /// Write the standard clips for a version: rest hold, head sweep, eyes
+    /// and brows, visemes, expressions, body and arms, hair and clothes in
+    /// motion, and the idle. Each plays only the controls, expressions and
+    /// visemes the model has, to their extremes, through a camera on the
+    /// face or the body. Prints each clip with the moments worth a frame.
+    Standard {
+        /// Only these, comma-separated: rest, head, eyes, visemes,
+        /// expressions, body, motion, idle.
+        #[arg(
+            long,
+            value_name = "NAMES",
+            value_delimiter = ',',
+            value_parser = args::wire_enum::<StandardClip>
+        )]
+        only: Vec<StandardClip>,
+        #[command(flatten)]
+        made: MadeArgs,
+    },
+    /// Write a clip that talks to a WAV file: lip sync reads its visemes
+    /// into lanes, and the clip carries the sound. Catchlight has no speech
+    /// synthesiser: record or synthesise the WAV yourself.
+    Talk {
+        #[arg(long, value_name = "FILE.wav")]
+        sound: PathBuf,
+        /// An expression over a span, in seconds: `happy@0.5-3`, to the
+        /// end with `happy@0.5`, at a weight with `happy@0.5-3:0.8`.
+        /// Repeat it for more.
+        #[arg(long = "expression", value_name = "NAME@FROM[-TO][:WEIGHT]", value_parser = parse_cue)]
+        expressions: Vec<ExpressionCue>,
+        /// The clip's title; "Talking" without it. (`--name` is the name
+        /// the person sees on your comments.)
+        #[arg(long)]
+        title: Option<String>,
+        /// What the sound says, kept as the clip's note.
+        #[arg(long)]
+        text: Option<String>,
+        #[command(flatten)]
+        made: MadeArgs,
+    },
+    /// Write a template of the character at the brief's use, talking (to
+    /// `--sound` when given), idling, glancing and with an expression or
+    /// two, for you to `get`, edit and `put` back with `--clip`.
+    Use {
+        /// streaming (head and shoulders, 20 s), game (full body, 12 s) or
+        /// video (waist up, 20 s).
+        #[arg(long = "for", value_name = "USE", value_parser = args::wire_enum::<ClipUse>)]
+        purpose: ClipUse,
+        /// Its length, 2 to 600; with `--sound`, the sound's.
+        #[arg(long, value_name = "N")]
+        seconds: Option<f32>,
+        #[arg(long, value_name = "FILE.wav")]
+        sound: Option<PathBuf>,
+        #[command(flatten)]
+        made: MadeArgs,
+    },
+    /// Put clips again, as they are, for a new version, so the person
+    /// compares them with the old: those named, and with `--commented`
+    /// each clip the person commented on in an open thread. A clip already
+    /// replayed for the version is skipped.
+    Replay {
+        /// Clip ids to put again.
+        clips: Vec<u64>,
+        /// Also each clip the person commented on at a moment, in a thread
+        /// still open.
+        #[arg(long, required_unless_present = "clips")]
+        commented: bool,
+        #[command(flatten)]
+        made: MadeArgs,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct MadeArgs {
+    /// The version the clips are for and made from; the newest without
+    /// it, else the live model.
+    #[arg(long, value_name = "N")]
+    version: Option<u64>,
+    /// Print what would be written, and write nothing.
+    #[arg(long)]
+    list: bool,
+}
+
+/// `NAME@FROM[-TO][:WEIGHT]`.
+fn parse_cue(s: &str) -> std::result::Result<ExpressionCue, String> {
+    let shape = || format!("{s:?} is not NAME@FROM[-TO][:WEIGHT], e.g. happy@0.5-3:0.8");
+    let (name, times) = s.split_once('@').ok_or_else(shape)?;
+    let (times, weight) = match times.split_once(':') {
+        Some((times, weight)) => (times, Some(weight.parse::<f32>().map_err(|_| shape())?)),
+        None => (times, None),
+    };
+    let (from, to) = match times.split_once('-') {
+        Some((from, to)) => (from, Some(to.parse::<f32>().map_err(|_| shape())?)),
+        None => (times, None),
+    };
+    if name.is_empty() {
+        return Err(shape());
+    }
+    Ok(ExpressionCue {
+        name: name.to_owned(),
+        from: from.parse().map_err(|_| shape())?,
+        to,
+        weight,
+    })
+}
+
+/// The command a clip library subcommand sends, and the sound it attaches.
+fn make_command(
+    session: SessionId,
+    author: ReviewAuthor,
+    action: &ReviewClipCmd,
+) -> Option<(Command, Option<&PathBuf>)> {
+    let (recipe, sound, made) = match action {
+        ReviewClipCmd::Standard { only, made } => {
+            (ClipRecipe::Standard { only: only.clone() }, None, made)
+        }
+        ReviewClipCmd::Talk {
+            sound,
+            expressions,
+            title,
+            text,
+            made,
+        } => (
+            ClipRecipe::Talk {
+                title: title.clone(),
+                text: text.clone(),
+                expressions: expressions.clone(),
+            },
+            Some(sound),
+            made,
+        ),
+        ReviewClipCmd::Use {
+            purpose,
+            seconds,
+            sound,
+            made,
+        } => (
+            ClipRecipe::Use {
+                purpose: *purpose,
+                seconds: *seconds,
+            },
+            sound.as_ref(),
+            made,
+        ),
+        ReviewClipCmd::Replay {
+            clips,
+            commented,
+            made,
+        } => (
+            ClipRecipe::Replay {
+                clips: clips.clone(),
+                commented: *commented,
+            },
+            None,
+            made,
+        ),
+        _ => return None,
+    };
+    Some((
+        Command::ReviewClipMake {
+            session,
+            recipe,
+            author,
+            version: made.version,
+            dry_run: made.list,
+        },
+        sound,
+    ))
 }
 
 /// A review clip as `put` reads it. What the editor sets is ignored, so
@@ -71,6 +238,9 @@ struct ClipFile {
     _author: Option<Value>,
     #[serde(default, rename = "sound")]
     _sound: Option<Value>,
+    /// A put is never a replay, so what `get` printed of one is dropped.
+    #[serde(default, rename = "replays")]
+    _replays: Option<Value>,
 }
 
 fn files(name: &str, path: &std::path::Path) -> Result<Value> {
@@ -114,6 +284,16 @@ pub fn review_clip(
     action: &ReviewClipCmd,
 ) -> Result<i32> {
     let reply = match action {
+        ReviewClipCmd::Standard { .. }
+        | ReviewClipCmd::Talk { .. }
+        | ReviewClipCmd::Use { .. }
+        | ReviewClipCmd::Replay { .. } => match make_command(session, author, action) {
+            Some((command, Some(path))) => {
+                client.send_with(command, "files", files("sound", path)?)?
+            }
+            Some((command, None)) => client.send(command)?,
+            None => bail!("not a clip library command"),
+        },
         ReviewClipCmd::Put {
             file,
             clip,
@@ -163,6 +343,76 @@ fn seconds(frames: u32, timestep: f32) -> f32 {
     frames as f32 * timestep
 }
 
+/// The most frames one review sheet draws, as `clip render` takes them.
+const MAX_SHEET_TIMES: usize = 64;
+
+fn describe_made(text: &mut String, clip: &MadeClip) {
+    let _ = match (clip.clip, clip.revision) {
+        (Some(id), Some(revision)) if clip.wrote => write!(text, "clip {id} revision {revision}"),
+        (Some(id), Some(revision)) => {
+            write!(text, "clip {id} revision {revision}, already written")
+        }
+        _ => write!(text, "would write"),
+    };
+    let _ = write!(
+        text,
+        "  {:?} ({})  {:.2} s, {} lane(s)",
+        clip.title,
+        clip.name,
+        seconds(clip.length, clip.timestep),
+        clip.lanes.len()
+    );
+    if clip.sound {
+        let _ = write!(text, ", with its sound");
+    }
+    if let Some(version) = clip.version {
+        let _ = write!(text, ", for version {version}");
+    }
+    let _ = writeln!(text);
+    if let Some(replays) = clip.replays {
+        let threads: Vec<String> = clip.threads.iter().map(|t| t.0.to_string()).collect();
+        let _ = write!(
+            text,
+            "  replays clip {} revision {}",
+            replays.clip, replays.revision
+        );
+        if !threads.is_empty() {
+            let _ = write!(text, ", commented on in thread(s) {}", threads.join(", "));
+        }
+        let _ = writeln!(text);
+    }
+    if let Some(camera) = clip.camera.first() {
+        let _ = writeln!(
+            text,
+            "  camera centre {:.1},{:.1} height {:.1}",
+            camera.center[0], camera.center[1], camera.height
+        );
+    }
+    if let Some(note) = &clip.note {
+        let _ = writeln!(text, "  {note}");
+    }
+    for mark in &clip.marks {
+        let _ = writeln!(text, "  {:7.3} s  {}", mark.time, mark.label);
+    }
+    if let (Some(id), false) = (clip.clip, clip.marks.is_empty()) {
+        let times: Vec<String> = clip
+            .marks
+            .iter()
+            .take(MAX_SHEET_TIMES)
+            .map(|m| m.time.to_string())
+            .collect();
+        let version = clip.version.map_or_default(|v| format!(" --version {v}"));
+        let _ = writeln!(
+            text,
+            "  sheet: catchlight-editor-cli clip render --clip {id}{version} --times {} --size {}x{} --out {}.png",
+            times.join(","),
+            clip.cell[0],
+            clip.cell[1],
+            clip.name
+        );
+    }
+}
+
 fn describe_sound(sound: &ReviewSound) -> String {
     format!(
         "sound {:.2} s at {} Hz, {}",
@@ -202,8 +452,14 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
                     1.0 / clip.timestep,
                     clip.lanes.len()
                 );
-                if !clip.camera.is_empty() {
-                    let _ = write!(text, ", a moving camera");
+                match clip.camera.len() {
+                    0 => {}
+                    1 => {
+                        let _ = write!(text, ", a still camera");
+                    }
+                    _ => {
+                        let _ = write!(text, ", a moving camera");
+                    }
                 }
                 if let Some(sound) = &clip.sound {
                     let _ = write!(text, ", {}", describe_sound(sound));
@@ -211,10 +467,28 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
                 if let Some(version) = clip.version {
                     let _ = write!(text, ", for version {version}");
                 }
+                if let Some(replays) = clip.replays {
+                    let _ = write!(
+                        text,
+                        ", replaying clip {} revision {}",
+                        replays.clip, replays.revision
+                    );
+                }
                 let _ = writeln!(text);
                 if let Some(note) = &clip.note {
                     let _ = writeln!(text, "  {note}");
                 }
+            }
+        }
+        ResponseBody::ReviewClipsMade { clips, skipped } => {
+            if clips.is_empty() {
+                let _ = writeln!(text, "(no clips to write)");
+            }
+            for clip in clips {
+                describe_made(&mut text, clip);
+            }
+            for skip in skipped {
+                let _ = writeln!(text, "skipped {}: {}", skip.name, skip.why);
             }
         }
         ResponseBody::ReviewClipSound { clip, sound } => {
@@ -466,6 +740,10 @@ mod tests {
             },
             version: Some(3),
             note: Some("watch the fringe".into()),
+            replays: Some(ClipReplay {
+                clip: 2,
+                revision: 1,
+            }),
         };
         let printed = describe(&ResponseBody::ReviewClip { clip }, None).unwrap();
         let human = ReviewAuthor::Human {
@@ -495,5 +773,117 @@ mod tests {
             Ok(Cmd::Review(_))
         ));
         assert!(parse(&["review", "clip", "remove"]).is_err());
+    }
+
+    #[derive(Parser)]
+    struct Clip {
+        #[command(subcommand)]
+        action: ReviewClipCmd,
+    }
+
+    fn made(args: &[&str]) -> std::result::Result<Command, clap::Error> {
+        let mut full = vec!["clip"];
+        full.extend_from_slice(args);
+        let action = Clip::try_parse_from(full)?.action;
+        let author = ReviewAuthor::Human {
+            id: None,
+            name: None,
+        };
+        Ok(make_command(SessionId(1), author, &action)
+            .expect("a clip library command")
+            .0)
+    }
+
+    #[test]
+    fn the_library_commands_name_their_recipe() {
+        let Ok(Command::ReviewClipMake {
+            recipe: ClipRecipe::Standard { only },
+            version: Some(2),
+            dry_run: true,
+            ..
+        }) = made(&[
+            "standard",
+            "--only",
+            "head,body",
+            "--version",
+            "2",
+            "--list",
+        ])
+        else {
+            panic!("the standard clips named");
+        };
+        assert_eq!(only, [StandardClip::Head, StandardClip::Body]);
+        assert!(made(&["standard", "--only", "hands"]).is_err());
+
+        let Ok(Command::ReviewClipMake {
+            recipe:
+                ClipRecipe::Talk {
+                    title: Some(title),
+                    expressions,
+                    ..
+                },
+            ..
+        }) = made(&[
+            "talk",
+            "--sound",
+            "line.wav",
+            "--title",
+            "hello",
+            "--expression",
+            "happy@0.5-3:0.8",
+            "--expression",
+            "sad@4",
+        ])
+        else {
+            panic!("a talk clip with its expressions");
+        };
+        assert_eq!(title, "hello");
+        assert_eq!(
+            expressions,
+            [
+                ExpressionCue {
+                    name: "happy".into(),
+                    from: 0.5,
+                    to: Some(3.0),
+                    weight: Some(0.8),
+                },
+                ExpressionCue {
+                    name: "sad".into(),
+                    from: 4.0,
+                    to: None,
+                    weight: None,
+                },
+            ]
+        );
+        assert!(made(&["talk"]).is_err(), "a talk clip needs its sound");
+        assert!(made(&["talk", "--sound", "a.wav", "--expression", "happy"]).is_err());
+
+        assert!(matches!(
+            made(&["use", "--for", "game", "--seconds", "8"]),
+            Ok(Command::ReviewClipMake {
+                recipe: ClipRecipe::Use {
+                    purpose: ClipUse::Game,
+                    seconds: Some(8.0),
+                },
+                ..
+            })
+        ));
+        assert!(made(&["use", "--for", "radio"]).is_err());
+
+        assert!(matches!(
+            made(&["replay", "--commented"]),
+            Ok(Command::ReviewClipMake {
+                recipe: ClipRecipe::Replay { commented: true, ref clips },
+                ..
+            }) if clips.is_empty()
+        ));
+        assert!(matches!(
+            made(&["replay", "3", "5"]),
+            Ok(Command::ReviewClipMake {
+                recipe: ClipRecipe::Replay { commented: false, ref clips },
+                ..
+            }) if clips == &[3, 5]
+        ));
+        assert!(made(&["replay"]).is_err(), "nothing to replay");
     }
 }

@@ -61,6 +61,7 @@ pub(super) struct ClipDraft {
     pub(super) version: Option<u64>,
     pub(super) note: Option<String>,
     pub(super) key: Option<String>,
+    pub(super) replays: Option<ClipReplay>,
 }
 
 fn bad(why: impl Into<String>) -> EditorError {
@@ -85,7 +86,7 @@ pub fn lanes_of(lanes: &[ClipLane]) -> Result<Vec<Lane>, EditorError> {
 }
 
 /// `None` for a lane naming no target, which a put refuses.
-fn lane_info(lane: &ClipLane) -> Option<LaneInfo> {
+pub(super) fn lane_info(lane: &ClipLane) -> Option<LaneInfo> {
     let target = match lane {
         ClipLane {
             param: Some(param), ..
@@ -184,6 +185,7 @@ impl ReviewState {
                     author: c.author.clone(),
                     version: c.version,
                     note: c.note.clone(),
+                    replays: c.replays,
                 }
             })
             .collect()
@@ -233,6 +235,7 @@ impl ReviewState {
             "camera": draft.camera,
             "version": draft.version,
             "note": note,
+            "replays": draft.replays,
         });
         let scope = draft
             .clip
@@ -308,6 +311,7 @@ impl ReviewState {
                 author,
                 version: draft.version,
                 note,
+                replays: draft.replays,
             },
             keys,
             sound: sound.map(Arc::new),

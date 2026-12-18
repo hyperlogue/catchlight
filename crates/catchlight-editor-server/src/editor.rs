@@ -819,7 +819,8 @@ impl Editor {
             | Command::ReviewClipGet { .. }
             | Command::ReviewClipList { .. }
             | Command::ReviewClipRemove { .. }
-            | Command::ReviewClipSoundGet { .. }) => self.review(command, attachments, payload),
+            | Command::ReviewClipSoundGet { .. }
+            | Command::ReviewClipMake { .. }) => self.review(command, attachments, payload),
             command @ (Command::VersionSave { .. }
             | Command::VersionList { .. }
             | Command::VersionGet { .. }

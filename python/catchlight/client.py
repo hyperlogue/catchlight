@@ -183,6 +183,7 @@ from .protocol_gen import (
     ClipFrames,
     ClipLane,
     ClipRemove,
+    ClipRecipe,
     ClipRender,
     ClipSet,
     ExportManifest,
@@ -243,6 +244,7 @@ from .protocol_gen import (
     ResponseBodyReviewClipPut,
     ResponseBodyReviewClipSound,
     ResponseBodyReviewClips,
+    ResponseBodyReviewClipsMade,
     ResponseBodySessions,
     ResponseBodySlot,
     ResponseBodySlots,
@@ -255,6 +257,7 @@ from .protocol_gen import (
     ReviewClipGet,
     ReviewClipInfo,
     ReviewClipList,
+    ReviewClipMake,
     ReviewClipPut,
     ReviewClipRemove,
     ReviewClipSoundGet,
@@ -1668,6 +1671,36 @@ class Client:
         body, _ = self.send_with(command, attachments)
         if not isinstance(body, ResponseBodyReviewClipPut):
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"review_clip_put answered {body!r}")
+        return body
+
+    def review_clip_make(
+        self,
+        session: SessionId,
+        recipe: ClipRecipe,
+        *,
+        sound: ReviewAttachment | None = None,
+        version: int | None = None,
+        dry_run: bool = False,
+        agent: ReviewIdentity | None = AGENT,
+    ) -> ResponseBodyReviewClipsMade:
+        """Writes review clips from the clip library, made from what the
+        model has: the standard set (`ClipRecipeStandard`), a clip talking to
+        `sound`, a WAV file (`ClipRecipeTalk`), a template of the brief's use
+        (`ClipRecipeUse`), or the clips the person commented on put again
+        (`ClipRecipeReplay`). They are for `version`, the newest when absent.
+        `dry_run` writes nothing and answers what would be written. Making
+        the same clip again for the same version writes nothing."""
+        command = ReviewClipMake(
+            session=session,
+            recipe=recipe,
+            author=_author(agent),
+            version=version,
+            dry_run=dry_run,
+        )
+        attachments = None if sound is None else {"sound": _bytes_of(sound)}
+        body, _ = self.send_with(command, attachments)
+        if not isinstance(body, ResponseBodyReviewClipsMade):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"review_clip_make answered {body!r}")
         return body
 
     def review_clip(self, session: SessionId, clip: int) -> ReviewClip:
