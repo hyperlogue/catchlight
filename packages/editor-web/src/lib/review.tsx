@@ -66,7 +66,7 @@ export interface ReviewState {
   agents: readonly ReviewAgent[];
   phase: AgentPhase;
   reviewer: Reviewer | undefined;
-  /** Human comments on open threads still held back from the agent. */
+  /** Human comments still held back from the agent, resolved threads' included. */
   unsent: number;
   /** Threads sent and not yet taken by an agent. */
   waiting: number;
@@ -222,7 +222,7 @@ export function ReviewProvider({
           : agents.length > 0
             ? "away"
             : "absent",
-      unsent: open.reduce((n, thread) => n + thread.comments.filter(isUnsent).length, 0),
+      unsent: review.threads.reduce((n, thread) => n + thread.comments.filter(isUnsent).length, 0),
       waiting: open.filter((thread) => thread.comments.some((c) => c.delivery === "sent")).length,
       replied: open.filter(agentSpokeLast).length,
       busy: pending > 0,

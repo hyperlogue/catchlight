@@ -74,10 +74,11 @@ fn agent_names(agents: &[ReviewAgent]) -> String {
         .join(", ")
 }
 
-/// What the review holds for the agent and from it, on open threads.
+/// What the review holds for the agent and from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
-    /// Human comments on open threads still held back from the agent.
+    /// Human comments still held back from the agent, resolved threads'
+    /// included: sending delivers those too.
     pub unsent: usize,
     /// Open threads sent and not yet taken by an agent.
     pub waiting: usize,
@@ -95,7 +96,9 @@ impl Counts {
                 .filter(|t| t.status == ThreadStatus::Open)
         };
         Self {
-            unsent: open()
+            unsent: review
+                .threads
+                .iter()
                 .map(|t| t.comments.iter().filter(|c| is_unsent(c)).count())
                 .sum(),
             waiting: open()

@@ -97,12 +97,12 @@ pub(super) struct Thread {
 }
 
 impl Thread {
+    /// A resolved thread is handed over too: the person's last words on it
+    /// still reach the agent.
     fn handed_over(&self) -> bool {
-        self.status == ThreadStatus::Open
-            && self
-                .comments
-                .iter()
-                .any(|c| c.delivery == ReviewDelivery::Sent)
+        self.comments
+            .iter()
+            .any(|c| c.delivery == ReviewDelivery::Sent)
     }
 
     fn holder(&self) -> Option<&ReviewIdentity> {
@@ -778,9 +778,6 @@ impl ReviewState {
     pub(super) fn submit(&mut self) -> bool {
         let mut changed = false;
         for thread in &mut self.threads {
-            if thread.status != ThreadStatus::Open {
-                continue;
-            }
             for comment in &mut thread.comments {
                 if comment.delivery == ReviewDelivery::Unsent {
                     comment.delivery = ReviewDelivery::Sent;
@@ -839,11 +836,10 @@ impl ReviewState {
     ) -> Result<(Vec<ThreadId>, Vec<ReviewHeld>), EditorError> {
         let comments = comments_of(batch)?;
         let sent = |thread: &Thread, id: u64| {
-            thread.status == ThreadStatus::Open
-                && thread
-                    .comments
-                    .iter()
-                    .any(|c| c.comment == id && c.delivery == ReviewDelivery::Sent)
+            thread
+                .comments
+                .iter()
+                .any(|c| c.comment == id && c.delivery == ReviewDelivery::Sent)
         };
         if !comments
             .iter()
@@ -873,11 +869,14 @@ impl ReviewState {
                     comment.delivery = ReviewDelivery::Delivered;
                 }
             }
-            thread.claim = Some(Claim {
-                holder: who.clone(),
-                since: Stamp::now(),
-            });
-            claimed.push(thread.id);
+            // A resolved thread is only read: there is nothing to work on.
+            if thread.status == ThreadStatus::Open {
+                thread.claim = Some(Claim {
+                    holder: who.clone(),
+                    since: Stamp::now(),
+                });
+                claimed.push(thread.id);
+            }
         }
         self.hear(who, Heard::Took);
         Ok((claimed, held))

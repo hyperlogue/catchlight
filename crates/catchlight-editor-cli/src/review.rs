@@ -16,7 +16,7 @@ use crate::args::{parse_camera, read_json};
 /// (a refused command or failed delivery) and 2 (clap's usage error).
 pub const TIMED_OUT: i32 = 3;
 /// What `fetch` or `watch` printed changed before it was acknowledged: the
-/// comments were deleted, resolved or taken by another agent meanwhile.
+/// comments were deleted or taken by another agent meanwhile.
 pub const SUPERSEDED: i32 = 4;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -1101,6 +1101,12 @@ pub fn describe(body: &ResponseBody, all: bool, saved: Option<&Saved>) -> Option
                      your claim on it. Resolving is the person's call. Unless you listen\n\
                      (`review listen`), run `review watch` again to wait for more."
                 );
+                if threads.iter().any(|t| t.status == ThreadStatus::Resolved) {
+                    let _ = writeln!(
+                        out,
+                        "A resolved thread brings the person's last words on it; it needs no reply."
+                    );
+                }
                 if threads
                     .iter()
                     .flat_map(|t| &t.comments)

@@ -295,8 +295,8 @@ happened:
 
 - `0`: the comments were delivered; act on them.
 - `3`: `watch --timeout <seconds>` passed with nothing sent.
-- `4`: they changed before the acknowledgment (deleted, resolved, or taken by
-  another agent); disregard the output and run `review fetch` or `watch` again.
+- `4`: they changed before the acknowledgment (deleted, or taken by another
+  agent); disregard the output and run `review fetch` or `watch` again.
 - `1`: they could not be saved, printed or acknowledged; they stay pending,
   so fix the cause and fetch again, expecting the same comments.
 
@@ -316,8 +316,10 @@ Then, for every thread printed:
    refused.
 3. If you wait with `watch` rather than listen, run `review watch` again.
 
-Reply to every thread you were given, even when the answer is a question or
-"not done, because …": the thread shows as yours until you do. Never resolve
+Reply to every open thread you were given, even when the answer is a
+question or "not done, because …": the thread shows as yours until you do.
+A thread the user resolved comes with their last words on it and needs no
+reply. Never resolve
 a thread; the user does that when they are satisfied. `review list` shows the
 open threads, who is working on each and which agents are around, and
 `review open --node <id> -m "…"` (or `--param`, `--texture`, `--slot <node>

@@ -312,7 +312,7 @@ fn deleting_the_only_comment_deletes_the_thread_and_ids_are_not_reused() {
 }
 
 #[test]
-fn a_resolved_thread_is_not_handed_over_and_a_human_reply_reopens_it() {
+fn a_human_reply_reopens_a_resolved_thread() {
     let mut f = Fixture::new();
     let session = f.session;
     f.open(ReviewTarget::Model, human());
@@ -321,9 +321,6 @@ fn a_resolved_thread_is_not_handed_over_and_a_human_reply_reopens_it() {
         thread: ThreadId(1),
         status: ThreadStatus::Resolved,
     });
-    f.ok(Command::ReviewSubmit { session });
-    assert_eq!(deliveries(&f.review().threads[0]), [ReviewDelivery::Unsent]);
-
     let reopened = match f.ok(Command::ReviewCommentAdd {
         session,
         thread: ThreadId(1),
@@ -351,6 +348,47 @@ fn a_resolved_thread_is_not_handed_over_and_a_human_reply_reopens_it() {
         other => panic!("{other:?}"),
     };
     assert_eq!(resolved.holder, None);
+}
+
+#[test]
+fn a_reply_on_a_thread_resolved_before_send_is_still_delivered() {
+    let mut f = Fixture::new();
+    let session = f.session;
+    f.open(ReviewTarget::Model, agent("claude"));
+    f.ok(Command::ReviewCommentAdd {
+        session,
+        thread: ThreadId(1),
+        author: human(),
+        body: "fixed, thanks".into(),
+        images: Vec::new(),
+        key: None,
+        version: None,
+        place: None,
+        options: Vec::new(),
+    });
+    f.ok(Command::ReviewThreadSet {
+        session,
+        thread: ThreadId(1),
+        status: ThreadStatus::Resolved,
+    });
+    f.ok(Command::ReviewSubmit { session });
+    let (threads, batch) = f.fetch("claude");
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].status, ThreadStatus::Resolved);
+    assert_eq!(
+        deliveries(&threads[0]),
+        [ReviewDelivery::Delivered, ReviewDelivery::Sent]
+    );
+    let (claimed, held) = f.ack("claude", &batch.unwrap()).unwrap();
+    assert!(claimed.is_empty() && held.is_empty(), "nothing to work on");
+    let thread = &f.review().threads[0];
+    assert_eq!(thread.status, ThreadStatus::Resolved);
+    assert_eq!(thread.holder, None);
+    assert_eq!(
+        deliveries(thread),
+        [ReviewDelivery::Delivered, ReviewDelivery::Delivered]
+    );
+    assert_eq!(f.fetch("claude").1, None);
 }
 
 #[test]
