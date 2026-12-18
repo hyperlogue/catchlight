@@ -20,7 +20,7 @@ mod pass;
 mod pipelines;
 mod resources;
 mod scene;
-pub use scene::{BlurTier, SceneInstance, SceneItem, SceneRenderer, SceneStats};
+pub use scene::{BlurMode, BlurTier, SceneInstance, SceneItem, SceneRenderer, SceneStats};
 mod targets;
 #[cfg(test)]
 mod tests;

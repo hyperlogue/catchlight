@@ -157,6 +157,15 @@ window.start = async () => {
     }
     return counts;
   };
+  const sceneCamera = scene.camera.current;
+  const sigma = 5;
+  scene.camera.set({ focus_depth: 1, defocus_strength: sigma * sceneCamera.height / (stage.height * scene.info.layout.reference_height) });
+  const gaussian = await picture(stage);
+  scene.blurMode = 'disk';
+  const disk = await picture(stage);
+  scene.blurMode = 'gaussian';
+  result.blur = { changed: changed(gaussian, disk), restored: changed(gaussian, await picture(stage)) };
+  scene.camera.set(sceneCamera);
   const [first, second] = left.clips();
   left.play(first);
   right.play(second);
@@ -227,6 +236,7 @@ export async function playerDraws(root, output, releases) {
           if (tier === 'webgl2') assert.match(result.reuse, /^WebGL2 context lost.*fresh canvas/);
           assert(result.cast.left[0] > 0 && !result.cast.left[1], 'Only the left actor opens her mouth');
           assert(!result.cast.right[0] && result.cast.right[1] > 0, 'Only the right actor opens her mouth');
+          assert(result.blur.changed > 0 && !result.blur.restored, 'Switching to a disk changes defocus and Gaussian restores it');
           assert(result.cast.together && result.cast.independent, 'Each placement has its own clip and voice');
           assert.deepEqual(result.corner, [255, 0, 0, 255]);
           assert(result.drawn > result.pixels / 20, 'The model must be drawn');

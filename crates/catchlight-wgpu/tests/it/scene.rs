@@ -545,3 +545,78 @@ fn scene_blur_matches_the_discrete_gaussian_at_both_scratch_resolutions() {
         }
     }
 }
+
+#[test]
+fn disk_aperture_matches_a_circular_convolution_and_switches_without_reloading() {
+    use catchlight_wgpu::BlurMode;
+    let ctx = target();
+    let view = ctx.target().create_view(&Default::default());
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    assert_eq!(renderer.blur_mode, BlurMode::Gaussian);
+    let mut dot = common::Build::new();
+    let tex = dot.texture(common::solid_texture(8, 8, [255; 4]));
+    let mut mesh = common::quad(0.25, 0.25);
+    mesh.uvs.fill(0.5);
+    let part = dot.part(&dot.root(), "light", 0., mesh, &tex, |_| {});
+    let routes = HashMap::from([(part, 0)]);
+    let mut puppet = Puppet::new(&dot.model);
+    puppet.tick(&dot.model, 0.);
+    let sources = [SceneInstance {
+        model: &dot.model,
+        puppet: &puppet,
+        routes: &routes,
+    }];
+    let mut draw = |mode, sigma, reduction| {
+        renderer.blur_mode = mode;
+        let stats = renderer
+            .render(
+                &sources,
+                &[item(0, BlendMode::Normal, sigma)],
+                Framing::centered(2.),
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap();
+        assert_eq!(stats.max_reduction, reduction);
+        assert_eq!(stats.filters, u32::from(sigma > 0.));
+        ctx.read_rgba().unwrap()
+    };
+    let gaussian = draw(BlurMode::Gaussian, 4., 1);
+    assert_eq!(draw(BlurMode::Disk, 0., 1), draw(BlurMode::Gaussian, 0., 1));
+    for (sigma, k) in [(0.01, 1), (2.35, 1), (4., 1), (6., 1), (8., 2), (17., 4)] {
+        let pixels = draw(BlurMode::Disk, sigma, k);
+        // Naive convolution of the 8x8 light, independent of the shader's
+        // row extents, paired samples and crop coordinates.
+        let k = k as i32;
+        let radius = 2. * sigma / k as f32;
+        let weight = |x: i32, y: i32| (radius + 0.5 - (x as f32).hypot(y as f32)).clamp(0., 1.);
+        let span = radius.ceil() as i32;
+        let total = (-span..=span)
+            .flat_map(|x| (-span..=span).map(move |y| weight(x, y)))
+            .sum::<f32>();
+        let light = 28 / k..36 / k;
+        let alpha = |x: i32, y: i32| {
+            light
+                .clone()
+                .flat_map(|i| light.clone().map(move |j| weight(x - i, y - j)))
+                .sum::<f32>()
+                / total
+        };
+        let axis = |x: usize| {
+            let at = (x as f32 + 0.5) / k as f32 - 0.5;
+            (at.floor() as i32, at - at.floor())
+        };
+        for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (x, u) = axis(i % 64);
+            let (y, v) = axis(i / 64);
+            let row = |j| alpha(x, j) * (1. - u) + alpha(x + 1, j) * u;
+            let expected = ((row(y) * (1. - v) + row(y + 1) * v) * 255.).round() as u8;
+            assert!(
+                pixel[3].abs_diff(expected) <= 2,
+                "sigma {sigma}, reduction {k}, pixel {i}, expected {expected}, got {}",
+                pixel[3]
+            );
+        }
+    }
+    assert_eq!(draw(BlurMode::Gaussian, 4., 1), gaussian);
+}

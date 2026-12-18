@@ -12,6 +12,7 @@ use catchlight_wgpu::{
 
 use catchlight_extension_scene::{Cast, Recipe, Scene};
 use catchlight_player::composition::Composition;
+pub use catchlight_wgpu::BlurMode;
 use catchlight_wgpu::{RenderTarget, SceneRenderer};
 use glam::Vec2;
 use std::collections::BTreeMap;
@@ -54,6 +55,13 @@ struct Ensemble {
 }
 
 impl Performance {
+    /// Select the scene's depth-of-field filter. Single puppets have no depth planes.
+    pub const fn set_blur_mode(&mut self, mode: BlurMode) {
+        if let Some(ensemble) = &mut self.ensemble {
+            ensemble.renderer.blur_mode = mode;
+        }
+    }
+
     pub fn from_recipe(
         recipe: &Recipe,
         models: &BTreeMap<String, Model>,

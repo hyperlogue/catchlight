@@ -4,8 +4,8 @@ use crate::{Camera, Config, Frame, ModelSpec, render::CachedModel};
 use anyhow::{Context, Result, ensure};
 use catchlight_core::{BlendMode, Model, NodeId, Puppet};
 use catchlight_wgpu::{
-    Framing, PrepareOptions, RenderContext, RenderTarget, SceneInstance, SceneItem, SceneRenderer,
-    WgpuRenderer,
+    BlurMode, Framing, PrepareOptions, RenderContext, RenderTarget, SceneInstance, SceneItem,
+    SceneRenderer, WgpuRenderer,
 };
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::HashMap;
@@ -19,6 +19,7 @@ pub struct SceneCase {
     sigma: [f32; 3],
     shift: Vec2,
     reduced: bool,
+    mode: BlurMode,
 }
 
 pub fn configs() -> impl Iterator<Item = Config> {
@@ -27,6 +28,7 @@ pub fn configs() -> impl Iterator<Item = Config> {
         sigma: [0.; 3],
         shift: Vec2::ZERO,
         reduced: false,
+        mode: BlurMode::Gaussian,
     };
     let soft = SceneCase {
         sigma: [6., 2.5, 4.25],
@@ -52,6 +54,23 @@ pub fn configs() -> impl Iterator<Item = Config> {
             SceneCase {
                 clear: wgpu::Color::TRANSPARENT,
                 ..soft
+            },
+        ),
+        (
+            "disk",
+            SceneCase {
+                mode: BlurMode::Disk,
+                clear: wgpu::Color::TRANSPARENT,
+                ..soft
+            },
+        ),
+        (
+            "disk_reduced",
+            SceneCase {
+                mode: BlurMode::Disk,
+                sigma: [11., 0., 8.5],
+                reduced: true,
+                ..shifted
             },
         ),
         ("shifted_focus", shifted),
@@ -210,11 +229,7 @@ impl Fixture {
         })
     }
 
-    pub fn render(
-        &mut self,
-        case: SceneCase,
-        camera: Camera,
-    ) -> Result<(Vec<u8>, u32, u32)> {
+    pub fn render(&mut self, case: SceneCase, camera: Camera) -> Result<(Vec<u8>, u32, u32)> {
         let sources: Vec<_> = self
             .instances
             .iter()
@@ -234,7 +249,8 @@ impl Fixture {
                 blend_mode,
             })
             .collect();
-        self.renderer.scratch_budget = if case.reduced {
+        self.renderer.blur_mode = case.mode;
+        self.renderer.scratch_budget = if case.reduced && case.mode == BlurMode::Gaussian {
             1024 * 1024
         } else {
             16 * 1024 * 1024

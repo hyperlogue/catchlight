@@ -1,4 +1,6 @@
 //! Ordered composition of independent model tables on a shared device.
+mod filter;
+
 use super::*;
 use crate::{DrawableInfo, MaskSourceData, PrepareOptions, RenderCache, RenderList};
 use catchlight_core::{Model, NodeId, NodeIdx, Puppet};
@@ -34,6 +36,16 @@ pub struct SceneStats {
     pub models: usize,
 }
 
+/// Scene-wide defocus filter. Independent of the authored camera and depth planes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlurMode {
+    #[default]
+    Gaussian,
+    /// Uniform circular aperture of radius 2σ, matching the Gaussian's
+    /// variance on each axis. Large disks use a lower-resolution plane.
+    Disk,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BlurTier {
     pub reduction: u32,
@@ -42,6 +54,16 @@ pub struct BlurTier {
 }
 impl BlurTier {
     pub fn choose((w, h): (u32, u32), sigma: f32, limit: u32, budget: u64) -> RendererResult<Self> {
+        Self::for_mode((w, h), sigma, limit, budget, BlurMode::Gaussian)
+    }
+
+    fn for_mode(
+        (w, h): (u32, u32),
+        sigma: f32,
+        limit: u32,
+        budget: u64,
+        mode: BlurMode,
+    ) -> RendererResult<Self> {
         if sigma < 0. || !sigma.is_finite() || w == 0 || h == 0 || w.max(h) > limit {
             return Err(RendererError::Scene(
                 "invalid blur or output dimensions".into(),
@@ -53,7 +75,9 @@ impl BlurTier {
             let pad = (3. * s).ceil() as u32;
             let padded = |v: u32| v.div_ceil(k).saturating_add(pad.saturating_mul(2));
             let size = (padded(w), padded(h));
-            if Self::fits(size, limit, budget) {
+            // Bound quadratic disk sampling on large focus pulls. The existing
+            // projection and crop preserve the radius in output pixels.
+            if (mode == BlurMode::Gaussian || s <= 6.) && Self::fits(size, limit, budget) {
                 return Ok(Self {
                     reduction: k,
                     sigma: s,
@@ -140,7 +164,8 @@ pub struct SceneRenderer {
     output: Scratch,
     padded: BTreeMap<Pool, Scratch>,
     exact_borders: bool,
-    filter: Option<Filter>,
+    filters: filter::Filters,
+    pub blur_mode: BlurMode,
     pub scratch_budget: u64,
     pub force_isolation: bool,
     options: PrepareOptions,
@@ -164,7 +189,7 @@ struct Scratch {
     targets: FrameTargets,
     plane: Option<CompositeTexture>,
     isolated: Option<CompositeTexture>,
-    horizontal: Option<CompositeTexture>,
+    intermediate: Option<CompositeTexture>,
 }
 fn buffer(
     base: &WgpuRenderer,
@@ -244,7 +269,8 @@ impl SceneRenderer {
             // into an oversized viewport, even for a subpixel kernel.
             exact_borders: cfg!(target_arch = "wasm32")
                 && base.device.adapter_info().backend == wgpu::Backend::Gl,
-            filter: None,
+            filters: filter::Filters::default(),
+            blur_mode: BlurMode::default(),
             scratch_budget: 256 * 1024 * 1024,
             force_isolation: false,
             options,
@@ -463,7 +489,7 @@ impl SceneRenderer {
                 ));
             }
             let tier = if item.sigma > 0. {
-                BlurTier::choose(size, item.sigma, limit, self.scratch_budget)?
+                BlurTier::for_mode(size, item.sigma, limit, self.scratch_budget, self.blur_mode)?
             } else {
                 BlurTier {
                     size,
@@ -514,17 +540,17 @@ impl SceneRenderer {
         }) {
             let item = run[0].item;
             let mut tier = run[0].tier;
-            let scratch = if item.sigma > 0. {
+            let (scratch, filtered) = if item.sigma > 0. {
                 let pool = self.pool(tier);
                 let padded = self.padded.entry(pool).or_default();
                 tier.size = padded.size;
-                padded
+                (padded, Some(&mut self.output.plane))
             } else {
-                &mut self.output
+                (&mut self.output, None)
             };
             stats.max_reduction = stats.max_reduction.max(tier.reduction);
             let separate = item.blend_mode != BlendMode::Normal;
-            let group = (separate || item.sigma > 0.)
+            let group = (separate || filtered.is_some())
                 .then(|| buffer(&self.base, &mut scratch.plane, &mut stats, tier.size));
             let dest = group
                 .as_ref()
@@ -577,32 +603,12 @@ impl SceneRenderer {
                 }
             }
             if let Some(mut source) = group {
-                if item.sigma > 0. {
-                    let filter = self.filter.get_or_insert_with(|| Filter::new(&self.base));
-                    let tmp = buffer(&self.base, &mut scratch.horizontal, &mut stats, tier.size);
-                    let out = buffer(&self.base, &mut self.output.plane, &mut stats, size);
-                    let scale = Vec2::new(
-                        size.0 as f32 / tier.size.0 as f32,
-                        size.1 as f32 / tier.size.1 as f32,
-                    ) / tier.reduction as f32;
-                    // A linear sample at the weighted midpoint of two adjacent
-                    // texels gives both Gaussian taps. Upsampling the final
-                    // crop moves the sample grid off texel centres.
-                    let vertical_taps = if tier.reduction == 1 { 2. } else { 1. };
-                    filter.pass(
-                        &mut self.base,
-                        &mut encoder,
-                        &source,
-                        &tmp,
-                        [1., 0., tier.sigma, 2., 1., 1., 0., 0.],
-                    );
-                    filter.pass(
-                        &mut self.base,
-                        &mut encoder,
-                        &tmp,
-                        &out,
-                        [0., 1., tier.sigma, vertical_taps, scale.x, scale.y, 0., 0.],
-                    );
+                if let Some(filtered) = filtered {
+                    let out = buffer(&self.base, filtered, &mut stats, size);
+                    let filter = self.filters.get(&self.base, self.blur_mode);
+                    filter.apply(&mut self.base, &mut encoder, &source, &out, tier, |base| {
+                        buffer(base, &mut scratch.intermediate, &mut stats, tier.size)
+                    });
                     source = out;
                     stats.filters += 1;
                 }
@@ -683,128 +689,5 @@ impl Scratch {
         } else {
             base.blit_composite(encoder, blit, target, mode);
         }
-    }
-}
-
-struct Filter(wgpu::RenderPipeline);
-
-impl Filter {
-    fn new(base: &WgpuRenderer) -> Self {
-        let device = &base.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Gaussian plane filter"),
-            source: wgpu::ShaderSource::Wgsl(
-                r"
-struct Vertex { @builtin(position) position:vec4f, @location(0) uv:vec2f }
-@vertex fn vs(@builtin(vertex_index) id:u32)->Vertex{
-    let uv=vec2f(f32((id<<1u)&2u),f32(id&2u));
-    return Vertex(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.,1.),uv);
-}
-struct Kernel { axis:vec2f, sigma:f32, taps:f32, crop:vec2f, pad:vec2f }
-@group(0) @binding(0) var source:texture_2d<f32>;
-@group(0) @binding(1) var linear_sampler:sampler;
-@group(0) @binding(2) var<uniform> kernel:Kernel;
-@fragment fn fs(in:Vertex)->@location(0) vec4f{
-    let uv=(in.uv-vec2f(0.5))*kernel.crop+vec2f(0.5);
-    let unit=kernel.axis/vec2f(textureDimensions(source));
-    var total=textureSampleLevel(source,linear_sampler,uv,0.);
-    var weight=1.;
-    let radius=i32(ceil(3.*kernel.sigma));
-    let taps=i32(kernel.taps);
-    for(var i=1;i<=radius;i+=taps){
-        let a=f32(i)/kernel.sigma;
-        let b=f32(i+1)/kernel.sigma;
-        let w0=exp(-0.5*a*a);
-        let w1=select(0.,exp(-0.5*b*b),taps==2 && i<radius);
-        let w=w0+w1;
-        let shift=(f32(i)+w1/max(w,1e-20))*unit;
-        total+=w*(textureSampleLevel(source,linear_sampler,uv-shift,0.)+
-                  textureSampleLevel(source,linear_sampler,uv+shift,0.));
-        weight+=2.*w;
-    }
-    return total/weight;
-}
-"
-                .into(),
-            ),
-        });
-        Self(
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Gaussian blur"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs"),
-                    targets: &[Some(base.shared.surface_format.into())],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            }),
-        )
-    }
-    fn pass(
-        &self,
-        base: &mut WgpuRenderer,
-        encoder: &mut wgpu::CommandEncoder,
-        source: &CompositeTexture,
-        dest: &CompositeTexture,
-        data: [f32; 8],
-    ) {
-        // Each pass needs a distinct aligned slot until the submit completes.
-        const { assert!(size_of::<[f32; 8]>() <= size_of::<PartUniform>()) };
-        let offset = base.part_uniforms.reserve(base.shared.part_uniform_stride);
-        let bytes = bytemuck::cast_slice(&data);
-        base.part_uniforms.write(offset, bytes);
-        let group = base.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Gaussian source"),
-            layout: &self.0.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&source.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&base.shared.blit_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: base.part_uniforms.buffer(),
-                        offset,
-                        size: wgpu::BufferSize::new(bytes.len() as u64),
-                    }),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Gaussian filter pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &dest.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&self.0);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
     }
 }

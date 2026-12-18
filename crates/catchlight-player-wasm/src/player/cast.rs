@@ -4,7 +4,7 @@ use catchlight_core::{Model, NodeId, ParamId, Vec2, camera::Framing};
 use catchlight_extension_scene::{Binding, Camera, Cast, Error, Placement};
 use catchlight_player::composition::{Composition, transition};
 use catchlight_scene_render::RenderComposition;
-use catchlight_wgpu::{PrepareOptions, SceneRenderer};
+use catchlight_wgpu::{BlurMode, PrepareOptions, SceneRenderer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
@@ -60,6 +60,9 @@ enum Command {
         enabled: Option<bool>,
     },
     Info,
+    BlurMode {
+        disk: bool,
+    },
     GetCamera,
     Occupancy {
         id: String,
@@ -180,6 +183,14 @@ impl CastPlayer {
         let live = &mut active.cast;
         let mut edited = None;
         let result = match cmd {
+            Command::BlurMode { disk } => {
+                active.renderer.blur_mode = if disk {
+                    BlurMode::Disk
+                } else {
+                    BlurMode::Gaussian
+                };
+                Value::Null
+            }
             Command::Install { .. } => return Err(Error("unexpected install".into())),
             Command::Place {
                 id,

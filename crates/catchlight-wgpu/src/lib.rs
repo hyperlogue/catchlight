@@ -41,9 +41,9 @@ pub use gpu::{Acquired, GpuContext, SurfaceContext};
 pub use headless::{Background, RenderContext};
 pub use render_cache::{CacheStats, PrepareOptions, RenderCache, collect};
 pub use renderer::{
-    BlurTier, CAMERA_RING_SLOTS, DeformSet, Frame, FrameStats, FrameTargets, PipelineOptions,
-    Pipelines, Recorded, RenderStats, RenderTarget, RendererError, RendererResult, SceneInstance,
-    SceneItem, SceneRenderer, SceneStats, StencilMode, Submission, WgpuRenderer,
+    BlurMode, BlurTier, CAMERA_RING_SLOTS, DeformSet, Frame, FrameStats, FrameTargets,
+    PipelineOptions, Pipelines, Recorded, RenderStats, RenderTarget, RendererError, RendererResult,
+    SceneInstance, SceneItem, SceneRenderer, SceneStats, StencilMode, Submission, WgpuRenderer,
 };
 
 #[must_use]

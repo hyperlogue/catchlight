@@ -5,6 +5,7 @@ import type { PlayerModule, WasmGpu, WasmOwned, WasmPlayer } from "./wasm.js";
 
 type XY = [number, number];
 type Bytes = Uint8Array | ArrayBuffer;
+export type BlurMode = "gaussian" | "disk";
 export type LayerBinding =
   | { node: string; zone?: never; layer: string }
   | { zone: string; node?: never; layer: string };
@@ -145,6 +146,7 @@ export class ScenePlayer {
   #keys = new Set<SceneModel>();
   #assets: string[] = [];
   #installed = false;
+  #blurMode: BlurMode = "gaussian";
   private constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly gpu: WasmGpu,
@@ -179,6 +181,14 @@ export class ScenePlayer {
     if (!["info", "get_camera", "pick", "coordinates", "occupancy", "clips", "playing", "voice"].includes(op)) this.viewport.invalidate();
     return JSON.parse(output) as T;
   };
+  /** Per-player filter, retained across scenes. Disk uses a circular aperture and costs more than Gaussian. */
+  get blurMode(): BlurMode { return this.#blurMode; }
+  set blurMode(mode: BlurMode) {
+    if (mode !== "gaussian" && mode !== "disk") throw new Error("Unknown scene blur mode");
+    if (this.#disposed) throw new Error("Scene player closed");
+    if (this.#installed) this.#command("blur_mode", { disk: mode === "disk" });
+    this.#blurMode = mode;
+  }
   get info(): SceneInfo { return this.#command("info"); }
   get castSlots(): { id: string; name: string; layer: string }[] {
     return this.info.layout.planes.flatMap(p => p.layers.flatMap(l =>
@@ -242,6 +252,7 @@ export class ScenePlayer {
     }
     for (const old of this.#assets) this.cast.release(old);
     this.#assets = owned;
+    if (!this.#installed && this.#blurMode === "disk") this.#command("blur_mode", { disk: true });
     this.#installed = true;
     this.viewport.start();
     return this;
