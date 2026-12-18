@@ -224,6 +224,17 @@ pub enum ResponseBody {
         )]
         results: Vec<ResponseBody>,
     },
+    /// What `edit_validate` found: the edits are valid, and nothing was
+    /// applied.
+    EditValidated {
+        /// Whether applying the edits would change the model.
+        would_change: bool,
+        #[expect(
+            clippy::use_self,
+            reason = "the Python generator reads type names from this source literally"
+        )]
+        results: Vec<ResponseBody>,
+    },
     BindingCells {
         node: NodeId,
         #[serde(flatten)]

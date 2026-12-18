@@ -1172,7 +1172,9 @@ class EditApply:
 
 @dataclass(frozen=True, kw_only=True)
 class EditValidate:
-    """Evaluate the same list on a captured clone without publishing it."""
+    """Evaluate the same list on a captured clone without publishing it;
+    answered with [`ResponseBody::EditValidated`].
+    """
 
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "edit_validate"
@@ -6510,6 +6512,24 @@ class ResponseBodyEditResults:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyEditValidated:
+    """What `edit_validate` found: the edits are valid, and nothing was
+    applied.
+    """
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "edit_validated"
+
+    # Whether applying the edits would change the model.
+    would_change: bool
+    results: list[ResponseBody]
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyBindingCells:
     TAG_FIELD: ClassVar[str] = "result"
     TAG: ClassVar[str] = "binding_cells"
@@ -7483,6 +7503,7 @@ ResponseBody = (
     | ResponseBodyGeometrySample
     | ResponseBodyEditHistory
     | ResponseBodyEditResults
+    | ResponseBodyEditValidated
     | ResponseBodyBindingCells
     | ResponseBodyEmpty
     | ResponseBodySession
@@ -7558,6 +7579,7 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "geometry_sample": ResponseBodyGeometrySample,
     "edit_history": ResponseBodyEditHistory,
     "edit_results": ResponseBodyEditResults,
+    "edit_validated": ResponseBodyEditValidated,
     "binding_cells": ResponseBodyBindingCells,
     "empty": ResponseBodyEmpty,
     "session": ResponseBodySession,
@@ -8843,6 +8865,7 @@ __all__ = [
     "ResponseBodyGeometrySample",
     "ResponseBodyEditHistory",
     "ResponseBodyEditResults",
+    "ResponseBodyEditValidated",
     "ResponseBodyBindingCells",
     "ResponseBodyEmpty",
     "ResponseBodySession",

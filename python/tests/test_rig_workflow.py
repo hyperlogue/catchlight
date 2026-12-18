@@ -28,7 +28,7 @@ def test_cut_preserves_authored_holes_slots_welds_geometry_and_undo(client: Clie
     fork = client.fork(source, if_rev=revision)
     edits = recipe.cut_edits(client, fork, 0)
     validated = client.apply(fork, edits, if_rev=0, validate=True)
-    assert validated.changed
+    assert validated.would_change
     assert client.revision(fork) == 0
     assert client.export_model(fork) == before
     client.apply(fork, edits, if_rev=0)

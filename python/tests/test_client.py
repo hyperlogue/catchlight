@@ -212,11 +212,12 @@ def test_atomic_failures_keep_operation_and_limit_metadata(client: Client) -> No
 
 
 def test_validation_returns_results_without_publishing(client: Client) -> None:
-    from catchlight import EditOpNodeSet
+    from catchlight import EditOpNodeSet, ResponseBodyEditValidated
 
     session = client.new()
     result = client.apply(session, [EditOpNodeSet(node="root", name="Candidate")], validate=True)
-    assert result.changed
+    assert isinstance(result, ResponseBodyEditValidated)
+    assert result.would_change
     assert client.revision(session) == 0
     assert len(client.history(session).entries) == 1
 

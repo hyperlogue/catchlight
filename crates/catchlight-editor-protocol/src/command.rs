@@ -590,7 +590,8 @@ pub enum Command {
         if_rev: u64,
         edits: Vec<EditOp>,
     },
-    /// Evaluate the same list on a captured clone without publishing it.
+    /// Evaluate the same list on a captured clone without publishing it;
+    /// answered with [`ResponseBody::EditValidated`].
     #[serde(rename = "edit_validate")]
     #[command(ServerQuery)]
     EditValidate {

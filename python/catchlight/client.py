@@ -113,6 +113,7 @@ from .protocol_gen import (
     ResponseBodySessionFork,
     ResponseBodyModelExport,
     ResponseBodyEditResults,
+    ResponseBodyEditValidated,
     ResponseBodyEditHistory,
     ResponseBodyModelDiff,
     ResponseBodyTexture,
@@ -1035,14 +1036,17 @@ class Client:
     def apply(
         self, session: SessionId, edits: Sequence[EditOp], *,
         if_rev: int | None = None, validate: bool = False,
-    ) -> ResponseBodyEditResults:
-        """`ProtocolError.op_index` identifies a failed operation."""
+    ) -> ResponseBodyEditResults | ResponseBodyEditValidated:
+        """`ProtocolError.op_index` identifies a failed operation. With
+        `validate`, nothing is applied and the reply says whether applying
+        would change the model."""
         command = EditValidate if validate else EditApply
         body = self.send(command(
             session=session, if_rev=self.require_revision(session, if_rev),
             edits=list(edits),
         ))
-        if not isinstance(body, ResponseBodyEditResults):
+        wanted = ResponseBodyEditValidated if validate else ResponseBodyEditResults
+        if not isinstance(body, wanted):
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"{command.CMD} answered {body!r}")
         return body
 

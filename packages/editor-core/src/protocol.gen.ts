@@ -3032,6 +3032,14 @@ export type ResponseBody =
     results: Array<ResponseBody>,
   }
   | {
+    "result": "edit_validated",
+    /**
+     * Whether applying the edits would change the model.
+     */
+    would_change: boolean,
+    results: Array<ResponseBody>,
+  }
+  | {
     "result": "binding_cells",
     node: NodeId,
     target: BindingTarget,

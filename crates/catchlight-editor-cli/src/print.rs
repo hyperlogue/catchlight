@@ -35,6 +35,7 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::ModelStructure { .. }
         | ResponseBody::GeometrySample { .. }
         | ResponseBody::EditResults { .. }
+        | ResponseBody::EditValidated { .. }
         | ResponseBody::BindingCells { .. }
         | ResponseBody::SessionFork { .. }
         | ResponseBody::ModelExport { .. }

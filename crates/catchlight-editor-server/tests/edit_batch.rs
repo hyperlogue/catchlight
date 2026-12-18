@@ -164,7 +164,9 @@ fn validation_is_inert_and_changed_batch_publishes_once() {
         },
     ));
     assert_eq!(rev, 0);
-    assert!(matches!(body,ResponseBody::EditResults {changed:true,results} if results.len()==2));
+    assert!(
+        matches!(body, ResponseBody::EditValidated { would_change: true, results } if results.len() == 2)
+    );
     assert!(snapshot(&editor, session).authored_eq(&before).unwrap());
     assert_eq!(events.load(Ordering::SeqCst), 0);
     let (rev, body) = ok(send(

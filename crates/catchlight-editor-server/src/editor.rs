@@ -579,8 +579,11 @@ impl Editor {
                     s.check_revision(Some(if_rev))?;
                     let mut candidate = s.model.clone();
                     let results = edit::execute(&mut candidate, edits)?;
-                    let changed = !s.model.authored_eq(&candidate)?;
-                    Ok(ResponseBody::EditResults { changed, results })
+                    let would_change = !s.model.authored_eq(&candidate)?;
+                    Ok(ResponseBody::EditValidated {
+                        would_change,
+                        results,
+                    })
                 })
             }
             Command::NodeAdd {
