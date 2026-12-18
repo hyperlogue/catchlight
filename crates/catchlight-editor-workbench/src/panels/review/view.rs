@@ -784,7 +784,13 @@ impl Workbench {
                 let place = state.placing.as_ref().and_then(|place| {
                     self.place_chip(session, place, false, |id| names.node_name(id))
                 });
-                composer(shown, &names, target, draft, place)
+                let mut view = composer(shown, &names, target, draft, place);
+                // A nudge says it without words.
+                view.attachments.needs_text &= state
+                    .placing
+                    .as_ref()
+                    .is_none_or(|place| place.nudge.is_none());
+                view
             }),
             empty: (threads.is_empty() && state.composing.is_none()).then_some(
                 if state.tab == ThreadStatus::Open {

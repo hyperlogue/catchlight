@@ -487,7 +487,8 @@ impl Workbench {
             } else {
                 "Play this place in the clip"
             },
-            show: agent.then_some("Show"),
+            // A nudge shows again for whoever made it.
+            show: (agent || place.nudge.is_some()).then_some("Show"),
         })
     }
 

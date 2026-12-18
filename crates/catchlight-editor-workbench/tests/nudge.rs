@@ -285,6 +285,7 @@ fn a_nudge_rides_on_its_comment_and_shows_again_from_it() {
         chip.label
     );
     // The nudge says it all; no words are needed.
+    assert!(composer.attachments.can_submit(""));
     let thread = wb.submit_comment(session, "").unwrap();
     assert!(nudge(wb, session).is_none(), "the thread holds it now");
     assert_eq!(drawn(wb, session), plain);
@@ -292,6 +293,9 @@ fn a_nudge_rides_on_its_comment_and_shows_again_from_it() {
     let ResponseBody::Review { review } = body(bench.agent(Command::ReviewGet { session })) else {
         panic!("no review");
     };
+    let shown = bench.workbench.review_panel(session).unwrap();
+    let chip = shown.threads[0].comments[0].place.clone().unwrap();
+    assert_eq!(chip.show, Some("Show"), "the person sees their nudge again");
     let comment = &review.threads[0].comments[0];
     assert_eq!(review.threads[0].thread, thread);
     assert_eq!(comment.body, "");

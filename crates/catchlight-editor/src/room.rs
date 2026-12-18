@@ -187,6 +187,8 @@ impl Shell {
         });
         row()
             .w_full()
+            // As tall with the brush's size as without it.
+            .min_h(px(36.0))
             .items_center()
             .gap(px(8.0))
             .px(px(8.0))
