@@ -49,6 +49,8 @@ const FACE_BLUSH: Param = Param::new("blush", 0.0, 1.0, REST_BLUSH);
 const YAW_KEYS: [f64; 5] = [-30.0, -13.0, 0.0, 13.0, 30.0];
 const PITCH_KEYS: [f64; 5] = [-30.0, -15.0, 0.0, 15.0, 30.0];
 const NECK_RESPONSE: f64 = 0.5;
+/// The share of the chin's rise on a nod up that the chin gives back.
+const SEAT: f64 = 0.5;
 /// How much more the neck leans after a turn with the head lowered, and
 /// less with it raised, at a full nod.
 const NECK_NOD: f64 = 0.25;
@@ -398,6 +400,27 @@ impl Rig {
         offset
     }
 
+    /// Where the chin goes as the head turns and nods, before the seat.
+    fn chin_placed(&self, yaw: f64, pitch: f64) -> DVec2 {
+        let (a, t) = (&self.anchors, &self.tuning);
+        let chin = dvec2(a.cx, a.chin_y);
+        let turned = chin + self.shell(chin, yaw, pitch);
+        turned + fields::head_placement(a, turned, yaw, pitch, t)
+    }
+
+    /// How far the head at `p` settles back down as it nods up: a share of
+    /// how far the chin rises at the chin, and all of it at the crown, so
+    /// the head tips back on the neck rather than lifting off it.
+    fn seat(&self, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
+        if pitch <= 0.0 {
+            return DVec2::ZERO;
+        }
+        let a = &self.anchors;
+        let rise = (a.chin_y - self.chin_placed(yaw, pitch).y).max(0.0);
+        let up = ((a.chin_y - p.y) / (a.chin_y - a.crown_y).max(1.0)).clamp(0.0, 1.0);
+        dvec2(0.0, rise * (SEAT + (1.0 - SEAT) * up))
+    }
+
     fn shell(&self, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
         fields::crowned(&self.anchors, p, yaw, pitch, &self.tuning)
             + self.correction(Follow::Shell, p, yaw, pitch)
@@ -415,14 +438,13 @@ impl Rig {
             });
         }
         let (a, t) = (&self.anchors, &self.tuning);
-        let chin = dvec2(a.cx, a.chin_y);
         // A raised lapel or shoulder can reach the cheek beside a long open
         // neckline. Bend down to the measured opening in front of the neck.
         let base = base.max(jaw + 1.0);
         Deform::new(turn_axes(), move |points, v| {
             let (yaw, pitch) = self.angles(v);
-            let turned = chin + self.shell(chin, yaw, pitch);
-            let placed = turned + fields::head_placement(a, turned, yaw, pitch, t);
+            let chin = self.chin_placed(yaw, pitch);
+            let placed = chin + self.seat(chin, yaw, pitch);
             let delta = (a.roll.to_canvas(placed) - pivot) * dvec2(0.36, 0.12) * NECK_RESPONSE;
             let angle = (yaw * t.turn_degrees).to_radians();
             let stretch = (pitch * t.nod_degrees).to_radians();
@@ -1482,6 +1504,7 @@ impl<'a> Builder<'a> {
         }
         let placed = self.turned(|rig, p, yaw, pitch| {
             fields::head_placement(&rig.anchors, p, yaw, pitch, &rig.tuning)
+                + rig.seat(p, yaw, pitch)
         });
         let head = Group::new("Head", [placed], (4, 5), children);
 
@@ -2330,6 +2353,37 @@ mod tests {
             assert_eq!(shift(Follow::Shell), shift(Follow::Ball));
             assert_eq!(shift(Follow::Feature(Feature::Eye)), DVec2::ZERO);
         }
+    }
+
+    #[test]
+    fn a_nod_up_tips_the_head_back_on_the_neck_rather_than_lifting_it() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let pitch = ParamId::new("head_pitch").unwrap();
+        let face = NodeId::new("face").unwrap();
+        // Model space points up: the chin is the face's lowest point.
+        let span = |values: &[(&ParamId, f64)]| {
+            let verts = &crate::rigmeasure::geometry(&model, values, [&face]).unwrap()[&face];
+            let ys = verts.iter().map(|p| p.y);
+            ys.fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)))
+        };
+        let (chin, top) = span(&[]);
+        let (raised, tipped) = span(&[(&pitch, 30.0)]);
+        let unseated = rig.anchors.chin_y - rig.chin_placed(0.0, rig.travel.y).y;
+        assert!(raised > chin);
+        assert!(
+            raised - chin < 0.6 * unseated,
+            "{} of {unseated}",
+            raised - chin
+        );
+        assert!(tipped - top < raised - chin);
+        // A nod down is left as it was.
+        let (lowered, _) = span(&[(&pitch, -30.0)]);
+        let drop = rig.anchors.chin_y - rig.chin_placed(0.0, -rig.travel.y).y;
+        assert!(
+            (lowered - chin - drop).abs() < 0.05 * drop.abs(),
+            "{lowered} {chin} {drop}"
+        );
     }
 
     #[test]
