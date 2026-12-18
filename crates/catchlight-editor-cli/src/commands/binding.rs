@@ -431,7 +431,7 @@ fn copy_value(read: BindingCellRead, allow_derived: bool) -> Result<BindingCellV
         })
 }
 
-pub(crate) fn authored_cells(binding: &BindingInfo) -> Vec<[u32; 2]> {
+pub fn authored_cells(binding: &BindingInfo) -> Vec<[u32; 2]> {
     binding
         .authored
         .iter()

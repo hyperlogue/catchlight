@@ -460,7 +460,7 @@ fn sheet(
 }
 
 /// 3 by 5 glyphs, a row to a string, for the few characters a time needs.
-fn glyph(c: char) -> [&'static str; 5] {
+const fn glyph(c: char) -> [&'static str; 5] {
     match c {
         '0' => ["###", "#.#", "#.#", "#.#", "###"],
         '1' => [".#.", "##.", ".#.", ".#.", "###"],

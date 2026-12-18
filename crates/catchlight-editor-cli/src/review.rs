@@ -154,7 +154,7 @@ enum ReviewCmd {
         #[command(flatten)]
         version: VersionRef,
         #[command(flatten)]
-        place: PlaceArgs,
+        place: Box<PlaceArgs>,
         /// Offer this saved version as one answer to pick (repeatable),
         /// which makes the comment a question.
         #[arg(long = "option", value_name = "N")]
@@ -177,7 +177,7 @@ enum ReviewCmd {
         #[command(flatten)]
         version: VersionRef,
         #[command(flatten)]
-        place: PlaceArgs,
+        place: Box<PlaceArgs>,
         /// As for `reply`.
         #[arg(long = "option", value_name = "N")]
         options: Vec<u64>,
@@ -2118,7 +2118,7 @@ mod tests {
                 Cmd::Review(ReviewArgs {
                     action: ReviewCmd::Reply { place, .. },
                     ..
-                }) => place,
+                }) => *place,
                 _ => panic!("not a reply"),
             }
         };
@@ -2203,7 +2203,7 @@ mod picks {
             pose: Vec::new(),
             comments: vec![
                 said(11, human.clone(), ReviewDelivery::Delivered),
-                said(14, human.clone(), ReviewDelivery::Unsent),
+                said(14, human, ReviewDelivery::Unsent),
                 said(20, agent, ReviewDelivery::Delivered),
             ],
             holder: None,

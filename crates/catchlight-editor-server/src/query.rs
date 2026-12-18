@@ -634,7 +634,7 @@ fn weld_info(weld: &ModelWeld) -> WeldInfo {
     }
 }
 
-pub(crate) fn texture_info(id: &TexId, texture: &catchlight_core::ModelTexture) -> TexInfo {
+pub fn texture_info(id: &TexId, texture: &catchlight_core::ModelTexture) -> TexInfo {
     let (width, height) = image_dims(&texture.data, texture.encoding).unwrap_or((0, 0));
     TexInfo {
         id: id.clone(),
