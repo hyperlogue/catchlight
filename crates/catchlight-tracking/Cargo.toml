@@ -10,6 +10,13 @@ categories.workspace = true
 publish = false
 description = "Face tracking for catchlight: ARKit blend shapes and head pose from camera frames or a phone"
 
+[features]
+default = ["models"]
+# Runs the face landmarker's models, through an ONNX Runtime the build
+# fetches. Without it, or in a browser, the crate keeps what needs no model:
+# the controls a face holds, their smoothing and phones' datagrams.
+models = ["dep:ort"]
+
 [dependencies]
 catchlight-extension-humanoid.workspace = true
 glam.workspace = true
@@ -17,9 +24,11 @@ glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # ONNX Runtime, linked statically from the prebuilt library the build script
 # fetches. `tls-rustls` keeps that fetch off the system OpenSSL.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+ort = { version = "=2.0.0-rc.15", default-features = false, optional = true, features = [
     "std",
     "download-binaries",
     "tls-rustls",
@@ -28,6 +37,10 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = [
 
 [dev-dependencies]
 image = { workspace = true, features = ["jpeg"] }
+
+[[test]]
+name = "reference"
+required-features = ["models"]
 
 [lints]
 workspace = true

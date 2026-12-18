@@ -1,6 +1,13 @@
 //! Head pose from face landmarks, by `MediaPipe`'s face geometry method: lift
 //! the landmarks into a metric camera space and fit the canonical face onto
 //! them.
+#![cfg_attr(
+    not(all(feature = "models", not(target_arch = "wasm32"))),
+    expect(
+        dead_code,
+        reason = "only the face tracker fits a head to its landmarks"
+    )
+)]
 
 use glam::{DMat3, DVec3, Mat3, Vec3};
 

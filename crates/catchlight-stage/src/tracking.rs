@@ -2,23 +2,15 @@
 //! frames or a phone's tracking, and writes what it sees as the show's live
 //! controls.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use catchlight_extension_humanoid::ControlValues;
-use catchlight_tracking::{FaceTracker, Frame, OneEuro};
+use catchlight_tracking::{FaceTracker, Frame, Steady};
 
 use crate::camera::{Frames, RgbFrame};
 use crate::show::SharedInputs;
-
-/// Head turns are steadied hard at rest; the face follows faster.
-const HEAD: OneEuro = OneEuro::new(1.0, 0.6);
-const FACE: OneEuro = OneEuro::new(1.5, 1.0);
-/// The share of a pose kept each thirtieth of a second once the face is
-/// lost, so the puppet settles to rest instead of snapping there.
-const LOST_DECAY: f32 = 0.85;
 
 /// What a source saw of the performer when last asked.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,8 +170,7 @@ fn clear(inputs: &SharedInputs) {
 }
 
 fn follow(mut source: impl Source, inputs: &SharedInputs, shared: &Shared) -> Result<(), String> {
-    let mut steady: BTreeMap<String, OneEuro> = BTreeMap::new();
-    let mut pose = ControlValues::new();
+    let mut steady = Steady::new();
     let started = Instant::now();
     let mut last = 0.0;
 
@@ -194,37 +185,11 @@ fn follow(mut source: impl Source, inputs: &SharedInputs, shared: &Shared) -> Re
 
         match sight {
             Sight::Face(seen) => {
-                pose.clear();
-                for (name, value) in seen.iter() {
-                    // A blink is over in a few frames: any smoothing drags it.
-                    let value = if name.ends_with("_open") {
-                        value
-                    } else {
-                        let kind = if name.starts_with("head_") {
-                            HEAD
-                        } else {
-                            FACE
-                        };
-                        steady
-                            .entry(name.to_owned())
-                            .or_insert(kind)
-                            .filter(value, dt)
-                    };
-                    pose.set(name, value);
-                }
+                steady.see(&seen, dt);
                 shared.say(Status::Tracking);
             }
             Sight::NoFace => {
-                let kept = LOST_DECAY.powf(dt * 30.0);
-                let fading: Vec<(String, f32)> = pose
-                    .iter()
-                    .map(|(name, value)| (name.to_owned(), value * kept))
-                    .collect();
-                pose.clear();
-                for (name, value) in fading.iter().filter(|(_, value)| value.abs() > 0.01) {
-                    pose.set(name, *value);
-                }
-                steady.clear();
+                steady.lose(dt);
                 shared.say(Status::NoFace);
             }
             Sight::Nothing => {}
@@ -234,7 +199,7 @@ fn follow(mut source: impl Source, inputs: &SharedInputs, shared: &Shared) -> Re
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .controls
-            .clone_from(&pose);
+            .clone_from(steady.pose());
     }
     Ok(())
 }
