@@ -209,8 +209,8 @@ fn a_person_thread_keeps_its_pose_and_span_through_reply_send_and_resolve() {
 
     let why = s.refused(&["review", "open", "--model", "--pose", "-"]);
     assert!(why.contains("-m"), "{why}");
-    let why = s.refused(&["review", "reply", &id, "-m", "x", "--part", "hat"]);
-    assert!(why.contains("--spot"), "{why}");
+    let about = s.ok(&["review", "reply", &id, "-m", "x", "--part", "hat"]);
+    assert!(about.contains("about hat"), "a part with no spot: {about}");
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn reads_and_edits_that_had_no_subcommand_have_one() {
     let why = s.refused(&["node", "response", "hat", &response]);
     assert!(why.contains("not a motion response"), "{why}");
 
-    let structure = s.json(&["structure", "get"]);
+    let structure = s.json(&["structure", "get", "--detail"]);
     let ids: Vec<&str> = structure["structure"]["nodes"]
         .as_array()
         .unwrap()
