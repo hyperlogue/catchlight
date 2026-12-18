@@ -1,5 +1,18 @@
 //! Lazy plane filters. Each pipeline compiles only on its first defocused frame.
-use super::{BlurMode, BlurTier, CompositeTexture, PartUniform, WgpuRenderer};
+use super::{BlurMode, BlurTier, CompositeTexture, PartUniform, WgpuRenderer, disk};
+
+pub(super) const fn uniform_slots(mode: BlurMode, tier: BlurTier, stride: u64) -> u32 {
+    match mode {
+        BlurMode::Gaussian => {
+            const { assert!(size_of::<[f32; 8]>() <= size_of::<PartUniform>()) };
+            2
+        }
+        BlurMode::Disk => {
+            let slots = (size_of::<disk::Uniform>() as u64).div_ceil(stride) as u32;
+            if tier.reduction > 1 { 2 * slots } else { slots }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Filters {
@@ -42,7 +55,7 @@ impl Filter {
                     encoder,
                     source,
                     &tmp,
-                    [1., 0., tier.sigma, 2., 1., 1., 0., 0.],
+                    &[1., 0., tier.sigma, 2., 1., 1., 0., 0.],
                 );
                 // Paired samples require a texel-centred grid. Upsampling
                 // in the vertical pass moves the samples off that grid.
@@ -52,7 +65,7 @@ impl Filter {
                     encoder,
                     &tmp,
                     out,
-                    [0., 1., tier.sigma, taps, x, y, 0., 0.],
+                    &[0., 1., tier.sigma, taps, x, y, 0., 0.],
                 );
             }
             BlurMode::Disk => {
@@ -63,16 +76,22 @@ impl Filter {
                         encoder,
                         source,
                         &tmp,
-                        [0., 0., tier.sigma, 0., 1., 1., 0., 0.],
+                        disk::kernel(tier.sigma, tier.size, [1., 1.]).as_flattened(),
                     );
-                    self.pass(base, encoder, &tmp, out, [0., 0., 0., 0., x, y, 0., 0.]);
+                    self.pass(
+                        base,
+                        encoder,
+                        &tmp,
+                        out,
+                        disk::kernel(0., tier.size, [x, y]).as_flattened(),
+                    );
                 } else {
                     self.pass(
                         base,
                         encoder,
                         source,
                         out,
-                        [0., 0., tier.sigma, 0., x, y, 0., 0.],
+                        disk::kernel(tier.sigma, tier.size, [x, y]).as_flattened(),
                     );
                 }
             }
@@ -86,13 +105,13 @@ struct Vertex { @builtin(position) position:vec4f, @location(0) uv:vec2f }
     let uv=vec2f(f32((id<<1u)&2u),f32(id&2u));
     return Vertex(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.,1.),uv);
 }
-struct Kernel { axis:vec2f, sigma:f32, taps:f32, crop:vec2f, pad:vec2f }
 @group(0) @binding(0) var source:texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler:sampler;
-@group(0) @binding(2) var<uniform> kernel:Kernel;
 ";
 
 const GAUSSIAN: &str = r"
+struct Kernel { axis:vec2f, sigma:f32, taps:f32, crop:vec2f, pad:vec2f }
+@group(0) @binding(2) var<uniform> kernel:Kernel;
 @fragment fn fs(in:Vertex)->@location(0) vec4f{
     let uv=(in.uv-vec2f(0.5))*kernel.crop+vec2f(0.5);
     let unit=kernel.axis/vec2f(textureDimensions(source));
@@ -115,45 +134,34 @@ const GAUSSIAN: &str = r"
 }
 ";
 
-// Fractional coverage at the rim avoids stepping as the focus moves.
-// Adjacent texels in a row share one weighted bilinear sample.
 const DISK: &str = r"
+struct Kernel { crop:vec2f, count:f32, pad:f32, taps:array<vec4f, MAX_TAPS> }
+@group(0) @binding(2) var<uniform> kernel:Kernel;
+
 @fragment fn fs(in: Vertex) -> @location(0) vec4f {
     let uv = (in.uv - vec2f(0.5)) * kernel.crop + vec2f(0.5);
-    if kernel.sigma == 0. {
-        return textureSampleLevel(source, linear_sampler, uv, 0.);
-    }
-    let unit = 1. / vec2f(textureDimensions(source));
-    let edge = 2. * kernel.sigma + 0.5;
-    let radius = i32(floor(edge));
     var total = vec4f(0.);
-    var weight = 0.;
-    for (var j = -radius; j <= radius; j++) {
-        let y = f32(j);
-        let extent = i32(sqrt(max(0., edge * edge - y * y)));
-        for (var i = -extent; i <= extent; i += 2) {
-            let x = vec2f(f32(i), f32(i + 1));
-            let w = clamp(vec2f(edge) - sqrt(x * x + vec2f(y * y)), vec2f(0.), vec2f(1.));
-            let sum = w.x + w.y;
-            let delta = vec2f(x.x + w.y / max(sum, 1e-8), y);
-            total += sum * textureSampleLevel(source, linear_sampler, uv + delta * unit, 0.);
-            weight += sum;
-        }
+    for (var i = 0u; i < u32(kernel.count); i++) {
+        let tap = kernel.taps[i];
+        total += tap.z * textureSampleLevel(source, linear_sampler, uv + tap.xy, 0.);
     }
-    return total / weight;
+    return total;
 }
 ";
 
 impl Filter {
     fn new(base: &WgpuRenderer, mode: BlurMode) -> Self {
-        let (label, fragment) = match mode {
-            BlurMode::Gaussian => ("Gaussian", GAUSSIAN),
-            BlurMode::Disk => ("Circular aperture", DISK),
+        let (label, shader) = match mode {
+            BlurMode::Gaussian => ("Gaussian", format!("{PRELUDE}{GAUSSIAN}")),
+            BlurMode::Disk => (
+                "Circular aperture",
+                format!("{PRELUDE}const MAX_TAPS = {};\n{DISK}", disk::MAX_TAPS),
+            ),
         };
         let device = &base.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(format!("{PRELUDE}{fragment}").into()),
+            source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         Self {
             mode,
@@ -186,12 +194,12 @@ impl Filter {
         encoder: &mut wgpu::CommandEncoder,
         source: &CompositeTexture,
         dest: &CompositeTexture,
-        data: [f32; 8],
+        data: &[f32],
     ) {
         // Each pass needs a distinct aligned slot until the submit completes.
-        const { assert!(size_of::<[f32; 8]>() <= size_of::<PartUniform>()) };
-        let offset = base.part_uniforms.reserve(base.shared.part_uniform_stride);
-        let bytes = bytemuck::cast_slice(&data);
+        let bytes = bytemuck::cast_slice(data);
+        let aligned = (bytes.len() as u64).next_multiple_of(base.shared.part_uniform_stride);
+        let offset = base.part_uniforms.reserve(aligned);
         base.part_uniforms.write(offset, bytes);
         let group = base.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Scene filter source"),

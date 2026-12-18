@@ -1,4 +1,5 @@
 //! Ordered composition of independent model tables on a shared device.
+mod disk;
 mod filter;
 
 use super::*;
@@ -77,7 +78,9 @@ impl BlurTier {
             let size = (padded(w), padded(h));
             // Bound quadratic disk sampling on large focus pulls. The existing
             // projection and crop preserve the radius in output pixels.
-            if (mode == BlurMode::Gaussian || s <= 6.) && Self::fits(size, limit, budget) {
+            if (mode == BlurMode::Gaussian || s <= disk::MAX_SIGMA as f32)
+                && Self::fits(size, limit, budget)
+            {
                 return Ok(Self {
                     reduction: k,
                     sigma: s,
@@ -214,6 +217,13 @@ struct Piece {
     tier: BlurTier,
 }
 impl Piece {
+    fn same_run(a: &Self, b: &Self) -> bool {
+        a.item.plane == b.item.plane
+            && a.item.sigma == b.item.sigma
+            && a.item.blend_mode == BlendMode::Normal
+            && b.item.blend_mode == BlendMode::Normal
+    }
+
     fn project(&mut self, frame: crate::Framing, size: (u32, u32), tier: BlurTier) {
         let scale = Vec2::new(
             size.0 as f32 / tier.size.0 as f32,
@@ -437,11 +447,15 @@ impl SceneRenderer {
         for scratch in self.padded.values_mut() {
             scratch.size = (0, 0);
         }
-        // One common blit plus at most two kernels per filtered contribution.
+        // The common blit and every filter must fit before recording begins.
         let mut uniforms = 1;
-        for piece in pieces.iter().filter(|p| p.item.sigma > 0.) {
-            uniforms += 2;
-            let tier = piece.tier;
+        for run in pieces.chunk_by(Piece::same_run) {
+            let tier = run[0].tier;
+            if run[0].item.sigma == 0. {
+                continue;
+            }
+            uniforms +=
+                filter::uniform_slots(self.blur_mode, tier, self.base.shared.part_uniform_stride);
             let pool = self.pool(tier);
             let scratch = self.padded.entry(pool).or_default();
             let extent = match pool {
@@ -532,12 +546,7 @@ impl SceneRenderer {
         let uniform = self
             .base
             .write_part_uniform(1., glam::Vec3::ONE, glam::Vec3::ZERO, 0.5);
-        for run in pieces.chunk_by_mut(|a, b| {
-            a.item.plane == b.item.plane
-                && a.item.sigma == b.item.sigma
-                && a.item.blend_mode == BlendMode::Normal
-                && b.item.blend_mode == BlendMode::Normal
-        }) {
+        for run in pieces.chunk_by_mut(Piece::same_run) {
             let item = run[0].item;
             let mut tier = run[0].tier;
             let (scratch, filtered) = if item.sigma > 0. {
