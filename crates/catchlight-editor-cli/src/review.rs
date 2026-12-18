@@ -330,8 +330,24 @@ struct PlaceArgs {
     spot: Option<[f32; 2]>,
     /// A box on the frame, in world units: `X0,Y0,X1,Y1`.
     #[arg(long = "box", value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true,
-          value_parser = parse_box)]
+          value_parser = parse_box, conflicts_with = "pixel")]
     area: Option<[f32; 4]>,
+    /// A point as a pixel of a rendered frame, `X,Y` from its top-left
+    /// corner: of one cell of a sheet, which `clip render` prints with the
+    /// camera to pass as `--camera`. Stands for `--spot`.
+    #[arg(long, value_name = "X,Y", allow_hyphen_values = true, value_parser = parse_vec2,
+          requires = "camera", conflicts_with_all = ["spot", "pixel_box"])]
+    pixel: Option<[f32; 2]>,
+    /// A box as pixels of a rendered frame, `X0,Y0,X1,Y1`, as `--pixel`.
+    /// Stands for `--box`.
+    #[arg(long = "pixel-box", value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true,
+          value_parser = parse_box, requires = "camera", conflicts_with_all = ["spot", "area"])]
+    pixel_box: Option<[f32; 4]>,
+    /// The size of the frame `--pixel` counts in, as `clip render --size`
+    /// drew it.
+    #[arg(long = "frame-size", value_name = "WxH", value_parser = crate::args::parse_size,
+          default_value = "512x512")]
+    frame_size: [u32; 2],
     /// A part the comment is about (repeatable): with `--spot` or `--box`,
     /// what lies under it, front to back; else on its own, as on a span.
     #[arg(long = "part", value_name = "NODE")]
@@ -350,6 +366,16 @@ struct PlaceArgs {
 
 fn parse_box(s: &str) -> Result<[f32; 4]> {
     parse_floats::<4>(s)
+}
+
+/// The world point under pixel `at`, from the top-left of a `size` frame
+/// drawn through `camera`, whose height spans the frame's and whose Y is up.
+fn world_of(camera: Camera, size: [u32; 2], at: [f32; 2]) -> [f32; 2] {
+    let per_pixel = camera.height / size[1].max(1) as f32;
+    [
+        camera.center[0] + (at[0] - size[0] as f32 / 2.0) * per_pixel,
+        camera.center[1] + (size[1] as f32 / 2.0 - at[1]) * per_pixel,
+    ]
 }
 
 impl PlaceArgs {
@@ -384,10 +410,23 @@ impl PlaceArgs {
                 })
             }
         };
+        let pixels = self
+            .pixel
+            .map(|[x, y]| [x, y, x, y])
+            .or(self.pixel_box);
+        let world = match (pixels, self.camera) {
+            (Some([x0, y0, x1, y1]), Some(camera)) => {
+                let [a0, a1] = world_of(camera, self.frame_size, [x0, y0]);
+                let [b0, b1] = world_of(camera, self.frame_size, [x1, y1]);
+                Some([a0, a1, b0, b1])
+            }
+            _ => None,
+        };
         let spot = self
             .spot
             .map(|[x, y]| [x, y, x, y])
             .or(self.area)
+            .or(world)
             .map(|[x0, y0, x1, y1]| ReviewSpot {
                 min: [x0, y0],
                 max: [x1, y1],
@@ -2181,5 +2220,21 @@ mod picks {
         let mut sent = thread;
         sent.comments[1].delivery = ReviewDelivery::Sent;
         assert!(pick_comment(&sent, Pick::LastUnsent).is_err());
+    }
+}
+
+#[cfg(test)]
+mod pixels {
+    use super::*;
+
+    #[test]
+    fn a_pixel_of_a_frame_is_the_world_point_its_camera_shows() {
+        let camera = Camera {
+            center: [10.0, 900.0],
+            height: 400.0,
+        };
+        assert_eq!(world_of(camera, [512, 512], [256.0, 256.0]), [10.0, 900.0]);
+        assert_eq!(world_of(camera, [512, 512], [0.0, 0.0]), [-190.0, 1100.0]);
+        assert_eq!(world_of(camera, [1024, 512], [1024.0, 512.0]), [410.0, 700.0]);
     }
 }
