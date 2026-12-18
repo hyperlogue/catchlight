@@ -5,21 +5,30 @@ import { createRoot } from "react-dom/client";
 import { lan, loadExample } from "./examples.js";
 import { FaceDemo } from "./face-demo.js";
 import { LipSyncDemo } from "./lipsync-demo.js";
+import { openScene } from "./scene-demo.js";
 
-export async function start(mode: "face" | "lipsync"): Promise<void> {
+async function openCharacter(mode: "face" | "lipsync", canvas: HTMLCanvasElement) {
+  const player = await Player.create(wasm, canvas, await loadExample(lan));
+  return {
+    player,
+    title: mode === "face" ? "Face tracking" : "Lip sync",
+    view: mode === "face" ? <FaceDemo player={player} canvas={canvas} /> : <LipSyncDemo player={player} canvas={canvas} />,
+  };
+}
+
+export async function start(mode: "face" | "lipsync" | "scene"): Promise<void> {
   const host = document.getElementById("editor");
   if (!host) throw new Error("index.html has no #editor to mount into");
-  const bytes = await loadExample(lan);
   // WebGL2 owns its first canvas. Keep it across React's StrictMode remount.
   const canvas = document.createElement("canvas");
-  const player = await Player.create(wasm, canvas, bytes);
+  const { player, title, view } = await (mode === "scene" ? openScene(canvas) : openCharacter(mode, canvas));
   const root = createRoot(host);
   root.render(
     <StrictMode>
       <div className="demo-shell">
-        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← Catchlight</a><span>{mode === "face" ? "Face tracking" : "Lip sync"}</span>
+        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← Catchlight</a><span>{title}</span>
           <a className="repo-link" href="https://github.com/hyperlogue/catchlight">GitHub ↗</a></nav>
-        {mode === "face" ? <FaceDemo player={player} canvas={canvas} /> : <LipSyncDemo player={player} canvas={canvas} />}
+        {view}
       </div>
     </StrictMode>,
   );

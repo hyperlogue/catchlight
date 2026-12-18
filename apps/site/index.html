@@ -31,7 +31,7 @@
       // open the editor demo.
       {
         const query = new URLSearchParams(location.search);
-        if (["editor", "face", "lipsync"].includes(query.get("demo")) || query.has("server") || query.has("probe")) {
+        if (["editor", "face", "lipsync", "scene"].includes(query.get("demo")) || query.has("server") || query.has("probe")) {
           document.querySelector('meta[name="theme-color"]').content = "#17191c";
         } else {
           document.documentElement.dataset.page = "home";

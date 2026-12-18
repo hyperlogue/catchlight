@@ -29,6 +29,7 @@ import { workspaces } from "./workspaces.ts";
 import { draftClose, drawerKeyboard } from "./draft-close.ts";
 import { projectExchange } from "./project-exchange.ts";
 import { migrated } from "./migrated.ts";
+import { sceneDemo } from "./scene.ts";
 import { chromium } from "playwright-core";
 
 import { fingerprint, hex, uniformity } from "./frame.ts";
@@ -281,6 +282,10 @@ const canvasFrame = async (
 
 try {
   page.setDefaultTimeout(90000);
+  if (!server && tier !== "none") {
+    await step("the café renders both models and focuses on the counter", () =>
+      sceneDemo(page, site, tier, `${shots}/${tag}-cafe.png`));
+  }
   await step("load page", async () => {
     await page.goto(url, { waitUntil: "networkidle" });
     await page.waitForTimeout(1500);

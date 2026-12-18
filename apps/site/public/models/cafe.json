@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "assets": { "cafe": "cafe.clm", "host": "lan.clm" },
+  "scene": "cafe",
+  "enabled": {
+    "harbor": true,
+    "window": true,
+    "curtain": true,
+    "stand": true,
+    "vase": true,
+    "counter": true
+  },
+  "placements": [{ "id": "hostess", "model": "host", "cast_slot": "host" }],
+  "shot": {
+    "center": [0, 610],
+    "height": 1060,
+    "focus_depth": 0,
+    "defocus_strength": 0.0022,
+    "parallax": 1
+  }
+}

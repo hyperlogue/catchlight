@@ -162,6 +162,10 @@ const DEMOS = [
     href: "?demo=lipsync", number: "03 / SPEAK", title: "Lip sync", action: "Try lip sync",
     text: "Play a sample voice in any language, or speak into your microphone, to see her mouth sync in real time.",
   },
+  {
+    href: "?demo=scene", number: "04 / FRAME", title: "Lighthouse Café", action: "Explore the scene",
+    text: "Shift focus from the sleeping cat to the harbor and move the camera to see the café’s five layers of depth.",
+  },
 ];
 
 export function Home() {

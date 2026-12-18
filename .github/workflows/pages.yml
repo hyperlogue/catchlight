@@ -18,7 +18,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # The bundled Lan model is a Git LFS object; fetch its actual bytes.
+      # Fetch the actual bytes of the bundled character and scene models.
       - uses: actions/checkout@v7
         with:
           lfs: true

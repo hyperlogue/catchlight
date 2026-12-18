@@ -39,6 +39,7 @@
 | **编辑器** | 查看模型的图层、网格与参数，也可以亲手给她摆姿势。 | [打开编辑器](https://catchlight.hyperlogue.tech/?demo=editor) |
 | **面部捕捉** | 通过摄像头实时捕捉你的转头、眨眼和肩部动作，驱动模型同步运动。 | [试试面捕](https://catchlight.hyperlogue.tech/?demo=face) |
 | **口型同步** | 用示例语音、本地音频文件或麦克风，实时驱动她的口型。 | [试试口型同步](https://catchlight.hyperlogue.tech/?demo=lipsync) |
+| **灯塔咖啡馆** | 把焦点从熟睡的小猫移到远处的港口，移动镜头感受景深和视差。还可以下载场景和角色模型。 | [体验场景](https://catchlight.hyperlogue.tech/?demo=scene) |
 
 面部捕捉和口型同步在浏览器内处理摄像头画面和麦克风音频。
 

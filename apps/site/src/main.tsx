@@ -9,7 +9,7 @@ if (document.documentElement.dataset.page === "home") {
   createRoot(document.getElementById("editor")!).render(<Home />);
 } else {
   const mode = new URLSearchParams(location.search).get("demo");
-  const demo = mode === "face" || mode === "lipsync"
+  const demo = mode === "face" || mode === "lipsync" || mode === "scene"
     ? import("./performance.js").then(({ start }) => start(mode))
     : import("./demo.js").then(({ start }) => start());
   void demo.catch(cause => {

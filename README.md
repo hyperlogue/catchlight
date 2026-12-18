@@ -46,6 +46,7 @@ Every demo runs in your browser without installation.
 | **Editor** | Explore layers, meshes, and parameters, or pose the model yourself. | [Open the editor](https://catchlight.hyperlogue.tech/?demo=editor) |
 | **Face tracking** | Mirror your head movements, blinks, and shoulder tilt using your webcam. | [Try face tracking](https://catchlight.hyperlogue.tech/?demo=face) |
 | **Lip sync** | Sync her mouth to a sample voice, your own audio file, or your microphone. | [Try lip sync](https://catchlight.hyperlogue.tech/?demo=lipsync) |
+| **Lighthouse Café** | Shift focus from the sleeping cat to the harbor, move the camera, and download the scene and character models. | [Explore the scene](https://catchlight.hyperlogue.tech/?demo=scene) |
 
 Face tracking and lip sync process camera and microphone input in your browser.
 

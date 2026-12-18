@@ -19,6 +19,7 @@ export default defineConfig(async ({ command, isPreview }) => {
       // Fetch exposes decoded bytes; HTTP Content-Length may describe compression.
       __CATCHLIGHT_LAN_SIZE__: (await stat(new URL("../../assets/characters/lan.clm", import.meta.url))).size,
       __CATCHLIGHT_LAN_HERO_SIZE__: (await stat(new URL("../../assets/characters/lan-hero.clm", import.meta.url))).size,
+      __CATCHLIGHT_CAFE_SIZE__: (await stat(new URL("../../assets/scenes/cafe.clm", import.meta.url))).size,
       __CATCHLIGHT_EXAMPLE__: JSON.stringify(local?.example ?? null),
     },
     plugins: [react(), ...(local ? [local.plugin] : [])],
@@ -30,9 +31,9 @@ export default defineConfig(async ({ command, isPreview }) => {
       chunkSizeWarningLimit: 8192,
       rolldownOptions: {
         output: {
-          // Other sites download Lan from here, so its address must outlive a
-          // change to the file: no content hash in the name.
-          assetFileNames: ({ names }: { names: string[] }) => names.includes("lan.clm") ? "models/lan.clm" : "assets/[name]-[hash][extname]",
+          // Keep the models addressable by filename in downloaded scene recipes.
+          assetFileNames: ({ names }: { names: string[] }) =>
+            names.includes("lan.clm") || names.includes("cafe.clm") ? "models/[name][extname]" : "assets/[name]-[hash][extname]",
         },
       },
     },
