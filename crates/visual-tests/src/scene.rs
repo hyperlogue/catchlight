@@ -256,16 +256,34 @@ impl Fixture {
             16 * 1024 * 1024
         };
         let view = self.ctx.target().create_view(&Default::default());
-        let stats = self.renderer.render(
-            &sources,
-            &items,
-            Framing {
-                center: Vec2::new(camera.x, camera.y),
-                height: HEIGHT as f32 / camera.zoom,
-            },
-            RenderTarget::copyable(&view),
-            case.clear,
-        )?;
+        let frame = Framing {
+            center: Vec2::new(camera.x, camera.y),
+            height: HEIGHT as f32 / camera.zoom,
+        };
+        let mut render = |items: &[SceneItem]| {
+            self.renderer.render(
+                &sources,
+                items,
+                frame,
+                RenderTarget::copyable(&view),
+                case.clear,
+            )
+        };
+        let parallax = case.shift != Vec2::ZERO;
+        if parallax {
+            // Approach the existing baseline from a different crop on each
+            // plane. Whole reduced texels keep the sampling grid comparable.
+            let mut prior = items.clone();
+            for item in &mut prior {
+                item.offset += Vec2::new(2., -2.) * (1. + item.plane as f32);
+            }
+            render(&prior)?;
+            render(&prior)?;
+        }
+        let stats = render(&items)?;
+        if parallax {
+            ensure!(stats.blur_cache_hits > 0, "missing cached parallax crop");
+        }
         ensure!(stats.isolations > 0, "missing isolated contribution");
         ensure!(
             (stats.max_reduction > 1) == case.reduced,

@@ -1,8 +1,8 @@
 use crate::common;
 use catchlight_core::{BlendMode, NodeId, Puppet, Vec2};
 use catchlight_wgpu::{
-    BlurTier, Framing, PrepareOptions, RenderContext, RenderTarget, SceneInstance, SceneItem,
-    SceneRenderer, WgpuRenderer,
+    BlurMode, BlurTier, Framing, PrepareOptions, RenderContext, RenderTarget, SceneInstance,
+    SceneItem, SceneRenderer, WgpuRenderer,
 };
 use std::collections::HashMap;
 
@@ -128,6 +128,8 @@ fn alternating_sharp_and_blurred_planes_reuse_their_targets() {
     ctx.resize(320, 240);
     let view = ctx.target().create_view(&Default::default());
     let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    // Exercise the scratch targets even on identical frames.
+    renderer.blur_cache_budget = 0;
     let mut model = common::Build::new();
     let routes = HashMap::from([
         (art(&mut model, 1.8, [0, 0, 255, 255]), 0),
@@ -176,6 +178,191 @@ fn alternating_sharp_and_blurred_planes_reuse_their_targets() {
             assert_eq!(next.intermediates_created, 0, "{next:?}");
             assert!(pixels == ctx.read_rgba().unwrap());
         }
+    }
+}
+
+#[test]
+fn cached_parallax_crops_keep_the_kernel_border_and_blend_against_the_live_frame() {
+    let mut ctx = target();
+    ctx.resize(127, 95);
+    let view = ctx.target().create_view(&Default::default());
+    let mut model = common::Build::new();
+    let routes = HashMap::from([(art(&mut model, 96.5, [200, 150, 90, 220]), 0)]);
+    let mut puppet = Puppet::new(&model.model);
+    puppet.tick(&model.model, 0.);
+    let sources = [SceneInstance {
+        model: &model.model,
+        puppet: &puppet,
+        routes: &routes,
+    }];
+    for (mode, blend, sigma) in [
+        (BlurMode::Gaussian, BlendMode::Normal, 2.),
+        (BlurMode::Disk, BlendMode::Multiply, 3.),
+        (BlurMode::Disk, BlendMode::Overlay, 7.),
+    ] {
+        let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+        renderer.blur_mode = mode;
+        let draw = |renderer: &mut SceneRenderer, center, offset, clear| {
+            let layer = SceneItem {
+                offset,
+                ..item(0, blend, sigma)
+            };
+            renderer
+                .render(
+                    &sources,
+                    &[layer],
+                    Framing {
+                        center,
+                        height: 95.,
+                    },
+                    RenderTarget::copyable(&view),
+                    clear,
+                )
+                .unwrap()
+        };
+        for _ in 0..2 {
+            let warm = draw(
+                &mut renderer,
+                Vec2::ZERO,
+                Vec2::ZERO,
+                wgpu::Color::TRANSPARENT,
+            );
+            assert_eq!(warm.filters, 1);
+        }
+        let mut reference = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+        reference.blur_mode = mode;
+        reference.blur_cache_budget = 0;
+        let clear = wgpu::Color {
+            r: 0.3,
+            g: 0.4,
+            b: 0.5,
+            a: 1.,
+        };
+        for (x, hit) in [(1., true), (12., false), (10., true)] {
+            let center = Vec2::new(x, -1.);
+            let offset = Vec2::new(-1., 1.);
+            let stats = draw(&mut renderer, center, offset, clear);
+            assert_eq!(stats.blur_cache_hits, u32::from(hit));
+            assert_eq!(stats.filters, u32::from(!hit));
+            assert_eq!(stats.intermediates_created, 0);
+            let cached = ctx.read_rgba().unwrap();
+            draw(&mut reference, center, offset, clear);
+            let fresh = ctx.read_rgba().unwrap();
+            let error = cached
+                .iter()
+                .zip(fresh)
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap();
+            assert!(error <= 2, "{mode:?} {blend:?} {x}: {error}");
+        }
+    }
+}
+
+#[test]
+fn blurred_planes_track_pose_optics_and_subpixel_motion_independently() {
+    let ctx = target();
+    let view = ctx.target().create_view(&Default::default());
+    let mut model = common::Build::new();
+    let routes = HashMap::from([(art(&mut model, 32., [255; 4]), 0)]);
+    let mut puppet = Puppet::new(&model.model);
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    let mut draw = |renderer: &mut SceneRenderer, height, sigma, offset, pose| {
+        puppet.tick_with_root(
+            &model.model,
+            catchlight_core::Mat4::from_translation(catchlight_core::Vec3::new(pose, 0., 0.)),
+            0.,
+        );
+        let mut layer = item(0, BlendMode::Normal, sigma);
+        layer.offset.x = offset;
+        renderer
+            .render(
+                &[SceneInstance {
+                    model: &model.model,
+                    puppet: &puppet,
+                    routes: &routes,
+                }],
+                &[layer],
+                Framing::centered(height),
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap()
+            .blur_cache_hits
+    };
+    for _ in 0..2 {
+        assert_eq!(draw(&mut renderer, 64., 2., 0., 0.), 0);
+    }
+    let original = ctx.read_rgba().unwrap();
+    assert_eq!(draw(&mut renderer, 64., 2., 0.5, 0.), 1);
+    let shifted = ctx.read_rgba().unwrap();
+    let alpha = |pixels: &[u8], x: usize| u16::from(pixels[(32 * 64 + x) * 4 + 3]);
+    let expected = (alpha(&original, 15) + alpha(&original, 16)) / 2;
+    assert!(alpha(&shifted, 16).abs_diff(expected) <= 1);
+    assert_eq!(draw(&mut renderer, 64., 2., 0., 0.), 1);
+    assert!(original == ctx.read_rgba().unwrap());
+    for (height, sigma, pose) in [(60., 2., 0.), (60., 1., 0.), (60., 1., 5.)] {
+        for expected in [0, 0, 1] {
+            assert_eq!(draw(&mut renderer, height, sigma, 0., pose), expected);
+        }
+    }
+    renderer.blur_mode = BlurMode::Disk;
+    for expected in [0, 0, 1] {
+        assert_eq!(draw(&mut renderer, 60., 1., 0., 5.), expected);
+    }
+    renderer.blur_cache_budget = 64 * 64 * 4;
+    for _ in 0..3 {
+        assert_eq!(draw(&mut renderer, 60., 1., 0., 5.), 0);
+    }
+}
+
+#[test]
+fn a_deforming_hidden_mask_only_invalidates_its_own_plane() {
+    let ctx = target();
+    let view = ctx.target().create_view(&Default::default());
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    let mut b = common::Build::new();
+    let painted = art(&mut b, 2., [255, 0, 0, 255]);
+    let mask = art(&mut b, 0.5, [255; 4]);
+    let sky = art(&mut b, 2., [0, 0, 255, 128]);
+    b.model.update_node(&mask, |n| n.enabled = false).unwrap();
+    b.model
+        .mask_add(&painted, &mask, catchlight_core::MaskMode::Mask)
+        .unwrap();
+    let mut puppet = Puppet::new(&b.model);
+    puppet.tick(&b.model, 0.);
+    let cutout = puppet.node_idx(&mask).unwrap();
+    let routes = HashMap::from([(painted, 0), (sky, 1)]);
+    let draw = |renderer: &mut SceneRenderer, puppet: &Puppet| {
+        renderer
+            .render(
+                &[SceneInstance {
+                    model: &b.model,
+                    puppet,
+                    routes: &routes,
+                }],
+                &[
+                    item(0, BlendMode::Normal, 1.),
+                    item(1, BlendMode::Normal, 2.),
+                ],
+                Framing::centered(2.),
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap()
+    };
+    for hits in [0, 0, 2] {
+        assert_eq!(draw(&mut renderer, &puppet).blur_cache_hits, hits);
+    }
+    let red = |x: usize| ctx.read_rgba().unwrap()[(32 * 64 + x) * 4];
+    assert!(red(32) > 100);
+    for direction in [1., -1.] {
+        puppet.set_scratch_deform(cutout, &[Vec2::new(direction * 0.5, 0.); 4]);
+        puppet.combine_deforms();
+        let stats = draw(&mut renderer, &puppet);
+        assert_eq!((stats.filters, stats.blur_cache_hits), (1, 1));
+        assert_eq!(red(32), 0);
+        assert!(red(if direction > 0. { 48 } else { 16 }) > 100);
     }
 }
 
@@ -548,7 +735,6 @@ fn scene_blur_matches_the_discrete_gaussian_at_both_scratch_resolutions() {
 
 #[test]
 fn disk_aperture_matches_a_circular_convolution_and_switches_without_reloading() {
-    use catchlight_wgpu::BlurMode;
     let ctx = target();
     let view = ctx.target().create_view(&Default::default());
     let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());

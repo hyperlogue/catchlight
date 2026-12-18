@@ -1,4 +1,5 @@
 //! Ordered composition of independent model tables on a shared device.
+mod cache;
 mod disk;
 mod filter;
 
@@ -28,6 +29,8 @@ pub struct SceneItem {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SceneStats {
+    /// Filtered runs sampled from an existing image instead of redrawn.
+    pub blur_cache_hits: u32,
     pub filters: u32,
     pub isolations: u32,
     pub contributions: u32,
@@ -168,6 +171,9 @@ pub struct SceneRenderer {
     padded: BTreeMap<Pool, Scratch>,
     exact_borders: bool,
     filters: filter::Filters,
+    blurred: Vec<Option<cache::Entry>>,
+    /// Byte limit for retained filtered planes. Zero disables reuse.
+    pub blur_cache_budget: u64,
     pub blur_mode: BlurMode,
     pub scratch_budget: u64,
     pub force_isolation: bool,
@@ -215,6 +221,7 @@ struct Piece {
     list: RenderList,
     item: SceneItem,
     tier: BlurTier,
+    crop: Option<cache::Crop>,
 }
 impl Piece {
     fn same_run(a: &Self, b: &Self) -> bool {
@@ -280,6 +287,8 @@ impl SceneRenderer {
             exact_borders: cfg!(target_arch = "wasm32")
                 && base.device.adapter_info().backend == wgpu::Backend::Gl,
             filters: filter::Filters::default(),
+            blurred: Vec::new(),
+            blur_cache_budget: 64 * 1024 * 1024,
             blur_mode: BlurMode::default(),
             scratch_budget: 256 * 1024 * 1024,
             force_isolation: false,
@@ -331,6 +340,10 @@ impl SceneRenderer {
                 .collect();
             let staged = table.cache.stage(&table.renderer, model, resident)?;
             changes.push((id, actors, staged));
+        }
+        // Dense mesh and texture slots only identify artwork in this table layout.
+        if !changes.is_empty() || !new_tables.is_empty() || self.tables.len() != groups.len() {
+            self.blurred.clear();
         }
         for (id, actors, staged) in changes {
             let table = self
@@ -454,6 +467,7 @@ impl SceneRenderer {
             if run[0].item.sigma == 0. {
                 continue;
             }
+            uniforms += u32::from(run[0].crop.is_some());
             uniforms +=
                 filter::uniform_slots(self.blur_mode, tier, self.base.shared.part_uniform_stride);
             let pool = self.pool(tier);
@@ -514,18 +528,20 @@ impl SceneRenderer {
             pieces.push(Piece {
                 item,
                 tier,
+                crop: None,
                 model: 0,
                 list: RenderList::default(),
             });
         }
         self.collect(instances, &mut pieces)?;
         pieces.retain(|p| !p.list.root_drawables.is_empty());
-        self.prepare_passes(&pieces, size, limit);
         let mut stats = SceneStats {
             models: self.tables.len(),
             max_reduction: 1,
             ..Default::default()
         };
+        self.prepare_cache(&mut pieces, frame, size, limit, &mut stats);
+        self.prepare_passes(&pieces, size, limit);
         let mut encoder =
             self.base
                 .device
@@ -549,6 +565,23 @@ impl SceneRenderer {
         for run in pieces.chunk_by_mut(Piece::same_run) {
             let item = run[0].item;
             let mut tier = run[0].tier;
+            stats.max_reduction = stats.max_reduction.max(tier.reduction);
+            let crop = run[0].crop.take();
+            let final_uniform = crop.as_ref().map_or(uniform, |c| c.uniform(&mut self.base));
+            if let Some(cached) = &crop
+                && cached.hit
+            {
+                self.output.blit(
+                    &mut self.base,
+                    &mut encoder,
+                    target,
+                    &cached.image,
+                    item.blend_mode,
+                    final_uniform,
+                );
+                stats.blur_cache_hits += 1;
+                continue;
+            }
             let (scratch, filtered) = if item.sigma > 0. {
                 let pool = self.pool(tier);
                 let padded = self.padded.entry(pool).or_default();
@@ -557,7 +590,6 @@ impl SceneRenderer {
             } else {
                 (&mut self.output, None)
             };
-            stats.max_reduction = stats.max_reduction.max(tier.reduction);
             let separate = item.blend_mode != BlendMode::Normal;
             let group = (separate || filtered.is_some())
                 .then(|| buffer(&self.base, &mut scratch.plane, &mut stats, tier.size));
@@ -613,7 +645,10 @@ impl SceneRenderer {
             }
             if let Some(mut source) = group {
                 if let Some(filtered) = filtered {
-                    let out = buffer(&self.base, filtered, &mut stats, size);
+                    let out = match crop {
+                        Some(cached) => cached.image,
+                        None => buffer(&self.base, filtered, &mut stats, size),
+                    };
                     let filter = self.filters.get(&self.base, self.blur_mode);
                     filter.apply(&mut self.base, &mut encoder, &source, &out, tier, |base| {
                         buffer(base, &mut scratch.intermediate, &mut stats, tier.size)
@@ -627,7 +662,7 @@ impl SceneRenderer {
                     target,
                     &source,
                     item.blend_mode,
-                    uniform,
+                    final_uniform,
                 );
             }
         }

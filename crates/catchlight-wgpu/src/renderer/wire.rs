@@ -137,7 +137,7 @@ pub(super) fn srgb_to_linear_vec3(c: glam::Vec3) -> glam::Vec3 {
     )
 }
 
-// Matches `struct PartUniforms` in basic.wgsl. `tint.w` is std140 padding.
+// The blit shaders use the padding of basic.wgsl's PartUniforms for a UV crop.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct PartUniform {
@@ -154,8 +154,8 @@ impl PartUniform {
         mask_threshold: f32,
     ) -> Self {
         Self {
-            opacity: [opacity, 0.0, 0.0, 0.0],
-            tint: [tint.x, tint.y, tint.z, 0.0],
+            opacity: [opacity, 1.0, 0.0, 0.0],
+            tint: [tint.x, tint.y, tint.z, 1.0],
             screen_tint_and_threshold: [
                 screen_tint.x,
                 screen_tint.y,

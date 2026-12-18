@@ -26,7 +26,10 @@ var composite_sampler: sampler;
 
 struct BlitUniforms {
     opacity: f32,
+    scale_x: f32,
+    origin: vec2<f32>,
     tint: vec3<f32>,
+    scale_y: f32,
     screen_tint_and_threshold: vec4<f32>,
 }
 
@@ -40,7 +43,8 @@ var s_snapshot: sampler;
 
 // Returns premultiplied linear src, as blit.wgsl's fs_main computes it.
 fn sample_blit_src(in: VertexOutput) -> vec4<f32> {
-    let tex_color = textureSample(composite_texture, composite_sampler, in.tex_coords);
+    let uv = uniforms.origin + in.tex_coords * vec2f(uniforms.scale_x, uniforms.scale_y);
+    let tex_color = textureSample(composite_texture, composite_sampler, uv);
     let pm_rgb = tex_color.rgb;
 
     let screen_tint = uniforms.screen_tint_and_threshold.xyz;

@@ -32,7 +32,7 @@ pub trait DrawSource {
 
 pub type MaskSources = SmallVec<[MaskSourceData; 2]>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MaskSourceData {
     Part {
         mesh_id: u32,
@@ -61,7 +61,7 @@ impl MaskSourceData {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompositeMaskPartData {
     pub mesh_id: u32,
     pub texture_id: u32,
@@ -69,14 +69,14 @@ pub struct CompositeMaskPartData {
     pub mask_threshold: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompositeMaskSourceData {
     pub opacity: f32,
     pub mask_threshold: f32,
     pub parts: Vec<CompositeMaskPartData>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DrawableInfo {
     Part {
         mesh_id: u32,
@@ -120,7 +120,7 @@ impl DrawableInfo {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct RenderList {
     pub(crate) root_drawables: Vec<DrawableInfo>,
     /// Indexed by the composite's own `node_id` slot; empty for any other node.

@@ -23,7 +23,10 @@ var composite_sampler: sampler;
 
 struct BlitUniforms {
     opacity: f32,
+    scale_x: f32,
+    origin: vec2<f32>,
     tint: vec3<f32>,
+    scale_y: f32,
     // .w is the mask threshold, unused here but kept for layout parity with
     // basic.wgsl's PartUniforms.
     screen_tint_and_threshold: vec4<f32>,
@@ -34,7 +37,8 @@ var<uniform> uniforms: BlitUniforms;
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let tex_color = textureSample(composite_texture, composite_sampler, in.tex_coords);
+    let uv = uniforms.origin + in.tex_coords * vec2f(uniforms.scale_x, uniforms.scale_y);
+    let tex_color = textureSample(composite_texture, composite_sampler, uv);
     let pm_rgb = tex_color.rgb;
 
     let screen_tint = uniforms.screen_tint_and_threshold.xyz;
