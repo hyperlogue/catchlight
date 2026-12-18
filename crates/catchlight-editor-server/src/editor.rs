@@ -1075,6 +1075,25 @@ impl Editor {
         options: &PreviewOptions,
         payload: &mut Option<Payload>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
+        if let Some(version) = options.version {
+            let captured =
+                self.with_session_captured(session, |s| s.versions.bytes(&s.files, version))?;
+            let model = Model::from_clm_bytes(&captured.value.1)?;
+            let still = crate::still::Still::new(&model, options)?;
+            *payload = Some(Payload {
+                content_type: "image/png",
+                bytes: self.render_model(session, &model, options)?,
+            });
+            return Ok(Captured::at(
+                ResponseBody::Preview {
+                    preview: PreviewInfo {
+                        width: still.width,
+                        height: still.height,
+                    },
+                },
+                captured.rev.unwrap_or_default(),
+            ));
+        }
         let handle = self.session(session)?;
         // Cloned (shallow, same identity and generation) so the session lock
         // is not held across the GPU render.

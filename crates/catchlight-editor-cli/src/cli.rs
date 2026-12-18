@@ -302,6 +302,9 @@ pub enum Cmd {
         /// Where the PNG is written.
         #[arg(long)]
         out: String,
+        /// Draw this saved version's model rather than the live one.
+        #[arg(long, value_name = "N")]
+        version: Option<u64>,
         #[command(flatten)]
         render: RenderArgs,
     },

@@ -1643,6 +1643,9 @@ class Preview:
     # In pixels; 512 by 512 when absent.
     size: tuple[int, int] | None = None
     camera: Camera | None = None
+    # Draw this saved version's model rather than the live one. Not for a
+    # tuning preview, which draws the live model tuned.
+    version: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -6280,6 +6283,9 @@ class PreviewOptions:
     # In pixels; 512 by 512 when absent.
     size: tuple[int, int] | None = None
     camera: Camera | None = None
+    # Draw this saved version's model rather than the live one. Not for a
+    # tuning preview, which draws the live model tuned.
+    version: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

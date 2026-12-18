@@ -182,7 +182,11 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
             Route::typed(move |cli, stream, _| official::clip(cli, action, stream))
         }
         Cmd::Tuning { action } => tuning::route(action),
-        Cmd::Preview { out, render } => model::preview(out, render),
+        Cmd::Preview {
+            out,
+            version,
+            render,
+        } => model::preview(out, *version, render),
     }
 }
 

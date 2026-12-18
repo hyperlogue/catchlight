@@ -580,6 +580,11 @@ export type Command =
      */
     size: [number, number] | null,
     camera: Camera | null,
+    /**
+     * Draw this saved version's model rather than the live one. Not for a
+     * tuning preview, which draws the live model tuned.
+     */
+    version?: number | null,
   }
   | {
     "cmd": "structure_json_import",
@@ -2931,6 +2936,11 @@ export type PreviewOptions = {
    */
   size: [number, number] | null,
   camera: Camera | null,
+  /**
+   * Draw this saved version's model rather than the live one. Not for a
+   * tuning preview, which draws the live model tuned.
+   */
+  version?: number | null,
 };
 
 /**

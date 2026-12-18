@@ -93,6 +93,11 @@ impl Editor {
                 render,
             } => {
                 let edit = parse(update)?;
+                if render.as_ref().is_some_and(|r| r.version.is_some()) {
+                    return Err(EditorError::BadRequest(
+                        "a tuning preview draws the live model tuned, not a version".into(),
+                    ));
+                }
                 let captured = self.with_session_captured(session, |s| {
                     s.check_revision(Some(if_rev))?;
                     let mut held = held(s);

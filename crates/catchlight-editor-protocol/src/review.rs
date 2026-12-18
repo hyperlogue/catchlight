@@ -754,6 +754,10 @@ pub struct PreviewOptions {
     pub size: Option<[u32; 2]>,
     #[serde(default)]
     pub camera: Option<Camera>,
+    /// Draw this saved version's model rather than the live one. Not for a
+    /// tuning preview, which draws the live model tuned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
 }
 
 /// A live input by name: a control's value, or an expression's or viseme's

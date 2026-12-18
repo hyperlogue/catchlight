@@ -1095,12 +1095,14 @@ class Client:
         visemes: Mapping[str, float] | None = None,
         keep: Sequence[NodeId] | None = None,
         background: PreviewBackground | None = None,
+        version: int | None = None,
     ) -> bytes:
         """Posed and drawn as `catchlight-cli render` takes the same: params,
         then controls, expressions and visemes by name through the model's
         mappings; only the `keep` parts, over transparency unless
         `background` says otherwise. `camera` absent frames the editor's
-        default, not any tab's view."""
+        default, not any tab's view. `version` draws that saved version's
+        model rather than the live one."""
 
         def named(inputs: Mapping[str, float] | None) -> list[LiveInput]:
             return [LiveInput(name=n, value=v) for n, v in (inputs or {}).items()]
@@ -1116,6 +1118,7 @@ class Client:
                 background=background,
                 size=size,
                 camera=camera,
+                version=version,
             )
         )
         if not isinstance(body, ResponseBodyPreview) or payload is None:

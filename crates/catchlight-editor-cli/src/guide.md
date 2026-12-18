@@ -140,7 +140,8 @@ the model or what the user sees: `--param <id>=<value>`, `--control
 <name>=<value>` through the model's humanoid mappings, `--expression` and
 `--viseme <name>=<weight>`, `--keep <part>,…` to draw only those parts over
 transparency, `--background white|transparent|#rrggbb[aa]`, `--camera
-<centre x>,<centre y>,<height>` in world units and `--size <w>x<h>`:
+<centre x>,<centre y>,<height>` in world units, `--size <w>x<h>`, and
+`--version N` to draw a saved version rather than the live model:
 
 ```sh
 catchlight-editor-cli preview --out smile.png --expression happy=1 --control head_yaw=0.5

@@ -783,3 +783,90 @@ fn the_model_and_its_status_are_read_together() {
     );
     assert!(!status.read_only());
 }
+
+#[test]
+fn a_preview_draws_a_saved_version() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/models/welded_seam.clm"
+    ))
+    .unwrap();
+    let _gpu = crate::clip_render::test_gpu();
+    let ed = Editor::new();
+    let mut attachments = Attachments::none();
+    attachments.insert("model", bytes);
+    let s = session_of(body(
+        ed.handle_with(
+            req(
+                1,
+                Command::SessionNew {
+                    name: None,
+                    source: Some(SessionSource::Clm {}),
+                },
+            ),
+            attachments,
+        )
+        .0,
+    ));
+    let preview = |id: u64, version: Option<u64>| {
+        ed.handle_with(
+            req(
+                id,
+                Command::Preview {
+                    session: s,
+                    options: PreviewOptions {
+                        size: Some([96, 96]),
+                        version,
+                        ..PreviewOptions::default()
+                    },
+                },
+            ),
+            Attachments::none(),
+        )
+    };
+    let drawn = |id: u64, version: Option<u64>| {
+        let (reply, payload) = preview(id, version);
+        assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+        payload.unwrap().bytes
+    };
+    let before = drawn(2, None);
+    body(ed.handle(req(
+        3,
+        Command::VersionSave {
+            session: s,
+            label: None,
+            summary: None,
+            author: ReviewAuthor::Agent {
+                id: "a".into(),
+                name: "a".into(),
+            },
+            key: None,
+        },
+    )));
+    let part = ed
+        .with_model_status(s, |model, _| {
+            let root = model.root().unwrap();
+            model.node(root).unwrap().children()[0].clone()
+        })
+        .unwrap();
+    body(ed.handle(req(
+        4,
+        Command::NodeSet {
+            session: s,
+            node: part,
+            patch: NodePatch {
+                enabled: Some(false),
+                ..NodePatch::default()
+            },
+        },
+    )));
+    assert_ne!(drawn(5, None), before, "the live model changed");
+    assert_eq!(drawn(6, Some(1)), before, "version 1 is as it was");
+    assert!(matches!(
+        preview(7, Some(9)).0,
+        Reply::Err {
+            code: ErrorCode::NoVersion,
+            ..
+        }
+    ));
+}
