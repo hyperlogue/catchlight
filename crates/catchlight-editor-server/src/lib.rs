@@ -3,9 +3,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
 pub mod character_job;
-mod clip_library;
 #[cfg(not(target_arch = "wasm32"))]
 mod checks;
+mod clip_library;
 #[cfg(not(target_arch = "wasm32"))]
 mod clip_render;
 #[cfg(not(target_arch = "wasm32"))]
