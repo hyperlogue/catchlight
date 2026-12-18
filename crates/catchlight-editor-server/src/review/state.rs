@@ -603,7 +603,7 @@ impl ReviewState {
         let author = author_of(draft.author.clone())?;
         let key = key_of(draft.key.take())?;
         self.check_images(&draft.images)?;
-        self.check_place(&mut draft, &author)?;
+        self.check_place(model, &mut draft, &author)?;
         let scope = format!(
             "open {}",
             serde_json::to_string(&target).unwrap_or_default()
@@ -653,7 +653,7 @@ impl ReviewState {
         let author = author_of(draft.author.clone())?;
         let key = key_of(draft.key.take())?;
         self.check_images(&draft.images)?;
-        self.check_place(&mut draft, &author)?;
+        self.check_place(model, &mut draft, &author)?;
         let digest = self.digest(&format!("reply {}", id.0), &body, &draft.images, &draft);
         if let Some(thread) =
             self.repeated(model, &author, key.as_deref(), &digest, &draft.images)?

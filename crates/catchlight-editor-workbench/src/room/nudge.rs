@@ -160,6 +160,7 @@ impl Part {
             translate: (self.translate.length() > STILL).then(|| self.translate.to_array()),
             rotate: (self.rotate.abs() > STILL).then_some(self.rotate),
             scale: (self.scale != Vec2::ONE).then(|| self.scale.to_array()),
+            approximate_under: None,
         }
     }
 }

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use catchlight_core::{Model, ModelNodeKind};
 use catchlight_editor_protocol::*;
 use catchlight_extension_animations::Lane;
 use serde::{Deserialize, Serialize};
@@ -393,10 +394,12 @@ impl ReviewState {
         Ok((id, revision, true))
     }
 
-    /// Refuses a place or options a comment cannot hold, and puts a spot's
-    /// corners in order.
+    /// Refuses a place or options a comment cannot hold, puts a spot's
+    /// corners in order, and names the mesh group above each nudged node
+    /// of `model`.
     pub(super) fn check_place(
         &self,
+        model: &Model,
         draft: &mut Draft,
         author: &ReviewAuthor,
     ) -> Result<(), EditorError> {
@@ -461,8 +464,11 @@ impl ReviewState {
             spot.min = [min[0].min(max[0]), min[1].min(max[1])];
             spot.max = [min[0].max(max[0]), min[1].max(max[1])];
         }
-        if let Some(nudge) = &place.nudge {
+        if let Some(nudge) = &mut place.nudge {
             check_nudge(nudge)?;
+            for nudged in &mut nudge.nodes {
+                nudged.approximate_under = mesh_group_above(model, &nudged.node);
+            }
         }
         if place.moment.is_none()
             && place.camera.is_none()
@@ -480,6 +486,17 @@ impl ReviewState {
         let at = self.clip_at(id)?;
         self.clips.remove(at);
         Ok(())
+    }
+}
+
+fn mesh_group_above(model: &Model, node: &NodeId) -> Option<NodeId> {
+    let mut at = model.node(node)?.parent()?.clone();
+    loop {
+        let above = model.node(&at)?;
+        if matches!(above.kind, ModelNodeKind::MeshGroup(_)) {
+            return Some(at);
+        }
+        at = above.parent()?.clone();
     }
 }
 

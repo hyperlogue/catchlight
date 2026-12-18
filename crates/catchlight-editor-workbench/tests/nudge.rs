@@ -300,7 +300,12 @@ fn a_nudge_rides_on_its_comment_and_shows_again_from_it() {
     assert_eq!(review.threads[0].thread, thread);
     assert_eq!(comment.body, "");
     let place = comment.place.as_ref().unwrap();
-    assert_eq!(place.nudge.as_ref(), Some(&made));
+    let mut kept = place.nudge.clone().unwrap();
+    for node in &mut kept.nodes {
+        // The host names the mesh group above each part.
+        node.approximate_under = None;
+    }
+    assert_eq!(kept, made);
     assert_eq!(place.parts, [part]);
     let moment = place.moment.unwrap();
     assert_eq!((moment.clip, moment.from, moment.to), (clip, 1.5, None));

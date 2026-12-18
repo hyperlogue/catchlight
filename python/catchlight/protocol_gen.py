@@ -5816,6 +5816,12 @@ class NudgedNode:
     rotate: float | None = None
     # Multiplies its posed scale on each axis.
     scale: tuple[float, float] | None = None
+    # The nearest mesh group above the node, set by the editor when the
+    # comment is kept. The group warps the node after the nudge, so
+    # `offsets` and `translate` redraw the nudge exactly as the node's own
+    # deform and transform at that moment, but are approximate as
+    # distances on screen, in the group's frame, or at another pose.
+    approximate_under: NodeId | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

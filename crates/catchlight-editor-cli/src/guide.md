@@ -214,7 +214,9 @@ catchlight-editor-cli review nudge show <thread> --out nudge.png --offsets nudge
 `nudge/<part>.json` each part's offsets per vertex, in the part's own frame:
 the file `deform vertices --file` reads. In `--json`, `translate` is in the
 parent's frame, `rotate` in radians and `scale` a factor, on top of the
-pose. A shape that belongs to a pose is a deform key: add the offsets to the
+pose; `approximate_under` names a mesh group that warps the part after the
+nudge, so its offsets redraw the nudge exactly there but are approximate as
+distances. A shape that belongs to a pose is a deform key: add the offsets to the
 binding cell of the param the clip moves there (`deform get`), easing the
 cells beside it. A shape wrong at every pose is a tuning or mesh change, and
 art that cannot bend that far needs a new drawing. Build the change, never

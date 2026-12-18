@@ -1607,6 +1607,11 @@ fn describe_nudged(nudged: &NudgedNode) -> String {
             format!("scaled {x:.2}×{y:.2}")
         });
     }
+    if let Some(group) = &nudged.approximate_under {
+        said.push(format!(
+            "approximate: mesh group {group} warps it after the nudge"
+        ));
+    }
     format!("{}: {}", nudged.node, said.join(", "))
 }
 
@@ -2138,6 +2143,7 @@ mod tests {
                         translate: None,
                         rotate: None,
                         scale: None,
+                        approximate_under: None,
                     },
                     NudgedNode {
                         node: "arm".parse().unwrap(),
@@ -2145,6 +2151,7 @@ mod tests {
                         translate: Some([2.0, -1.5]),
                         rotate: Some(std::f32::consts::FRAC_PI_6),
                         scale: Some([1.5, 1.5]),
+                        approximate_under: Some("body/mg-arm".parse().unwrap()),
                     },
                 ],
             }),
@@ -2156,7 +2163,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("nudged arm: moved 2.0,-1.5, turned 30.0°, scaled 1.50×\n"),
+            text.contains("nudged arm: moved 2.0,-1.5, turned 30.0°, scaled 1.50×, approximate: mesh group body/mg-arm warps it after the nudge\n"),
             "{text}"
         );
         assert!(

@@ -17,6 +17,7 @@ fn nudged(node: &str, offsets: Vec<[f32; 2]>, translate: Option<[f32; 2]>) -> Nu
         translate,
         rotate: None,
         scale: None,
+        approximate_under: None,
     }
 }
 
@@ -258,6 +259,7 @@ fn a_nudge_draws_beside_the_frame_it_was_made_on_and_commits_nothing() {
             translate: None,
             rotate: None,
             scale: None,
+            approximate_under: None,
         }],
     );
     let thread = f.say_nudge(at_moment, "lower");
@@ -306,5 +308,64 @@ fn a_nudge_draws_beside_the_frame_it_was_made_on_and_commits_nothing() {
         })),
         ErrorCode::BadRequest,
         "a thread with no nudge"
+    );
+}
+
+#[test]
+fn a_nudge_names_the_mesh_group_that_warps_each_part_after_it() {
+    let (mut f, model) = lan();
+    let group_above = |id: &NodeId| {
+        let mut at = model.node(id)?.parent()?.clone();
+        loop {
+            let node = model.node(&at)?;
+            if matches!(node.kind, ModelNodeKind::MeshGroup(_)) {
+                return Some(at);
+            }
+            at = node.parent()?.clone();
+        }
+    };
+    let warped = model
+        .node_ids()
+        .find(|id| {
+            matches!(
+                model.node(id).map(|n| &n.kind),
+                Some(ModelNodeKind::Part(_))
+            ) && group_above(id).is_some()
+        })
+        .unwrap();
+    let free = model
+        .node_ids()
+        .find(|id| group_above(id).is_none())
+        .unwrap();
+
+    let mut claimed = nudged(free.as_ref(), Vec::new(), Some([1.0, 0.0]));
+    claimed.approximate_under = Some(warped.clone());
+    let place = nudge_at(
+        None,
+        vec![
+            nudged(warped.as_ref(), Vec::new(), Some([1.0, 0.0])),
+            claimed,
+        ],
+    );
+    let thread = f.say_nudge(place, "like this");
+    let thread = f.thread_of(thread);
+    let kept = f
+        .review()
+        .threads
+        .into_iter()
+        .find(|t| t.thread == thread)
+        .unwrap();
+    let nodes = &kept.comments[0]
+        .place
+        .as_ref()
+        .unwrap()
+        .nudge
+        .as_ref()
+        .unwrap()
+        .nodes;
+    assert_eq!(nodes[0].approximate_under, group_above(warped));
+    assert_eq!(
+        nodes[1].approximate_under, None,
+        "the editor's to say, not the client's"
     );
 }
