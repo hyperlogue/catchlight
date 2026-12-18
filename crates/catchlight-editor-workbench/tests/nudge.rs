@@ -13,9 +13,10 @@ use std::path::Path;
 
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{
-    ClipKeyframe, ClipLane, Command, LaneInterpolation, NodeId, ResponseBody, ReviewAuthor,
-    ReviewNudge, SessionId,
+    ClipKeyframe, ClipLane, Command, LaneInterpolation, NodeId, Request, ResponseBody,
+    ReviewAuthor, ReviewNudge, SessionId,
 };
+use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::room::LookTool;
 use catchlight_editor_workbench::room::clips::ClipRef;
@@ -325,5 +326,26 @@ fn a_nudge_rides_on_its_comment_and_shows_again_from_it() {
         wb.replica(session).unwrap().rev(),
         rev,
         "still nothing committed"
+    );
+
+    // Send attaches it beside its frame, in place of the plain frame.
+    wb.send_review(session).unwrap();
+    bench.settle();
+    let ResponseBody::Review { review } = body(bench.agent(Command::ReviewGet { session })) else {
+        panic!("no review");
+    };
+    let images = &review.threads[0].comments[0].images;
+    assert_eq!(images.len(), 1);
+    let image = images[0].image;
+    let (reply, payload) = bench.host.handle_with(
+        Request::new(9200, Command::ReviewImageGet { session, image }),
+        Attachments::none(),
+    );
+    body(reply);
+    let png = image::load_from_memory(&payload.unwrap().bytes).unwrap();
+    assert_eq!(
+        (png.width(), png.height()),
+        (2 * 768 + 4, 576),
+        "the frame, then the nudge beside it"
     );
 }

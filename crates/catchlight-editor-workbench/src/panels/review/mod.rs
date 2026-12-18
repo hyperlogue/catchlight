@@ -660,8 +660,9 @@ impl Workbench {
     }
 
     /// Sends the new comments to the agent, on a job: first each comment at
-    /// a moment of a review clip takes the frame the person saw, and each
-    /// at a span a review sheet of it. Refused while a send for the
+    /// a moment of a review clip takes the frame the person saw, each at a
+    /// span a review sheet of it, and each with a nudge the nudge beside
+    /// the frame it was made on. Refused while a send for the
     /// session is still running.
     pub fn send_review(&mut self, session: SessionId) -> Result<JobId, Refusal> {
         self.review_state(session)?;

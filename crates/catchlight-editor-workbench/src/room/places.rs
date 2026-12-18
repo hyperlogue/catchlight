@@ -54,9 +54,10 @@ pub(crate) struct FrameAsk {
     thread: ThreadId,
     comment: u64,
     body: String,
-    clip: u64,
-    from: f32,
-    to: Option<f32>,
+    /// `None` for a nudge made at the thread's pose.
+    moment: Option<ClipMoment>,
+    /// Drawn beside the frame it was made on, in place of that frame.
+    nudged: bool,
     revision: u64,
     version: Option<u64>,
     camera: Option<Camera>,
@@ -493,7 +494,7 @@ impl Workbench {
     }
 
     /// The frames Send draws: one for each unsent comment at a moment, a
-    /// review sheet for each at a span.
+    /// review sheet for each at a span, and a nudge beside its frame.
     pub(crate) fn frames_to_send(&self, session: SessionId) -> Vec<FrameAsk> {
         let viewport = self
             .shown(session)
@@ -509,16 +510,18 @@ impl Workbench {
                 let Some(place) = &comment.place else {
                     continue;
                 };
-                let Some(moment) = place.moment else {
+                let nudged = place.nudge.is_some();
+                if place.moment.is_none() && !nudged {
                     continue;
-                };
+                }
                 let room = MAX_COMMENT_IMAGES.saturating_sub(comment.images.len());
                 if room == 0 {
                     continue;
                 }
+                let span = place.moment.is_some_and(|m| m.to.is_some());
                 let size = frame_size(
                     viewport,
-                    if moment.to.is_some() {
+                    if span && !nudged {
                         CELL_SIDE
                     } else {
                         FRAME_SIDE
@@ -528,9 +531,8 @@ impl Workbench {
                     thread: thread.thread,
                     comment: comment.comment,
                     body: comment.body.clone(),
-                    clip: moment.clip,
-                    from: moment.from,
-                    to: moment.to,
+                    moment: place.moment,
+                    nudged,
                     revision: comment.rev,
                     version: comment.version,
                     camera: place.camera,
@@ -538,6 +540,7 @@ impl Workbench {
                     close: place
                         .spot
                         .as_ref()
+                        .filter(|_| !nudged)
                         .and_then(|spot| spot_camera(spot, place.camera, size)),
                     whole: frame_size(viewport, FRAME_SIDE),
                     room,
@@ -554,10 +557,15 @@ pub(crate) fn attach_frames(host: &Editor, session: SessionId, asks: Vec<FrameAs
     let mut problems = Vec::new();
     for ask in asks {
         if let Err(why) = attach_frame(host, session, &ask) {
+            let at = ask.moment.map_or_else(
+                || "the pose".to_owned(),
+                |m| {
+                    m.to.map_or_else(|| seconds(m.from), |to| span_text(m.from, to))
+                },
+            );
+            let what = if ask.nudged { "nudge" } else { "frames" };
             problems.push(format!(
-                "The frames for your comment at {} could not be attached: {why}",
-                ask.to
-                    .map_or_else(|| seconds(ask.from), |to| span_text(ask.from, to))
+                "The {what} for your comment at {at} could not be attached: {why}"
             ));
         }
     }
@@ -582,13 +590,14 @@ fn draw(
     host: &Editor,
     session: SessionId,
     ask: &FrameAsk,
+    clip: u64,
     frames: &ClipFrames,
     camera: Option<Camera>,
     size: [u32; 2],
 ) -> Result<Vec<u8>, String> {
     let render = |revision: Option<u64>| Command::ClipRender {
         session,
-        clip: Some(ask.clip),
+        clip: Some(clip),
         animation: None,
         frames: frames.clone(),
         version: ask.version,
@@ -614,27 +623,58 @@ fn draw(
         .ok_or_else(|| "the host drew no picture".to_owned())
 }
 
-fn attach_frame(host: &Editor, session: SessionId, ask: &FrameAsk) -> Result<(), String> {
-    let frames = match ask.to {
-        None => ClipFrames::At { time: ask.from },
-        Some(to) => ClipFrames::Span {
-            from: Some(ask.from),
-            to: Some(to),
-            count: SHEET_FRAMES,
-        },
-    };
-    let mut pngs = vec![draw(
-        host,
+/// The nudge drawn beside the frame it was made on, through the
+/// comment's camera.
+fn draw_nudge(host: &Editor, session: SessionId, ask: &FrameAsk) -> Result<Vec<u8>, String> {
+    let command = Command::ReviewNudgeRender {
         session,
-        ask,
-        &frames,
-        ask.close.or(ask.camera),
-        ask.size,
-    )?];
-    if ask.close.is_some() && ask.room > 1 {
-        let whole = ClipFrames::At { time: ask.from };
-        pngs.push(draw(host, session, ask, &whole, ask.camera, ask.whole)?);
-    }
+        thread: ask.thread,
+        comment: Some(ask.comment),
+        camera: None,
+        size: Some(ask.size),
+    };
+    call(host, command, Attachments::none())?
+        .1
+        .ok_or_else(|| "the host drew no picture".to_owned())
+}
+
+fn attach_frame(host: &Editor, session: SessionId, ask: &FrameAsk) -> Result<(), String> {
+    let pngs = match ask.moment {
+        _ if ask.nudged => vec![draw_nudge(host, session, ask)?],
+        None => return Ok(()),
+        Some(moment) => {
+            let frames = match moment.to {
+                None => ClipFrames::At { time: moment.from },
+                Some(to) => ClipFrames::Span {
+                    from: Some(moment.from),
+                    to: Some(to),
+                    count: SHEET_FRAMES,
+                },
+            };
+            let mut pngs = vec![draw(
+                host,
+                session,
+                ask,
+                moment.clip,
+                &frames,
+                ask.close.or(ask.camera),
+                ask.size,
+            )?];
+            if ask.close.is_some() && ask.room > 1 {
+                let whole = ClipFrames::At { time: moment.from };
+                pngs.push(draw(
+                    host,
+                    session,
+                    ask,
+                    moment.clip,
+                    &whole,
+                    ask.camera,
+                    ask.whole,
+                )?);
+            }
+            pngs
+        }
+    };
     let mut images = Vec::new();
     for png in pngs {
         let mut image = Attachments::none();
