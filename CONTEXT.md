@@ -722,6 +722,33 @@ review, never in the model, never undone and not carried into a fork;
 writing it again under its Id replaces it whole and bumps its revision.
 _Avoid_: animation (that's in the model), recording, take
 
+**Clip library**:
+The review clips the editor host makes from what a model has, for a
+version: the standard clips, a clip talking to a sound, a use clip, and
+replays. Each plays only the controls, expressions and visemes the model
+has, so one recipe plays on any mapped character, and the same model makes
+the same clip. It names the moments worth a frame of a review sheet, such
+as each extreme held.
+_Avoid_: presets, templates (alone)
+
+**Standard clips**:
+The clips every first round brings, written once on the standard controls:
+a rest hold, a head sweep, eyes and brows, visemes, the expressions, body
+and arms, hair and clothes in motion, and the idle. Each moves a control
+to both of the extremes its mapping reaches, through a camera on the face
+or the full body taken from the zones and landmarks.
+
+**Use clip**:
+A template of the character at the use its brief names, streaming, a game
+or a video: talking, idling, glancing and an expression or two, for the
+agent to edit to the brief.
+
+**Replay**:
+A review clip put again as it is for a newer version, naming the clip and
+revision it plays again, so the person sees the two side by side. Comments
+made on the old one keep naming it.
+_Avoid_: copy, rerun
+
 **Moment**:
 One time in a review clip, in seconds from its start, at the clip revision
 it was seen in.
