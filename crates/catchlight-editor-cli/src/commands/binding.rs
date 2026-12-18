@@ -76,6 +76,8 @@ pub enum BindingCmd {
     Flip {
         #[command(flatten)]
         selection: BindingSelection,
+        /// The param whose axis is mirrored, by Id: `--param`, or
+        /// `--param-y` of a two-param binding.
         #[arg(long)]
         axis: ParamId,
     },
@@ -429,7 +431,7 @@ fn copy_value(read: BindingCellRead, allow_derived: bool) -> Result<BindingCellV
         })
 }
 
-fn authored_cells(binding: &BindingInfo) -> Vec<[u32; 2]> {
+pub(crate) fn authored_cells(binding: &BindingInfo) -> Vec<[u32; 2]> {
     binding
         .authored
         .iter()
@@ -454,7 +456,11 @@ fn flip_binding(
     } else if Some(axis) == params.param_y.as_ref() {
         1
     } else {
-        bail!("axis must name an input of this binding");
+        let inputs = match &params.param_y {
+            Some(y) => format!("{} or {y}", params.param),
+            None => params.param.to_string(),
+        };
+        bail!("--axis names one of the binding's params by Id: {inputs}, not {axis}");
     };
     let positions = &binding.key_positions[index];
     let mirrored: Vec<f32> = positions
