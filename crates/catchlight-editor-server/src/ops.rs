@@ -284,7 +284,20 @@ pub fn clm_file_from_json(
     let json = std::str::from_utf8(structure).map_err(|e| {
         EditorError::BadRequest(format!("the structure attachment is not UTF-8: {e}"))
     })?;
-    let doc: clm::ClmStructure = serde_json::from_str(json).map_err(|e| {
+    let not_json = |e: serde_json::Error| {
+        EditorError::BadRequest(format!("the attachment is not a .clm structure: {e}"))
+    };
+    // As `model_get` answers, so a structure read can be put back as it is.
+    let value = match serde_json::from_str(json).map_err(not_json)? {
+        serde_json::Value::Object(mut reply)
+            if reply.get("result").and_then(serde_json::Value::as_str)
+                == Some("model_structure") =>
+        {
+            reply.remove("structure").unwrap_or_default()
+        }
+        value => value,
+    };
+    let doc: clm::ClmStructure = serde_json::from_value(value).map_err(|e| {
         if json.contains("\"triangles\"") {
             return EditorError::BadRequest(
                 "the structure's meshes are only counted: get it with `structure get --detail`"

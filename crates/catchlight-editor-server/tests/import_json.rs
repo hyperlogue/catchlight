@@ -338,3 +338,51 @@ fn renamed_fragment(file: &ClmFile) -> ClmFile {
     out.doc.welds.clear();
     out
 }
+
+#[test]
+fn a_structure_as_model_get_answers_imports_as_it_is() {
+    let file = clm::decode(&std::fs::read(models_dir().join("welded_seam.clm")).unwrap()).unwrap();
+    let ed = editor();
+    let session = session(create_json(&ed, &as_json(&file)));
+    let ResponseBody::ModelStructure { .. } = body_of(ed.handle(req(
+        3,
+        Command::ModelGet {
+            session,
+            if_rev: None,
+            node: None,
+            detail: true,
+        },
+    ))) else {
+        panic!("a structure");
+    };
+    let root = ed
+        .with_model(session, |m| m.root().cloned())
+        .unwrap()
+        .unwrap();
+    let mut sent = as_json(&renamed_fragment(&file));
+    let structure: serde_json::Value = serde_json::from_slice(&sent.structure).unwrap();
+    sent.structure = serde_json::to_vec(&serde_json::json!({
+        "result": "model_structure",
+        "structure": structure,
+        "textures": [],
+        "detail": true,
+    }))
+    .unwrap();
+    ok(send_json(
+        &ed,
+        Command::ImportJson {
+            session,
+            parent: root,
+            if_rev: ed.revision(session).unwrap(),
+            textures: sent.textures.clone(),
+        },
+        &sent,
+    ));
+}
+
+fn body_of(reply: Reply) -> ResponseBody {
+    match reply {
+        Reply::Ok { body, .. } => body,
+        other => panic!("{other:?}"),
+    }
+}
