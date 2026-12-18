@@ -19,7 +19,7 @@ use catchlight_core::Vec2;
 use catchlight_editor_protocol::{CheckLevel, CheckProblemKind, CheckedRun, SeamsCheck};
 use catchlight_player::{Coverage, NO_PART, Raster, drawn_bounds};
 
-use super::{Finding, MAX_PROBLEMS, Played, Subject, centre_of, ordered, owner_at, worst};
+use super::{Finding, MAX_PROBLEMS, Played, Subject, Tuning, centre_of, ordered, owner_at, worst};
 
 /// Pixels across the character's height a frame is drawn at.
 const RASTER: f32 = 1600.0;
@@ -37,24 +37,13 @@ const REACH: f32 = 32.0;
 const OPENED: f32 = 0.35;
 /// Paint of two parts this close at rest met there.
 const JOIN: f32 = 2.0;
-/// The least area of a gap or tear.
-const MIN_AREA: f32 = 1.5;
-/// The least length of a crack open to the outside: a vee opening between
-/// two parts that swing apart is narrow only near its point.
-const MIN_LENGTH: f32 = 6.0;
-/// The least area of a detached piece.
-const MIN_PIECE: f32 = 2.0;
-/// A problem at least this wide and this big is plain to a person.
-const PLAIN_WIDTH: f32 = 1.0;
-const PLAIN_AREA: f32 = 12.0;
 /// How far inside the drawing's paint a point carried back to rest must
 /// land.
 const DEEP: f32 = 1.0;
-/// A problem the rest pose shows is told again where it is this many
-/// times as big.
-const GROWN: f32 = 2.0;
-/// Problems this close at rest are the same one.
+/// Problems this close at rest are the same one; between the same parts,
+/// pieces of one seam this far apart are.
 const SAME_PLACE: f32 = 4.0;
+const SAME_SEAM: f32 = 24.0;
 /// How well a drawing must match the rest pose's paint to stand for it.
 pub const AGREEMENT: f32 = 0.8;
 
@@ -246,11 +235,12 @@ pub fn check(
     let unit = subject.unit();
     // What the rest pose already shows is told once, at rest; a frame
     // tells it again only where it has opened further.
-    let at_rest = find(&rest.coverage, reference, &rest, unit);
+    let tuning = &subject.tuning;
+    let at_rest = find(&rest.coverage, reference, &rest, unit, tuning);
     let opened_further = |found: &Found| {
         at_rest.iter().all(|r| {
             !(r.was.0.cmple(found.was.1).all() && found.was.0.cmple(r.was.1).all())
-                || found.area > r.area * GROWN
+                || found.area > r.area * tuning.seam_grown
         })
     };
     let scale = scale_of(subject);
@@ -261,7 +251,12 @@ pub fn check(
     let mut merged: Vec<(usize, Merged)> = Vec::new();
     let mut checked = Vec::new();
     for (run, played) in runs.iter_mut().enumerate() {
-        let frames = played.each(&subject.model, |puppet| {
+        // Frames of a clip apart, at most.
+        let step = match played.timestep() {
+            timestep if timestep > 0.0 => (1.0 / (timestep * tuning.seam_rate)).floor() as u32,
+            _ => 1,
+        };
+        let frames = played.every(&subject.model, step, |puppet| {
             let Some(bounds) = drawn_bounds(&subject.model, puppet) else {
                 return Vec::new();
             };
@@ -270,25 +265,33 @@ pub fn check(
             let max = bounds.max.min(rest_max + reach) + pad;
             let raster = Raster::over(min, max, scale);
             let coverage = Coverage::draw(&subject.model, puppet, &subject.paint, raster);
-            find(&coverage, reference, &rest, unit)
+            find(&coverage, reference, &rest, unit, tuning)
         });
         checked.push(CheckedRun {
             source: played.source(),
             frames: played.len(),
         });
-        let near = SAME_PLACE * unit;
+        let (near, seam) = (SAME_PLACE * unit, SAME_SEAM * unit);
         let posed = matches!(played, Played::Poses(_));
-        for (frame, found) in frames.into_iter().enumerate() {
+        for (frame, found) in frames {
             // The first standard pose is rest itself.
             let rest_pose = posed && frame == 0;
             for found in found {
                 if !(rest_pose || opened_further(&found)) {
                     continue;
                 }
-                let frame = frame as u32;
+                let Some(level) = level_of(subject, &found, unit) else {
+                    continue;
+                };
                 let same = merged.iter_mut().find(|(r, m)| {
+                    let near = if pair(&m.found) == pair(&found) {
+                        seam
+                    } else {
+                        near
+                    };
                     *r == run
                         && m.found.kind == found.kind
+                        && m.level == level
                         && m.was.0.cmple(found.was.1 + near).all()
                         && found.was.0.cmple(m.was.1 + near).all()
                 });
@@ -299,6 +302,7 @@ pub fn check(
                         Merged {
                             was: found.was,
                             found,
+                            level,
                             frame,
                             first: frame,
                             last: frame,
@@ -310,7 +314,7 @@ pub fn check(
     }
     let findings: Vec<Finding> = merged
         .into_iter()
-        .map(|(run, m)| m.finding(subject, run, unit))
+        .map(|(run, m)| m.finding(subject, run))
         .collect();
     let findings = ordered(findings);
     let count = |kind| findings.iter().filter(|f| f.kind == kind).count() as u32;
@@ -328,10 +332,50 @@ pub fn check(
     (check, findings)
 }
 
+/// The two parts most involved in `found`, the lesser first.
+fn pair(found: &Found) -> (Option<u32>, Option<u32>) {
+    let (a, b) = (found.parts.first().copied(), found.parts.get(1).copied());
+    (a.min(b), a.max(b))
+}
+
+/// How plain `found` is, or `None` for a seam the tuning does not tell.
+fn level_of(subject: &Subject, found: &Found, unit: f32) -> Option<CheckLevel> {
+    let tuning = &subject.tuning;
+    let free = found
+        .parts
+        .iter()
+        .filter(|&&slot| subject.free(slot))
+        .count();
+    let plain = match found.kind {
+        CheckProblemKind::Detached => found.area >= tuning.piece_fail_area * unit * unit,
+        _ if free > 0 => {
+            let free_tear = found.kind == CheckProblemKind::Tear
+                && free == found.parts.len()
+                && found.length >= tuning.free_least_length * unit
+                && found.area >= tuning.free_least_area * unit * unit;
+            if !free_tear {
+                return None;
+            }
+            false
+        }
+        _ => {
+            found.width >= tuning.seam_fail_width * unit
+                && found.area >= tuning.seam_fail_area * unit * unit
+                && found.length >= found.width
+        }
+    };
+    Some(if plain {
+        CheckLevel::Fail
+    } else {
+        CheckLevel::Warn
+    })
+}
+
 /// One problem over the frames it shows in.
 struct Merged {
     /// Where it is biggest.
     found: Found,
+    level: CheckLevel,
     /// Where it was at rest in any frame.
     was: (Vec2, Vec2),
     frame: u32,
@@ -350,16 +394,10 @@ impl Merged {
         }
     }
 
-    fn finding(self, subject: &Subject, run: usize, unit: f32) -> Finding {
+    fn finding(self, subject: &Subject, run: usize) -> Finding {
         let found = &self.found;
         let names = subject.names(&found.parts);
         let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
-        let plain = found.width >= PLAIN_WIDTH * unit && found.area >= PLAIN_AREA * unit * unit;
-        let level = if plain {
-            CheckLevel::Fail
-        } else {
-            CheckLevel::Warn
-        };
         let line = match found.kind {
             CheckProblemKind::Tear => format!(
                 "tear between {}, {:.0} long and {:.1} wide",
@@ -385,7 +423,7 @@ impl Merged {
         };
         Finding {
             kind: found.kind,
-            level,
+            level: self.level,
             line,
             parts: names,
             min: found.min,
@@ -558,7 +596,13 @@ struct Opened {
 
 /// The gaps, tears and detached pieces `coverage` shows, against where the
 /// drawing had paint and how the figure lay at rest.
-pub fn find(coverage: &Coverage, reference: &Reference, rest: &Rest, unit: f32) -> Vec<Found> {
+pub fn find(
+    coverage: &Coverage,
+    reference: &Reference,
+    rest: &Rest,
+    unit: f32,
+    tuning: &Tuning,
+) -> Vec<Found> {
     let raster = coverage.raster;
     let scale = raster.scale;
     let n = raster.len();
@@ -642,7 +686,7 @@ pub fn find(coverage: &Coverage, reference: &Reference, rest: &Rest, unit: f32) 
             .sum();
         // As much as shows: a faint seam counts for less than a white one.
         let area = clear / (scale * scale);
-        if area < MIN_AREA * unit * unit {
+        if area < tuning.seam_least_area * unit * unit {
             continue;
         }
         let (mut enclosed, mut joined, mut width_sum, mut widest) =
@@ -661,7 +705,7 @@ pub fn find(coverage: &Coverage, reference: &Reference, rest: &Rest, unit: f32) 
         }
         let width = (width_sum / count).max(1.0 / scale);
         let length = count / (scale * scale) / width;
-        if enclosed < count * 0.5 && length < MIN_LENGTH * unit {
+        if enclosed < count * 0.5 && length < tuning.seam_least_length * unit {
             continue;
         }
         let (min, max) = bounds(&pixels, raster);
@@ -693,12 +737,12 @@ pub fn find(coverage: &Coverage, reference: &Reference, rest: &Rest, unit: f32) 
             length,
         });
     }
-    found.extend(detached(coverage, rest, unit));
+    found.extend(detached(coverage, rest, unit, tuning));
     found
 }
 
 /// Pieces of the figure cut off from the piece they were part of at rest.
-fn detached(coverage: &Coverage, rest: &Rest, unit: f32) -> Vec<Found> {
+fn detached(coverage: &Coverage, rest: &Rest, unit: f32, tuning: &Tuning) -> Vec<Found> {
     let raster = coverage.raster;
     let scale = raster.scale;
     let (piece, sizes) = label(&joined(coverage), raster);
@@ -714,7 +758,7 @@ fn detached(coverage: &Coverage, rest: &Rest, unit: f32) -> Vec<Found> {
     let mut found = Vec::new();
     for pixels in members {
         let area = pixels.len() as f32 / (scale * scale);
-        if area < MIN_PIECE * unit * unit {
+        if area < tuning.piece_least_area * unit * unit {
             continue;
         }
         let (mut known, mut cut_off) = (0usize, 0usize);

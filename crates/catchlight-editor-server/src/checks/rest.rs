@@ -21,9 +21,6 @@ const OFF: i16 = 32;
 /// Paint lighter than this far from white, in every channel, is the
 /// drawing's canvas.
 const CANVAS: i16 = 8;
-/// Percent of the character that may differ and pass, or warn.
-const PASS: f32 = 1.0;
-const WARN: f32 = 3.0;
 /// The most parts listed; each must hold this share of the character's
 /// differing pixels, in percent.
 const MOST_PARTS: usize = 8;
@@ -190,9 +187,9 @@ impl Editor {
         let differs = percent(shifted);
         let findings = by_part(subject, drawing, &verdicts, character);
         let check = RestCheck {
-            level: if differs <= PASS {
+            level: if differs <= subject.tuning.rest_warn {
                 CheckLevel::Pass
-            } else if differs <= WARN {
+            } else if differs <= subject.tuning.rest_fail {
                 CheckLevel::Warn
             } else {
                 CheckLevel::Fail
@@ -264,7 +261,7 @@ fn by_part(
             };
             Finding {
                 kind: CheckProblemKind::Differs,
-                level: if share > PASS {
+                level: if share > subject.tuning.rest_fail {
                     CheckLevel::Fail
                 } else {
                     CheckLevel::Warn

@@ -10,10 +10,12 @@ mod seams;
 mod sheet;
 #[cfg(test)]
 mod tests;
+mod tuning;
 
+use std::collections::HashSet;
 use std::sync::{Mutex, mpsc};
 
-use catchlight_core::{Model, NodeId, NodeIdx, Puppet, Vec2};
+use catchlight_core::{Model, ModelNodeKind, NodeId, NodeIdx, Puppet, Vec2};
 use catchlight_editor_protocol::*;
 use catchlight_extension_animations::{Animations, Clip};
 use catchlight_player::{ClipSeek, Coverage, Paint, Raster, drawn_bounds, read_wav};
@@ -23,6 +25,7 @@ use crate::session::Captured;
 use crate::{Editor, EditorError, Payload};
 
 use poses::StandardPose;
+pub use tuning::Tuning;
 
 /// One alpha value per this many texels each way, as a mip level keeps:
 /// finer than any crack a person sees at the size a frame is checked at.
@@ -48,6 +51,10 @@ pub struct Subject {
     pub rest_max: Vec2,
     /// Node Ids by puppet slot.
     names: Vec<Option<NodeId>>,
+    /// By puppet slot: a motion response moves the part, as it does hair,
+    /// so it may part from what it lay against.
+    free: Vec<bool>,
+    pub tuning: Tuning,
 }
 
 impl Subject {
@@ -57,9 +64,10 @@ impl Subject {
         puppet.tick(&model, 0.0);
         let bounds =
             drawn_bounds(&model, &puppet).ok_or_else(|| bad("the model draws nothing to check"))?;
-        let names = (0..puppet.len())
+        let names: Vec<Option<NodeId>> = (0..puppet.len())
             .map(|slot| puppet.node_id(NodeIdx(slot as u32)).cloned())
             .collect();
+        let free = free_slots(&model, &names);
         let paint = Paint::new(&model, DETAIL);
         Ok(Self {
             model,
@@ -67,7 +75,14 @@ impl Subject {
             rest_min: bounds.min,
             rest_max: bounds.max,
             names,
+            free,
+            tuning: Tuning::default(),
         })
+    }
+
+    /// Whether a motion response moves the part in `slot`.
+    pub fn free(&self, slot: u32) -> bool {
+        self.free.get(slot as usize).copied().unwrap_or(false)
     }
 
     /// The character's height in thousandths: about a pixel when a person
@@ -88,6 +103,32 @@ impl Subject {
         StandardPose::rest().pose(&self.model, &mut puppet);
         puppet
     }
+}
+
+/// By slot: a node a motion response's output drives, or one under it.
+fn free_slots(model: &Model, names: &[Option<NodeId>]) -> Vec<bool> {
+    let mut driven: HashSet<NodeId> = HashSet::new();
+    for id in model.nodes_in_order() {
+        if let Some(node) = model.node(&id)
+            && let ModelNodeKind::MotionResponse(response) = &node.kind
+            && let Some(param) = &response.output_param
+        {
+            driven.extend(model.bindings_of_param(param).map(|b| b.node().clone()));
+        }
+    }
+    names
+        .iter()
+        .map(|id| {
+            let mut at = id.as_ref();
+            while let Some(id) = at {
+                if driven.contains(id) {
+                    return true;
+                }
+                at = model.node(id).and_then(|node| node.parent());
+            }
+            false
+        })
+        .collect()
 }
 
 /// A clip, or the standard poses, a check plays a model through.
@@ -162,6 +203,21 @@ impl Played {
     /// `each` of every frame, in order, worked out on every core while this
     /// thread plays the frames.
     pub fn each<T: Send>(&mut self, model: &Model, each: impl Fn(&Puppet) -> T + Sync) -> Vec<T> {
+        self.every(model, 1, each)
+            .into_iter()
+            .map(|(_, done)| done)
+            .collect()
+    }
+
+    /// `each` of every `step`th frame and the last, by frame. Every frame is
+    /// still played, as motion responses need.
+    pub fn every<T: Send>(
+        &mut self,
+        model: &Model,
+        step: u32,
+        each: impl Fn(&Puppet) -> T + Sync,
+    ) -> Vec<(u32, T)> {
+        let step = step.max(1);
         let threads = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .clamp(1, 16);
@@ -186,8 +242,15 @@ impl Played {
                 .collect();
             let base = Puppet::new(model);
             for frame in 0..count {
+                let wanted = frame % step == 0 || frame + 1 == count;
                 let puppet = match self {
-                    Self::Clip { seek, .. } => seek.seek(model, frame).clone(),
+                    Self::Clip { seek, .. } => {
+                        let puppet = seek.seek(model, frame);
+                        if !wanted {
+                            continue;
+                        }
+                        puppet.clone()
+                    }
                     Self::Poses(poses) => {
                         let mut puppet = base.clone();
                         poses[frame as usize].pose(model, &mut puppet);
@@ -205,7 +268,7 @@ impl Played {
                 .collect()
         });
         out.sort_unstable_by_key(|(frame, _)| *frame);
-        out.into_iter().map(|(_, done)| done).collect()
+        out
     }
 }
 

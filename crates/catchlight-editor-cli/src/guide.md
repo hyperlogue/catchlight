@@ -566,10 +566,14 @@ catchlight-editor-cli check motion --animation idle
 `rest` is the share of the character's pixels that differ from the drawing
 after a 1 px allowance, by the parts that draw them. `seams` finds gaps
 (background showing where the drawing had paint), tears (two joined parts
-pulling apart) and pieces cut off a part. `motion` finds jitter, jumps, and
-motion still moving three seconds after the clip ends. A seam already
-there at rest is reported once, at rest. A bare `check` still checks the
-model's structure.
+pulling apart) and pieces cut off a part. Hair and other parts a motion
+response moves may part from what they lay on: only a tear between two
+such parts is told, and only as a warning. `motion` finds jitter, jumps,
+and motion still moving three seconds after the clip ends. A seam already
+there at rest is reported once, at rest. A fail is one a reviewer would
+name; fix it before the round. A warning may be one a person never
+notices: look at it in `--sheet` and say why you left it. A bare `check`
+still checks the model's structure.
 
 ## 10. Report
 

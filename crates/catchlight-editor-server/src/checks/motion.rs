@@ -18,21 +18,6 @@ use super::{Finding, MAX_PROBLEMS, Played, Subject, ordered, worst};
 pub const HOLD: u32 = 180;
 /// Vertices followed on each part.
 const SAMPLES: usize = 16;
-/// A change of direction this sharp, in a frame, shakes.
-const SHAKE: f32 = 0.4;
-/// Frames in a row a part must shake back and forth for.
-const SHAKES: usize = 3;
-/// Shaking this far is plain to a person.
-const PLAIN_SHAKE: f32 = 1.0;
-/// Still moving this far a frame is not settled.
-const MOVING: f32 = 0.05;
-/// Settling takes longer than this many seconds after the clip ends.
-const SLOW_SETTLE: f32 = 1.5;
-/// A part moving this far in one frame, and many times as far as in the
-/// frames around it, jumps.
-const JUMP: f32 = 15.0;
-const JUMP_RATIO: f32 = 6.0;
-const PLAIN_JUMP: f32 = 40.0;
 
 /// One part over a run's frames: its points where it was drawn.
 struct Track {
@@ -160,7 +145,7 @@ fn shaking(subject: &Subject, track: &Track, run: usize, unit: f32) -> Option<Fi
             let now = accel(t);
             let turned = match (before, now) {
                 (Some(b), Some(n)) => {
-                    let big = SHAKE * unit;
+                    let big = subject.tuning.shake * unit;
                     b.length() > big
                         && n.length() > big
                         && b.dot(n) < -0.5 * b.length() * n.length()
@@ -183,10 +168,11 @@ fn shaking(subject: &Subject, track: &Track, run: usize, unit: f32) -> Option<Fi
             before = now;
         }
     }
-    let (spell, first, last, swing) = best.filter(|(spell, ..)| *spell >= SHAKES)?;
+    let least = subject.tuning.shake_frames as usize;
+    let (spell, first, last, swing) = best.filter(|(spell, ..)| *spell >= least)?;
     // A point swinging ±a each frame turns with acceleration 4a.
     let amplitude = swing / 4.0;
-    let level = if amplitude >= PLAIN_SHAKE * unit {
+    let level = if amplitude >= subject.tuning.shake_fail * unit {
         CheckLevel::Fail
     } else {
         CheckLevel::Warn
@@ -228,19 +214,19 @@ fn jumping(subject: &Subject, track: &Track, run: usize, own: usize, unit: f32) 
     let mut best: Option<(usize, f32)> = None;
     for t in 1..own {
         let Some(moved) = travels[t] else { continue };
-        if moved < JUMP * unit {
+        if moved < subject.tuning.jump * unit {
             continue;
         }
         let around = (t.saturating_sub(3)..(t + 4).min(own))
             .filter(|&u| u != t)
             .filter_map(|u| travels[u])
             .fold(0.0f32, f32::max);
-        if moved >= JUMP_RATIO * around && best.is_none_or(|(_, b)| moved > b) {
+        if moved >= subject.tuning.jump_ratio * around && best.is_none_or(|(_, b)| moved > b) {
             best = Some((t, moved));
         }
     }
     let (t, moved) = best?;
-    let level = if moved >= PLAIN_JUMP * unit {
+    let level = if moved >= subject.tuning.jump_fail * unit {
         CheckLevel::Fail
     } else {
         CheckLevel::Warn
@@ -275,14 +261,20 @@ fn unsettled(
     if total <= own + 1 || timestep <= 0.0 {
         return None;
     }
-    // The last frame each part moves on, and how far it moves then.
+    // The last frame each part moves on, and how far it moved then: as far
+    // over the quarter second up to it as a person sees move.
+    let window = ((0.25 / timestep) as usize).max(1);
     let mut last_moving: Vec<(usize, &Track, f32)> = Vec::new();
     for track in tracks {
+        let travels: Vec<f32> = (0..total)
+            .map(|t| travel(track, t).unwrap_or(0.0))
+            .collect();
         let mut found: Option<(usize, f32)> = None;
         for t in (own + 1..total).rev() {
-            if let Some(moved) = travel(track, t)
-                && moved >= MOVING * unit
-            {
+            let moved: f32 = travels[(t + 1).saturating_sub(window).max(own + 1)..=t]
+                .iter()
+                .sum();
+            if moved >= subject.tuning.moving * unit {
                 found = Some((t, moved));
                 break;
             }
@@ -295,18 +287,36 @@ fn unsettled(
     let &(t, track, _) = last_moving.first()?;
     let after = (t - own) as f32 * timestep;
     let still_moving = t + 1 >= total;
-    if !still_moving && after <= SLOW_SETTLE {
+    if !still_moving && after <= subject.tuning.settle_warn {
         return None;
     }
+    // How far the part's farthest-moving point wanders over the second up
+    // to frame `t`.
     let spread = |t: usize| -> f32 {
         let from = t.saturating_sub((1.0 / timestep) as usize).max(own);
-        (from..=t)
-            .filter_map(|u| track.frames.get(u)?.as_ref()?.points.first().copied())
-            .fold(None, |acc: Option<(Vec2, Vec2)>, p| {
-                Some(acc.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+        let frames: Vec<&PartPoints> = (from..=t)
+            .filter_map(|u| track.frames.get(u)?.as_ref())
+            .collect();
+        let points = frames.first().map_or(0, |f| f.points.len());
+        (0..points)
+            .filter_map(|i| {
+                frames
+                    .iter()
+                    .filter_map(|f| f.points.get(i).copied())
+                    .fold(None, |acc: Option<(Vec2, Vec2)>, p| {
+                        Some(acc.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+                    })
+                    .map(|(lo, hi)| lo.distance(hi))
             })
-            .map_or(0.0, |(lo, hi)| lo.distance(hi))
+            .fold(0.0, f32::max)
     };
+    let wander = spread(t);
+    // Its mean speed over the last second.
+    let second = ((1.0 / timestep) as usize).clamp(1, t - own);
+    let pace = (t + 1 - second..=t)
+        .filter_map(|u| travel(track, u))
+        .sum::<f32>()
+        / (second as f32 * timestep);
     let names: Vec<String> = last_moving
         .iter()
         .take_while(|(u, ..)| *u + 15 >= t)
@@ -316,7 +326,11 @@ fn unsettled(
     let held = (total - own) as f32 * timestep;
     let (level, line) = if still_moving {
         (
-            CheckLevel::Fail,
+            if pace >= subject.tuning.sway_fail * unit {
+                CheckLevel::Fail
+            } else {
+                CheckLevel::Warn
+            },
             format!(
                 "{} still moving {held:.1} s after the clip ends",
                 names.join(", ")
@@ -337,7 +351,7 @@ fn unsettled(
         CheckProblemKind::Unsettled,
         level,
         line,
-        spread(t),
+        wander,
         run,
         (t as u32, own as u32, t as u32),
     )?;

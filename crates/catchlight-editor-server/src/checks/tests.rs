@@ -277,6 +277,35 @@ fn a_join_that_opens_is_a_tear_between_its_parts() {
 }
 
 #[test]
+fn a_tear_beside_hair_is_not_told_and_one_between_locks_only_warns() {
+    let tear = |both_sway: bool| {
+        let editor = Editor::new();
+        let mut doll = Doll::new();
+        let upper = doll.quad("upper", [-200.0, 0.0, 200.0, 400.0], 0.0, None);
+        let lower = doll.quad("lower", [-200.0, -400.0, 200.0, 0.0], 1.0, None);
+        let drop = doll.param("drop");
+        doll.slide(&drop, &lower, ScalarTarget::Ty, -2.0);
+        let swing = doll.param("swing");
+        doll.sway(&drop, &swing);
+        doll.slide(&swing, &lower, ScalarTarget::Tx, 0.0);
+        if both_sway {
+            doll.slide(&swing, &upper, ScalarTarget::Tx, 0.0);
+        }
+        let session = doll.open(&editor);
+        seams(&editor, session)
+    };
+    let beside = tear(false);
+    assert_eq!(beside.level, CheckLevel::Pass, "{:?}", beside.problems);
+    let between = tear(true);
+    assert_eq!(
+        (between.level, between.tears),
+        (CheckLevel::Warn, 1),
+        "{:?}",
+        between.problems
+    );
+}
+
+#[test]
 fn paint_moved_off_a_hole_in_what_it_covered_is_a_gap() {
     let editor = Editor::new();
     let mut doll = Doll::new();
