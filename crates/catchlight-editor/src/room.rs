@@ -185,6 +185,31 @@ impl Shell {
                     .child(Label::new(card.text.clone()))
                     .child(copy_block("connect skill", &card.skill, cx))
                     .child(copy_block("connect prompt", &card.prompt, cx))
+                    .children(card.taste.as_ref().map(|taste| {
+                        column()
+                            .gap(px(4.0))
+                            .child(Label::new(taste.heading).small(true).color(t.text_dim))
+                            .child(
+                                div()
+                                    .p(px(8.0))
+                                    .rounded(t.radius)
+                                    .bg(t.well)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(px(12.0))
+                                    .text_color(if taste.text.is_empty() {
+                                        t.text_dim
+                                    } else {
+                                        t.text
+                                    })
+                                    .child(if taste.text.is_empty() {
+                                        taste.empty.to_owned()
+                                    } else {
+                                        taste.text.clone()
+                                    }),
+                            )
+                            .child(Label::hint(taste.hint).small(true))
+                    }))
                     .child(
                         column()
                             .gap(px(4.0))

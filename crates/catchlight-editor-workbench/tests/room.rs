@@ -281,11 +281,16 @@ fn outside_manual_mode_shortcuts_and_presses_never_edit() {
         WindowAction::Duplicate,
         WindowAction::Redo,
         WindowAction::ImportArtwork,
-        WindowAction::ImportLayers,
     ] {
         let refused = wb.window_action(action).unwrap_err();
         assert_eq!(refused.message, MANUAL_ONLY, "{action:?}");
     }
+    wb.window_action(WindowAction::ImportLayers).unwrap();
+    assert!(
+        wb.brief_view().is_some(),
+        "layers start a new character's brief"
+    );
+    wb.close_brief();
     let refused = wb.import_artwork(session, vec![PathBuf::from("a.png")]);
     assert!(refused.is_err(), "a dropped image joins nothing");
 

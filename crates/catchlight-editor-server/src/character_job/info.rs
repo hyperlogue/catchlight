@@ -77,7 +77,8 @@ pub fn plan_info(plan: &RunPlan) -> JobPlanInfo {
 }
 
 /// What `plan` asks for and roughly costs, in words: "3 paid requests,
-/// about $0.39".
+/// about $0.39". Runs are native.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn estimate(plan: &JobPlanInfo) -> String {
     let price = match plan.unpriced {

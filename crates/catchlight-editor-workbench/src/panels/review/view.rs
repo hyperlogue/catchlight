@@ -420,6 +420,8 @@ pub struct ThreadCard {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewPanel {
+    /// The character's brief, at the head of the panel.
+    pub brief: Option<crate::panels::brief::BriefLine>,
     /// The newest round an agent presented, atop the conversation, outside
     /// manual mode.
     pub round: Option<RoundCard>,
@@ -723,6 +725,7 @@ impl Workbench {
             active: state.tab == status,
         };
         Some(ReviewPanel {
+            brief: self.brief_line(session),
             round: if self.manual_mode() {
                 None
             } else {

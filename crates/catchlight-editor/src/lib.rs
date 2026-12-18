@@ -9,6 +9,7 @@
 //! client read.
 
 mod bench;
+mod brief;
 mod characters;
 mod check;
 mod chrome;

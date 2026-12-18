@@ -75,23 +75,37 @@ pub enum Dropped {
     Artwork(Vec<PathBuf>),
     /// The open character jobs panel took them for its selected file.
     Panel,
+    /// The brief took them as a new character's art: it is open, or they
+    /// start one outside manual mode.
+    Brief,
 }
 
 impl Workbench {
     /// Routes files dropped on the window or named at launch: while the
-    /// character jobs panel is open, all of them go to it; else a model file
-    /// opens, layers and, with no model open, one drawing start a character
-    /// on the character jobs panel, and anything else is handed back
+    /// brief or the character jobs panel is open, all of them go to it;
+    /// else a model file opens, layers and, with no model open, one drawing
+    /// start a character on the brief, or on the character jobs panel in
+    /// manual mode, and anything else is handed back
     /// as artwork for the active model, or refused with a notice when no
     /// model is open. A mesh draft with unapplied changes
     /// asks before a model opens.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>) -> Result<Dropped, Refusal> {
+        if self.brief().is_open() {
+            self.drop_on_brief(paths);
+            return Ok(Dropped::Brief);
+        }
         if self.job_panel().is_open() || self.job_panel().is_recent_open() {
             self.drop_on_job_panel(paths);
             return Ok(Dropped::Panel);
         }
         if let Some(model) = opens_model(&paths) {
             return self.open_file(model).map(Dropped::Model);
+        }
+        let starts =
+            opens_layers(&paths) || (self.active().is_none() && opens_drawing(&paths).is_some());
+        if starts && !self.manual_mode() {
+            self.open_new_brief_with(paths)?;
+            return Ok(Dropped::Brief);
         }
         if opens_layers(&paths) {
             self.open_character_jobs_with(paths)?;

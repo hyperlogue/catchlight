@@ -76,6 +76,9 @@ pub struct BriefInfo {
 }
 
 impl BriefInfo {
+    /// The longest words a brief keeps, in bytes.
+    pub const MAX_WORDS: usize = 2000;
+
     /// The paid requests the budget still allows.
     #[must_use]
     pub const fn left(&self) -> u32 {

@@ -14,7 +14,7 @@
 mod drop;
 mod layers;
 mod view;
-mod words;
+pub(crate) mod words;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -247,15 +247,20 @@ enum Selected {
 /// its project goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
-    /// Files given as the selected file, or as layers.
-    Files { target: Target, paths: Vec<PathBuf> },
+    /// Files given as the selected file, or as layers; with the brief
+    /// that hands them over, when one does.
+    Files {
+        target: Target,
+        paths: Vec<PathBuf>,
+        brief: Option<crate::panels::brief::NewBrief>,
+    },
 }
 
 impl Start {
     /// The name the project is offered under.
     #[must_use]
     pub fn title(&self) -> String {
-        let Self::Files { target, paths } = self;
+        let Self::Files { target, paths, .. } = self;
         let named = match target {
             Target::File(key) if key == DRAWING => paths.first().map(|p| file_stem(p)),
             Target::File(_) => None,
@@ -1040,7 +1045,7 @@ fn file_name(path: &Path) -> String {
 
 /// The PSD's or the folder's name among `paths`, which layers given from
 /// them are recorded as coming from.
-fn source_name(paths: &[PathBuf]) -> String {
+pub(crate) fn source_name(paths: &[PathBuf]) -> String {
     if let Some(psd) = paths.iter().find(|p| has_extension(p, "psd")) {
         return file_name(psd);
     }
@@ -1361,12 +1366,16 @@ impl Workbench {
         };
         self.new_character_job();
         self.panel().target = Some(target.clone());
-        self.ask_character_location(Start::Files { target, paths });
+        self.ask_character_location(Start::Files {
+            target,
+            paths,
+            brief: None,
+        });
         Ok(())
     }
 
     /// Asks where a new character's project goes; the answer starts it.
-    fn ask_character_location(&mut self, start: Start) {
+    pub(crate) fn ask_character_location(&mut self, start: Start) {
         self.changes.bump();
         self.prompts_mut().ask(
             crate::prompts::PromptKind::CharacterLocation {
@@ -1387,6 +1396,7 @@ impl Workbench {
         .and_then(|path| Ok((self.granted(&path)?, path)));
         let (key, path) = placed.inspect_err(|refusal| {
             self.panel().error = Some(refusal.message.clone());
+            self.brief_failed(&refusal.message);
         })?;
         let title = file_stem(&path);
         Ok(self.change_jobs("Starting a character", true, move |host| {
@@ -1457,6 +1467,8 @@ impl Workbench {
         let then = match changed {
             Ok(then) => then,
             Err(error) => {
+                self.brief_failed(&error);
+                let panel = self.panel();
                 panel.error = Some(error);
                 if mutates {
                     self.reload_jobs();
@@ -1482,6 +1494,7 @@ impl Workbench {
                 panel.step = JobStep::Assets;
                 panel.form = RigForm::default();
                 self.remember_project(&key, &title);
+                self.brief_started();
                 if let Err(refusal) = self.show(id) {
                     self.notify(NoticeLevel::Error, Some(id), refusal.message);
                 }
@@ -1867,7 +1880,11 @@ impl Workbench {
         };
         let Some(id) = job else {
             self.panel().target = Some(target.clone());
-            self.ask_character_location(Start::Files { target, paths });
+            self.ask_character_location(Start::Files {
+                target,
+                paths,
+                brief: None,
+            });
             return Ok(None);
         };
         if let (Target::File(key), Some(path)) = (&target, one_file) {
@@ -2706,7 +2723,11 @@ fn start_in(host: &Editor, key: &str, title: &str, start: &Start) -> Result<Sess
         Layers(GivenLayers),
         File(String, Vec<u8>, String),
     }
-    let Start::Files { target, paths } = start;
+    let Start::Files {
+        target,
+        paths,
+        brief,
+    } = start;
     let given = match target {
         Target::Layers => Given::Layers(read_layers(paths)?),
         Target::File(key) => {
@@ -2771,7 +2792,11 @@ fn start_in(host: &Editor, key: &str, title: &str, start: &Start) -> Result<Sess
             ask_with(host, command, attached).map(drop)
         }),
     };
-    if let Err(error) = made {
+    let briefed = made.and_then(|()| match brief {
+        Some(brief) => ask(brief.command(session, target)).map(drop),
+        None => Ok(()),
+    });
+    if let Err(error) = briefed {
         close();
         // The project was made for this character, and holds nothing else.
         let _ = std::fs::remove_file(key);

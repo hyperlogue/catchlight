@@ -102,6 +102,7 @@ pub struct Shell {
     pub(crate) panels: Panels,
     pub(crate) versions: Entity<crate::versions::Menu>,
     pub(crate) characters: crate::characters::Characters,
+    pub(crate) brief_fields: crate::brief::BriefFields,
     /// What the person has typed into the command palette while it is open.
     pub(crate) palette_query: SharedString,
     /// The tree's search field while no model is open, which takes text
@@ -205,6 +206,7 @@ impl Shell {
             panels,
             versions,
             characters: crate::characters::Characters::default(),
+            brief_fields: crate::brief::BriefFields::default(),
             palette_query: SharedString::default(),
             no_model_search: TextFieldState::new(
                 catchlight_editor_workbench::panels::structure::NODE_SEARCH_PLACEHOLDER,

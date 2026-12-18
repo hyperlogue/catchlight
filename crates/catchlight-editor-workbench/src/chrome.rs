@@ -822,7 +822,11 @@ impl Workbench {
             Control::new(WindowAction::OpenModel, "Open model…", "group"),
             Control::new(
                 WindowAction::NewFromDrawing,
-                "New Character from Drawing…",
+                if manual {
+                    "New Character from Drawing…"
+                } else {
+                    "New Character…"
+                },
                 "spark",
             ),
             Control::new(WindowAction::RecentProjects, "Recent Projects…", "history"),
@@ -1289,6 +1293,12 @@ impl Workbench {
             | WindowAction::SaveVersion
             | WindowAction::ExportLive => Ok(Ran::Window),
             WindowAction::NewModel => self.new_tab().map(|()| Ran::Done),
+            // Outside manual mode a character starts from its brief, which
+            // takes a drawing or layers.
+            WindowAction::NewFromDrawing | WindowAction::ImportLayers if !self.manual_mode() => {
+                self.open_new_brief();
+                Ok(Ran::Done)
+            }
             WindowAction::NewFromDrawing => {
                 self.open_new_character(Target::File(DRAWING.to_owned()));
                 Ok(Ran::Done)

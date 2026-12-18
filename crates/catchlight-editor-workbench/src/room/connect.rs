@@ -3,7 +3,10 @@
 
 use std::path::PathBuf;
 
+use catchlight_editor_protocol::{Command, Reply, ResponseBody};
+
 use crate::Workbench;
+use crate::host::{by_person, timed};
 
 /// The skill that teaches an agent the review loop.
 pub const SKILL: &str = "edit-catchlight-model";
@@ -51,8 +54,22 @@ pub struct ConnectCard {
     pub door: Vec<(&'static str, String)>,
     /// Said when the door is closed.
     pub door_closed: Option<&'static str>,
+    /// The person's taste note, read only.
+    pub taste: Option<TasteNote>,
     pub footnote: &'static str,
     pub close: &'static str,
+}
+
+/// The person's taste note as the card shows it: what agents read at the
+/// start of every character. Agents propose additions as questions; the
+/// person changes it with `catchlight-editor-cli taste`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TasteNote {
+    pub heading: &'static str,
+    /// Empty while the person has none.
+    pub text: String,
+    pub empty: &'static str,
+    pub hint: &'static str,
 }
 
 /// What to paste into the agent, naming the model on show.
@@ -77,6 +94,19 @@ impl Workbench {
 
     pub fn open_connect(&mut self) {
         self.room.connecting = true;
+        let reply = timed("taste_get", || {
+            self.host().handle(by_person(0, Command::TasteGet))
+        });
+        self.room.taste = match reply {
+            Reply::Ok {
+                body: ResponseBody::Taste { note },
+                ..
+            } => Some(note),
+            other => {
+                tracing::debug!(?other, "the host keeps no taste note");
+                None
+            }
+        };
         self.changes.bump();
     }
 
@@ -125,6 +155,14 @@ impl Workbench {
             door_closed: door
                 .is_none()
                 .then_some("This Editor is not listening for agents right now."),
+            taste: self.room.taste.as_ref().map(|note| TasteNote {
+                heading: "Your taste note",
+                text: note.clone(),
+                empty: "No taste note yet. When you correct the same thing twice, your agent \
+                        asks to add it here.",
+                hint: "Agents read this at the start of every character, and ask before they \
+                       add to it.",
+            }),
             footnote: "The Editor never starts an agent itself. Your agent runs on your own \
                        subscription and finds this Editor by its connection file.",
             close: "Close",

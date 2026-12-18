@@ -16,6 +16,7 @@ use catchlight_editor_workbench::panels::review::{
     AgentPhase, Attachment, AttachmentStrip, CommentRow, ComposerView, DraftAt, EDIT_CANCEL,
     EDIT_SAVE, ImageCell, ImageState, ReviewPanel, ThreadCard, picture,
 };
+use catchlight_editor_workbench::panels::brief::BriefLine;
 use catchlight_editor_workbench::room::places::PlaceChip;
 use catchlight_editor_workbench::room::history::WhatChanged;
 use catchlight_editor_workbench::room::round::RoundCard;
@@ -481,6 +482,59 @@ impl View {
 
     /// The newest round an agent presented: its summary, what changed,
     /// each clip with its verdict, and the questions with their options.
+    /// The character's brief: its words, use, art and what its budget
+    /// leaves, with the way to change it and to read how it was made.
+    fn brief(&self, line: &BriefLine, cx: &mut Context<Self>) -> Div {
+        let t = &TOKENS;
+        let session = self.session;
+        let mut facts = row().gap(px(6.0)).flex_wrap();
+        for fact in line.purpose.iter().chain(&line.art) {
+            facts = facts.child(Label::new(fact.clone()).small(true).color(t.text_secondary));
+        }
+        column()
+            .gap(px(4.0))
+            .p(px(10.0))
+            .rounded(t.radius_large)
+            .border_1()
+            .border_color(t.border)
+            .bg(t.bg)
+            .child(
+                row()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_secondary)
+                            .child("Brief"),
+                    )
+                    .child(
+                        Button::new("review-brief-edit", line.edit)
+                            .compact(true)
+                            .variant(ButtonVariant::Text)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(cx, |workbench| workbench.open_brief(session));
+                            })),
+                    ),
+            )
+            .child(Label::new(line.words.clone()))
+            .child(facts)
+            .child(Label::new(line.budget.clone()).small(true).color(if line.spent_out {
+                t.warn
+            } else {
+                t.text_dim
+            }))
+            .children(line.how.map(|how| {
+                Button::new("review-brief-how", how)
+                    .compact(true)
+                    .variant(ButtonVariant::Text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| workbench.open_how_it_was_made(session));
+                    }))
+            }))
+    }
+
     fn round(&self, card: &RoundCard, cx: &mut Context<Self>) -> Div {
         let t = &TOKENS;
         let session = self.session;
@@ -1277,6 +1331,7 @@ impl Render for View {
             .gap(px(10.0))
             .p(px(10.0))
             .child(self.header(panel, cx))
+            .children(panel.brief.as_ref().map(|line| self.brief(line, cx)))
             .children(panel.round.as_ref().map(|card| self.round(card, cx)))
             .child(self.tabs(panel, cx));
         if let Some(new) = &panel.new_comment {

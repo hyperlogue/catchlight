@@ -137,13 +137,23 @@ impl Workbench {
                 "save",
                 self.can_save(active),
             ),
-            command(
-                WindowAction::NewFromDrawing,
-                "New Character from Drawing…",
-                "Split one drawing into layers and rig it",
-                "spark",
-                true,
-            ),
+            if self.manual_mode() {
+                command(
+                    WindowAction::NewFromDrawing,
+                    "New Character from Drawing…",
+                    "Split one drawing into layers and rig it",
+                    "spark",
+                    true,
+                )
+            } else {
+                command(
+                    WindowAction::NewFromDrawing,
+                    "New Character…",
+                    "Give your agent a drawing or layers, a few words and a budget",
+                    "spark",
+                    true,
+                )
+            },
             command(
                 WindowAction::RecentProjects,
                 "Recent Projects…",

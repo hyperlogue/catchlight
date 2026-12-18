@@ -7,6 +7,7 @@ use catchlight_editor_workbench::chrome::{
     CanvasChrome, Menus, PromptWording, StatusBar, Toolbar, WindowAction,
 };
 use catchlight_editor_workbench::palette::Palette;
+use catchlight_editor_workbench::panels::brief::{BriefView, HowView};
 use catchlight_editor_workbench::panels::character_job::{JobChip, JobPanelView};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
@@ -50,6 +51,10 @@ pub struct Seen {
         Option<catchlight_editor_workbench::panels::character_job::RecentProjectsView>,
     /// A run going on while the panel is hidden, in the top bar.
     job_chip: Option<JobChip>,
+    /// The brief, while it is open.
+    pub(crate) brief: Option<BriefView>,
+    /// "How it was made", while it is open.
+    pub(crate) how: Option<HowView>,
     /// The active tab's banner over the stage.
     pub(crate) banner: Option<Banner>,
     /// What the banner's "Compare with…" offers.
@@ -117,6 +122,8 @@ impl Seen {
             job_panel: workbench.job_panel_view(),
             recent_projects: workbench.recent_projects_view(),
             job_chip: workbench.job_chip(),
+            brief: workbench.brief_view(),
+            how: workbench.how_view(),
             jobs: workbench
                 .jobs()
                 .iter()
@@ -263,6 +270,8 @@ impl Render for Shell {
             .children(self.characters_panel(seen.job_panel.as_ref(), window, cx))
             .children(self.recent_projects_dialog(seen.recent_projects.as_ref(), cx))
             .children(self.connect_card(seen.connect.as_ref(), cx))
+            .children(self.brief_dialog(seen.brief.as_ref(), window, cx))
+            .children(self.how_dialog(seen.how.as_ref(), cx))
             .children(self.prompt_dialog(&seen, cx))
             .children(self.palette(&seen, cx))
             .children(self.toast(&seen, cx))

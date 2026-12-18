@@ -38,6 +38,8 @@ pub enum JobKind {
     CharacterJob,
     /// Reading the edit history, or what changed between two versions.
     History,
+    /// Keeping a character's brief, or reading how it was made.
+    Brief,
 }
 
 impl JobKind {

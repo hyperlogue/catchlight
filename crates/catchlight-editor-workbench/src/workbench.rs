@@ -159,6 +159,7 @@ pub struct Workbench {
     pub(crate) reviewer: Option<crate::panels::review::Reviewer>,
     /// Character jobs, which make sessions rather than working in one.
     pub(crate) character_jobs: crate::panels::character_job::JobPanel,
+    pub(crate) brief: crate::panels::brief::BriefPanel,
     /// The command palette is open.
     pub(crate) palette: bool,
     /// The window's tabs and focus mode.
@@ -234,6 +235,7 @@ impl Workbench {
             resumed: None,
             reviewer: None,
             character_jobs: crate::panels::character_job::JobPanel::default(),
+            brief: crate::panels::brief::BriefPanel::default(),
             next_request: 1,
             raise: false,
             quitting: false,
@@ -296,6 +298,8 @@ impl Workbench {
                 Message::Host(Event::SessionsChanged) => heard.sessions = true,
                 Message::Host(Event::ReviewChanged { session }) => {
                     self.review_changed(session);
+                    // The brief's budget is kept with the review.
+                    self.how_changed(session);
                     self.changes.bump();
                 }
                 Message::Host(Event::VersionsChanged { session }) => {
@@ -304,6 +308,8 @@ impl Workbench {
                 }
                 Message::Host(Event::CharacterJobChanged { session }) => {
                     self.character_job_changed(session);
+                    self.brief_changed(session);
+                    self.how_changed(session);
                 }
                 Message::Host(Event::PresenceChanged { session, presence }) => {
                     if let Some(replica) = self.replicas.get_mut(&session) {

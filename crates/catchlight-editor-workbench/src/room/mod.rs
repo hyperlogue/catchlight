@@ -23,7 +23,7 @@ use crate::chrome::WindowAction;
 use crate::modes::Mode;
 use crate::{MeshMode, Refusal, Workbench};
 
-pub use connect::{ConnectCard, DoorAddress};
+pub use connect::{ConnectCard, DoorAddress, TasteNote};
 pub use memory::{Remembered, WindowMemory};
 
 /// Why manual mode stays on: leaving it would drop a mesh draft.
@@ -76,6 +76,9 @@ pub(crate) struct Room {
     pub instrument: Instrument,
     /// The connect card is open.
     pub connecting: bool,
+    /// The person's taste note, read as the card opens; `None` while this
+    /// Editor keeps none.
+    pub taste: Option<String>,
     pub door: Option<DoorAddress>,
     pub memory: Option<WindowMemory>,
     pub drafts: drafts::Drafted,
@@ -123,7 +126,6 @@ pub const fn authoring(action: WindowAction) -> bool {
     matches!(
         action,
         WindowAction::ImportArtwork
-            | WindowAction::ImportLayers
             | WindowAction::Redo
             | WindowAction::Duplicate
             | WindowAction::Delete

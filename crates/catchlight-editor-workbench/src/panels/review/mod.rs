@@ -16,8 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, ParamPose, Reply, ResponseBody, Review, ReviewAuthor, ReviewComment,
-    ReviewDelivery, ReviewPlace, ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
+    BriefInfo, Command, ErrorCode, ParamPose, Reply, ResponseBody, Review, ReviewAuthor,
+    ReviewComment, ReviewDelivery, ReviewPlace, ReviewTarget, ReviewThread, SessionId, ThreadId,
+    ThreadStatus,
 };
 use catchlight_editor_server::{Attachments, Payload};
 
@@ -90,6 +91,8 @@ pub struct State {
     read: RefCell<Option<Read>>,
     /// Counts the reads, so a view built from the review knows it moved.
     reads: Cell<u64>,
+    /// The brief as last read, and whether the model has a character job.
+    pub(crate) brief: RefCell<Option<(Option<BriefInfo>, bool)>>,
     pub(crate) tab: ThreadStatus,
     pub(crate) focused: Option<ThreadId>,
     /// What the new comment is aimed at, and its images; `None` while the
@@ -108,6 +111,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             read: RefCell::default(),
+            brief: RefCell::default(),
             reads: Cell::new(0),
             tab: ThreadStatus::Open,
             focused: None,
@@ -238,6 +242,7 @@ impl Workbench {
     pub(crate) fn review_changed(&mut self, session: SessionId) {
         if let Some(replica) = self.replica_mut(session) {
             replica.panels.review.read.get_mut().take();
+            replica.panels.review.brief.get_mut().take();
             replica.panels.timeline.review_changed();
         }
         self.review_of(session);

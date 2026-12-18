@@ -11,8 +11,6 @@ use crate::{Editor, EditorError, character_job};
 
 const BRIEF: &str = "brief.json";
 const FORMAT: u32 = 1;
-/// A few words, not a document.
-const MAX_WORDS_BYTES: usize = 2000;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 struct Kept {
@@ -91,7 +89,8 @@ pub fn budget(files: &KeptFiles) -> Result<Option<u32>, EditorError> {
 
 /// Why a run asking for `requests` paid requests is refused, when the
 /// brief `files` keep leaves fewer; `None` without a brief, which sets no
-/// budget.
+/// budget. Runs are native.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn over_budget(
     files: &KeptFiles,
     requests: u32,
@@ -114,6 +113,7 @@ pub fn over_budget(
 }
 
 /// "1 paid request", "3 paid requests".
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn requests_text(count: u32) -> String {
     match count {
@@ -143,10 +143,11 @@ impl Editor {
         change: BriefChange,
     ) -> Result<BriefInfo, EditorError> {
         if let Some(words) = &change.words
-            && words.len() > MAX_WORDS_BYTES
+            && words.len() > BriefInfo::MAX_WORDS
         {
             return Err(bad(format!(
-                "a brief's words are a few words, at most {MAX_WORDS_BYTES} bytes"
+                "a brief's words are a few words, at most {} bytes",
+                BriefInfo::MAX_WORDS
             )));
         }
         if change.art.is_none() && change.art_version.is_some() {
