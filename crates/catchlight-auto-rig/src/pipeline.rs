@@ -626,6 +626,14 @@ mod tests {
             mouth[crate::MouthName::Round].width < 0.8
                 && mouth[crate::MouthName::Open].width > 0.95
         );
+        let open = &mouth[crate::MouthName::Open];
+        let gap = open.lower[16] - open.upper[16];
+        assert!((0.55..0.75).contains(&gap), "{gap}");
+        assert!(
+            (0.1..0.4).contains(&open.teeth_fraction),
+            "{}",
+            open.teeth_fraction
+        );
         let model = character.build_with_guides(&guides).unwrap();
         let expressions = model.extension::<Expressions>().unwrap();
         assert_eq!(expressions.count(Group::Viseme), 21);

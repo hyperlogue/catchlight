@@ -5,7 +5,7 @@ use glam::{DVec2, dvec2};
 use super::expr::Hole;
 use super::expression_guides::{MouthGuide, MouthName};
 use super::material::{Track, bind};
-use super::mouth::{self, funnel_width};
+use super::mouth::{self, puckered_width};
 use super::mouth_art::guides_within_reach;
 use crate::error::{Result, RigError};
 use crate::ops::math::{arange, argmin, interp, linspace, round_to, smoothstep};
@@ -87,7 +87,6 @@ struct Opening {
     jaw: f64,
     stretch: f64,
     scale: f64,
-    side: f64,
     gap: f64,
 }
 
@@ -95,14 +94,12 @@ fn openings(guides: &MouthGuide) -> Vec<Opening> {
     let stretches = linspace(-1.0, 1.0, 41);
     let mut out = Vec::with_capacity(40 * stretches.len());
     for jaw in arange(0.025, 1.001, 0.025) {
-        let (neutral, ..) = guides.mouth_bounds(jaw, 0.0, 0.0);
         for &stretch in &stretches {
             let (scale, upper, lower) = guides.mouth_bounds(jaw, stretch, 0.0);
             out.push(Opening {
                 jaw,
                 stretch,
                 scale,
-                side: smoothstep(scale / neutral),
                 gap: lower[16] - upper[16],
             });
         }
@@ -137,7 +134,7 @@ fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Setting
         let funnel = viseme.funnel.min(widest);
         let posed = |opening: &Opening| {
             let gate = smoothstep(opening.jaw / 0.18);
-            let gap = opening.gap * (1.0 + funnel.min(1.0) * gate * 0.12);
+            let gap = opening.gap;
             let lift = mouth::LIP_LIFT * gap * gate;
             let lip = ((height - gap) / lift.max(1e-8)).max(lip_floor).min(0.0);
             (gate, gap + lift * lip, lip)
@@ -146,7 +143,8 @@ fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Setting
             .iter()
             .map(|opening| {
                 let (gate, gap, lip) = posed(opening);
-                let posed = opening.scale * funnel_width(opening.side, funnel, gate);
+                let posed =
+                    puckered_width(opening.scale, guides[MouthName::Round].width, funnel, gate);
                 (posed - width).powi(2)
                     + (2.0 * (gap - height)).powi(2)
                     + (0.035 * lip).powi(2)

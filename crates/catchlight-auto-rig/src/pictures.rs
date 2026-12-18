@@ -6,10 +6,12 @@ use glam::{DVec2, dvec2};
 
 use crate::drawn_mouth;
 use crate::expressions::{decode, small_enough};
-use crate::grid::Rgba8;
+use crate::grid::{Mask, Rgba8};
 use crate::mouthsheet::teeth_share;
+use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{interp, linspace};
+use crate::ops::label::largest;
+use crate::ops::math::{interp, linspace, percentiles_f32};
 use crate::ops::pil;
 use crate::rig::expr;
 use crate::rig::expression_guides::{
@@ -41,23 +43,77 @@ struct Stroke {
     corners: [DVec2; 2],
     upper: Contour,
     lower: Contour,
+    teeth_fraction: f64,
 }
 
 impl Stroke {
     fn measure(image: &Rgba8, name: &str) -> Result<Self> {
-        let (h, w) = image.shape();
+        Self::trace(&image.map(|p| p[3] > 100), name)
+    }
+
+    fn mouth(image: &Rgba8, name: MouthName) -> Result<Self> {
+        let label = format!("{name:?} mouth");
+        let solid = image.map(|p| p[3] > 100);
+        let outline = Self::trace(&solid, &label)?;
+        // A transparent mouth picture can include both lips and a patch of
+        // skin. Trace the cavity and teeth inside that paint, keeping the
+        // alpha outline as a fallback for faint or interrupted strokes.
+        // A pink tongue can be as bright as the surrounding skin. Its
+        // weaker green channel keeps it with the opening in that case.
+        let light = image.map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)).min(f32::from(g)));
+        let [dark, lip, pale] = percentiles_f32(&light.select(&solid), [5.0, 85.0, 95.0]);
+        if pale - dark < 24.0 {
+            return Ok(outline);
+        }
+        let closed = name.is_closed();
+        let level = dark
+            + if closed {
+                0.4 * (pale - dark)
+            } else {
+                // Exclude the lighter lip even if white teeth widen the range.
+                (0.75 * (pale - dark)).min(0.85 * (lip - dark))
+            };
+        let ink = solid.zip(&light, |&on, &l| on && f64::from(l) <= level);
+        let teeth = largest(&image.map(|&[r, g, b, a]| {
+            let low = r.min(g).min(b);
+            !closed && a > 100 && low > 185 && r.max(g).max(b) - low < 24
+        }));
+        let keep = largest(&ink.or(&teeth));
+        let Ok(mut stroke) = Self::trace(&keep, &label) else {
+            return Ok(outline);
+        };
+        if stroke.width() < 0.85 * outline.width() || (!closed && 2 * keep.count() < solid.count())
+        {
+            return Ok(outline);
+        }
+        if !closed {
+            let teeth = teeth.and(&keep);
+            // A small highlight on the lower lip must not set the tooth depth.
+            if let (Some(row), Some(mouth)) = (teeth.bounds(), keep.bounds())
+                && row.w() * 4 >= mouth.w()
+                && row.y0 < mouth.y0 + mouth.h() / 2
+            {
+                stroke.teeth_fraction =
+                    teeth_share(&keep, &teeth, stroke.corners[0].x, stroke.width());
+            }
+        }
+        Ok(stroke)
+    }
+
+    fn trace(mask: &Mask, name: &str) -> Result<Self> {
+        let (h, w) = mask.shape();
         let mut xs = Vec::new();
         let mut top = Vec::new();
         let mut bottom = Vec::new();
         for x in 0..w {
-            let mut rows = (0..h).filter(|&y| image[(y, x)][3] > 100);
+            let mut rows = (0..h).filter(|&y| mask[(y, x)]);
             if let Some(first) = rows.next() {
                 xs.push(x as f64);
                 top.push(first as f64);
                 bottom.push(rows.next_back().unwrap_or(first) as f64);
             }
         }
-        if xs.len() < 4 || image.data().iter().all(|p| p[3] > 100) {
+        if xs.len() < 4 || mask.data().iter().all(|&on| on) {
             return Err(refused(format!(
                 "{name} needs an isolated stroke on transparency"
             )));
@@ -75,6 +131,7 @@ impl Stroke {
             corners,
             upper: relative(&top),
             lower: relative(&bottom),
+            teeth_fraction: 0.0,
         })
     }
 
@@ -86,7 +143,7 @@ impl Stroke {
         std::array::from_fn(|i| f64::midpoint(self.upper[i], self.lower[i]) / scale)
     }
 
-    fn shape(&self, image: &Rgba8, name: MouthName, scale: f64) -> MouthShape {
+    fn shape(&self, name: MouthName, scale: f64) -> MouthShape {
         let width = self.width() / scale;
         if name.is_closed() {
             let seam = self.seam(scale);
@@ -97,13 +154,11 @@ impl Stroke {
                 teeth_fraction: 0.0,
             };
         }
-        let keep = image.map(|p| p[3] > 100);
-        let pale = image.map(|p| p[3] > 100 && p[..3].iter().all(|&v| v >= 210));
         MouthShape {
             width,
             upper: self.upper.map(|y| y / scale),
             lower: self.lower.map(|y| y / scale),
-            teeth_fraction: teeth_share(&keep, &pale, self.corners[0].x, self.width()),
+            teeth_fraction: self.teeth_fraction,
         }
     }
 }
@@ -150,11 +205,11 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Rgba8>, stack: &Stack) -> Resul
             .image
             .clone(),
     };
-    let seam = Stroke::measure(&closed_image, "closed mouth")?;
-    let aperture = Stroke::measure(&open_image, "open mouth")?;
+    let seam = Stroke::mouth(&closed_image, Closed)?;
+    let aperture = Stroke::mouth(&open_image, Open)?;
     let reference_width = seam.width();
-    let closed = seam.shape(&closed_image, Closed, reference_width);
-    let open = aperture.shape(&open_image, Open, reference_width);
+    let closed = seam.shape(Closed, reference_width);
+    let open = aperture.shape(Open, reference_width);
     let height = open
         .lower
         .iter()
@@ -165,8 +220,7 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Rgba8>, stack: &Stack) -> Resul
         let Some(picture) = pictures.get(&name) else {
             return Ok(fallback);
         };
-        let label = format!("{name:?} mouth");
-        Ok(Stroke::measure(picture, &label)?.shape(picture, name, reference_width))
+        Ok(Stroke::mouth(picture, name)?.shape(name, reference_width))
     };
     let half = read(Half, between(&closed, &open, 0.5, 1.0))?;
     let mut guide = MouthGuide {
@@ -318,6 +372,62 @@ mod tests {
     }
 
     #[test]
+    fn painted_lips_and_lower_highlights_stay_outside_the_opening() {
+        use MouthName::{Closed, Open};
+        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3]), false).unwrap();
+        let mut pictures = ExpressionPictures::default();
+        pictures
+            .mouths
+            .insert(Closed, pil::encode_png(&drawing(101, 3)).unwrap());
+        for (ink, tongue, lip) in [
+            ([25, 10, 15, 255], [56, 39, 35, 255], [110, 64, 63, 255]),
+            (
+                [163, 115, 110, 255],
+                [180, 146, 139, 255],
+                [243, 202, 175, 255],
+            ),
+            (
+                [125, 48, 45, 255],
+                [247, 172, 169, 255],
+                [254, 226, 212, 255],
+            ),
+        ] {
+            let picture = Rgba8::from_fn(48, 105, |y, x| match (y, x) {
+                (13..17, 25..80) | (40..43, 33..65) => [248, 246, 240, 255],
+                (12..21, 2..103) => ink,
+                (21..32, 2..103) => tongue,
+                (9..36, 2..103) => lip,
+                _ => [0; 4],
+            });
+            pictures
+                .mouths
+                .insert(Open, pil::encode_png(&picture).unwrap());
+            let guides = c
+                .guides_with_pictures(&ExpressionArt::default(), &pictures)
+                .unwrap();
+            let open = &guides.mouth.as_ref().unwrap()[Open];
+            assert!((open.lower[16] - open.upper[16] - 0.19).abs() < 0.001);
+            assert_eq!(open.teeth_fraction, 0.25);
+        }
+        // A narrow patch of contrast cannot establish the lip boundary.
+        // Preserve the drawn aperture without turning a highlight into teeth.
+        let faint = Rgba8::from_fn(24, 105, |y, x| match (y, x) {
+            (4..8, 30..75) => [245, 246, 244, 255],
+            (8..20, 40..65) => [62, 58, 60, 255],
+            (2..22, 2..103) => [172, 136, 134, 255],
+            _ => [0; 4],
+        });
+        pictures
+            .mouths
+            .insert(Open, pil::encode_png(&faint).unwrap());
+        let guides = c
+            .guides_with_pictures(&ExpressionArt::default(), &pictures)
+            .unwrap();
+        let open = &guides.mouth.as_ref().unwrap()[Open];
+        assert_eq!((open.width, open.teeth_fraction), (1.0, 0.0));
+    }
+
+    #[test]
     fn separate_pictures_supply_blinks_visemes_and_optional_overrides() {
         use MouthName::{Closed, Half, Open, Round, Wide};
         let mut stack = character();
@@ -356,6 +466,24 @@ mod tests {
                 .is_err()
         );
         let model = character.build_with_guides(&guides).unwrap();
+        let cavity = crate::rig::fixture::node("mouth-cavity").unwrap();
+        let width = |funnel| {
+            let pose = [
+                ("mouth_open", 0.3),
+                ("mouth_width", -1.0),
+                ("mouth_funnel", funnel),
+            ]
+            .map(|(name, value)| (crate::rig::fixture::param(name).unwrap(), value));
+            let points = crate::rigmeasure::geometry(
+                &model,
+                &pose.each_ref().map(|(id, x)| (id, *x)),
+                [&cavity],
+            )
+            .unwrap();
+            crate::rig::layers::Rect::of(&points[&cavity]).w()
+        };
+        // A rounded vowel can drive both controls to their limits.
+        assert!(width(2.0) > 0.9 * width(0.0));
         assert_eq!(
             model
                 .extension::<Expressions>()

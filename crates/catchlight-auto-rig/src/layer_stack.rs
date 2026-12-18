@@ -209,31 +209,39 @@ fn solidify(layer: &mut Layer) {
     layer.alpha = layer.image.alpha_unit();
 }
 
-// A scrap cut off from the rest of the torso and lying wholly on the neck
-// hides the head's cast there.
-fn drop_scraps(torso: &mut Layer, neck: &Layer) {
-    if !plain(torso) {
+// Detached paint from an adjacent cut moves with the wrong part. Judge
+// overlap by opacity because a resampled edge can extend a few texels.
+fn drop_scraps(layer: &mut Layer, neighbours: &[&Layer], fraction: f64) {
+    if !plain(layer) || neighbours.is_empty() {
         return;
     }
-    let labels = label(&torso.image.map(|pixel| pixel[3] > 0), true);
-    let mut area = vec![0_usize; labels.count + 1];
-    let mut on_neck = vec![true; labels.count + 1];
-    for (y, x, &id) in labels.map.cells() {
-        let at = torso.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
-        area[id as usize] += 1;
-        on_neck[id as usize] &= neck.sample(at) >= 0.5;
-    }
-    let largest = area[1..].iter().copied().max().unwrap_or(0);
-    let scrap = |id: u32| id > 0 && on_neck[id as usize] && area[id as usize] < largest;
-    if !(1..=labels.count as u32).any(scrap) {
+    let labels = label(&layer.image.map(|pixel| pixel[3] > 0), true);
+    if labels.count < 2 {
         return;
     }
+    let areas = labels.areas();
+    let largest = areas.iter().copied().max().unwrap_or(0);
+    let mut mass = vec![(0_u64, 0_u64); labels.count + 1];
     for (y, x, &id) in labels.map.cells() {
-        if scrap(id) {
-            torso.image[(y, x)] = [0; 4];
+        if id == 0 || areas[id as usize - 1] == largest {
+            continue;
+        }
+        let at = layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let (paint, covered) = &mut mass[id as usize];
+        let alpha = u64::from(layer.image[(y, x)][3]);
+        *paint += alpha;
+        if neighbours.iter().any(|l| l.sample(at) >= 0.5) {
+            *covered += alpha;
         }
     }
-    torso.alpha = torso.image.alpha_unit();
+    let scraps = labels.mask_where(|id| {
+        let (paint, covered) = mass[id];
+        paint > 0 && covered as f64 >= fraction * paint as f64
+    });
+    for at in scraps.points() {
+        layer.image[at] = [0; 4];
+        layer.alpha[at] = 0.0;
+    }
 }
 
 /// Texels of a sleeve's drawn outline inside its last solid texel.
@@ -393,6 +401,17 @@ fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) 
             }
         }
     }
+    if let Some(at) = layers.iter().position(|l| l.name == "neck") {
+        let (behind, front) = layers.split_at_mut(at + 1);
+        let head: Vec<_> = front
+            .iter()
+            .filter(|l| plain(l) && matches!(l.tag.as_str(), "face" | "ears-l" | "ears-r"))
+            .collect();
+        drop_scraps(&mut behind[at], &head, 0.8);
+        if let Some(original) = originals.get_mut("neck") {
+            drop_scraps(original, &head, 0.8);
+        }
+    }
     let Some(at) = layers
         .iter()
         .position(|l| l.name == "torso" && l.tag == "topwear")
@@ -401,9 +420,9 @@ fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) 
     };
     let (behind, front) = layers.split_at_mut(at);
     if let Some(neck) = behind.iter().find(|l| l.name == "neck") {
-        drop_scraps(&mut front[0], neck);
+        drop_scraps(&mut front[0], &[neck], 1.0);
         if let Some(original) = originals.get_mut("torso") {
-            drop_scraps(original, neck);
+            drop_scraps(original, &[neck], 1.0);
         }
     }
     for sleeve in behind
@@ -499,6 +518,67 @@ mod tests {
         assert!(alpha.w() >= 56, "{}", alpha.w());
         let (_, alpha) = textured(model, &node("torso").unwrap()).unwrap();
         assert_eq!((alpha[(2, 60)], alpha[(12, 60)]), (0, 255));
+    }
+
+    #[test]
+    fn the_neck_of_a_bust_stays_under_the_cheeks_on_a_turn_and_tilt() {
+        use crate::rig::material::bind;
+        use crate::rigmeasure::mesh;
+
+        let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
+        let mut textures = BTreeMap::new();
+        let mut layers = Vec::new();
+        let mut portrait = crate::rig::frame::tests::portrait().layers;
+        portrait.retain(|l| !matches!(l.name.as_str(), "torso" | "pelvis" | "mouth"));
+        // The shoulders flare well beyond the cheeks. Only one of the
+        // detached pieces of skin lies under an ear.
+        let neck = Rgba8::from_fn(105, 124, |y, x| match (y, x) {
+            (20.., 25..99) | (85.., 13..) | (10..17, 110..118) | (92..99, 3..9) => {
+                [180, 125, 95, 255]
+            }
+            _ => [0; 4],
+        });
+        portrait.insert(1, Layer::new("neck", [88., 85., 124., 105.], neck));
+        for layer in portrait {
+            textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
+            layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+        }
+        let layout = json!({"world":[300,400],"layers":layers}).to_string();
+        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+            .unwrap()
+            .build_project("test", &ExpressionArt::default())
+            .unwrap();
+        let model = &project.models.values().next().unwrap().model;
+        let parts = ["neck", "face", "back-hair", "ears-l"].map(|name| node(name).unwrap());
+        let (_, alpha) = textured(model, &parts[0]).unwrap();
+        assert_eq!((alpha[(13, 114)], alpha[(95, 5)]), (0, 255));
+
+        // The first two points sit under the cheeks. The third lies at
+        // the centre of the ear and in the hair immediately behind it.
+        let points = [dvec2(-34., 79.), dvec2(34., 79.), dvec2(51., 100.)];
+        let rest = geometry(model, &[], &parts).unwrap();
+        let tracks = parts
+            .each_ref()
+            .map(|id| bind(&rest[id], &mesh(model, id).unwrap().tris, &points));
+        let [yaw, pitch, roll] = ["head_yaw", "head_pitch", "head_roll"].map(|s| param(s).unwrap());
+        for turn in [-30., 30.] {
+            for nod in [-30., 0., 30.] {
+                let pose = [(&yaw, turn), (&pitch, nod), (&roll, -turn)];
+                let posed = geometry(model, &pose, &parts).unwrap();
+                let [neck, skin, hair, ear] =
+                    std::array::from_fn(|i| tracks[i].evaluate(&posed[&parts[i]]));
+                if turn > 0.0 {
+                    let separation = ear[2].unwrap().distance(hair[2].unwrap());
+                    assert!(separation < 2.0, "{turn} {nod}: {separation}");
+                }
+                for i in 0..2 {
+                    let cheek = skin[i].unwrap();
+                    let gap = cheek.distance(neck[i].unwrap());
+                    let root = cheek.distance(hair[i].unwrap());
+                    assert!(gap < 5.0 && root < 12.0, "{turn} {nod} {i}: {gap}, {root}");
+                }
+            }
+        }
     }
 
     #[test]

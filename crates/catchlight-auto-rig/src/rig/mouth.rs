@@ -119,6 +119,14 @@ pub fn funnel_width(side: f64, value: f64, gate: f64) -> f64 {
         * (1.0 - 0.42 * (value - 1.0).max(0.0) * gate)
 }
 
+// Mouth width can already select the round drawing. Only compress the
+// distance outside it, so a simultaneous funnel never pinches it twice.
+pub(super) fn puckered_width(width: f64, round: f64, value: f64, gate: f64) -> f64 {
+    let outside = (width - round).max(0.0);
+    width
+        - outside * (1.0 - funnel_width(1.0, value, gate)) * (1.0 + 0.5 * round / width.max(round))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mouth {
     roll: Roll,
@@ -217,7 +225,8 @@ impl Mouth {
         let edges = self.neutral_edges(opening);
         let gate = smoothstep(opening / 0.18);
         let strength = value.min(1.0);
-        if self.guide.is_some() {
+        if let Some(guide) = &self.guide {
+            let round = guide[MouthName::Round].width;
             // The lips pucker; the paint beyond them, such as a drawn shadow
             // under the lower lip, eases back to rest instead of being drawn
             // into a point.
@@ -228,10 +237,12 @@ impl Mouth {
                 let side = smoothstep(u.abs());
                 let off = p.y - f64::midpoint(upper, lower);
                 let near = 1.0 - smoothstep((off.abs() / lips - 1.0) / 2.0);
-                let width = 1.0 + (funnel_width(side, value, gate) - 1.0) * near;
+                let width = 2.0 * (p.x - centre).abs() / self.hole.span();
+                let target = puckered_width(width, round, value, gate);
+                let shift = (target - width) * self.hole.span() * 0.5 * (p.x - centre).signum();
                 dvec2(
-                    centre + (p.x - centre) * width,
-                    p.y + strength * gate * (0.12 - 0.44 * side) * off * near,
+                    p.x + shift * near,
+                    p.y - strength * gate * 0.32 * side * off * near,
                 )
             };
             return points.iter().map(pucker).collect();
