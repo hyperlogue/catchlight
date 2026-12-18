@@ -49,6 +49,10 @@ jobs:
   test:
     name: cargo test
     runs-on: ubuntu-latest
+    env:
+      # The test profile inherits dev. Keep enough disk free to link the
+      # UI doctests and native Editor after all the workspace test binaries.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       # Model fixtures and render baselines are LFS objects.
       - uses: actions/checkout@v7
