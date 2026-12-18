@@ -246,6 +246,7 @@ export {
 export type {
   AgentPhase,
   ReviewPanelProps,
+  PlaceChipView,
   ReviewProviderProps,
   ReviewState,
   Reviewer,
@@ -265,3 +266,20 @@ export type {
   VersionSelectProps,
   VersionBannerProps,
 } from "./versions.js";
+export { RoomProvider, useRoom } from "./room.js";
+export type { Instrument, RoomPane, RoomProviderProps, RoomState } from "./room.js";
+export { RoomStage } from "./room-stage.js";
+export type { RoomStageProps } from "./room-stage.js";
+export { PoseDock } from "./room-pose.js";
+export {
+  BriefCard,
+  ClipList,
+  ClipTransport,
+  CompareBar,
+  ConnectCard,
+  ManualSwitch,
+  RoundCard,
+  RoundsStrip,
+  ViewSwitch,
+} from "./room-parts.js";
+export type { TransportActions } from "./room-parts.js";
