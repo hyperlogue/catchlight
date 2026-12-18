@@ -284,14 +284,14 @@ const LEVELS: u32 = (1 << BITS) - 1;
 /// One texture's alpha, packed `BITS` to a texel. An image with no alpha
 /// channel holds no bytes.
 #[derive(Debug)]
-struct Plane {
+pub struct Plane {
     width: u32,
     height: u32,
     alpha: Vec<u8>,
 }
 
 impl Plane {
-    const fn opaque(width: u32, height: u32) -> Self {
+    pub const fn opaque(width: u32, height: u32) -> Self {
         Self {
             width,
             height,
@@ -300,7 +300,7 @@ impl Plane {
     }
 
     /// The mean over each `detail` by `detail` block, as a mip level is.
-    fn reduced(width: u32, height: u32, alpha: &[u8], detail: u32) -> Self {
+    pub fn reduced(width: u32, height: u32, alpha: &[u8], detail: u32) -> Self {
         let (w, h, d) = (width as usize, height as usize, detail.max(1) as usize);
         let (cols, rows) = (w.div_ceil(d), h.div_ceil(d));
         let mut packed = vec![0u8; (cols * rows * BITS).div_ceil(8)];
@@ -337,7 +337,7 @@ impl Plane {
 
     /// Alpha, 0..=1, at `uv`: bilinear, and transparent past the edge, as the
     /// part shader samples.
-    fn sample(&self, uv: Vec2) -> f32 {
+    pub fn sample(&self, uv: Vec2) -> f32 {
         if !(0.0..=1.0).contains(&uv.x) || !(0.0..=1.0).contains(&uv.y) {
             return 0.0;
         }
@@ -1110,7 +1110,7 @@ impl<'a> Placement<'a> {
 }
 
 /// Whether what `mode` leaves is never less than the alpha it draws.
-const fn raises(mode: BlendMode) -> bool {
+pub const fn raises(mode: BlendMode) -> bool {
     matches!(
         mode,
         BlendMode::Normal
@@ -1125,7 +1125,7 @@ const fn raises(mode: BlendMode) -> bool {
 }
 
 /// Whether drawing with `mode` can lower the alpha already under it.
-const fn lowers(mode: BlendMode) -> bool {
+pub const fn lowers(mode: BlendMode) -> bool {
     matches!(
         mode,
         BlendMode::SliceFromLower | BlendMode::Subtract | BlendMode::Darken | BlendMode::Inverse
@@ -1134,7 +1134,7 @@ const fn lowers(mode: BlendMode) -> bool {
 
 /// The alpha `mode`'s blend state leaves where `source` is drawn over
 /// `under`, both 0..=1.
-fn blended(mode: BlendMode, under: f32, source: f32) -> f32 {
+pub fn blended(mode: BlendMode, under: f32, source: f32) -> f32 {
     let alpha = match mode {
         BlendMode::Normal
         | BlendMode::Screen
@@ -1158,7 +1158,7 @@ fn blended(mode: BlendMode, under: f32, source: f32) -> f32 {
 /// left. The two triangles sharing an edge get exactly opposite answers, in
 /// whichever direction each names it, so no sample on a seam is lost to
 /// rounding or drawn twice.
-fn edge(from: Vec2, to: Vec2, at: Vec2) -> f32 {
+pub fn edge(from: Vec2, to: Vec2, at: Vec2) -> f32 {
     if (from.x, from.y) <= (to.x, to.y) {
         cross(to - from, at - from)
     } else {
@@ -1170,11 +1170,11 @@ fn edge(from: Vec2, to: Vec2, at: Vec2) -> f32 {
 /// exactly on the edge goes to one of the two triangles that share it, as a
 /// rasterizer's fill rule gives it. `along` is the edge's direction in
 /// counter-clockwise winding.
-fn owns(weight: f32, along: Vec2) -> bool {
+pub fn owns(weight: f32, along: Vec2) -> bool {
     weight > 0.0 || (weight == 0.0 && (along.y > 0.0 || (along.y == 0.0 && along.x < 0.0)))
 }
 
-fn cross(a: Vec2, b: Vec2) -> f32 {
+pub fn cross(a: Vec2, b: Vec2) -> f32 {
     a.x * b.y - a.y * b.x
 }
 

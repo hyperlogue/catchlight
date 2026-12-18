@@ -2,11 +2,13 @@
 //! clip seeked to any frame. Nothing here edits a model or knows about a
 //! browser.
 
+mod coverage;
 mod hit;
 mod playback;
 mod readout;
 mod seek;
 mod wav;
+pub use coverage::{Coverage, NO_PART, Paint, PartPoints, Raster, part_points};
 pub use hit::{HitArea, HitTester, Touch, TouchedPart};
 pub use playback::{HeardVoice, LiveInputValues, ParamInfo, Playback, Playing, drawn_bounds};
 pub use readout::{DrawOrder, MotionResponseSample};
@@ -19,4 +21,5 @@ const _: () = {
     send::<Playback>();
     send::<HitTester>();
     send::<ClipSeek>();
+    send::<Paint>();
 };
