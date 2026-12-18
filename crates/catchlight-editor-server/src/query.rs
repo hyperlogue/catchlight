@@ -125,23 +125,13 @@ fn answer(model: &Model, command: &Command, capped: bool) -> Result<ResponseBody
         Command::HumanoidGet { .. } => crate::official::humanoid_get(model),
         Command::ExpressionList { .. } => crate::official::expression_list(model),
         Command::ClipList { .. } => crate::official::clip_list(model),
-        Command::TextureList { .. } => {
-            let mut textures = Vec::new();
-            for tid in model.texture_ids() {
-                if let Some(t) = model.texture(tid) {
-                    let (width, height) = image_dims(&t.data, t.encoding).unwrap_or((0, 0));
-                    textures.push(TexInfo {
-                        id: tid.clone(),
-                        encoding: t.encoding.into(),
-                        alpha: t.alpha.into(),
-                        sha256: super::lifecycle::sha256(&t.data),
-                        width,
-                        height,
-                    });
-                }
-            }
-            Ok(ResponseBody::Textures { textures })
-        }
+        Command::TextureList { .. } => Ok(ResponseBody::Textures {
+            textures: model
+                .texture_ids()
+                .iter()
+                .filter_map(|tid| model.texture(tid).map(|t| texture_info(tid, t)))
+                .collect(),
+        }),
         Command::ParamList { .. } => Ok(ResponseBody::Params {
             params: param_infos(model),
         }),
@@ -621,5 +611,17 @@ fn weld_info(weld: &ModelWeld) -> WeldInfo {
                 weight: pair.weight,
             })
             .collect(),
+    }
+}
+
+pub(crate) fn texture_info(id: &TexId, texture: &catchlight_core::ModelTexture) -> TexInfo {
+    let (width, height) = image_dims(&texture.data, texture.encoding).unwrap_or((0, 0));
+    TexInfo {
+        id: id.clone(),
+        encoding: texture.encoding.into(),
+        alpha: texture.alpha.into(),
+        sha256: super::lifecycle::sha256(&texture.data),
+        width,
+        height,
     }
 }

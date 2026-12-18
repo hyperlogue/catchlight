@@ -263,6 +263,7 @@ from .protocol_gen import (
     ResponseBodySlot,
     ResponseBodySlots,
     ResponseBodyStatus,
+    ResponseBodyTextureBytes,
     ResponseBodyTextures,
     ResponseBodyTree,
     ResponseBodyTuning,
@@ -292,6 +293,7 @@ from .protocol_gen import (
     Slots,
     StatusInfo,
     TexInfo,
+    TextureGet,
     TextureList,
     TreeNode,
     TuningGet,
@@ -593,6 +595,18 @@ class Client:
 
     def textures(self, session: SessionId) -> list[TexInfo]:
         return self._expect(TextureList(session=session), ResponseBodyTextures).textures
+
+    def texture_bytes(
+        self, session: SessionId, texture: TexId, *, out: str | os.PathLike[str] | None = None,
+    ) -> bytes:
+        """A texture's bytes as the model stores them, PNG or TGA; written to
+        `out` too when given."""
+        body, payload = self.send_with(TextureGet(session=session, texture=texture))
+        if not isinstance(body, ResponseBodyTextureBytes) or payload is None:
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"texture_get answered {body!r}")
+        if out is not None:
+            Path(_absolute(out)).write_bytes(payload)
+        return payload
 
     # -- nodes
 

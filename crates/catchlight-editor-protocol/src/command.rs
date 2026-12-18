@@ -502,6 +502,14 @@ pub enum Command {
     TextureList {
         session: SessionId,
     },
+    /// A texture's bytes as the model stores them, PNG or TGA, as the
+    /// reply's payload.
+    #[serde(rename = "texture_get")]
+    #[command(ServerQuery, payload)]
+    TextureGet {
+        session: SessionId,
+        texture: TexId,
+    },
     #[serde(rename = "param_add")]
     #[command(Edit)]
     ParamAdd {
@@ -1628,6 +1636,7 @@ impl Command {
             | Self::NodeDelete { session, .. }
             | Self::TextureAdd { session, .. }
             | Self::TextureList { session }
+            | Self::TextureGet { session, .. }
             | Self::ParamAdd { session, .. }
             | Self::ParamList { session }
             | Self::ParamSet { session, .. }

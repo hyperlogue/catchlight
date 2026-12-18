@@ -296,6 +296,10 @@ pub enum ResponseBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dropped: Vec<TexId>,
     },
+    /// What [`Command::TextureGet`] sent as its payload.
+    TextureBytes {
+        texture: TexInfo,
+    },
     Textures {
         textures: Vec<TexInfo>,
     },

@@ -870,3 +870,53 @@ fn a_preview_draws_a_saved_version() {
         }
     ));
 }
+
+#[test]
+fn a_texture_comes_back_as_the_bytes_the_model_stores() {
+    let ed = Editor::new();
+    let s = session_of(body(ed.handle(req(
+        1,
+        Command::SessionNew {
+            name: None,
+            source: None,
+        },
+    ))));
+    let part = new_part(&ed, s, 2);
+    let png = one_pixel_png([9, 8, 7, 255]);
+    let (tex, _) = ed
+        .add_texture_bytes(s, &part, CoreTextureEncoding::Png, png.clone())
+        .expect("upload");
+    let (reply, payload) = ed.handle_with(
+        req(
+            4,
+            Command::TextureGet {
+                session: s,
+                texture: tex.clone(),
+            },
+        ),
+        Attachments::none(),
+    );
+    match reply {
+        Reply::Ok {
+            body: ResponseBody::TextureBytes { texture },
+            ..
+        } => assert_eq!((texture.id, texture.width, texture.height), (tex, 1, 1)),
+        other => panic!("{other:?}"),
+    }
+    let payload = payload.expect("the texture's bytes");
+    assert_eq!(payload.content_type, "image/png");
+    assert_eq!(payload.bytes, png);
+    assert!(matches!(
+        ed.handle(req(
+            5,
+            Command::TextureGet {
+                session: s,
+                texture: TexId::new("nope").unwrap(),
+            },
+        )),
+        Reply::Err {
+            code: ErrorCode::NoTexture,
+            ..
+        }
+    ));
+}

@@ -292,6 +292,11 @@ export type Command =
     session: SessionId,
   }
   | {
+    "cmd": "texture_get",
+    session: SessionId,
+    texture: TexId,
+  }
+  | {
     "cmd": "param_add",
     session: SessionId,
     name: string,
@@ -3159,6 +3164,10 @@ export type ResponseBody =
     dropped?: Array<TexId>,
   }
   | {
+    "result": "texture_bytes",
+    texture: TexInfo,
+  }
+  | {
     "result": "textures",
     textures: Array<TexInfo>,
   }
@@ -4329,6 +4338,7 @@ export type ServerQueryCommandTag =
   | "clm_export"
   | "manifest_export"
   | "session_get"
+  | "texture_get"
   | "edit_validate"
   | "edit_history_get"
   | "presence_get"
@@ -4460,6 +4470,10 @@ export const COMMAND_BYTES: Record<
       { kind: "fixed", name: "texture" },
     ],
     payload: false,
+  },
+  texture_get: {
+    attachments: [],
+    payload: true,
   },
   preview_render: {
     attachments: [],

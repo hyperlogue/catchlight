@@ -195,6 +195,10 @@ pub fn print_body(body: &ResponseBody) {
                 println!("texture {}  {}x{}", t.id, t.width, t.height);
             }
         }
+        ResponseBody::TextureBytes { texture } => println!(
+            "texture {}  {}x{} {:?} saved",
+            texture.id, texture.width, texture.height, texture.encoding
+        ),
         ResponseBody::Tree { root } => print_tree(root, 0),
         ResponseBody::NodeInfo { node } => print_node_info(node),
         ResponseBody::Status { status } => println!(

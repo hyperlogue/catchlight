@@ -129,6 +129,8 @@ catchlight-editor-cli check                     # untextured parts, bad meshes, 
 catchlight-editor-cli preview --out view.png    # what the model looks like now
 catchlight-editor-cli structure get             # all a .clm holds but texture bytes, as JSON
 catchlight-editor-cli geometry --node <part> --fields world,uvs --param <id>=<value>   # posed vertices
+catchlight-editor-cli texture list              # Ids, sizes and digests
+catchlight-editor-cli texture get <texture> --out t.png   # its bytes, PNG or TGA as stored
 ```
 
 Nodes, params, textures and vertex slots are named by their Id, the string the

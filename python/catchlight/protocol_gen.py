@@ -1009,6 +1009,25 @@ class TextureList:
 
 
 @dataclass(frozen=True, kw_only=True)
+class TextureGet:
+    """A texture's bytes as the model stores them, PNG or TGA, as the
+    reply's payload.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "texture_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    texture: TexId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ParamAdd:
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "param_add"
@@ -2927,6 +2946,7 @@ Command = (
     | NodeDelete
     | TextureAdd
     | TextureList
+    | TextureGet
     | ParamAdd
     | ParamList
     | ParamSet
@@ -3061,6 +3081,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "node_delete": NodeDelete,
     "texture_add": TextureAdd,
     "texture_list": TextureList,
+    "texture_get": TextureGet,
     "param_add": ParamAdd,
     "param_list": ParamList,
     "param_set": ParamSet,
@@ -3208,6 +3229,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "node_delete": CommandKind.EDIT,
     "texture_add": CommandKind.EDIT,
     "texture_list": CommandKind.REPLICA_QUERY,
+    "texture_get": CommandKind.SERVER_QUERY,
     "param_add": CommandKind.EDIT,
     "param_list": CommandKind.REPLICA_QUERY,
     "param_set": CommandKind.EDIT,
@@ -3391,6 +3413,10 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.FIXED, "texture"),
         ),
         False,
+    ),
+    "texture_get": CommandBytes(
+        (),
+        True,
     ),
     "preview_render": CommandBytes(
         (),
@@ -3623,6 +3649,7 @@ ServerQueryCommand = (
     | ExportClm
     | ExportManifest
     | Status
+    | TextureGet
     | EditValidate
     | EditHistoryGet
     | PresenceGet
@@ -6722,6 +6749,20 @@ class ResponseBodyTexture:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyTextureBytes:
+    """What [`Command::TextureGet`] sent as its payload."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "texture_bytes"
+
+    texture: TexInfo
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyTextures:
     TAG_FIELD: ClassVar[str] = "result"
     TAG: ClassVar[str] = "textures"
@@ -7544,6 +7585,7 @@ ResponseBody = (
     | ResponseBodyParams
     | ResponseBodyBindings
     | ResponseBodyTexture
+    | ResponseBodyTextureBytes
     | ResponseBodyTextures
     | ResponseBodyTree
     | ResponseBodyNodeInfo
@@ -7620,6 +7662,7 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "params": ResponseBodyParams,
     "bindings": ResponseBodyBindings,
     "texture": ResponseBodyTexture,
+    "texture_bytes": ResponseBodyTextureBytes,
     "textures": ResponseBodyTextures,
     "tree": ResponseBodyTree,
     "node_info": ResponseBodyNodeInfo,
@@ -8566,6 +8609,7 @@ __all__ = [
     "NodeDelete",
     "TextureAdd",
     "TextureList",
+    "TextureGet",
     "ParamAdd",
     "ParamList",
     "ParamSet",
@@ -8906,6 +8950,7 @@ __all__ = [
     "ResponseBodyParams",
     "ResponseBodyBindings",
     "ResponseBodyTexture",
+    "ResponseBodyTextureBytes",
     "ResponseBodyTextures",
     "ResponseBodyTree",
     "ResponseBodyNodeInfo",

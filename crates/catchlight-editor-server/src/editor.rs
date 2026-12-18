@@ -512,6 +512,27 @@ impl Editor {
             } => self.fork_session(session, if_rev, name),
             Command::ModelExport { session, if_rev } => self.export_model(session, if_rev, payload),
             Command::SessionList => self.list_sessions(),
+            Command::TextureGet { session, texture } => {
+                let captured = self.with_session_captured(session, |s| {
+                    let found = s
+                        .model
+                        .texture(&texture)
+                        .ok_or_else(|| EditorError::NoTexture(texture.clone()))?;
+                    Ok((query::texture_info(&texture, found), found.data.to_vec()))
+                })?;
+                let (info, bytes) = captured.value;
+                *payload = Some(Payload {
+                    content_type: match info.encoding {
+                        TextureEncoding::Png => "image/png",
+                        TextureEncoding::Tga => "image/x-tga",
+                    },
+                    bytes,
+                });
+                Ok(Captured {
+                    value: ResponseBody::TextureBytes { texture: info },
+                    rev: captured.rev,
+                })
+            }
             Command::SessionClose { session, force } => self.close_session(session, force),
             Command::Save { session, path } => self.save(session, path),
             Command::ExportClm { session, path } => self.export_clm(session, path),

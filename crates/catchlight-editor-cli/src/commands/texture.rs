@@ -21,6 +21,13 @@ pub enum TextureCmd {
     },
     /// List the session's textures.
     List,
+    /// Save a texture's bytes as the model stores them, PNG or TGA.
+    Get {
+        texture: TexId,
+        /// Where the file is written.
+        #[arg(long)]
+        out: String,
+    },
 }
 
 pub fn route(action: &TextureCmd) -> Route<'_> {
@@ -35,6 +42,13 @@ pub fn route(action: &TextureCmd) -> Route<'_> {
             Ok(Call::from(command).sibling("files", json!({ "texture": absolute(path)? })))
         }),
         TextureCmd::List => Route::on_session(|session| Command::TextureList { session }),
+        TextureCmd::Get { texture, out } => Route::plain(move |cli| {
+            let command = Command::TextureGet {
+                session: resolve_session(cli)?,
+                texture: texture.clone(),
+            };
+            Ok(Call::from(command).sibling("out", absolute(out)?))
+        }),
     }
 }
 
