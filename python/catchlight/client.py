@@ -1734,6 +1734,7 @@ class Client:
         recipe: ClipRecipe,
         *,
         sound: ReviewAttachment | None = None,
+        video: ReviewAttachment | None = None,
         version: int | None = None,
         dry_run: bool = False,
         agent: ReviewIdentity | None = AGENT,
@@ -1741,10 +1742,12 @@ class Client:
         """Writes review clips from the clip library, made from what the
         model has: the standard set (`ClipRecipeStandard`), a clip talking to
         `sound`, a WAV file (`ClipRecipeTalk`), a template of the brief's use
-        (`ClipRecipeUse`), or the clips the person commented on put again
-        (`ClipRecipeReplay`). They are for `version`, the newest when absent.
-        `dry_run` writes nothing and answers what would be written. Making
-        the same clip again for the same version writes nothing."""
+        (`ClipRecipeUse`), a clip following the person in `video`, a short
+        reference video the editor tracks (`ClipRecipeVideo`), or the clips
+        the person commented on put again (`ClipRecipeReplay`). They are for
+        `version`, the newest when absent. `dry_run` writes nothing and
+        answers what would be written. Making the same clip again for the
+        same version writes nothing."""
         command = ReviewClipMake(
             session=session,
             recipe=recipe,
@@ -1752,8 +1755,12 @@ class Client:
             version=version,
             dry_run=dry_run,
         )
-        attachments = None if sound is None else {"sound": _bytes_of(sound)}
-        body, _ = self.send_with(command, attachments)
+        attachments = {
+            name: _bytes_of(file)
+            for name, file in (("sound", sound), ("video", video))
+            if file is not None
+        }
+        body, _ = self.send_with(command, attachments or None)
         if not isinstance(body, ResponseBodyReviewClipsMade):
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"review_clip_make answered {body!r}")
         return body
