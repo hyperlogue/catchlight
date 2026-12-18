@@ -557,11 +557,21 @@ class Client:
         return self._expect(NodeTree(session=session), ResponseBodyTree).root
 
     def model_structure(
-        self, session: SessionId, *, if_rev: int | None = None
+        self,
+        session: SessionId,
+        *,
+        if_rev: int | None = None,
+        node: NodeId | None = None,
+        detail: bool = True,
     ) -> ResponseBodyModelStructure:
-        """The whole model as the `.clm` structure's JSON, with its textures'
-        headers but not their bytes."""
-        return self._expect(ModelGet(session=session, if_rev=if_rev), ResponseBodyModelStructure)
+        """The model as the `.clm` structure's JSON, with its textures' headers
+        but not their bytes: only `node`'s subtree when given. Without
+        `detail`, meshes and deform offsets are given as their counts, which
+        keeps a large model under the reply limit."""
+        return self._expect(
+            ModelGet(session=session, if_rev=if_rev, node=node, detail=detail),
+            ResponseBodyModelStructure,
+        )
 
     def mesh(self, session: SessionId, node: NodeId, *, if_rev: int | None = None) -> MeshInfo:
         return self._expect(

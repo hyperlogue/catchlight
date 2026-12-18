@@ -119,8 +119,19 @@ pub fn redo() -> Route<'static> {
 
 #[derive(Subcommand)]
 pub enum StructureCmd {
-    /// Print it as JSON, with each texture's Id, encoding and alpha.
-    Get,
+    /// Print the model as the `.clm` structure's JSON, with each texture's
+    /// Id, encoding and alpha. Meshes and deform offsets are given as their
+    /// counts unless `--detail`.
+    Get {
+        /// Only this node and what lies under it, with the bindings that
+        /// drive them and the welds between them.
+        #[arg(long)]
+        node: Option<NodeId>,
+        /// Every mesh's vertices and every deform's offsets, as `structure
+        /// import` reads them; on a large model, with `--node`.
+        #[arg(long)]
+        detail: bool,
+    },
     /// Add the nodes of a structure JSON (FILE) under `--parent`, as one
     /// undoable edit, with the textures it names.
     Import {
@@ -136,10 +147,12 @@ pub enum StructureCmd {
 
 pub fn structure(action: &StructureCmd) -> Route<'_> {
     match action {
-        StructureCmd::Get => Route::plain(|cli| {
+        StructureCmd::Get { node, detail } => Route::plain(move |cli| {
             Ok(Command::ModelGet {
                 session: resolve_session(cli)?,
                 if_rev: cli.if_rev,
+                node: node.clone(),
+                detail: *detail,
             })
         }),
         StructureCmd::Import {

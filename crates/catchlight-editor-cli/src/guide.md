@@ -127,7 +127,8 @@ catchlight-editor-cli node info <node>
 catchlight-editor-cli param list
 catchlight-editor-cli check                     # untextured parts, bad meshes, unfilled vertex slots
 catchlight-editor-cli preview --out view.png    # what the model looks like now
-catchlight-editor-cli structure get             # all a .clm holds but texture bytes, as JSON
+catchlight-editor-cli structure get             # all a .clm holds as JSON, meshes as their counts
+catchlight-editor-cli structure get --node <id> --detail   # one subtree, every vertex and offset
 catchlight-editor-cli geometry --node <part> --fields world,uvs --param <id>=<value>   # posed vertices
 catchlight-editor-cli texture list              # Ids, sizes and digests
 catchlight-editor-cli texture get <texture> --out t.png   # its bytes, PNG or TGA as stored
@@ -182,8 +183,9 @@ offsets of a deform binding, such as a mesh group's, cell by cell, and
 `node response <node> response.json` sets a motion response's inputs,
 period and damping as `node info` prints them. `structure import
 <structure.json> --parent <node> --texture <id>=<file.png>` adds the nodes of
-a structure, as `structure get` prints one, under a node as one undo step;
-its Ids must be new to the model.
+a structure, as `structure get --detail` prints one, under a node as one
+undo step; its Ids must be new to the model. On a large model `--detail` is
+over the reply limit for the whole model: ask for one `--node` at a time.
 
 Say why with every edit. `--note "<why>"` goes with any edit command, a
 batch included, as one line of at most 280 bytes; the editor keeps it in

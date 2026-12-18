@@ -671,6 +671,8 @@ fn geometry_pages_are_isolated_from_preview_and_reads_enforce_their_revision() {
         Command::ModelGet {
             session,
             if_rev: Some(0),
+            node: None,
+            detail: true,
         },
     ));
     let ResponseBody::ModelStructure { structure, .. } = structure else {
@@ -679,6 +681,31 @@ fn geometry_pages_are_isolated_from_preview_and_reads_enforce_their_revision() {
     let loaded: catchlight_core::formats::clm::ClmStructure =
         serde_json::from_value(structure).unwrap();
     assert_eq!(loaded.bindings[0].key_positions, vec![vec![0., 0.5, 1.]]);
+    let (_, light) = ok(send(
+        &editor,
+        Command::ModelGet {
+            session,
+            if_rev: Some(0),
+            node: Some(node("panel")),
+            detail: false,
+        },
+    ));
+    let ResponseBody::ModelStructure {
+        structure,
+        detail: false,
+        ..
+    } = light
+    else {
+        panic!("a light structure")
+    };
+    let nodes = structure["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 1, "only the panel's subtree: {structure}");
+    assert_eq!(
+        nodes[0]["kind"]["Part"]["mesh"]["vertices"],
+        serde_json::json!(3),
+        "a mesh summarized: {structure}"
+    );
+    assert_eq!(structure["bindings"].as_array().unwrap().len(), 1);
     assert!(snapshot(&editor, session).authored_eq(&before).unwrap());
     assert_eq!(history(&editor, session), (0, 0));
     ok(send(

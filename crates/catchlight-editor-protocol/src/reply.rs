@@ -205,6 +205,10 @@ pub enum ResponseBody {
         #[cfg_attr(feature = "ts", ts(type = "unknown"))]
         structure: serde_json::Value,
         textures: Vec<ModelTextureHeader>,
+        /// Set when meshes and deform cells are given whole; otherwise
+        /// each is its counts.
+        #[serde(default)]
+        detail: bool,
     },
     GeometrySample {
         pose: Vec<ParamPose>,

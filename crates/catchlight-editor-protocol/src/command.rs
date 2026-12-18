@@ -383,12 +383,23 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         if_rev: Option<u64>,
     },
+    /// The model as the `.clm` structure's JSON. Without `detail` each
+    /// mesh and each deform cell is summarized by its counts, which keeps a
+    /// large model's reply small and which a structure import cannot read.
     #[serde(rename = "model_get")]
     #[command(ReplicaQuery)]
     ModelGet {
         session: SessionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         if_rev: Option<u64>,
+        /// Only this node and what lies under it, with the bindings that
+        /// drive them and the welds between them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<NodeId>,
+        /// Every mesh's vertices, UVs and triangles and every deform's
+        /// offsets, as a structure import reads them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        detail: bool,
     },
     #[serde(rename = "geometry_get")]
     #[command(ReplicaQuery)]

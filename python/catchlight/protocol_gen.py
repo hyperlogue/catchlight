@@ -754,6 +754,11 @@ class MeshGet:
 
 @dataclass(frozen=True, kw_only=True)
 class ModelGet:
+    """The model as the `.clm` structure's JSON. Without `detail` each
+    mesh and each deform cell is summarized by its counts, which keeps a
+    large model's reply small and which a structure import cannot read.
+    """
+
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "model_get"
     CMD: ClassVar[str] = TAG
@@ -761,6 +766,12 @@ class ModelGet:
 
     session: SessionId
     if_rev: int | None = None
+    # Only this node and what lies under it, with the bindings that
+    # drive them and the welds between them.
+    node: NodeId | None = None
+    # Every mesh's vertices, UVs and triangles and every deform's
+    # offsets, as a structure import reads them.
+    detail: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -6519,6 +6530,9 @@ class ResponseBodyModelStructure:
     # The current core `ClmStructure` JSON, including authored cells and extension markers.
     structure: Any
     textures: list[ModelTextureHeader]
+    # Set when meshes and deform cells are given whole; otherwise
+    # each is its counts.
+    detail: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""

@@ -329,6 +329,8 @@ fn replica_commands(session: SessionId, node: NodeId) -> Vec<Command> {
         Command::ModelGet {
             session,
             if_rev: None,
+            node: None,
+            detail: false,
         },
         Command::GeometryGet {
             session,

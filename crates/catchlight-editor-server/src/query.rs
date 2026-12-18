@@ -6,6 +6,7 @@
 //! page.
 
 mod geometry;
+mod structure;
 
 use catchlight_core::formats::clm::extension_hash;
 use catchlight_core::{
@@ -68,13 +69,31 @@ fn answer(model: &Model, command: &Command, capped: bool) -> Result<ResponseBody
                 mesh: mesh_info(mesh),
             })
         }
-        Command::ModelGet { .. } => {
-            let structure = model.to_clm_structure()?;
-            if capped {
-                crate::limits::json_size(&structure, "reply_bytes", MAX_QUERY_BYTES)?;
+        Command::ModelGet { node, detail, .. } => {
+            let mut structure = model.to_clm_structure()?;
+            if let Some(node) = node {
+                if model.node(node).is_none() {
+                    return Err(EditorError::NoNode(node.clone()));
+                }
+                structure::keep_subtree(&mut structure, node);
             }
-            let structure = serde_json::to_value(structure)
+            let mut value = serde_json::to_value(&structure)
                 .map_err(|e| EditorError::BadTarget(e.to_string()))?;
+            if !detail {
+                structure::summarize(&mut value);
+            }
+            if capped {
+                crate::limits::json_size(&value, "reply_bytes", MAX_QUERY_BYTES).map_err(|e| {
+                    match (e, detail) {
+                        (EditorError::Limit { .. }, true) => EditorError::BadRequest(
+                            "the structure with every mesh and offset is over the reply limit; \
+                             ask for one node's subtree at a time"
+                                .into(),
+                        ),
+                        (e, _) => e,
+                    }
+                })?;
+            }
             let textures = model
                 .texture_ids()
                 .iter()
@@ -87,8 +106,9 @@ fn answer(model: &Model, command: &Command, capped: bool) -> Result<ResponseBody
                 })
                 .collect();
             Ok(ResponseBody::ModelStructure {
-                structure,
+                structure: value,
                 textures,
+                detail: *detail,
             })
         }
         Command::GeometryGet { .. } => geometry::sample(model, command),

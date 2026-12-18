@@ -183,6 +183,16 @@ export type Command =
     "cmd": "model_get",
     session: SessionId,
     if_rev?: number | null,
+    /**
+     * Only this node and what lies under it, with the bindings that
+     * drive them and the welds between them.
+     */
+    node?: NodeId | null,
+    /**
+     * Every mesh's vertices, UVs and triangles and every deform's
+     * offsets, as a structure import reads them.
+     */
+    detail?: boolean,
   }
   | {
     "cmd": "geometry_get",
@@ -3060,6 +3070,11 @@ export type ResponseBody =
      */
     structure: unknown,
     textures: Array<ModelTextureHeader>,
+    /**
+     * Set when meshes and deform cells are given whole; otherwise
+     * each is its counts.
+     */
+    detail: boolean,
   }
   | {
     "result": "geometry_sample",
