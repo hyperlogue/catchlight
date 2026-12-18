@@ -14,9 +14,12 @@ mod diff;
 pub mod harness;
 mod lfs;
 pub mod render;
+mod scene;
+pub use scene::SceneCase;
 
 pub use config::{
-    Camera, Config, FramePuppet, ModelSpec, ParamSetting, Thresholds, build_matrix, default_models,
+    Camera, Config, Frame, FramePuppet, ModelSpec, ParamSetting, Thresholds, build_matrix,
+    default_models,
 };
 pub use diff::Metrics;
 pub use harness::{RunOutcome, SharedHarness, list_configs, run_one, shared_context, update_all};
@@ -52,5 +55,6 @@ pub fn generate_configs() -> Vec<Config> {
     default_models(&repo_root())
         .iter()
         .flat_map(build_matrix)
+        .chain(scene::configs())
         .collect()
 }

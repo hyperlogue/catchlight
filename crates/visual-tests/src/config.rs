@@ -35,14 +35,19 @@ pub struct FramePuppet {
 }
 
 #[derive(Debug, Clone)]
+pub enum Frame {
+    Single,
+    Stack(Vec<FramePuppet>),
+    Scene(crate::SceneCase),
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub name: String,
     pub model_stem: String,
     pub params: Vec<ParamSetting>,
     pub camera: Camera,
-    /// Empty means `model_stem` alone at the origin. Multi-puppet frames
-    /// ignore `params` and render every puppet at its defaults.
-    pub frame_puppets: Vec<FramePuppet>,
+    pub frame: Frame,
     /// Ticks of `render::FRAME_SECONDS` after applying `params`. Zero renders
     /// the settled pose; above zero settles at defaults first, then poses, so
     /// the baseline pins motion. Single-puppet only.
@@ -454,15 +459,20 @@ pub fn build_matrix(model: &ModelSpec) -> Vec<Config> {
                     })
                     .collect(),
                 camera,
-                frame_puppets: c
-                    .frame_puppets
-                    .iter()
-                    .map(|(stem, x, y)| FramePuppet {
-                        model_stem: (*stem).to_string(),
-                        x: *x,
-                        y: *y,
-                    })
-                    .collect(),
+                frame: if c.frame_puppets.is_empty() {
+                    Frame::Single
+                } else {
+                    Frame::Stack(
+                        c.frame_puppets
+                            .iter()
+                            .map(|(stem, x, y)| FramePuppet {
+                                model_stem: (*stem).to_string(),
+                                x: *x,
+                                y: *y,
+                            })
+                            .collect(),
+                    )
+                },
                 ticks_after_pose: c.ticks_after_pose,
             }
         })
@@ -476,16 +486,13 @@ mod tests {
     // Duplicate names would silently share one baseline PNG.
     #[test]
     fn config_names_are_unique() {
-        let models = default_models(Path::new("."));
         let mut seen = std::collections::HashSet::new();
-        for m in &models {
-            for c in build_matrix(m) {
-                assert!(
-                    seen.insert(c.name.clone()),
-                    "duplicate config name: {}",
-                    c.name
-                );
-            }
+        for c in crate::generate_configs() {
+            assert!(
+                seen.insert(c.name.clone()),
+                "duplicate config name: {}",
+                c.name
+            );
         }
     }
 
@@ -495,7 +502,10 @@ mod tests {
         let stems: Vec<&str> = models.iter().map(|m| m.stem.as_str()).collect();
         for m in &models {
             for c in build_matrix(m) {
-                for p in &c.frame_puppets {
+                let Frame::Stack(puppets) = &c.frame else {
+                    continue;
+                };
+                for p in puppets {
                     assert!(
                         stems.contains(&p.model_stem.as_str()),
                         "{} names unknown model '{}'",
@@ -504,7 +514,7 @@ mod tests {
                     );
                 }
                 assert!(
-                    c.frame_puppets.is_empty() || c.params.is_empty(),
+                    c.params.is_empty(),
                     "{} sets params on a multi-puppet pose, which ignores them",
                     c.name
                 );
@@ -526,7 +536,7 @@ mod tests {
                     c.name
                 );
                 assert!(
-                    c.frame_puppets.is_empty(),
+                    matches!(c.frame, Frame::Single),
                     "{} ticks a transient on a multi-puppet pose, which ignores params",
                     c.name
                 );

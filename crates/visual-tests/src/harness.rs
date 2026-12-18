@@ -1,4 +1,4 @@
-use crate::config::{Config, ModelSpec, Thresholds, default_models};
+use crate::config::{Config, Frame, FramePuppet, ModelSpec, Thresholds, default_models};
 use crate::diff::{Metrics, diff_images};
 use crate::render::{
     CLEAR_COLOR, CachedModel, RenderContext, camera_matrix, prepare_puppet, render_one_to_rgba,
@@ -65,6 +65,7 @@ struct HarnessInner {
     /// overwrite each other. Keyed by model stem, plus frame position for
     /// multi-puppet frames.
     contexts: HashMap<String, ContextSlot>,
+    scene: Option<crate::scene::Fixture>,
     models: HashMap<String, ModelSpec>,
     thresholds: Thresholds,
 }
@@ -100,6 +101,7 @@ impl SharedHarness {
                 device,
                 queue,
                 contexts: HashMap::new(),
+                scene: None,
                 models: models_map,
                 thresholds,
             }),
@@ -125,6 +127,14 @@ impl SharedHarness {
 }
 
 impl HarnessInner {
+    fn renderer(&self) -> WgpuRenderer {
+        WgpuRenderer::from_pipelines(
+            self.device.clone(),
+            self.queue.clone(),
+            self.pipelines.clone(),
+        )
+    }
+
     fn ensure_slot(&mut self, slot_key: &str, model_stem: &str) -> Result<&mut ContextSlot> {
         if !self.contexts.contains_key(slot_key) {
             let spec = self
@@ -133,11 +143,7 @@ impl HarnessInner {
                 .cloned()
                 .ok_or_else(|| anyhow!("unknown model '{model_stem}'"))?;
             let cached = CachedModel::load(&spec.path, spec.texture_halvings)?;
-            let renderer = WgpuRenderer::from_pipelines(
-                self.device.clone(),
-                self.queue.clone(),
-                self.pipelines.clone(),
-            );
+            let renderer = self.renderer();
             let ctx = RenderContext::with_renderer(renderer, spec.width, spec.height);
             self.contexts
                 .insert(slot_key.to_string(), ContextSlot { spec, ctx, cached });
@@ -148,19 +154,34 @@ impl HarnessInner {
     }
 
     fn render_pixels(&mut self, config: &Config) -> Result<(Vec<u8>, u32, u32)> {
-        if !config.frame_puppets.is_empty() {
-            return self.render_pixels_multi(config);
+        match &config.frame {
+            Frame::Single => {
+                let slot = self.ensure_slot(&config.model_stem, &config.model_stem)?;
+                let pixels = render_one_to_rgba(&mut slot.ctx, &mut slot.cached, config)?;
+                Ok((pixels, slot.spec.width, slot.spec.height))
+            }
+            Frame::Stack(puppets) => self.render_pixels_multi(config, puppets),
+            Frame::Scene(case) => {
+                let fixture = match &mut self.scene {
+                    Some(fixture) => fixture,
+                    None => {
+                        let fixture = crate::scene::Fixture::new(self.renderer(), &self.models)?;
+                        self.scene.insert(fixture)
+                    }
+                };
+                fixture.render(*case, config.camera)
+            }
         }
-        let slot = self.ensure_slot(&config.model_stem, &config.model_stem)?;
-        let pixels = render_one_to_rgba(&mut slot.ctx, &mut slot.cached, config)?;
-        Ok((pixels, slot.spec.width, slot.spec.height))
     }
 
     /// The frame resources are shared deliberately so the baseline catches
     /// state bleeding between puppets through recycled pools.
-    fn render_pixels_multi(&mut self, config: &Config) -> Result<(Vec<u8>, u32, u32)> {
-        let first = config
-            .frame_puppets
+    fn render_pixels_multi(
+        &mut self,
+        config: &Config,
+        puppets: &[FramePuppet],
+    ) -> Result<(Vec<u8>, u32, u32)> {
+        let first = puppets
             .first()
             .ok_or_else(|| anyhow!("{}: no frame puppets", config.name))?;
         let (width, height) = {
@@ -189,7 +210,7 @@ impl HarnessInner {
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let camera = camera_matrix(width, height, &config.camera);
 
-        for (i, puppet) in config.frame_puppets.iter().enumerate() {
+        for (i, puppet) in puppets.iter().enumerate() {
             let world = glam::Mat4::from_translation(glam::Vec3::new(puppet.x, puppet.y, 0.0));
             let key = format!("{}#{i}", puppet.model_stem);
             let slot = self.ensure_slot(&key, &puppet.model_stem)?;

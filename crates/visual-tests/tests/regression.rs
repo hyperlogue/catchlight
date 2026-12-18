@@ -28,7 +28,7 @@ fn lan_visual_regressions_fringe_coverage() {
                 y: 853.125,
                 zoom: 4.0,
             },
-            frame_puppets: vec![],
+            frame: visual_tests::Frame::Single,
             ticks_after_pose: 0,
         };
         let pixels = render_one_to_rgba(&mut ctx, &mut model, &config).expect("render fringe");
