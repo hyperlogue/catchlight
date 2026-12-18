@@ -17,10 +17,12 @@ use catchlight_editor_server::{Attachments, Editor, Storage};
 pub mod authoring;
 mod project;
 mod replica;
+mod room;
 pub use catchlight_editor_view::{EditorView, TextureImage};
 #[cfg(target_arch = "wasm32")]
 pub use replica::Replica;
 pub use replica::ReplicaState;
+pub use room::room;
 
 pub use catchlight_player::{HeardVoice, LiveInputValues, Playing};
 #[cfg(target_arch = "wasm32")]
@@ -40,6 +42,13 @@ pub fn see_through_attachments_js(names: Vec<String>) -> Result<Vec<String>, JsV
         .into_iter()
         .flat_map(|(attachment, index)| [attachment, names[index].clone()])
         .collect())
+}
+
+/// The review room's rules: see [`room`].
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(js_name = room)]
+pub fn room_js(request: &str) -> Result<String, JsValue> {
+    room::room(request).map_err(|e| JsValue::from_str(&e))
 }
 
 #[cfg(target_arch = "wasm32")]
