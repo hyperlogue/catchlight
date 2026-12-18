@@ -1,0 +1,140 @@
+//! The review room's rules: what the person sees of an agent's rounds, its
+//! review clips and its comments, worked out from what the editor host
+//! keeps. Every Editor front end shows the room through these, so the
+//! native window and the browser say the same thing in the same states.
+//! Nothing here asks the host for anything; the caller reads it and passes
+//! it in. Everything shown serializes, for front ends across a boundary.
+
+pub mod changes;
+pub mod checks;
+pub mod clips;
+pub mod connect;
+pub mod places;
+pub mod round;
+pub mod rounds;
+pub mod view;
+
+use catchlight_editor_protocol::{
+    Review, ReviewAuthor, ReviewClipInfo, ReviewComment, ReviewDelivery, ReviewThread, VersionInfo,
+};
+use serde::{Deserialize, Serialize};
+
+/// The person at this Editor, as the host knows them: comments they write
+/// carry it; without one, every comment from a person reads as theirs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    pub id: String,
+    pub name: String,
+}
+
+/// What the room is worked out from, as the host last listed it.
+#[derive(Debug, Clone, Copy)]
+pub struct Facts<'a> {
+    /// Oldest first.
+    pub versions: &'a [VersionInfo],
+    /// The version the person accepted.
+    pub accepted: Option<u64>,
+    pub review: &'a Review,
+    /// The review clips, oldest first.
+    pub clips: &'a [ReviewClipInfo],
+    pub viewer: Option<&'a Viewer>,
+}
+
+impl Facts<'_> {
+    #[must_use]
+    pub fn version(&self, version: u64) -> Option<&VersionInfo> {
+        self.versions.iter().find(|v| v.version == version)
+    }
+
+    #[must_use]
+    pub fn clip(&self, clip: u64) -> Option<&ReviewClipInfo> {
+        self.clips.iter().find(|c| c.clip == clip)
+    }
+
+    /// `version`'s name, as in "v3 · tidier hair", or "v3" for one the
+    /// list no longer has.
+    #[must_use]
+    pub fn named(&self, version: u64) -> String {
+        self.version(version)
+            .map_or_else(|| format!("v{version}"), version_name)
+    }
+}
+
+/// "v3 · label", or "v3" without a label.
+#[must_use]
+pub fn version_name(version: &VersionInfo) -> String {
+    version.label.as_ref().map_or_else(
+        || format!("v{}", version.version),
+        |label| format!("v{} · {label}", version.version),
+    )
+}
+
+/// Whether `author` is the person at this Editor.
+#[must_use]
+pub fn is_viewer(author: &ReviewAuthor, viewer: Option<&Viewer>) -> bool {
+    match author {
+        ReviewAuthor::Human { id, .. } => id.as_deref() == viewer.map(|r| r.id.as_str()),
+        ReviewAuthor::Agent { .. } => false,
+    }
+}
+
+/// A person's comment still held back from the agent.
+#[must_use]
+pub fn is_unsent(comment: &ReviewComment) -> bool {
+    matches!(comment.author, ReviewAuthor::Human { .. })
+        && comment.delivery == ReviewDelivery::Unsent
+}
+
+/// The agent's word is the thread's last.
+#[must_use]
+pub fn agent_spoke_last(thread: &ReviewThread) -> bool {
+    thread
+        .comments
+        .last()
+        .is_some_and(|c| matches!(c.author, ReviewAuthor::Agent { .. }))
+}
+
+/// "1 clip", "3 clips".
+#[must_use]
+pub fn plural(count: usize, one: &str) -> String {
+    if count == 1 {
+        format!("{count} {one}")
+    } else {
+        format!("{count} {one}s")
+    }
+}
+
+/// As in "4.00 s".
+#[must_use]
+pub fn seconds(s: f32) -> String {
+    format!("{s:.2} s")
+}
+
+/// As in "1.20–1.80 s".
+#[must_use]
+pub fn span_text(from: f32, to: f32) -> String {
+    format!("{from:.2}–{to:.2} s")
+}
+
+/// `text` cut to `chars`, with an ellipsis when cut.
+#[must_use]
+pub fn cut(text: &str, chars: usize) -> String {
+    let mut out: String = text.chars().take(chars).collect();
+    if text.chars().count() > chars {
+        out.push('…');
+    }
+    out
+}
+
+/// An author as the round card names them: an agent by its name, a person
+/// by theirs, else as "you".
+#[must_use]
+pub fn name_of(author: &ReviewAuthor, viewer: Option<&Viewer>) -> String {
+    match author {
+        ReviewAuthor::Agent { name, .. } => name.clone(),
+        ReviewAuthor::Human { name, .. } => name
+            .clone()
+            .or_else(|| viewer.map(|r| r.name.clone()))
+            .unwrap_or_else(|| "you".to_owned()),
+    }
+}

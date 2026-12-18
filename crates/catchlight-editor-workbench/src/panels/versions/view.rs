@@ -1,7 +1,7 @@
 //! What the version list, its trigger and the banner over a version on show
 //! say.
 
-use catchlight_editor_protocol::{Kept, ReviewAuthor, SessionId, VersionInfo};
+use catchlight_editor_protocol::{Kept, ReviewAuthor, SessionId};
 
 use super::LABEL_MAX;
 use crate::panels::review::{KeptNote, is_viewer};
@@ -108,14 +108,7 @@ pub struct VersionsView {
     pub banner: Option<Banner>,
 }
 
-/// "v3 · label", or "v3" without a label.
-#[must_use]
-pub fn version_name(version: &VersionInfo) -> String {
-    version.label.as_ref().map_or_else(
-        || format!("v{}", version.version),
-        |label| format!("v{} · {label}", version.version),
-    )
-}
+pub use catchlight_editor_view::room::version_name;
 
 /// Coarse and short: "just now", "5 min ago", "3 h ago", "2 d ago", else
 /// the date as `YYYY-MM-DD`. Times in milliseconds since the Unix epoch; no

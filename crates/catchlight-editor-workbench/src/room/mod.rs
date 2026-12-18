@@ -22,7 +22,8 @@ pub mod settings;
 pub mod usage;
 pub mod view;
 
-use catchlight_editor_protocol::{ErrorCode, SessionId};
+use catchlight_editor_protocol::{ErrorCode, Review, ReviewClipInfo, SessionId};
+use catchlight_editor_view::room::Facts;
 
 use crate::chrome::WindowAction;
 use crate::modes::Mode;
@@ -224,6 +225,22 @@ impl Room {
 }
 
 impl Workbench {
+    /// What the shared room rules read, from what the host last listed.
+    pub(crate) fn room_facts<'a>(
+        &'a self,
+        list: &'a crate::panels::versions::Listed,
+        review: &'a Review,
+        clips: &'a [ReviewClipInfo],
+    ) -> Facts<'a> {
+        Facts {
+            versions: &list.versions,
+            accepted: list.accepted,
+            review,
+            clips,
+            viewer: self.reviewer(),
+        }
+    }
+
     /// Manual mode is on: today's authoring tools show beside the review
     /// room.
     #[must_use]

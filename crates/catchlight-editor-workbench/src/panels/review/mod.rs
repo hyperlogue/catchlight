@@ -17,8 +17,7 @@ use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
     BriefInfo, Command, ErrorCode, ParamPose, Reply, ResponseBody, Review, ReviewAuthor,
-    ReviewComment, ReviewDelivery, ReviewPlace, ReviewTarget, ReviewThread, SessionId, ThreadId,
-    ThreadStatus,
+    ReviewPlace, ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
 };
 use catchlight_editor_server::{Attachments, Payload};
 
@@ -62,11 +61,7 @@ pub const EDIT_CANCEL: &str = "Cancel";
 /// The person at this Editor, as the app knows them. Comments and versions
 /// they write carry it; without one, every comment from a person reads as
 /// theirs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reviewer {
-    pub id: String,
-    pub name: String,
-}
+pub type Reviewer = catchlight_editor_view::room::Viewer;
 
 /// Which comment being written: the new thread's, or a reply on a thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -182,27 +177,8 @@ impl State {
     }
 }
 
-pub(crate) fn is_unsent(comment: &ReviewComment) -> bool {
-    matches!(comment.author, ReviewAuthor::Human { .. })
-        && comment.delivery == ReviewDelivery::Unsent
-}
-
-pub(crate) fn agent_spoke_last(thread: &ReviewThread) -> bool {
-    thread
-        .comments
-        .last()
-        .is_some_and(|c| matches!(c.author, ReviewAuthor::Agent { .. }))
-}
-
-/// Whether a person's comment is the viewer's: the same id, or neither has
-/// one.
-#[must_use]
-pub fn is_viewer(author: &ReviewAuthor, reviewer: Option<&Reviewer>) -> bool {
-    match author {
-        ReviewAuthor::Human { id, .. } => id.as_deref() == reviewer.map(|r| r.id.as_str()),
-        ReviewAuthor::Agent { .. } => false,
-    }
-}
+pub use catchlight_editor_view::room::is_viewer;
+pub(crate) use catchlight_editor_view::room::{agent_spoke_last, is_unsent};
 
 /// A slot's thread counts toward its node, so a tree row shows it.
 fn is_about(thread: &ReviewThread, target: &ReviewTarget) -> bool {
