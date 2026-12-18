@@ -759,6 +759,22 @@ impl View {
                 thread, number, &field, cx,
             ));
         }
+        let mut links = row().gap(px(4.0)).flex_wrap();
+        for link in &comment.clips {
+            let clip = link.clip;
+            links = links.child(
+                Button::new(id(format!("comment {number} clip {clip}")), link.label.clone())
+                    .icon(Icon::Film)
+                    .compact(true)
+                    .tooltip(link.title.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.act(cx, |workbench| {
+                            drop(workbench.play_review_clip(session, clip));
+                        });
+                    })),
+            );
+        }
         column()
             .gap(px(4.0))
             .child(head)
@@ -769,6 +785,7 @@ impl View {
                     .text_color(t.text_secondary)
                     .child(body)
             }))
+            .when(!comment.clips.is_empty(), |c| c.child(links))
             .when(!comment.images.is_empty(), |c| c.child(images))
     }
 

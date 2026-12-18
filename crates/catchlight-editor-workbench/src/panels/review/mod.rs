@@ -34,10 +34,10 @@ pub use draft::{
     Attachment, Draft, IMAGE_EXTENSIONS, MAX_COMMENT_IMAGES, NOT_AN_IMAGE, picture, sniff, too_many,
 };
 pub use view::{
-    AgentLine, AgentPhase, AttachmentStrip, AttachmentView, CommentButton, CommentRow,
+    AgentLine, AgentPhase, AttachmentStrip, AttachmentView, ClipLink, CommentButton, CommentRow,
     ComposerView, Counts, ImageCell, KeptNote, NewComment, ReplyView, ReviewBadge, ReviewMarks,
     ReviewPanel, ReviewStatus, SendButton, TargetChoice, TargetLabel, ThreadCard, ThreadTab,
-    VersionChip,
+    VersionChip, clip_links,
 };
 
 /// While an agent listens the review is read again this often, so it is

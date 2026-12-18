@@ -1231,3 +1231,51 @@ fn a_spots_frames_close_in_on_it_beside_one_whole_frame() {
         bench.workbench.notices()
     );
 }
+
+#[test]
+fn clips_a_comment_names_are_links_that_play_them() {
+    let (mut bench, session, _dir) = lan();
+    let hair = put(&bench, session, "Hair in motion", None, None, Vec::new());
+    let blink = put(&bench, session, "Blink", None, None, Vec::new());
+    let asked = body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: claude(),
+        body: format!("Compare clip {blink} with hair in motion; blinking is fine."),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version: None,
+        place: None,
+        options: Vec::new(),
+    }));
+    let ResponseBody::ReviewThread { thread } = asked else {
+        panic!()
+    };
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.choose_instrument(Instrument::Pose);
+    let card = wb
+        .review_panel(session)
+        .unwrap()
+        .threads
+        .into_iter()
+        .find(|t| t.thread == thread.thread)
+        .unwrap();
+    let links: Vec<(u64, &str)> = card.comments[0]
+        .clips
+        .iter()
+        .map(|l| (l.clip, l.label.as_str()))
+        .collect();
+    assert_eq!(
+        links,
+        [(blink, "Blink"), (hair, "Hair in motion")],
+        "in the order named; \"blinking\" is not \"Blink\""
+    );
+
+    wb.play_review_clip(session, hair).unwrap();
+    let transport = wb.clip_timeline(session).unwrap().transport.unwrap();
+    assert_eq!(transport.clip, ClipRef::Review(hair));
+    assert!(transport.playing);
+    assert!(wb.play_review_clip(session, 999).is_err());
+}

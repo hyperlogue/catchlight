@@ -618,6 +618,16 @@ impl Workbench {
         Ok(())
     }
 
+    /// Holds the review clip `clip` and plays it from its start, as a
+    /// comment's link to it does.
+    pub fn play_review_clip(&mut self, session: SessionId, clip: u64) -> Result<(), Refusal> {
+        if !self.review_clips(session).iter().any(|c| c.clip == clip) {
+            return Err(self.refuse(session, "That clip was removed."));
+        }
+        self.hold_clip(session, ClipRef::Review(clip))?;
+        self.play_clip(session)
+    }
+
     /// Lets the held clip go: the puppet goes back to posing.
     pub fn release_clip(&mut self, session: SessionId) -> Result<(), Refusal> {
         let state = self.timeline_state(session)?;

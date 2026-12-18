@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{
-    Command, Kept, NodeKind, ResponseBody, Review, ReviewAgent, ReviewAuthor, ReviewDelivery,
-    ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
+    Command, Kept, NodeKind, ResponseBody, Review, ReviewAgent, ReviewAuthor, ReviewClipInfo,
+    ReviewDelivery, ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
 };
 
 use super::draft::{Attachment, Draft};
@@ -328,7 +328,57 @@ pub struct CommentRow {
     pub version: Option<VersionChip>,
     /// Where in a clip it is about; [`Workbench::show_place`] plays it.
     pub place: Option<PlaceChip>,
+    /// The review clips its words name, in the order they come;
+    /// [`Workbench::play_review_clip`] plays one.
+    pub clips: Vec<ClipLink>,
     pub images: Vec<ImageCell>,
+}
+
+/// A review clip a comment names by its title or as "clip 3".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipLink {
+    pub clip: u64,
+    pub label: String,
+    pub title: String,
+}
+
+/// The clips of `clips` that `body` names, by title or as "clip N", in the
+/// order it names them.
+#[must_use]
+pub fn clip_links(body: &str, clips: &[ReviewClipInfo]) -> Vec<ClipLink> {
+    let text = body.to_lowercase();
+    let word = |at: usize, len: usize| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + len..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    };
+    let first = |needle: &str| {
+        text.match_indices(needle)
+            .map(|(at, _)| at)
+            .find(|&at| word(at, needle.len()))
+    };
+    let mut named: Vec<(usize, &ReviewClipInfo)> = clips
+        .iter()
+        .filter_map(|clip| {
+            let title = clip.title.trim().to_lowercase();
+            let by_title = (title.chars().count() >= 3).then(|| first(&title)).flatten();
+            let by_number = ["clip ", "clip #"]
+                .iter()
+                .filter_map(|lead| first(&format!("{lead}{}", clip.clip)))
+                .min();
+            let at = by_title.into_iter().chain(by_number).min()?;
+            Some((at, clip))
+        })
+        .collect();
+    named.sort_by_key(|(at, clip)| (*at, clip.clip));
+    named
+        .into_iter()
+        .map(|(_, clip)| ClipLink {
+            clip: clip.clip,
+            label: clip.title.clone(),
+            title: format!("Play {}", clip.title),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,6 +689,7 @@ impl Workbench {
         let names = Names::of(shown);
         let phase = AgentPhase::of(&review);
         let counts = Counts::of(&review);
+        let clips = self.review_clips(session);
         let chips: HashMap<u64, PlaceChip> = review
             .threads
             .iter()
@@ -740,7 +791,7 @@ impl Workbench {
             ),
             threads: threads
                 .into_iter()
-                .map(|t| card(t, &names, state, self.reviewer(), &chips))
+                .map(|t| card(t, &names, state, self.reviewer(), &chips, &clips))
                 .collect(),
         })
     }
@@ -817,6 +868,7 @@ fn card(
     state: &State,
     reviewer: Option<&Reviewer>,
     chips: &HashMap<u64, PlaceChip>,
+    clips: &[ReviewClipInfo],
 ) -> ThreadCard {
     let label = names.label(&thread.target);
     let resolved = thread.status == ThreadStatus::Resolved;
@@ -859,6 +911,7 @@ fn card(
                         title: format!("Open saved version {version}"),
                     }),
                     place: chips.get(&comment.comment).cloned(),
+                    clips: clip_links(&comment.body, clips),
                     images: comment
                         .images
                         .iter()
