@@ -3,6 +3,8 @@ import { opensLayers, opensModel, ProtocolError } from "@catchlight/editor-core"
 import type { Editor, ParamId, Session, SessionInfo } from "@catchlight/editor-core";
 import {
   AnimationsPanel,
+  ManualSwitch,
+  RoomProvider,
   ScenePanel,
   AssetsPanel,
   EditingProvider,
@@ -72,6 +74,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Stage, Environment } from "./stage.js";
 import { CommandPalette, Shortcuts } from "./dialogs.js";
+import { ReviewRoom } from "./review-room.js";
 import { ImportPanel } from "./import-panel.js";
 import { Notification } from "./notification.js";
 import type { PaletteAction } from "./dialogs.js";
@@ -95,6 +98,11 @@ export interface CatchlightEditorProps {
    * apart. Without it every person's comment reads as "You".
    */
   reviewer?: Reviewer;
+  /**
+   * Starts in Manual mode, the editing UI. Off, the Editor opens on the
+   * review room, where the person watches what an agent made and comments.
+   */
+  manual?: boolean;
 }
 
 /** The Model tab lists them all. */
@@ -111,6 +119,7 @@ export function CatchlightEditor({
   onOpenStarter,
   agentConnect,
   reviewer,
+  manual,
 }: CatchlightEditorProps) {
   return (
     <div className={className ? `catchlight ${className}` : "catchlight"}>
@@ -119,6 +128,7 @@ export function CatchlightEditor({
           {...(onOpenStarter ? { onOpenStarter } : {})}
           {...(agentConnect ? { agentConnect } : {})}
           {...(reviewer ? { reviewer } : {})}
+          manual={manual ?? false}
         />
       </EditorProvider>
     </div>
@@ -128,8 +138,15 @@ function Shell({
   onOpenStarter,
   agentConnect,
   reviewer,
-}: Pick<CatchlightEditorProps, "onOpenStarter" | "agentConnect" | "reviewer">) {
+  manual: startManual,
+}: Pick<CatchlightEditorProps, "onOpenStarter" | "agentConnect" | "reviewer"> & { manual: boolean }) {
   const editor = useEditor();
+  const [manual, setManual] = useState(startManual);
+  const beforeSend = useRef<((session: Session) => Promise<void>) | undefined>(undefined);
+  const attachFrames = useCallback(
+    (target: Session) => beforeSend.current?.(target) ?? Promise.resolve(),
+    [],
+  );
   const library = useProjectLibrary();
   const listed = useSessions().sessions;
   // A version open for viewing is shown in place of its model, never as a tab.
@@ -315,9 +332,29 @@ function Shell({
           onError={failed}
           onAttention={askReview}
           onOpenVersion={openVersion}
+          onBeforeSend={attachFrames}
           {...(reviewer ? { reviewer } : {})}
         >
+        {!manual && session ? (
+          <RoomProvider live={session} onError={failed} {...(reviewer ? { reviewer } : {})}>
+          <ReviewRoom
+            live={session}
+            title={current?.title}
+            agentConnect={agentConnect}
+            onManual={setManual}
+            onError={failed}
+            beforeSend={beforeSend}
+            tabs={
+              <nav data-catchlight-model-tabs="" aria-label="Open models">
+                <SessionList.Root current={session.id} onSelect={choose} onClose={requestClose} />
+              </nav>
+            }
+          />
+          </RoomProvider>
+        ) : (
         <Workspace
+          manual={manual}
+          onManual={setManual}
           library={{ ...library, download: downloadProject }}
           session={shown}
           live={session}
@@ -335,6 +372,7 @@ function Shell({
           {...(onOpenStarter ? { onOpenStarter } : {})}
           {...(agentConnect ? { agentConnect } : {})}
         />
+        )}
         </ReviewProvider>
       </EditingProvider>
       {(problem || notice || migration) && (
@@ -440,6 +478,8 @@ function CloseDialog({
   );
 }
 type WorkspaceProps = {
+  manual: boolean;
+  onManual: (on: boolean) => void;
   library: ProjectLibraryState;
   /** What the stage shows: the live model, or a version of it read-only. */
   session: Session | undefined;
@@ -461,6 +501,8 @@ type WorkspaceProps = {
   reviewAsked: number;
 };
 function Workspace({
+  manual,
+  onManual,
   library,
   session,
   live,
@@ -1085,6 +1127,7 @@ function Workspace({
           <kbd>⌘ K</kbd>
         </button>
         <ReviewStatus onOpen={showReview} />
+        {live && <ManualSwitch on={manual} onChange={onManual} />}
         <span data-catchlight-save-state="">
           <i
             data-dirty={

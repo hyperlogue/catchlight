@@ -4611,3 +4611,633 @@
     background: repeating-conic-gradient(#282f36 0 25%, #343c43 0 50%) 0 0 / 20px 20px;
   }
 }
+
+/* The review room. */
+@layer catchlight {
+  .catchlight [data-catchlight-room] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--cl-properties-width);
+    grid-template-rows: var(--cl-toolbar-height) minmax(0, 1fr);
+    grid-template-areas: "bar bar" "main rail";
+    gap: 0 var(--cl-gutter);
+    padding: 0 var(--cl-gutter) var(--cl-gutter);
+    height: 100%;
+    overflow: hidden;
+    background: var(--cl-crust);
+  }
+  .catchlight [data-catchlight-room-bar] {
+    grid-area: bar;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 6px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-room-bar] [data-catchlight-model-tabs] {
+    display: flex;
+    min-width: 0;
+    max-width: 30%;
+  }
+  .catchlight [data-catchlight-room-title] {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-room-spacer] {
+    flex: 1;
+  }
+  .catchlight [data-catchlight-rounds] {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+    overflow-x: auto;
+  }
+  .catchlight [data-catchlight-round-chip] {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 13px;
+    border: 1px solid var(--cl-border-strong);
+    background: var(--cl-surface);
+    color: var(--cl-text-secondary);
+    cursor: pointer;
+    white-space: nowrap;
+    font: inherit;
+  }
+  .catchlight [data-catchlight-round-chip]:is([data-active], [aria-pressed="true"]) {
+    background: var(--cl-accent-soft);
+    border-color: var(--cl-accent);
+    color: var(--cl-text);
+  }
+  .catchlight [data-catchlight-round-chip][data-agent] {
+    border-color: var(--cl-agent);
+  }
+  .catchlight [data-catchlight-rounds-empty] {
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-manual-switch] {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    color: var(--cl-text-secondary);
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-manual-switch] input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-manual-switch] i {
+    position: relative;
+    width: 28px;
+    height: 16px;
+    border-radius: 8px;
+    background: var(--cl-surface-active);
+    transition: background 0.15s;
+  }
+  .catchlight [data-catchlight-manual-switch] i::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--cl-text-secondary);
+    transition: transform 0.15s;
+  }
+  .catchlight [data-catchlight-manual-switch][data-on] i {
+    background: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-manual-switch][data-on] i::after {
+    transform: translateX(12px);
+    background: var(--cl-on-accent);
+  }
+  .catchlight [data-catchlight-manual-switch]:has(input:focus-visible) i {
+    outline: 2px solid var(--cl-accent);
+    outline-offset: 2px;
+  }
+  .catchlight [data-catchlight-room-main] {
+    grid-area: main;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: var(--cl-bg);
+    border: 1px solid var(--cl-border);
+    border-radius: var(--cl-radius-large);
+    overflow: hidden;
+  }
+  .catchlight [data-catchlight-room-viewbar] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--cl-divider);
+  }
+  .catchlight :is(
+      [data-catchlight-view-switch],
+      [data-catchlight-compare-layouts],
+      [data-catchlight-compare-links],
+      [data-catchlight-speeds],
+      [data-catchlight-loops],
+      [data-catchlight-clip-camera]
+    ) {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--cl-radius);
+    background: var(--cl-well);
+  }
+  .catchlight :is(
+      [data-catchlight-view-switch],
+      [data-catchlight-compare-layouts],
+      [data-catchlight-compare-links],
+      [data-catchlight-speeds],
+      [data-catchlight-loops],
+      [data-catchlight-clip-camera]
+    )
+    button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--cl-text-secondary);
+    cursor: pointer;
+    font: inherit;
+  }
+  .catchlight :is(
+      [data-catchlight-view-switch],
+      [data-catchlight-compare-layouts],
+      [data-catchlight-compare-links],
+      [data-catchlight-speeds],
+      [data-catchlight-loops],
+      [data-catchlight-clip-camera]
+    )
+    button:is([data-active], [aria-pressed="true"], [aria-checked="true"]) {
+    background: var(--cl-surface-active);
+    color: var(--cl-text);
+  }
+  .catchlight :is([data-catchlight-view-switch], [data-catchlight-compare-bar]) button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .catchlight [data-catchlight-compare-bar] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-compare-side] {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .catchlight [data-catchlight-compare-side] select {
+    height: 26px;
+    background: var(--cl-surface);
+    color: var(--cl-text);
+    border: 1px solid var(--cl-border-strong);
+    border-radius: var(--cl-radius);
+  }
+  .catchlight [data-catchlight-compare-flip] {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: var(--cl-radius);
+    border: 1px solid var(--cl-border-strong);
+    background: var(--cl-surface);
+    color: var(--cl-text);
+    cursor: pointer;
+  }
+  .catchlight [data-catchlight-room-stage] {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+  .catchlight [data-catchlight-room-pane] {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-room-stage][data-layout="side_by_side"] [data-catchlight-room-pane="B"] {
+    border-left: 1px solid var(--cl-border-strong);
+  }
+  .catchlight [data-catchlight-room-stage]:is([data-layout="wipe"], [data-layout="flip"]) [data-catchlight-room-pane] {
+    position: absolute;
+    inset: 0;
+  }
+  .catchlight [data-catchlight-pane-label] {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: #000a;
+    color: var(--cl-text);
+    font-size: var(--cl-font-size-small);
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-room-pane="B"] [data-catchlight-pane-label] {
+    left: auto;
+    right: 8px;
+  }
+  .catchlight [data-catchlight-pane-opening] {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--cl-text-dim);
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-wipe] {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 12px;
+    margin-left: -6px;
+    cursor: ew-resize;
+    touch-action: none;
+    z-index: 2;
+  }
+  .catchlight [data-catchlight-wipe]::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 5px;
+    width: 2px;
+    background: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-spot] {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    margin: -9px 0 0 -9px;
+    border-radius: 50%;
+    border: 2px solid var(--cl-agent);
+    box-shadow: 0 0 0 2px #0009;
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-room-dock] {
+    display: flex;
+    flex-direction: column;
+    height: 230px;
+    flex-shrink: 0;
+    border-top: 1px solid var(--cl-divider);
+    min-height: 0;
+  }
+  .catchlight [data-catchlight-room-clip] {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    min-height: 0;
+    flex: 1;
+  }
+  .catchlight [data-catchlight-clip-list] {
+    overflow-y: auto;
+    border-right: 1px solid var(--cl-divider);
+    padding: 6px;
+  }
+  .catchlight [data-catchlight-clip-list] h4 {
+    margin: 6px 4px 2px;
+    font-size: var(--cl-font-size-small);
+    color: var(--cl-text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .catchlight [data-catchlight-clip-item] {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: var(--cl-radius);
+    background: transparent;
+    color: var(--cl-text-secondary);
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+  }
+  .catchlight [data-catchlight-clip-item]:hover {
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-clip-item]:is([data-active], [aria-pressed="true"]) {
+    background: var(--cl-accent-soft);
+    color: var(--cl-text);
+  }
+  .catchlight [data-catchlight-clip-comments] {
+    margin-left: auto;
+    color: var(--cl-agent);
+    font-size: var(--cl-font-size-small);
+  }
+  .catchlight :is([data-catchlight-room-pick], [data-catchlight-clip-empty]) {
+    margin: auto;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-transport] {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 14px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-transport-controls] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .catchlight :is([data-catchlight-play], [data-catchlight-step]) {
+    display: inline-grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--cl-border-strong);
+    border-radius: 50%;
+    background: var(--cl-surface);
+    color: var(--cl-text);
+    cursor: pointer;
+  }
+  .catchlight [data-catchlight-play] {
+    background: var(--cl-accent);
+    border-color: var(--cl-accent);
+    color: var(--cl-on-accent);
+  }
+  .catchlight [data-catchlight-time] {
+    font-family: var(--cl-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .catchlight :is([data-catchlight-frame], [data-catchlight-silent]) {
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-track] {
+    position: relative;
+    height: 34px;
+    border-radius: var(--cl-radius);
+    background: var(--cl-well);
+    cursor: pointer;
+    touch-action: none;
+  }
+  .catchlight [data-catchlight-tick] {
+    position: absolute;
+    bottom: 0;
+    height: 12px;
+    border-left: 1px solid var(--cl-border-strong);
+    font-size: 9px;
+    color: var(--cl-text-dim);
+    padding-left: 2px;
+    line-height: 1;
+  }
+  .catchlight [data-catchlight-span] {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: color-mix(in srgb, var(--cl-accent) 22%, transparent);
+    border-inline: 1px solid var(--cl-accent);
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-marker] {
+    position: absolute;
+    top: 3px;
+    height: 10px;
+    min-width: 10px;
+    margin-left: -5px;
+    border: 0;
+    border-radius: 5px;
+    background: var(--cl-agent);
+    cursor: pointer;
+    padding: 0;
+  }
+  .catchlight [data-catchlight-marker="span"] {
+    margin-left: 0;
+    opacity: 0.75;
+  }
+  .catchlight [data-catchlight-marker][data-state="resolved"] {
+    background: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-marker][data-state="unsent"] {
+    background: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-marker][data-focused] {
+    box-shadow: 0 0 0 2px var(--cl-text);
+  }
+  .catchlight [data-catchlight-playhead] {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--cl-text);
+    pointer-events: none;
+  }
+  .catchlight [data-catchlight-span-row] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .catchlight :is([data-catchlight-comment-here], [data-catchlight-room-connect]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: var(--cl-radius);
+    border: 1px solid var(--cl-agent);
+    background: var(--cl-agent-soft);
+    color: var(--cl-text);
+    cursor: pointer;
+    font: inherit;
+  }
+  .catchlight [data-catchlight-room-connect] {
+    margin: 8px 10px 0;
+  }
+  .catchlight [data-catchlight-pose-dock] {
+    overflow-y: auto;
+    padding: 8px 14px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 4px 18px;
+    align-content: start;
+  }
+  .catchlight [data-catchlight-pose-dock] > [data-catchlight-panel-tools] {
+    grid-column: 1 / -1;
+  }
+  .catchlight [data-catchlight-pose-section] h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0 2px;
+    font-size: var(--cl-font-size-small);
+    color: var(--cl-text-dim);
+    text-transform: uppercase;
+  }
+  .catchlight [data-catchlight-pose-row] {
+    display: grid;
+    grid-template-columns: 110px minmax(0, 1fr) 36px 18px;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-pose-row] span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .catchlight [data-catchlight-pose-row][data-set] span {
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-pose-empty] {
+    color: var(--cl-text-dim);
+    margin: 2px 0;
+  }
+  .catchlight [data-catchlight-room-rail] {
+    grid-area: rail;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    background: var(--cl-bg);
+    border: 1px solid var(--cl-border);
+    border-radius: var(--cl-radius-large);
+  }
+  .catchlight :is([data-catchlight-round-card], [data-catchlight-brief-card], [data-catchlight-connect-card]) {
+    margin: 8px 10px;
+    padding: 10px 12px;
+    border-radius: var(--cl-radius);
+    border: 1px solid var(--cl-border-strong);
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-round-card] {
+    border-color: var(--cl-agent);
+  }
+  .catchlight [data-catchlight-round-card] header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+  }
+  .catchlight :is([data-catchlight-round-changed], [data-catchlight-round-checks]) ul {
+    margin: 4px 0;
+    padding-left: 18px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-round-clip] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    border-top: 1px solid var(--cl-divider);
+  }
+  .catchlight [data-catchlight-round-clip] > :first-child {
+    flex: 1;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-round-play] {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    background: transparent;
+    color: var(--cl-text);
+    cursor: pointer;
+    font: inherit;
+    text-align: left;
+  }
+  .catchlight [data-catchlight-verdicts] {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .catchlight :is([data-catchlight-verdicts] button, [data-catchlight-option], [data-catchlight-pick]) {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 4px;
+    border: 1px solid var(--cl-border-strong);
+    background: var(--cl-surface-raised);
+    color: var(--cl-text-secondary);
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+  }
+  .catchlight :is([data-catchlight-verdicts] button, [data-catchlight-option]):is([aria-pressed="true"], [data-active]) {
+    border-color: var(--cl-accent);
+    color: var(--cl-text);
+    background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-pick] {
+    background: var(--cl-accent);
+    border-color: var(--cl-accent);
+    color: var(--cl-on-accent);
+  }
+  .catchlight [data-catchlight-question] {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--cl-divider);
+  }
+  .catchlight [data-catchlight-question-options] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .catchlight [data-catchlight-brief-card] dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 10px;
+    margin: 6px 0 0;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-brief-card] :is(h3, dd) {
+    margin: 0;
+  }
+  .catchlight [data-catchlight-copy-block] {
+    font-family: var(--cl-font-mono);
+    font-size: var(--cl-font-size-small);
+    white-space: pre-wrap;
+    background: var(--cl-well);
+    padding: 6px 8px;
+    border-radius: 4px;
+  }
+  .catchlight :is([data-catchlight-review-place], [data-catchlight-review-placing]) {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 2px 0;
+    color: var(--cl-agent);
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-review-show] {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: auto;
+    border: 0;
+    background: transparent;
+    color: var(--cl-accent);
+    cursor: pointer;
+    font: inherit;
+  }
+  @media (max-width: 1000px) {
+    .catchlight [data-catchlight-room] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: var(--cl-toolbar-height) minmax(0, 1fr) minmax(0, 40%);
+      grid-template-areas: "bar" "main" "rail";
+    }
+    .catchlight [data-catchlight-room-clip] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .catchlight [data-catchlight-clip-list] {
+      display: none;
+    }
+  }
+}

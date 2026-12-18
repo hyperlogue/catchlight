@@ -32,7 +32,7 @@ describe("the assembled editor", () => {
   test("comes up empty and then shows the model the editor lists", async () => {
     const stop = stubObservers();
     const editor = await fakeEditor();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     expect(view.querySelector(".catchlight")).not.toBeNull();
@@ -57,7 +57,7 @@ describe("the assembled editor", () => {
   test("a command that opens a dialog replaces the palette with it", async () => {
     const stop = stubObservers();
     const editor = await fakeEditor();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     await run(() => view.querySelector<HTMLElement>('[aria-label="Catchlight home"]')?.click());
@@ -103,7 +103,7 @@ describe("the assembled editor", () => {
       await held;
       return importLayers(layers, options);
     };
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
     await run(() =>
       view
@@ -158,7 +158,7 @@ describe("the assembled editor", () => {
     const editor = await fakeEditor();
     const session = await editor.newSession("akari");
     await session.send({ cmd: "node_add", parent: "root", kind: "part", name: "body" });
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
     expect(view.querySelector("[data-catchlight-review]")).toBeNull();
 
@@ -197,7 +197,7 @@ describe("the assembled editor", () => {
       images: [],
       version: 1,
     });
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
     expect(text(view, "[data-catchlight-version-trigger]")).toContain("Current");
     const saves = wasm.requests.filter((r) => r.cmd === "session_save").length;
@@ -256,7 +256,7 @@ describe("the assembled editor", () => {
       default: 0,
     });
 
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     const label = view.querySelector<HTMLButtonElement>(
@@ -287,7 +287,7 @@ describe("the assembled editor", () => {
     const editor = await fakeEditor();
     const session = await editor.newSession("akari");
     await session.send({ cmd: "param_add", name: "Jaw", min: 0, max: 1, default: 0 });
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     expect(dockTabs(view)).toEqual(["Params", "Bindings", "Controls", "Expressions", "Animations", "Scene"]);
@@ -319,7 +319,7 @@ describe("the assembled editor", () => {
       { name: "wave", timestep: 0.1, length: 10, lead_in: null, lead_out: null, lanes: [] },
     ];
     await session.send({ cmd: "param_add", name: "Jaw", min: 0, max: 1, default: 0 });
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
     expect(view.querySelector("[data-catchlight-clip-stop]")).toBeNull();
 
@@ -346,7 +346,7 @@ describe("the assembled editor", () => {
     const stop = stubObservers();
     const editor = await fakeEditor();
     await editor.newSession("akari");
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
     await run(() => dockTab(view, "Controls").click());
     await run(() => button(view, "[title='Record parameter keypoints (R)']").click());
@@ -362,7 +362,7 @@ describe("the assembled editor", () => {
   test("the toolbar frames the model, and the status line says where this is", async () => {
     const stop = stubObservers();
     const { editor, viewports } = await fakeStack();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     expect(fit(view).disabled).toBe(true);
@@ -393,7 +393,7 @@ describe("the assembled editor", () => {
     const stop = stubObservers();
     const download = stubDownload();
     const { editor, wasm } = await fakeStack();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     await run(() => button(view, "[data-catchlight-new]").click());
@@ -443,7 +443,7 @@ describe("the assembled editor", () => {
       projects: new MemoryProjectLibrary(),
       saveAfter: { quietMs: 0, longestMs: 0 },
     });
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     await run(() => button(view, "[data-catchlight-new]").click());
@@ -490,7 +490,7 @@ describe("the assembled editor", () => {
     const create = projects.create.bind(projects);
     projects.create = () => Promise.reject(new Error("storage full"));
     const { editor } = await fakeStack({ projects });
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     try {
       const session = await run(() => editor.newSession("akari"));
       await run(() => session.send({ cmd: "node_add", parent: "root", kind: "part", name: "hair" }));
@@ -522,7 +522,7 @@ describe("the assembled editor", () => {
       if (attempts.length % 2) throw new Error(`Could not save ${key} (disk full).`);
       return new Uint8Array([1]);
     };
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     try {
       const session = await run(() => editor.newSession("akari"));
       await run(() => session.send({ cmd: "node_add", parent: "root", kind: "part", name: "hair" }));
@@ -561,7 +561,7 @@ describe("the assembled editor", () => {
   test("a model with a hundred spines still opens with one short notice", async () => {
     const stop = stubObservers();
     const { editor, wasm } = await fakeStack();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     wasm.migrated.push(...HUNDRED_SPINES);
@@ -582,7 +582,7 @@ describe("the assembled editor", () => {
     wasm.migrated.push(...HUNDRED_SPINES);
     wasm.handle(JSON.stringify({ id: 900, cmd: "session_create", name: "launched" }));
     const other = await editor.newSession("other");
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
     await settle();
 
@@ -610,7 +610,7 @@ describe("the assembled editor", () => {
     const stop = stubObservers();
     const { editor, wasm } = await fakeStack();
     const first = await editor.newSession("first");
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     wasm.migrated.push(...HUNDRED_SPINES);
@@ -637,7 +637,7 @@ describe("the assembled editor", () => {
   test("a model read from an older format says what changed as it opens, until dismissed", async () => {
     const stop = stubObservers();
     const { editor, wasm } = await fakeStack();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     const warningIcon = await mount(<Icon name="warning" />);
     await settle();
 
@@ -675,7 +675,7 @@ describe("the assembled editor", () => {
     const { editor } = await fakeStack();
     const first = await editor.newSession("akari");
     await editor.newSession("beni");
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     expect(text(view, "[data-catchlight-status]")).toContain("akari");
@@ -714,7 +714,7 @@ describe("the assembled editor", () => {
     const { editor } = await fakeStack();
     const first = await editor.newSession("akari");
     const second = await editor.newSession("beni");
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
     const listSessions = editor.listSessions.bind(editor);
     const listed = await listSessions();
@@ -757,7 +757,7 @@ describe("the assembled editor", () => {
     const pending = new Promise<typeof stale>((resolve) => { release = resolve; });
     let hold = true;
     editor.listSessions = () => hold ? pending : listSessions();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     hold = false;
     await run(() => editor.closeSession(second.id));
     await settle();
@@ -777,7 +777,7 @@ describe("the assembled editor", () => {
   test("one canvas element outlives every model: empty, open, close all, open again", async () => {
     const stop = stubObservers();
     const { editor, gpu, viewports } = await fakeStack();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     const canvas = view.querySelector("canvas");
@@ -816,7 +816,7 @@ describe("the assembled editor", () => {
     const { editor, module } = await fakeStack();
     module.failNextAcquire =
       "catchlight needs WebGPU or WebGL2 to draw and this browser offered neither";
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
     await run(() => editor.newSession("akari"));
@@ -833,7 +833,7 @@ describe("the assembled editor", () => {
   test("the zoom readout follows the camera, relative to the fit", async () => {
     const stop = stubObservers();
     const { editor } = await fakeStack();
-    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     const session = await run(() => editor.newSession("akari"));
     await settle();
 

@@ -52,6 +52,7 @@ function mount(editor: Editor): void {
         <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← Catchlight</a><span>Editor demo</span></nav>
         <CatchlightEditor
           editor={editor}
+          manual={new URLSearchParams(location.search).has("manual")}
           onOpenStarter={() => openStarter(editor, example)}
           agentConnect={() => (
             <p>

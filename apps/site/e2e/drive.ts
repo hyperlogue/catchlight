@@ -90,7 +90,8 @@ const ARGS: Record<string, string[]> = {
 const [exe, site, server] = process.argv.slice(2);
 if (!exe || !site)
   throw new Error("usage: drive.ts <chromium> <site-url> [server-base]");
-const probe = "probe=1";
+// The checks below drive the editing UI behind Manual mode.
+const probe = "probe=1&manual=1";
 const query = [server ? `server=${encodeURIComponent(server)}` : "", probe]
   .filter(Boolean)
   .join("&");
