@@ -63,7 +63,9 @@ from layers (a colour PSD, a See-through folder or a layer folder with
 `layers.json`, which it rigs as `catchlight-editor rig` does), or from
 nothing. `get` lists its files, each unit with its price and state, what a
 run of the whole job would ask for, the latest run, the rig settings and
-what was spent.
+what was spent; `get --tuning` lists every rig tuning key with its range and
+what it does. Layers are enough to rig: without mouth shapes the rig opens
+the drawn mouth, and without closed eyes it closes the drawn lids.
 `run` asks the paid image models and answers at once: ask the user before
 each run, and follow it with `--wait` or `get`. One character generates at a
 time. A file given by `give` is a new version, so mouth shapes and closed
@@ -85,7 +87,11 @@ catchlight-editor-cli character-job rig
 `rig` replaces the model as one undoable edit. While the model holds edits
 made by hand since its last rig, `rig` is refused with `hand_edited`; rig
 again with `--replace-hand-edits` only when the user agrees, which first saves
-the model as a version.
+the model as a version unless one holds it already. A texture you gave a part
+(`texture add`) is kept through a re-rig while the rig draws that part as it
+did before, and the rig's warnings say which; when a layer itself is wrong,
+fix it in the job instead (`copy layers/<tag> --out x.png`, edit, `give
+layers/<tag> x.png`), so every later rig starts from it.
 
 `character-job image-model [--service gemini]` says which model draws for a
 service and where its key comes from; `--model <name>` changes it. `character-job

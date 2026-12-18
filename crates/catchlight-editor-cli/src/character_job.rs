@@ -15,7 +15,12 @@ pub enum JobCmd {
     /// Print the job: its files and versions, layer sets, units and what a
     /// run of the whole job asks for, the latest run, rig settings and
     /// what has been spent. Paid image-model keys are only said to be set.
-    Get,
+    Get {
+        /// Print every rig tuning key instead: its value, default, range
+        /// and what it does.
+        #[arg(long)]
+        tuning: bool,
+    },
     /// Start the session's job from a drawing, from layers (a PSD, a
     /// See-through folder or a layer folder), or from nothing. The session
     /// must be kept in a `.clp` project before anything is generated.
@@ -35,16 +40,24 @@ pub enum JobCmd {
     /// Change rig settings, services, prompts and the units the whole job
     /// runs. Everything given is checked before anything changes.
     Set {
+        /// `on|off`: put the blush on layers of its own, which the `blush`
+        /// param fades in. On by default.
         #[arg(long, value_parser = parse_switch)]
         blush: Option<bool>,
+        /// `on|off`: shade the face under the front hair. On by default.
         #[arg(long = "hair-shadow", value_parser = parse_switch)]
         hair_shadow: Option<bool>,
+        /// `on|off`: shade each garment where another overlaps it. On by
+        /// default.
         #[arg(long = "clothing-shadows", value_parser = parse_switch)]
         clothing_shadows: Option<bool>,
+        /// `on|off`: simulate the hair while rigging, to keep its swing from
+        /// folding the artwork. On by default.
         #[arg(long = "tune-hair", value_parser = parse_switch)]
         tune_hair: Option<bool>,
         /// Set a rig tuning value: `KEY=VALUE`, or `KEY=default` to drop it
-        /// (repeatable). `get` lists the keys with their ranges.
+        /// (repeatable). `get --tuning` lists every key with its range and
+        /// what it does.
         #[arg(long = "tune")]
         tune: Vec<String>,
         /// Drop every tuning value first.
@@ -106,8 +119,12 @@ pub enum JobCmd {
         out: PathBuf,
     },
     /// Rig the model from the job's current files and settings, as one
-    /// undoable edit. Refused while the model holds changes made by hand,
-    /// unless `--replace-hand-edits`, which first saves it as a version.
+    /// undoable edit. Layers are enough: without mouth shapes or closed
+    /// eyes the rig opens the drawn mouth and closes the drawn lids. Refused
+    /// while the model holds changes made by hand, unless
+    /// `--replace-hand-edits`, which first saves it as a version unless one
+    /// holds it already. A texture given to a part by hand is kept where
+    /// the rig draws that part as it did before.
     Rig {
         #[arg(long = "replace-hand-edits")]
         replace_hand_edits: bool,
@@ -256,7 +273,7 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
     let mut files = Map::new();
     let mut siblings = Map::new();
     let command = match action {
-        JobCmd::Get => Command::CharacterJobGet {
+        JobCmd::Get { .. } => Command::CharacterJobGet {
             session: session()?,
         },
         JobCmd::Create {
@@ -451,6 +468,13 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
         (JobCmd::Copy { out, .. } | JobCmd::Draw { out, .. }, Reply::Ok { .. }) if !cli.json => {
             println!("wrote {}", out.display());
         }
+        (
+            JobCmd::Get { tuning: true },
+            Reply::Ok {
+                body: ResponseBody::CharacterJob { job: Some(job) },
+                ..
+            },
+        ) if !cli.json => print!("{}", tuning_keys(&job.rig.tuning)),
         _ => print_reply(cli, &reply),
     }
     if failed {
@@ -768,6 +792,29 @@ fn job(job: &CharacterJobInfo) -> String {
         );
     }
     let _ = writeln!(out, "spent {}", spent(&job.spent));
+    out
+}
+
+/// Each tuning key: its value, default, range and meaning.
+fn tuning_keys(keys: &[JobTuningInfo]) -> String {
+    let mut out = String::new();
+    for key in keys {
+        let mut line = format!("{} = {}", key.key, key.value.unwrap_or(key.default));
+        match key.value {
+            Some(_) => {
+                let _ = write!(line, " (set; default {}", key.default);
+            }
+            None => line.push_str(" (default"),
+        }
+        if let (Some(min), Some(max)) = (key.min, key.max) {
+            let _ = write!(line, ", {min}..{max}");
+        }
+        line.push(')');
+        let _ = writeln!(out, "{line}");
+        if !key.doc.is_empty() {
+            let _ = writeln!(out, "    {}", key.doc.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+    }
     out
 }
 
