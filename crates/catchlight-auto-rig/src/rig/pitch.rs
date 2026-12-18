@@ -118,10 +118,12 @@ impl Direction {
         }
     }
 
+    /// The share of the fitted lean played at the control's end. Leaning
+    /// in further swells the chest past the hips.
     const fn travel(self) -> f64 {
         match self {
             Self::Back => 2.0 / 3.0,
-            Self::Forward => 0.72,
+            Self::Forward => 0.36,
         }
     }
 
@@ -391,6 +393,18 @@ mod tests {
     }
 
     #[test]
+    fn a_full_bow_keeps_the_chest_within_reach_of_the_hips() {
+        let width = |pitch: f64, y: f64| {
+            let edges = [dvec2(SHIRT.x0, y), dvec2(SHIRT.x1, y)];
+            let posed = fit().posed(&edges, pitch, Role::Torso);
+            posed[1].x - posed[0].x
+        };
+        let chest = SHIRT.y0 + 0.2 * SHIRT.h();
+        let swell = width(CONTROL.max, chest) / width(0.0, chest);
+        assert!((1.05..1.2).contains(&swell), "{swell}");
+    }
+
+    #[test]
     fn the_head_and_arms_stay_rigid_through_a_lean() {
         let arm = crate::rig::body::Arm {
             root: dvec2(600.0, 240.0),
@@ -472,6 +486,6 @@ mod tests {
             unreachable!()
         };
         let opacity: Vec<f32> = opacity.cells.iter().map(|cell| cell.value).collect();
-        assert_eq!(opacity, [0.0, 0.0, 0.72]);
+        assert_eq!(opacity, [0.0, 0.0, 0.36]);
     }
 }
