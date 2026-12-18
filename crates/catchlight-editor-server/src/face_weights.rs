@@ -108,7 +108,7 @@ pub fn face_landmarker(confirm: impl FnOnce(&str) -> bool) -> Result<FaceLandmar
     FaceLandmarker::from_safetensors(&bytes)
 }
 
-pub(crate) type ConfirmDownload = Box<dyn Fn(&str) -> bool + Send + Sync>;
+pub type ConfirmDownload = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl crate::Editor {
     /// Installs a prompt for missing or corrupt face weights. Without a prompt
