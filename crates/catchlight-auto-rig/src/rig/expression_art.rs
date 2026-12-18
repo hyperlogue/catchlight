@@ -148,6 +148,44 @@ struct OpenMouth {
     tongue: Paint,
 }
 
+pub(crate) fn tooth_mask(image: &Rgba8) -> Mask {
+    largest(&image.map(|&[r, g, b, a]| {
+        let low = r.min(g).min(b);
+        a > 100 && low > 185 && r.max(g).max(b) - low < 24
+    }))
+}
+
+// A full smile shows tooth divisions and sometimes a second row. Sample
+// that paint between the outer edges, preserving the open mouth's alpha
+// and incisor line so the same teeth still slide behind the lips.
+fn smile_teeth(
+    image: &Rgba8,
+    line: Line,
+    inner: &Grid<DVec2>,
+    edge: f64,
+    depth: f64,
+    teeth: &mut Paint,
+) {
+    let mask = tooth_mask(image);
+    let Some(bounds) = mask.bounds() else {
+        return;
+    };
+    let columns = column_span(&mask);
+    let positions = inner.map(|p| {
+        let u = ((p.x - line.start.x) / line.run.x).clamp(0.0, 1.0);
+        let x = bounds.x0 as f64 + (bounds.w() - 1) as f64 * u;
+        let (top, bottom) = columns[x.round() as usize].unwrap_or((bounds.y0, bounds.y1 - 1));
+        let v = ((edge - p.y) / depth.max(1.0)).clamp(0.0, 1.0);
+        dvec2(x, bottom as f64 - (bottom - top) as f64 * v)
+    });
+    let smile = sample(&unit(image), &positions);
+    teeth.zip_apply(&smile, |pixel, colour| {
+        if colour[3] > 0.9 {
+            pixel[..3].copy_from_slice(&colour[..3]);
+        }
+    });
+}
+
 fn teeth_paint(rgb: &Rgb, teeth: &Mask) -> Paint {
     let clean = morph::erode(teeth, &morph::cross(), 1);
     let clean = if clean.any() { &clean } else { teeth };
@@ -421,8 +459,23 @@ pub fn mouth(
         };
     }
     let [left, right] = [line.start.x, line.start.x + line.run.x];
-    let held = inner.map(|p| dvec2(p.x.clamp(left, right), p.y));
+    // The sheet can end just above the upper teeth. Continue their paint
+    // upwards so a broad grin never uncovers the top of that crop.
+    let depth =
+        |s: &super::expression_guides::MouthShape| (s.lower[16] - s.upper[16]) * s.teeth_fraction;
+    let edge = line.at(0.5, shape.upper[16] + depth(shape)).y;
+    let deepest = guides.shapes.iter().map(depth).fold(0.0, f64::max);
+    let extend = (line.width * deepest + feather(art) - edge).max(0.0);
+    let held = inner.map(|p| {
+        let y = p.y.max(0.0) + (p.y + extend).min(0.0);
+        dvec2(p.x.clamp(left, right), y)
+    });
     let mut teeth = sample(&open.teeth, &held);
+    if let Some(smile) = &art.smile_image {
+        let height =
+            depth(&fit[MouthName::Wide]) * line.width * shape.width / fit[MouthName::Half].width;
+        smile_teeth(smile, line, &inner, edge, height, &mut teeth);
+    }
     fade(&mut teeth, |y, x| {
         let x = inner[(y, x)].x;
         let beyond = (left - x).max(x - right) / (TEETH_FADE * line.run.x) + 0.5;

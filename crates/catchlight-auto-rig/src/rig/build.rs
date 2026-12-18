@@ -325,13 +325,39 @@ impl Rig {
         f64::midpoint(meets[0], meets[1]).min(chin_y)
     }
 
+    // The collar stays vertical while the upper vertebrae carry the skull.
+    // The effective centre of rotation is halfway along that bend.
+    fn neck_bend(&self) -> Option<(f64, f64)> {
+        self.track.as_ref()?;
+        self.stack.get("neck")?;
+        let chin = self.chin().y;
+        let reach = 0.12 * self.anchors.face.h();
+        let top = self.neck_jaw(chin) - reach;
+        let root = self.neck_join(chin).min(chin + reach);
+        (root > top + 1.0).then_some((top, root))
+    }
+
     fn neck_roll<'a>(&self) -> Deform<'a> {
         let pivot = self.chin();
+        let bend = self.neck_bend();
         let jaw = self.neck_jaw(pivot.y);
         let (join, _) = self.neck_span(jaw, self.neck_join(pivot.y));
         let degrees = self.tuning.roll_degrees;
         let socket = self.neck_socket(jaw);
         Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
+            if let Some((top, root)) = bend {
+                let angle = v[0] / 30.0 * degrees.to_radians();
+                let share = ((root - p.y) / (root - top)).clamp(0.0, 1.0);
+                // Integrate a linearly growing tilt along the centre line.
+                // Above the bend this agrees with the rigid head rotation.
+                let arm = if p.y < top {
+                    f64::midpoint(root, top) - p.y
+                } else {
+                    0.5 * share * (root - p.y)
+                };
+                let axis = dvec2(pivot.x, p.y) + arm * dvec2(-angle.sin(), 1.0 - angle.cos());
+                return axis + DVec2::from_angle(-angle * share) * (p.x - pivot.x);
+            }
             let share = NECK_RESPONSE + (1.0 - NECK_RESPONSE) * socket(p);
             p.lerp(
                 fields::neck_lean(p, pivot, jaw, join, v[0] / 30.0 * degrees),
@@ -426,7 +452,8 @@ impl Rig {
     /// how far the chin rises at the chin, and all of it at the crown, so
     /// the head tips back on the neck rather than lifting off it.
     fn seat(&self, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
-        if pitch <= 0.0 {
+        // A fitted guide already includes the lift of the chin and crown.
+        if self.track.is_some() || pitch <= 0.0 {
             return DVec2::ZERO;
         }
         let a = &self.anchors;
@@ -454,7 +481,8 @@ impl Rig {
     fn neck_follow(&self) -> Deform<'_> {
         let pivot = self.chin();
         let jaw = self.neck_jaw(pivot.y);
-        let (base, radius) = self.neck_span(jaw, self.neck_join(pivot.y));
+        let collar = self.neck_join(pivot.y);
+        let (base, radius) = self.neck_span(jaw, collar);
         let degrees = self.tuning.neck_follow_degrees;
         if self.neck_lean_override {
             return Deform::each(turn_axes(), move |p, v| {
@@ -467,10 +495,36 @@ impl Rig {
         // neckline. Bend down to the measured opening in front of the neck.
         let base = base.max(jaw + 1.0);
         let socket = self.neck_socket(jaw);
+        let shade = self.track.as_ref().and_then(|_| {
+            if radius < 1.0 || self.stack.get("face-shadow").is_some() {
+                return None;
+            }
+            super::jaw_shadow::Jaw::measure(self.stack.get("face")?, a)
+        });
+        let root = self
+            .stack
+            .get("neck")
+            .and_then(|neck| neck.bbox(SOLID))
+            .map_or(collar, |rect| {
+                if self.stack.get("topwear").is_some() {
+                    collar
+                } else {
+                    rect.y1.min(collar + 0.06 * a.face.h())
+                }
+            });
         Deform::new(turn_axes(), move |points, v| {
             let (yaw, pitch) = self.angles(v);
-            let chin = self.chin_placed(yaw, pitch);
-            let placed = chin + self.seat(chin, yaw, pitch);
+            let place = |at| {
+                let turned = at + self.shell(at, yaw, pitch);
+                turned
+                    + fields::head_placement(a, turned, yaw, pitch, t)
+                    + self.seat(turned, yaw, pitch)
+            };
+            let shadow = shade.as_ref().map(|shape| {
+                let aligned: Vec<_> = points.iter().map(|&p| a.roll.to_aligned(p)).collect();
+                shape.project(&aligned, place, self.cast.at(pitch).depth)
+            });
+            let placed = place(dvec2(a.cx, a.chin_y));
             let delta = (a.roll.to_canvas(placed) - pivot) * dvec2(0.36, 0.12) * NECK_RESPONSE;
             let angle = (yaw * t.turn_degrees).to_radians();
             let stretch = (pitch * t.nod_degrees).to_radians();
@@ -478,23 +532,37 @@ impl Rig {
             let twist = 0.12 * angle.sin();
             points
                 .iter()
-                .map(|p| {
-                    let follow = smoothstep((base - p.y) / (base - jaw));
-                    // Tension changes the side contours between two fixed
-                    // cross-sections. Keep both the collar and jaw widths.
+                .enumerate()
+                .map(|(i, p)| {
                     let side = ((p.x - pivot.x) / radius.max(1.0)).clamp(-1.0, 1.0);
-                    let span = 4.0 * follow * (1.0 - follow) * radius.min(base - jaw);
-                    let throat =
-                        *p + follow * delta - dvec2(span * side * (taper + twist * side), 0.0);
-                    if p.y >= jaw {
+                    let throat = if let Some(shadow) = &shadow {
+                        // With the cast painted onto the neck, rotate the
+                        // skin across the front without swinging its outline.
+                        let travel = smoothstep((root - p.y) / (root - jaw).max(1.0));
+                        let offset = a.roll.to_canvas(shadow[i]) - *p;
+                        // Ease into the stationary edge with zero slope. The
+                        // bound keeps this mapping monotone across the throat.
+                        let slide =
+                            (1.0 - side * side) * offset.x.clamp(-0.5 * radius, 0.5 * radius);
+                        let lift = (0.65 * offset.y)
+                            .clamp(-0.1 * a.face.h(), 0.45 * (root - pivot.y).max(0.0));
+                        *p + travel * (1.0 - side * side) * dvec2(slide, lift)
+                    } else {
+                        let follow = smoothstep((base - p.y) / (base - jaw));
+                        // Keep both the collar and jaw widths.
+                        let span = 4.0 * follow * (1.0 - follow) * radius.min(base - jaw);
+                        *p + follow * delta - dvec2(span * side * (taper + twist * side), 0.0)
+                    };
+                    let contact = if shadow.is_some() {
+                        smoothstep((pivot.y - p.y) / (0.21 * a.face.h()))
+                    } else {
+                        socket(*p)
+                    };
+                    if contact == 0.0 {
                         return throat;
                     }
-                    let at = a.roll.to_aligned(*p);
-                    let turned = at + self.shell(at, yaw, pitch);
-                    let placed = turned
-                        + fields::head_placement(a, turned, yaw, pitch, t)
-                        + self.seat(turned, yaw, pitch);
-                    throat.lerp(a.roll.to_canvas(placed), socket(*p))
+                    let placed = place(a.roll.to_aligned(*p));
+                    throat.lerp(a.roll.to_canvas(placed), contact)
                 })
                 .collect()
         })
@@ -1600,12 +1668,16 @@ impl<'a> Builder<'a> {
         });
         let head = Group::new("Head", [placed], (4, 5), children);
 
-        let (a, tuning, pivot) = (self.a, self.tuning, self.rig.chin());
+        let (a, tuning, chin) = (self.a, self.tuning, self.rig.chin());
+        let pivot = self
+            .rig
+            .neck_bend()
+            .map_or(chin, |(top, root)| dvec2(chin.x, f64::midpoint(top, root)));
         let reach = (a.chin_y - a.mouth_y) * 6.0;
         let hold = tuning.hair_roll_hold / 100.0;
         let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
             let degrees = v[0] / 30.0 * tuning.roll_degrees;
-            fields::head_roll(p, pivot, pivot.y, reach, degrees, hold)
+            fields::head_roll(p, pivot, chin.y, reach, degrees, hold)
         });
         Ok(Group::new(
             "Head Roll",
@@ -2079,6 +2151,73 @@ mod tests {
             let after = track.evaluate(&swing[&part]);
             let drift = |i: usize| before[i].unwrap().distance(after[i].unwrap());
             assert!(drift(0) < 1.0 && drift(1) < 1.0 && drift(2) > 2.0);
+        }
+    }
+
+    #[test]
+    fn a_fitted_turn_slides_the_painted_cast_between_stable_neck_contours() {
+        use crate::rig::head_fit::tests::{rest, views};
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+
+        let mut stack = character();
+        let index = stack.position("neck").unwrap();
+        stack.layers[index] = solid("neck", [130., 130., 40., 65.]);
+        let mut rig = Rig::new(&stack, None).unwrap();
+        let marks = rest(&rig.anchors);
+        let poses = views(&rig.anchors, &marks, &rig.tuning);
+        rig.track = crate::rig::head_track::track(
+            &rig.anchors,
+            &marks,
+            &poses,
+            &[false; 8],
+            None,
+            &rig.tuning,
+        );
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let neck = NodeId::new("neck").unwrap();
+        let neutral = geometry(&model, &[], [&neck]).unwrap();
+        let at = [
+            dvec2(-19.9, 37.),
+            dvec2(0., 37.),
+            dvec2(19.9, 37.),
+            dvec2(0., 12.),
+        ];
+        let tracked = bind(&neutral[&neck], &mesh(&model, &neck).unwrap().tris, &at);
+        let [yaw, pitch, roll] =
+            ["head_yaw", "head_pitch", "head_roll"].map(|name| ParamId::new(name).unwrap());
+        // Compare actual playback against the upper middle drawing,
+        // including the head placement applied outside the fitted surface.
+        let face = NodeId::new("face").unwrap();
+        let tip = dvec2(0., 40.);
+        let neutral = geometry(&model, &[], [&face]).unwrap();
+        let probe = bind(&neutral[&face], &mesh(&model, &face).unwrap().tris, &[tip]);
+        let raised = geometry(&model, &[(&pitch, 30.)], [&face]).unwrap();
+        let lift = probe.evaluate(&raised[&face])[0].unwrap().y - tip.y;
+        let drawn = poses
+            .iter()
+            .find(|view| view.cell.yaw == 0. && view.cell.pitch == 1.)
+            .unwrap();
+        let rise = marks[2].y - drawn.points[2].unwrap().0.y;
+        assert!((lift - rise).abs() < 1.0, "{lift} vs {rise}");
+        for degrees in [-30., 30.] {
+            for axis in [&yaw, &pitch, &roll] {
+                let posed = geometry(&model, &[(axis, degrees)], [&neck]).unwrap();
+                let probes = tracked.evaluate(&posed[&neck]);
+                let d = std::array::from_fn::<_, 4, _>(|i| probes[i].unwrap() - at[i]);
+                assert!(d[3].length() < 1.0, "{axis:?} {degrees} {d:?}");
+                if axis == &roll {
+                    assert!(d[0].y * d[2].y < 0.0);
+                    assert!(d[1].x * degrees.signum() < -0.1);
+                } else {
+                    assert!(
+                        d[0].length() < 2.0 && d[2].length() < 2.0,
+                        "{axis:?} {degrees} {d:?}"
+                    );
+                    let swing = if axis == &yaw { d[1].x } else { d[1].y };
+                    assert!(swing * degrees.signum() > 3.0);
+                }
+            }
         }
     }
 

@@ -634,6 +634,14 @@ impl Mouth {
                 .push(Fade::new([Axis::new(&OPEN, [0.0, 0.25, 1.0])], |v| {
                     0.75 + 0.25 * (v[0] / 0.25).min(1.0)
                 })),
+            // Fade the closed seam as the upper rim comes in, keeping the
+            // lower lip with its gloss and the shadow beneath it.
+            "mouth-upper" if self.guide.is_some() => {
+                part.fades.push(Fade::new(
+                    [Axis::new(&OPEN, [0.0, 0.08, 0.2, 0.35, 1.0])],
+                    |v| 1.0 - 0.85 * smoothstep(v[0] / 0.35),
+                ));
+            }
             "mouth-rim" if self.guide.is_some() => part.fades.push(appear(RIM_FADE)),
             "mouth-rim" => part.fades.push(appear(0.25)),
             _ => {}

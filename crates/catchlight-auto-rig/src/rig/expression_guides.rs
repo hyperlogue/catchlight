@@ -55,6 +55,7 @@ pub struct MouthShape {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MouthArtwork {
     pub open_image: Rgba8,
+    pub smile_image: Option<Rgba8>,
     pub closed_image: Rgba8,
     pub open_corners: [DVec2; 2],
     pub closed_corners: [DVec2; 2],
@@ -337,6 +338,7 @@ pub(crate) mod tests {
             shapes: MouthName::ALL.map(shape),
             art: MouthArtwork {
                 open_image: Rgba8::new(1, 1, [0; 4]),
+                smile_image: None,
                 closed_image: Rgba8::new(1, 1, [0; 4]),
                 open_corners: [DVec2::ZERO, DVec2::X],
                 closed_corners: [DVec2::ZERO, DVec2::X],

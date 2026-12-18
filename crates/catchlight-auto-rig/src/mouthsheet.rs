@@ -145,6 +145,7 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
             shapes: MouthName::ALL.map(shape),
             art: MouthArtwork {
                 open_image,
+                smile_image: None,
                 closed_image,
                 open_corners,
                 closed_corners,

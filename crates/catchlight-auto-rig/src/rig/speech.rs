@@ -35,14 +35,14 @@ const fn viseme(name: &'static str, shape: [f64; 5]) -> Viseme {
 const VISEMES: [Viseme; 20] = [
     viseme("ae", [0.98, 0.31, 0.03, 0.0, 0.0]),
     viseme("aa", [0.97, 0.32, 0.04, 0.0, 0.0]),
-    viseme("ao", [0.38, 0.20, 0.0, 1.35, -1.0]),
+    viseme("ao", [0.38, 0.20, 0.0, 1.35, -0.18]),
     viseme("eh", [0.93, 0.20, 0.27, 0.0, 0.0]),
     viseme("er", [0.93, 0.17, 0.25, 0.0, 0.0]),
     viseme("iy", [0.81, 0.11, 0.48, 0.0, -0.35]),
-    viseme("uw", [0.27, 0.12, 0.0, 1.9, -1.0]),
+    viseme("uw", [0.27, 0.12, 0.0, 1.9, -0.24]),
     viseme("ow", [0.67, 0.19, 0.0, 0.65, 0.0]),
     viseme("aw", [0.96, 0.26, 0.0, 0.0, 0.0]),
-    viseme("oy", [0.39, 0.20, 0.0, 1.3, -1.0]),
+    viseme("oy", [0.39, 0.20, 0.0, 1.3, -0.18]),
     viseme("ay", [0.99, 0.30, 0.04, 0.0, 0.0]),
     viseme("hh", [0.84, 0.18, 0.18, 0.25, 0.0]),
     viseme("rr", [0.51, 0.21, 0.0, 0.85, 0.0]),
@@ -145,8 +145,13 @@ fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Setting
                 let (gate, gap, lip) = posed(opening);
                 let posed =
                     puckered_width(opening.scale, guides[MouthName::Round].width, funnel, gate);
+                // A wide grin can expose more tooth than the upper jaw's
+                // full travel can hide. Fit that constraint with the vowel.
+                let tooth = guides.tooth_fraction(opening.jaw, opening.stretch) * opening.gap;
+                let excess = (tooth - viseme.teeth * gap - 0.24 * full_gap).max(0.0);
                 (posed - width).powi(2)
                     + (2.0 * (gap - height)).powi(2)
+                    + (4.0 * excess).powi(2)
                     + (0.035 * lip).powi(2)
                     + (0.012 * opening.stretch).powi(2)
             })

@@ -74,28 +74,74 @@ impl Stroke {
                 (0.75 * (pale - dark)).min(0.85 * (lip - dark))
             };
         let ink = solid.zip(&light, |&on, &l| on && f64::from(l) <= level);
-        let teeth = largest(&image.map(|&[r, g, b, a]| {
-            let low = r.min(g).min(b);
-            !closed && a > 100 && low > 185 && r.max(g).max(b) - low < 24
-        }));
-        let keep = largest(&ink.or(&teeth));
+        if closed {
+            // The seam may break in the centre, where the lips catch light.
+            // Follow the upper ink in each surviving column, away from any
+            // disconnected cast shadow below the mouth.
+            let mut line = ink;
+            for x in 0..line.w() {
+                if let Some(start) = (0..line.h()).find(|&y| line[(y, x)]) {
+                    let end = (start..line.h())
+                        .find(|&y| !line[(y, x)])
+                        .unwrap_or_else(|| line.h());
+                    for y in end..line.h() {
+                        line[(y, x)] = false;
+                    }
+                }
+            }
+            if line.count() as f64 >= 0.5 * outline.width()
+                && let Ok(stroke) = Self::trace(&line, &label)
+                && stroke.width() >= 0.85 * outline.width()
+            {
+                return Ok(stroke);
+            }
+            return Ok(outline);
+        }
+        let teeth = crate::rig::expression_art::tooth_mask(image);
+        let grin = name == MouthName::Wide
+            && teeth.count() * 6 > solid.count()
+            && teeth
+                .bounds()
+                .is_some_and(|b| b.w() as f64 > 0.55 * outline.width());
+        // In a toothy grin the teeth themselves make up most of the light
+        // tones. Use a stricter cut for its rim to exclude the painted lips.
+        let ink = if grin {
+            solid.zip(&light, |&on, &l| {
+                on && f64::from(l) < dark + 0.32 * (pale - dark)
+            })
+        } else {
+            ink
+        };
+        let stroke = ink.or(&teeth);
+        let mut keep = largest(&stroke);
+        // The edge of a shaded tooth can meet the drawn rim at just a
+        // diagonal. Follow it only if the first pass lost a smile corner.
+        if grin
+            && keep
+                .bounds()
+                .is_some_and(|b| ((b.w() - 1) as f64) < 0.85 * outline.width())
+        {
+            let marks = crate::ops::label::label(&stroke, true);
+            let hits = marks.counts(&teeth);
+            keep = marks.mask(1 + crate::ops::math::argmax(&hits));
+        }
         let Ok(mut stroke) = Self::trace(&keep, &label) else {
             return Ok(outline);
         };
-        if stroke.width() < 0.85 * outline.width() || (!closed && 2 * keep.count() < solid.count())
-        {
+        if stroke.width() < 0.85 * outline.width() || (!grin && 2 * keep.count() < solid.count()) {
             return Ok(outline);
         }
-        if !closed {
-            let teeth = teeth.and(&keep);
-            // A small highlight on the lower lip must not set the tooth depth.
-            if let (Some(row), Some(mouth)) = (teeth.bounds(), keep.bounds())
-                && row.w() * 4 >= mouth.w()
-                && row.y0 < mouth.y0 + mouth.h() / 2
-            {
-                stroke.teeth_fraction =
-                    teeth_share(&keep, &teeth, stroke.corners[0].x, stroke.width());
-            }
+        let teeth = teeth.and(&keep);
+        // A small highlight on the lower lip must not set the tooth depth.
+        if let (Some(row), Some(mouth)) = (teeth.bounds(), keep.bounds())
+            && row.w() * 4 >= mouth.w()
+            && row.y0 < mouth.y0 + mouth.h() / 2
+        {
+            stroke.teeth_fraction = if grin {
+                1.0
+            } else {
+                teeth_share(&keep, &teeth, stroke.corners[0].x, stroke.width())
+            };
         }
         Ok(stroke)
     }
@@ -154,10 +200,36 @@ impl Stroke {
                 teeth_fraction: 0.0,
             };
         }
+        // The outline and both lips meet at a single corner. Sampling a
+        // blurred tip as two independent endpoints makes it rectangular.
+        let mut upper = self.upper.map(|y| y / scale);
+        let mut lower = self.lower.map(|y| y / scale);
+        for i in [0, 32] {
+            upper[i] = 0.0;
+            lower[i] = 0.0;
+        }
+        // These two contours are often only a few dozen pixels across.
+        // Temper pixel steps with an oval on the pursed lips and a shallow
+        // bow on the smile, preserving their measured height and asymmetry.
+        if matches!(name, MouthName::Round | MouthName::Wide) {
+            for curve in [&mut upper, &mut lower] {
+                let centre = (curve[14] + curve[16] + curve[18]) / 3.0;
+                for (i, y) in curve.iter_mut().enumerate() {
+                    let x = i as f64 / 16.0 - 1.0;
+                    let depth = 1.0 - x * x;
+                    let (arc, weight) = if name == MouthName::Round {
+                        (depth.sqrt(), 0.72)
+                    } else {
+                        (depth, 0.6)
+                    };
+                    *y += weight * (centre * arc - *y);
+                }
+            }
+        }
         MouthShape {
             width,
-            upper: self.upper.map(|y| y / scale),
-            lower: self.lower.map(|y| y / scale),
+            upper,
+            lower,
             teeth_fraction: self.teeth_fraction,
         }
     }
@@ -222,11 +294,28 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Rgba8>, stack: &Stack) -> Resul
         };
         Ok(Stroke::mouth(picture, name)?.shape(name, reference_width))
     };
-    let half = read(Half, between(&closed, &open, 0.5, 1.0))?;
+    let mut half = read(Half, between(&closed, &open, 0.5, 1.0))?;
+    let mut wide = read(Wide, between(&closed, &open, 0.32, 1.18))?;
+    let mut round = read(Round, between(&closed, &open, 0.85, 0.68))?;
+    // Separately cropped pictures can put the widest smile inside the
+    // closed corners. Recover a consistent scale for the smaller swatches.
+    if wide.width < closed.width {
+        let fit = |shape: &mut MouthShape, width: f64| {
+            let gain = (width / shape.width).clamp(1.0, 1.5);
+            shape.width *= gain;
+            for y in shape.upper.iter_mut().chain(&mut shape.lower) {
+                *y *= gain;
+            }
+        };
+        fit(&mut wide, closed.width);
+        fit(&mut half, f64::midpoint(closed.width, open.width));
+        fit(&mut round, open.width * 0.5);
+    }
     let mut guide = MouthGuide {
         shapes: std::array::from_fn(|_| closed.clone()),
         art: MouthArtwork {
             open_image,
+            smile_image: None,
             closed_image,
             open_corners: aperture.corners,
             closed_corners: seam.corners,
@@ -234,14 +323,17 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Rgba8>, stack: &Stack) -> Resul
             line_width: (reference_width * 0.018).max(1.0),
         },
     };
-    guide[Round] = read(Round, between(&closed, &open, 0.85, 0.68))?;
-    guide[Wide] = read(Wide, between(&closed, &open, 0.32, 1.18))?;
+    guide[Round] = round;
+    guide[Wide] = wide;
     guide[ClosedHappy] = read(ClosedHappy, expressive(&closed, 1.0, height))?;
     guide[ClosedSad] = read(ClosedSad, expressive(&closed, -1.0, height))?;
     guide[HalfHappy] = read(HalfHappy, expressive(&half, 1.0, height))?;
     guide[HalfSad] = read(HalfSad, expressive(&half, -1.0, height))?;
     guide[Half] = half;
     guide[Open] = open;
+    if guide[Wide].teeth_fraction == 1.0 {
+        guide.art.smile_image = pictures.remove(&Wide);
+    }
     Ok(guide)
 }
 
@@ -425,6 +517,129 @@ mod tests {
             .unwrap();
         let open = &guides.mouth.as_ref().unwrap()[Open];
         assert_eq!((open.width, open.teeth_fraction), (1.0, 0.0));
+    }
+
+    #[test]
+    fn a_broken_seam_and_a_cropped_grin_keep_the_resting_corners() {
+        use MouthName::{Closed, Half, Open, Round, Wide};
+        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3]), false).unwrap();
+        let closed = Rgba8::from_fn(32, 105, |y, x| match (y, x) {
+            (8..10, 2..44 | 60..103) => [55, 24, 19, 255],
+            (7..11, 2..103) | (11..26, 22..86) => [235, 195, 172, 255],
+            _ => [0; 4],
+        });
+        let wide = Rgba8::from_fn(28, 85, |y, x| match (y, x) {
+            // The antialiased rim meets each end of this bright row
+            // diagonally, with a strip of lighter lip along both sides.
+            (6..19, 10..75) => [250, 245, 243, 255],
+            (6..19, 2..9 | 76..83) | (5 | 19, 2..10 | 75..83) => [60, 20, 20, 255],
+            (2..24, 2..83) => [235, 195, 172, 255],
+            _ => [0; 4],
+        });
+        let mut pictures = ExpressionPictures::default();
+        for (name, image) in [
+            (Open, drawing(81, 43)),
+            (Closed, closed),
+            (Wide, wide),
+            (Half, drawing(69, 23)),
+            (Round, drawing(33, 29)),
+        ] {
+            pictures
+                .mouths
+                .insert(name, pil::encode_png(&image).unwrap());
+        }
+        let guides = c
+            .guides_with_pictures(&ExpressionArt::default(), &pictures)
+            .unwrap();
+        let mouth = guides.mouth.unwrap();
+        assert!(mouth[Closed].upper[16].abs() < 0.005);
+        assert_eq!(mouth[Wide].teeth_fraction, 1.0);
+        assert!(mouth[Wide].width >= 1.0);
+        assert!(mouth[Half].width > mouth[Open].width);
+        for shape in [Wide, Round] {
+            for end in [0, 32] {
+                assert_eq!(mouth[shape].upper[end], mouth[shape].lower[end]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cropped_opening_supplies_enough_tooth_to_cover_an_entire_grin() {
+        use crate::rig::fixture::{node, param};
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, textured};
+        use MouthName::{Closed, Open, Wide};
+
+        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3]), false).unwrap();
+        let open = Rgba8::from_fn(45, 85, |y, x| match (y, x) {
+            (3..9, 9..76) => [242, 240, 237, 255],
+            (1..43, 2..83) => [74, 22, 24, 255],
+            _ => [0; 4],
+        });
+        let wide = Rgba8::from_fn(29, 107, |y, x| match (y, x) {
+            (12..16, 8..99) => [198, 206, 201, 255],
+            (5..24, 8..99) => [232, 238, 234, 255],
+            (4..25, 2..105) => [55, 19, 18, 255],
+            _ => [0; 4],
+        });
+        let mut pictures = ExpressionPictures::default();
+        for (name, image) in [(Closed, drawing(101, 5)), (Open, open), (Wide, wide)] {
+            pictures
+                .mouths
+                .insert(name, pil::encode_png(&image).unwrap());
+        }
+        let guides = c
+            .guides_with_pictures(&ExpressionArt::default(), &pictures)
+            .unwrap();
+        let model = c.build_with_guides(&guides).unwrap();
+        let pose = [
+            (param("mouth_open").unwrap(), 0.4),
+            (param("mouth_width").unwrap(), 1.0),
+        ];
+        let (hole, teeth) = (node("mouth-cavity").unwrap(), node("mouth-teeth").unwrap());
+        let pose = geometry(
+            &model,
+            &pose.each_ref().map(|(id, x)| (id, *x)),
+            [&hole, &teeth],
+        )
+        .unwrap();
+        let centre = |part| {
+            let (mesh, paint) = textured(&model, part).unwrap();
+            let x = paint.w() / 2;
+            let mut solid = (0..paint.h()).filter(|&y| paint[(y, x)] >= 128);
+            let ys = [solid.next().unwrap(), solid.next_back().unwrap()];
+            let uv = ys.map(|y| dvec2(0.5, (y as f64 + 0.5) / paint.h() as f64));
+            let edges = bind(&mesh.uvs, &mesh.tris, &uv).evaluate(&pose[part]);
+            [0, 1].map(|i| edges[i].unwrap().y)
+        };
+        let [top, bottom] = centre(&hole);
+        let [above, below] = centre(&teeth);
+        assert!(
+            above >= top - 0.2 && below <= bottom + 0.35,
+            "{above} {top} {bottom} {below}"
+        );
+
+        // Only the smile has a shaded line between two rows of teeth.
+        // It should appear inside the posed opening, not above the lip.
+        let catchlight_core::ModelNodeKind::Part(part) = &model.node(&teeth).unwrap().kind else {
+            panic!("missing teeth");
+        };
+        let paint = model.texture(part.albedo().unwrap()).unwrap();
+        let paint = pil::decode_rgba(&paint.data).unwrap();
+        let rows = (0..paint.h()).filter(|&y| {
+            let [r, g, _, a] = paint[(y, paint.w() / 2)];
+            a > 200 && r < 215 && g > r
+        });
+        let uv: Vec<_> = rows
+            .map(|y| dvec2(0.5, (y as f64 + 0.5) / paint.h() as f64))
+            .collect();
+        let (mesh, _) = textured(&model, &teeth).unwrap();
+        let line = bind(&mesh.uvs, &mesh.tris, &uv).evaluate(&pose[&teeth]);
+        assert!(
+            line.into_iter()
+                .flatten()
+                .any(|p| (bottom..top).contains(&p.y))
+        );
     }
 
     #[test]
