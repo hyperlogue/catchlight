@@ -16,14 +16,16 @@ pub enum JobCmd {
     /// run of the whole job asks for, the latest run, rig settings and
     /// what has been spent. Paid image-model keys are only said to be set.
     Get,
-    /// Start the session's job from a drawing, from layers (a PSD or a
-    /// See-through folder), or from nothing. The session must be kept in
-    /// a `.clp` project before anything is generated.
+    /// Start the session's job from a drawing, from layers (a PSD, a
+    /// See-through folder or a layer folder), or from nothing. The session
+    /// must be kept in a `.clp` project before anything is generated.
     Create {
         /// The drawing to split, or the original drawing of the layers.
         #[arg(long)]
         drawing: Option<PathBuf>,
-        /// A colour PSD, or a folder of a See-through export.
+        /// A colour PSD, a folder of a See-through export, or a layer
+        /// folder as `catchlight-editor rig` reads it: `layers.json`, its
+        /// drawing and the PNGs it names, rigged as that command rigs it.
         #[arg(long)]
         layers: Option<PathBuf>,
         /// Where they came from, as the versions list says.
@@ -85,7 +87,8 @@ pub enum JobCmd {
     /// Make a version of a file current; `layers/` takes a layer set.
     Select { key: String, version: u32 },
     /// Give PATH as the current version of the file KEY. For `layers/`,
-    /// PATH is a colour PSD or a See-through folder.
+    /// PATH is a colour PSD, a See-through folder or a layer folder with
+    /// `layers.json`.
     Give {
         key: String,
         path: PathBuf,
@@ -187,8 +190,8 @@ fn services(pairs: &[String], default: bool) -> Result<Vec<JobServiceChoice>> {
         .collect()
 }
 
-/// Each file of `dir` the editor may take from a See-through export, named
-/// from the folder itself as a folder picker names them.
+/// Each file of `dir` the editor may take from a See-through export or a
+/// layer folder, named from the folder itself as a folder picker names them.
 fn folder(dir: &Path, files: &mut Map<String, Value>) -> Result<()> {
     fn walk(dir: &Path, name: &str, files: &mut Map<String, Value>) -> Result<()> {
         let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;

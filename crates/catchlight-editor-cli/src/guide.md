@@ -59,9 +59,11 @@ Inside an editor the same work is the session's character job, which the
 Editor shows under **File › New Character from Drawing…**. It keeps every
 version of the drawing, layers, pictures and paid replies in the session's
 project, so save the session to a `.clp` first. A job starts from a drawing,
-from layers (a colour PSD or a See-through folder), or from nothing. `get`
-lists its files, each unit with its price and state, what a run of the whole
-job would ask for, the latest run, the rig settings and what was spent.
+from layers (a colour PSD, a See-through folder or a layer folder with
+`layers.json`, which it rigs as `catchlight-editor rig` does), or from
+nothing. `get` lists its files, each unit with its price and state, what a
+run of the whole job would ask for, the latest run, the rig settings and
+what was spent.
 `run` asks the paid image models and answers at once: ask the user before
 each run, and follow it with `--wait` or `get`. One character generates at a
 time. A file given by `give` is a new version, so mouth shapes and closed
