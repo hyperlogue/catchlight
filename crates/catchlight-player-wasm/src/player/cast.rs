@@ -64,6 +64,12 @@ enum Command {
     Occupancy {
         id: String,
     },
+    Clips {
+        id: String,
+    },
+    Playing {
+        id: String,
+    },
     Play {
         id: String,
         clip: String,
@@ -85,6 +91,17 @@ enum Command {
         id: String,
         name: String,
         value: Option<f32>,
+    },
+    Viseme {
+        id: String,
+        name: String,
+        value: Option<f32>,
+    },
+    Voice {
+        id: String,
+    },
+    ClearVoice {
+        id: String,
     },
     Camera {
         camera: Camera,
@@ -223,6 +240,8 @@ impl CastPlayer {
                 json!({"layout":live.plan().layout,"warnings":live.plan().warnings,"cast":live.cast(),"camera":live.view.camera(),"order":live.contributions()})
             }
             Command::Occupancy { id } => json!(live.occupancy(&id)?),
+            Command::Clips { id } => json!(live.playback_mut(&id)?.clips()),
+            Command::Playing { id } => json!(live.playback_mut(&id)?.playing()),
             Command::Play { id, clip } => json!(live.playback_mut(&id)?.play(&clip)),
             Command::Stop { id } => {
                 live.playback_mut(&id)?.stop();
@@ -237,6 +256,15 @@ impl CastPlayer {
             }
             Command::Expression { id, name, value } => {
                 live.playback_mut(&id)?.set_expression_weight(&name, value);
+                Value::Null
+            }
+            Command::Viseme { id, name, value } => {
+                live.playback_mut(&id)?.set_viseme_weight(&name, value);
+                Value::Null
+            }
+            Command::Voice { id } => json!(live.playback_mut(&id)?.voice()),
+            Command::ClearVoice { id } => {
+                live.playback_mut(&id)?.clear_voice();
                 Value::Null
             }
             Command::Camera { camera } => {
@@ -331,8 +359,34 @@ impl CastPlayer {
             .map(|v| v.to_string())
             .map_err(|e| e.to_string())
     }
-    #[wasm_bindgen(js_name=pushVoice)]
-    pub fn push_voice(&self, id: &str, samples: &[f32], sample_rate: f32) -> Result<(), String> {
+    #[must_use]
+    #[wasm_bindgen(js_name = hasActor)]
+    pub fn has_actor(&self, id: &str) -> bool {
+        self.scene
+            .borrow_mut()
+            .render
+            .as_mut()
+            .and_then(|r| r.composition.as_mut())
+            .is_some_and(|active| active.cast.playback_mut(id).is_ok())
+    }
+
+    #[must_use]
+    #[wasm_bindgen(js_name = voiceLatency)]
+    pub fn voice_latency(&self, sample_rate: f32) -> f32 {
+        super::voice_latency(sample_rate)
+    }
+
+    #[wasm_bindgen(js_name = pushVoice)]
+    pub fn push_voice(
+        &self,
+        id: &str,
+        samples: &[f32],
+        sample_rate: f32,
+        reader: Option<String>,
+    ) -> Result<(), String> {
+        let Some(reader) = super::shape_reader(reader.as_deref()) else {
+            return Ok(());
+        };
         let mut scene = self.scene.borrow_mut();
         let active = scene
             .render
@@ -343,7 +397,7 @@ impl CastPlayer {
             .cast
             .playback_mut(id)
             .map_err(|e| e.to_string())?
-            .push_voice(samples, sample_rate, super::ShapeReader::Fitted);
+            .push_voice(samples, sample_rate, reader);
         Ok(())
     }
 }

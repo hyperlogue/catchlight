@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { FakePlayback, FakePlayer } from "./fakes.js";
+import { FakePlayback, FakePlayer, fakePlayerWasm } from "./fakes.js";
+import type { ShapeReader } from "./playback.js";
+import { ScenePlayer } from "./scene.js";
 import { startLipSync } from "./lipsync.js";
 
 class FakeNode {
@@ -157,6 +159,54 @@ function only<T>(items: T[]): T {
 const stream = () => new FakeStream() as unknown as MediaStream;
 
 describe("lip sync", () => {
+  test("each scene actor listens to its own source and releases it on removal", async () => {
+    const voices = new Map([["alice", new FakePlayer()], ["bob", new FakePlayer()]]);
+    const canvas = { getBoundingClientRect: () => ({ width: 100, height: 100 }) } as HTMLCanvasElement;
+    const scene = await ScenePlayer.create({
+      ...fakePlayerWasm().module,
+      CastPlayer: class {
+        player() { return new FakePlayer(); }
+        free() {}
+        [Symbol.dispose]() { this.free(); }
+        load() {}
+        release() {}
+        hasActor(id: string) { return voices.has(id); }
+        voiceLatency() { return 0; }
+        pushVoice(id: string, samples: Float32Array, rate: number, reader?: ShapeReader) {
+          voices.get(id)!.pushVoice(samples, rate, reader);
+        }
+        command(request: string) {
+          const { op, id } = JSON.parse(request);
+          const actor = voices.get(id)!;
+          if (op === "voice") return actor.voice() ?? "null";
+          if (op === "clear_voice") actor.clearVoice();
+          if (op === "remove") voices.delete(id);
+          return "null";
+        }
+      },
+    }, canvas);
+    const alice = scene.actor("alice"), bob = scene.actor("bob");
+    const a = await startLipSync(alice, stream(), { reader: "formants" });
+    const b = await startLipSync(bob, stream());
+    voices.get("alice")!.speaking = { level: 1, visemes: { ae: 1 } };
+    voices.get("bob")!.speaking = { level: 0.2, visemes: { iy: 0.2 } };
+    for (const context of FakeContext.made) context.currentTime += 0.01;
+    runFrame();
+    expect(a.voice?.level).toBe(1);
+    expect(b.voice?.level).toBe(0.2);
+    expect(voices.get("alice")!.heard?.reader).toBe("formants");
+    a.stop();
+    expect(alice.voice()).toBeUndefined();
+    expect(bob.voice()?.level).toBe(0.2);
+    bob.remove();
+    runFrame();
+    expect(b.voice).toBeUndefined();
+    expect(FakeContext.made.map(c => c.closed)).toEqual([true, true]);
+    expect(frames.size).toBe(0);
+    scene.dispose();
+    expect(alice.closed).toBe(true);
+  });
+
   test("each frame pushes exactly the samples rendered since the last", async () => {
     const { player, playback } = open();
     await startLipSync(playback, stream());

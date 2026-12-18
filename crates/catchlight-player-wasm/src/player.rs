@@ -16,6 +16,19 @@ use crate::{Gpu, Playback, Viewport};
 mod cast;
 pub use cast::CastPlayer;
 
+fn shape_reader(name: Option<&str>) -> Option<ShapeReader> {
+    match name {
+        None => Some(ShapeReader::default()),
+        Some("fitted") => Some(ShapeReader::Fitted),
+        Some("formants") => Some(ShapeReader::Formants),
+        Some(_) => None,
+    }
+}
+
+fn voice_latency(sample_rate: f32) -> f32 {
+    LipSync::latency(sample_rate.round().clamp(1.0, u32::MAX as f32) as u32)
+}
+
 struct Render {
     composition: Option<cast::Active>,
     renderer: WgpuRenderer,
@@ -347,11 +360,8 @@ impl Player {
     /// is ignored.
     #[wasm_bindgen(js_name = pushVoice)]
     pub fn push_voice(&self, samples: &[f32], sample_rate: f32, reader: Option<String>) {
-        let reader = match reader.as_deref() {
-            None => ShapeReader::default(),
-            Some("fitted") => ShapeReader::Fitted,
-            Some("formants") => ShapeReader::Formants,
-            Some(_) => return,
+        let Some(reader) = shape_reader(reader.as_deref()) else {
+            return;
         };
         self.scene
             .borrow_mut()
@@ -365,7 +375,7 @@ impl Player {
     #[must_use]
     #[wasm_bindgen(js_name = voiceLatency)]
     pub fn voice_latency(&self, sample_rate: f32) -> f32 {
-        LipSync::latency(sample_rate.round().clamp(1.0, u32::MAX as f32) as u32)
+        voice_latency(sample_rate)
     }
 
     /// The visemes a voice drives; lip sync leaves every other at zero.

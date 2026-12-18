@@ -1,4 +1,5 @@
 import type { Camera, CameraTransition } from "./camera.js";
+import type { Playing, ShapeReader, Voice } from "./playback.js";
 import { Viewport } from "./viewport.js";
 import type { PlayerModule, WasmGpu, WasmOwned, WasmPlayer } from "./wasm.js";
 
@@ -52,7 +53,9 @@ interface WasmCast extends WasmOwned {
   load(key: string, bytes: Uint8Array): void;
   release(key: string): void;
   command(request: string, width: number, height: number): string;
-  pushVoice(id: string, samples: Float32Array, rate: number): void;
+  hasActor(id: string): boolean;
+  voiceLatency(rate: number): number;
+  pushVoice(id: string, samples: Float32Array, rate: number, reader?: ShapeReader): void;
 }
 export interface SceneModule extends PlayerModule {
   CastPlayer: new () => WasmCast;
@@ -88,15 +91,38 @@ export class SceneCamera {
 }
 
 export class SceneActor {
-  constructor(readonly id: string, private readonly command: Command,
-    private readonly voice: (samples: Float32Array, rate: number) => void) {}
+  constructor(
+    readonly id: string,
+    private readonly command: Command,
+    private readonly audio: {
+      closed(): boolean;
+      latency(rate: number): number;
+      push(samples: Float32Array, rate: number, reader?: ShapeReader): void;
+    },
+  ) {}
+  get closed(): boolean { return this.audio.closed(); }
+  clips(): string[] { return this.command("clips", { id: this.id }); }
+  playing(): Playing | undefined { return this.command<Playing | null>("playing", { id: this.id }) ?? undefined; }
   play(clip: string): boolean { return this.command("play", { id: this.id, clip }); }
   stop(): void { this.command("stop", { id: this.id }); }
   setControl(name: string, value?: number): void { this.command("control", { id: this.id, name, value }); }
   setParam(param: string, value: number): boolean { return this.command("param", { id: this.id, param, value }); }
   setExpressionWeight(name: string, value?: number): void { this.command("expression", { id: this.id, name, value }); }
+  /** A live mouth shape, e.g. from a baked performance. Omit value to clear it. */
+  setVisemeWeight(name: string, value?: number): void { this.command("viseme", { id: this.id, name, value }); }
   setEnabled(node: string, enabled?: boolean): void { this.command("enable", { id: this.id, node, enabled }); }
-  pushVoice(samples: Float32Array, sampleRate: number): void { this.voice(samples, sampleRate); }
+  /** Feed this actor mono samples directly or use startLipSync(actor, source). */
+  pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void {
+    this.audio.push(samples, sampleRate, reader);
+  }
+  voiceLatency(sampleRate: number): number { return this.closed ? 0 : this.audio.latency(sampleRate); }
+  voice(): Voice | undefined {
+    return this.closed ? undefined : this.command<Voice | null>("voice", { id: this.id }) ?? undefined;
+  }
+  /** Release this actor's voice while its clip and live mouth shapes continue. */
+  clearVoice(): void {
+    if (!this.closed) this.command("clear_voice", { id: this.id });
+  }
   lookAt(point?: XY): void { this.command("look", { id: this.id, point }); }
   async bindLayer(binding: LayerBinding): Promise<void> {
     this.command("bind", { id: this.id, binding, remove: false });
@@ -150,7 +176,7 @@ export class ScenePlayer {
     });
     const { width, height } = this.canvas.getBoundingClientRect();
     const output = this.cast.command(request, width || this.canvas.width, height || this.canvas.height);
-    if (!["info", "get_camera", "pick", "coordinates", "occupancy"].includes(op)) this.viewport.invalidate();
+    if (!["info", "get_camera", "pick", "coordinates", "occupancy", "clips", "playing", "voice"].includes(op)) this.viewport.invalidate();
     return JSON.parse(output) as T;
   };
   get info(): SceneInfo { return this.#command("info"); }
@@ -222,9 +248,14 @@ export class ScenePlayer {
   }
   /** The empty ID controls the shared scene timeline, including embedded art. */
   actor(id = ""): SceneActor {
-    return new SceneActor(id, this.#command, (samples, rate) => {
-      this.cast.pushVoice(id, samples, rate);
-      this.viewport.invalidate();
+    return new SceneActor(id, this.#command, {
+      closed: () => this.#disposed || !this.cast.hasActor(id),
+      latency: rate => this.cast.voiceLatency(rate),
+      push: (samples, rate, reader) => {
+        if (this.#disposed) return;
+        this.cast.pushVoice(id, samples, rate, reader);
+        this.viewport.invalidate();
+      },
     });
   }
   async place(model: SceneModel, options: Placement): Promise<SceneActor> {

@@ -305,3 +305,85 @@ fn a_mirrored_actor_looks_toward_the_pointer_on_its_motion_plane() {
     assert!(straight * mirrored < 0.);
     assert_eq!(turn(true, 0.25), mirrored);
 }
+
+#[test]
+fn two_placements_of_one_model_perform_independent_clips_and_speech() {
+    use catchlight_core::{InterpolateMode, Model};
+    use catchlight_extension_animations::{Keyframe, Lane, LaneTarget};
+    use catchlight_extension_expressions::ShapeReader;
+    use catchlight_player::composition::Composition;
+    use serde_json::json;
+
+    let mut source = lan();
+    let turn = |name: &str, value| Clip {
+        length: 61,
+        lanes: vec![Lane::new(
+            LaneTarget::Control("head_yaw".into()),
+            InterpolateMode::Linear,
+            vec![
+                Keyframe {
+                    frame: 0,
+                    value: 0.0,
+                },
+                Keyframe { frame: 60, value },
+            ],
+        )],
+        ..Clip::new(name)
+    };
+    source.update_model(|model| {
+        *model.extension_or_default::<Animations>().unwrap() =
+            Animations::from_clips([turn("left", -1.0), turn("right", 1.0)]);
+    });
+    let cast = serde_json::from_value(json!({
+        "scene":"room",
+        "placements":[
+            {"id":"alice","model":"lan","layer":"characters","position":[-0.5,0]},
+            {"id":"bob","model":"lan","layer":"characters","position":[0.5,0]}
+        ]
+    }))
+    .unwrap();
+    let mut stage = Composition::new(
+        cast,
+        |key| match key {
+            "room" => Some(Model::new()),
+            "lan" => Some(source.model().clone()),
+            _ => None,
+        },
+        1.0,
+    )
+    .unwrap();
+
+    let alice = stage.playback_mut("alice").unwrap();
+    let rest = mapped(alice, "head_yaw");
+    assert!(alice.play("left"));
+    alice.set_viseme_weight("ae", Some(1.0));
+    let open = mapped(alice, "mouth_open");
+    let bob = stage.playback_mut("bob").unwrap();
+    assert!(bob.play("right"));
+    bob.set_viseme_weight("pp", Some(1.0));
+    assert!(mapped(bob, "mouth_open") < open);
+
+    let tone: Vec<f32> = (0..4096).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
+    bob.push_voice(&tone, 16000.0, ShapeReader::Fitted);
+    let speech = bob.voice().unwrap();
+    assert!(speech.level > 0.0);
+    let alice = stage.playback_mut("alice").unwrap();
+    assert!(alice.voice().is_none());
+    alice.push_voice(&[0.0; 4096], 16000.0, ShapeReader::Formants);
+    stage.tick(0.25);
+    let alice = stage.playback_mut("alice").unwrap();
+    assert_eq!(alice.voice().unwrap().level, 0.0);
+    let yaw = mapped(alice, "head_yaw") - rest;
+    alice.clear_voice();
+    alice.stop();
+    assert_eq!(mapped(alice, "mouth_open"), open);
+    stage.tick(0.25);
+    let bob = stage.playback_mut("bob").unwrap();
+    assert!(yaw * (mapped(bob, "head_yaw") - rest) < 0.0);
+    assert_eq!(bob.voice().unwrap(), speech);
+    let playing = bob.playing().unwrap();
+    assert_eq!(playing.name, "right");
+    assert_eq!(playing.time, 0.5);
+    assert!(stage.playback_mut("alice").unwrap().playing().is_none());
+    assert!(stage.playback_mut("").unwrap().voice().is_none());
+}
