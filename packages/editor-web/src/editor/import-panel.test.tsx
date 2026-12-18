@@ -83,24 +83,34 @@ function labelled<T extends HTMLElement>(label: string): T {
   return found;
 }
 
-async function wait(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 120));
-  });
+async function waitForIdle(): Promise<void> {
+  // Drawing and rigging each yield for a paint. Both can still be pending
+  // after the last request has been sent.
+  const busy = () => container.querySelector('[data-catchlight-import][aria-busy="true"]');
+  for (let i = 0; i < 200 && busy(); i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+  expect(busy()).toBeNull();
 }
 
 async function click(target: HTMLElement): Promise<void> {
   await act(async () => target.click());
-  await wait();
+  await waitForIdle();
 }
 
-async function pick(button: HTMLElement, file: File): Promise<void> {
+async function beginPick(button: HTMLElement, file: File): Promise<void> {
   const input = button.nextElementSibling as HTMLInputElement;
   Object.defineProperty(input, "files", { value: [file], configurable: true });
   await act(async () => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  await wait();
+}
+
+async function pick(button: HTMLElement, file: File): Promise<void> {
+  await beginPick(button, file);
+  await waitForIdle();
 }
 
 async function choose(label: string, value: string): Promise<void> {
@@ -122,7 +132,6 @@ async function saveKey(): Promise<void> {
   await act(async () => {
     input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   });
-  await wait();
 }
 
 const psd = () => new File([new Uint8Array([1])], "Akari.psd");
@@ -326,11 +335,11 @@ describe("importing from layers", () => {
       await held;
       return readLayers(files);
     };
-    await pick(named("Choose another PSD…"), psd());
+    await beginPick(named("Choose another PSD…"), psd());
     expect(named("Draw now").disabled).toBe(true);
     expect(named("Reading…").disabled).toBe(true);
-    finish();
-    await wait();
+    await act(async () => finish());
+    await waitForIdle();
     expect(named("Draw now").disabled).toBe(false);
     expect(calls()).toBe(0);
   });
