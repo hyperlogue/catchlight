@@ -663,7 +663,7 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut info: serde_json::Value =
         serde_json::from_slice(&std::fs::read(optimized.join("info.json")).unwrap()).unwrap();
     let small = |v: f64| (v * SCALE).round().max(1.0) as usize;
-    let mut images = std::collections::BTreeMap::new();
+    let mut images = BTreeMap::new();
     for (name, part) in info["parts"].as_object_mut().unwrap() {
         let path = optimized.join(format!("{name}.png"));
         let layer = pil::decode_rgba(&std::fs::read(path).unwrap()).unwrap();
@@ -2171,4 +2171,46 @@ fn a_job_rigs_from_its_layers_alone() {
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();
     assert!(!model.authored_eq(&Model::new()).unwrap(), "a model was made");
     assert!(jobs.open(&id).unwrap().record.rigged.is_some());
+}
+
+#[test]
+fn a_rerig_keeps_a_texture_given_by_hand_where_the_rig_draws_the_part_as_before() {
+    use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    jobs.rig_with(&id, no_weights).unwrap();
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    let part = model
+        .node_ids()
+        .find(|n| model.node(n).and_then(albedo).is_some())
+        .unwrap()
+        .clone();
+    let fixed = png(&image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 99, 9, 255])));
+    jobs.editor
+        .with_session(id, |s| {
+            let texture = catchlight_core::ModelTexture {
+                encoding: TextureEncoding::Png,
+                alpha: TextureAlpha::Straight,
+                data: fixed.clone().into(),
+            };
+            s.model
+                .add_texture(&part, texture, &mut catchlight_core::SeededHex::new(7))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let held = || {
+        let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+        let texture = albedo(model.node(&part).unwrap()).unwrap().clone();
+        model.texture(&texture).unwrap().data.to_vec()
+    };
+    for _ in 0..2 {
+        let again = jobs.rig_with(&id, no_weights).unwrap();
+        assert!(
+            again.warnings.iter().any(|w| w.starts_with("Kept the texture")),
+            "{:?}",
+            again.warnings
+        );
+        assert_eq!(held(), fixed);
+    }
 }

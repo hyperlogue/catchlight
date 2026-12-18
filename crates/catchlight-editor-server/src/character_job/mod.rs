@@ -22,7 +22,7 @@ mod source;
 #[cfg(not(target_arch = "wasm32"))]
 mod tests;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -732,6 +732,66 @@ impl CharacterJob {
     }
 }
 
+/// The SHA-256 of each part's texture, by node Id.
+fn part_textures(model: &Model) -> BTreeMap<String, String> {
+    model
+        .node_ids()
+        .filter_map(|id| {
+            let texture = model.texture(albedo(model.node(id)?)?)?;
+            Some((id.to_string(), crate::lifecycle::sha256(&texture.data)))
+        })
+        .collect()
+}
+
+fn albedo(node: &catchlight_core::ModelNode) -> Option<&catchlight_core::TexId> {
+    match &node.kind {
+        catchlight_core::ModelNodeKind::Part(part) => part.albedo(),
+        _ => None,
+    }
+}
+
+/// Gives each part of `rigged` the texture `before` held for it by hand,
+/// where the rig draws that part as it did last time; says what was kept
+/// and what was drawn anew over a texture given by hand.
+fn carry_hand_textures(
+    before: &Model,
+    rigged: &mut Model,
+    last: Option<&Rigging>,
+) -> Result<Vec<String>, EditorError> {
+    let Some(last) = last else {
+        return Ok(Vec::new());
+    };
+    let now = part_textures(rigged);
+    let mut hex = catchlight_core::SeededHex::new(0);
+    let mut said = Vec::new();
+    for (id, was) in &last.textures {
+        let Ok(node) = catchlight_core::NodeId::new(id) else {
+            continue;
+        };
+        let Some(part) = before.node(&node) else {
+            continue;
+        };
+        let Some(texture) = albedo(part).and_then(|t| before.texture(t)) else {
+            continue;
+        };
+        if crate::lifecycle::sha256(&texture.data) == *was {
+            continue;
+        }
+        let name = &part.properties.name;
+        if now.get(id) != Some(was) {
+            said.push(format!(
+                "The rig draws {name} anew, over the texture given to it by hand."
+            ));
+            continue;
+        }
+        rigged
+            .add_texture(&node, texture.clone(), &mut hex)
+            .map_err(|e| bad(e.to_string()))?;
+        said.push(format!("Kept the texture given to {name} by hand."));
+    }
+    Ok(said)
+}
+
 /// Every tuning key with its default, range and meaning.
 #[must_use]
 pub fn tuning_keys() -> Vec<TuningKey> {
@@ -1310,14 +1370,16 @@ impl<'a> CharacterJobs<'a> {
             settings: record.rig.clone(),
             files: record.rig_files(),
             model: String::new(),
+            textures: part_textures(&model.model),
         };
-        let saved = self.install(session, &model, rigging)?;
+        let installed = self.install(session, &model, rigging)?;
+        let (saved, carried) = installed.value;
         self.editor.notify(Event::CharacterJobChanged { session });
         Ok(Rigged {
             name: job.name,
-            warnings,
-            saved: saved.value,
-            rev: saved.rev,
+            warnings: warnings.into_iter().chain(carried).collect(),
+            saved,
+            rev: installed.rev,
         })
     }
 
@@ -1326,7 +1388,7 @@ impl<'a> CharacterJobs<'a> {
         session: SessionId,
         model: &catchlight_project::ProjectModel,
         mut rigging: Rigging,
-    ) -> Result<crate::session::Captured<Option<VersionInfo>>, EditorError> {
+    ) -> Result<crate::session::Captured<(Option<VersionInfo>, Vec<String>)>, EditorError> {
         let editor = self.editor;
         let now = self.now();
         let author = self.stamp.author.clone();
@@ -1352,16 +1414,18 @@ impl<'a> CharacterJobs<'a> {
                 };
                 Some(editor.save_version_in(s, draft, now)?)
             };
+            let mut rigged = model.model.clone();
+            let carried = carry_hand_textures(&s.model, &mut rigged, record.rigged.as_ref())?;
             s.files.install_tuning(&model.files)?;
-            s.model.replace_from(&model.model);
+            s.model.replace_from(&rigged);
             rigging.model = crate::lifecycle::sha256(&s.model.to_clm_bytes()?);
             record.rigged = Some(rigging);
             record.changed = now.max(record.changed);
             record.revision += 1;
             write_record(&mut s.files, &record)?;
-            Ok(saved)
+            Ok((saved, carried))
         })?;
-        if saved.value.is_some() {
+        if saved.value.0.is_some() {
             editor.notify(Event::VersionsChanged { session });
         }
         Ok(saved)
@@ -1513,7 +1577,7 @@ fn take_layers(
     let info = writer.put(&given.info)?;
     let stack = match &given.stack {
         Some(stack) => {
-            let mut files = std::collections::BTreeMap::new();
+            let mut files = BTreeMap::new();
             for (key, bytes) in &stack.files {
                 files.insert(key.clone(), writer.put(bytes)?);
             }

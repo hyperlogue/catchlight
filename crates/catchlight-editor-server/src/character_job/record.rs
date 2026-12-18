@@ -179,6 +179,10 @@ pub struct Rigging {
     pub files: BTreeMap<String, u32>,
     /// The SHA-256 of the model's `.clm` bytes as the rig left it.
     pub model: String,
+    /// The SHA-256 of each part's texture as the rig drew it, by node Id:
+    /// a part whose texture differs was given one by hand.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub textures: BTreeMap<String, String>,
 }
 
 /// What the rig is built with, remembered from the last change.
