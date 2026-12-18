@@ -3,7 +3,10 @@ use super::*;
 use crate::{DrawableInfo, MaskSourceData, PrepareOptions, RenderCache, RenderList};
 use catchlight_core::{Model, NodeId, NodeIdx, Puppet};
 use glam::{Mat4, Vec2};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 #[derive(Debug)]
 pub struct SceneInstance<'a> {
@@ -26,6 +29,8 @@ pub struct SceneStats {
     pub isolations: u32,
     pub contributions: u32,
     pub max_reduction: u32,
+    /// New colour textures for scene isolation, filtering and cropping this frame.
+    pub intermediates_created: u32,
     pub models: usize,
 }
 
@@ -48,7 +53,7 @@ impl BlurTier {
             let pad = (3. * s).ceil() as u32;
             let padded = |v: u32| v.div_ceil(k).saturating_add(pad.saturating_mul(2));
             let size = (padded(w), padded(h));
-            if size.0.max(size.1) <= limit && u64::from(size.0) * u64::from(size.1) <= budget / 16 {
+            if Self::fits(size, limit, budget) {
                 return Ok(Self {
                     reduction: k,
                     sigma: s,
@@ -61,6 +66,25 @@ impl BlurTier {
                 ));
             }
             k *= 2;
+        }
+    }
+
+    fn fits((w, h): (u32, u32), limit: u32, budget: u64) -> bool {
+        w.max(h) <= limit && u64::from(w) * u64::from(h) <= budget / 16
+    }
+
+    // During a focus pull the required border can change every frame.
+    // Round each side up by less than 1/64 of the short axis, without
+    // changing the sampling grid, kernel, quality tier or memory limit.
+    fn pooled_size(self, (w, h): (u32, u32), limit: u32, budget: u64) -> (u32, u32) {
+        let step = w.min(h).div_ceil(self.reduction).div_ceil(64);
+        let pad = (self.size.0 - w.div_ceil(self.reduction)) / 2;
+        let extra = 2 * (pad.next_multiple_of(step) - pad);
+        let rounded = (self.size.0 + extra, self.size.1 + extra);
+        if Self::fits(rounded, limit, budget) {
+            rounded
+        } else {
+            self.size
         }
     }
 }
@@ -113,9 +137,9 @@ impl Table {
 pub struct SceneRenderer {
     base: WgpuRenderer,
     tables: HashMap<u64, Table>,
-    scratch: Scratch,
-    targets: FrameTargets,
-    passes: FrameTargets,
+    output: Scratch,
+    padded: BTreeMap<Pool, Scratch>,
+    exact_borders: bool,
     filter: Option<Filter>,
     pub scratch_budget: u64,
     pub force_isolation: bool,
@@ -128,16 +152,24 @@ impl std::fmt::Debug for SceneRenderer {
             .finish_non_exhaustive()
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Pool {
+    Reduction(u32),
+    Exact((u32, u32)),
+}
+
 #[derive(Default)]
 struct Scratch {
+    size: (u32, u32),
+    targets: FrameTargets,
     plane: Option<CompositeTexture>,
     isolated: Option<CompositeTexture>,
     horizontal: Option<CompositeTexture>,
-    crop: Option<CompositeTexture>,
 }
 fn buffer(
     base: &WgpuRenderer,
     slot: &mut Option<CompositeTexture>,
+    stats: &mut SceneStats,
     size: (u32, u32),
 ) -> CompositeTexture {
     if let Some(t) = slot
@@ -145,6 +177,7 @@ fn buffer(
     {
         return t.clone();
     }
+    stats.intermediates_created += 1;
     let t = CompositeTexture::new(&base.shared, &base.device, size.0, size.1);
     *slot = Some(t.clone());
     t
@@ -153,6 +186,7 @@ struct Piece {
     model: u64,
     list: RenderList,
     item: SceneItem,
+    tier: BlurTier,
 }
 impl Piece {
     fn project(&mut self, frame: crate::Framing, size: (u32, u32), tier: BlurTier) {
@@ -204,9 +238,12 @@ impl SceneRenderer {
                 base.shared.clone(),
             ),
             tables: HashMap::new(),
-            scratch: Scratch::default(),
-            targets: FrameTargets::new(),
-            passes: FrameTargets::new(),
+            output: Scratch::default(),
+            padded: BTreeMap::new(),
+            // WebGL2 can change edge samples when a textured mesh is drawn
+            // into an oversized viewport, even for a subpixel kernel.
+            exact_borders: cfg!(target_arch = "wasm32")
+                && base.device.adapter_info().backend == wgpu::Backend::Gl,
             filter: None,
             scratch_budget: 256 * 1024 * 1024,
             force_isolation: false,
@@ -288,20 +325,12 @@ impl SceneRenderer {
         self.tables.extend(new_tables);
         Ok(())
     }
-    fn pieces(
+    fn collect(
         &mut self,
         instances: &[SceneInstance<'_>],
-        items: &[SceneItem],
-    ) -> RendererResult<Vec<Piece>> {
+        pieces: &mut [Piece],
+    ) -> RendererResult<()> {
         self.prepare(instances)?;
-        let mut pieces: Vec<_> = items
-            .iter()
-            .map(|&item| Piece {
-                item,
-                model: 0,
-                list: RenderList::default(),
-            })
-            .collect();
         let mut next = HashMap::<u64, usize>::new();
         for p in instances {
             let id = p.model.identity();
@@ -334,7 +363,7 @@ impl SceneRenderer {
                 // Each Composite belongs to exactly one contribution. Its stencil
                 // sources may also be used by siblings elsewhere on the plane.
                 let mut pending: Vec<_> = piece.list.root_drawables.iter().collect();
-                let mut children = std::collections::BTreeMap::new();
+                let mut children = BTreeMap::new();
                 while let Some(d) = pending.pop() {
                     let masks = match d {
                         DrawableInfo::Composite {
@@ -364,9 +393,41 @@ impl SceneRenderer {
                 piece.list.composite_children = children;
             }
         }
-        pieces.retain(|p| !p.list.root_drawables.is_empty());
-        Ok(pieces)
+        Ok(())
     }
+
+    const fn pool(&self, tier: BlurTier) -> Pool {
+        if self.exact_borders {
+            Pool::Exact(tier.size)
+        } else {
+            Pool::Reduction(tier.reduction)
+        }
+    }
+
+    // Equal reduction factors share a texel grid. Extending every border to
+    // the widest kernel keeps the projection centred and avoids reallocating
+    // colour, stencil and snapshot textures between passes of one submit.
+    fn prepare_passes(&mut self, pieces: &[Piece], size: (u32, u32), limit: u32) {
+        for scratch in self.padded.values_mut() {
+            scratch.size = (0, 0);
+        }
+        // One common blit plus at most two kernels per filtered contribution.
+        let mut uniforms = 1;
+        for piece in pieces.iter().filter(|p| p.item.sigma > 0.) {
+            uniforms += 2;
+            let tier = piece.tier;
+            let pool = self.pool(tier);
+            let scratch = self.padded.entry(pool).or_default();
+            let extent = match pool {
+                Pool::Exact(extent) => extent,
+                Pool::Reduction(_) => tier.pooled_size(size, limit, self.scratch_budget),
+            };
+            scratch.size = scratch.size.max(extent);
+        }
+        self.padded.retain(|_, s| s.size != (0, 0));
+        self.base.begin_frame_uniforms(uniforms, false);
+    }
+
     pub fn render(
         &mut self,
         instances: &[SceneInstance<'_>],
@@ -387,14 +448,12 @@ impl SceneRenderer {
             ));
         }
         let limit = self.base.max_texture_dimension();
-        for i in items {
-            if !i.offset.is_finite() || !i.sigma.is_finite() || i.sigma < 0. {
+        let mut pieces = Vec::with_capacity(items.len());
+        for &item in items {
+            if !item.offset.is_finite() || !item.sigma.is_finite() || item.sigma < 0. {
                 return Err(RendererError::Scene("invalid plane optics".into()));
             }
-            if i.sigma > 0. {
-                BlurTier::choose(size, i.sigma, limit, self.scratch_budget)?;
-            }
-            if is_dst_in_shader(i.blend_mode)
+            if is_dst_in_shader(item.blend_mode)
                 && target
                     .copy_source(self.base.shared.surface_format)
                     .is_none()
@@ -403,8 +462,25 @@ impl SceneRenderer {
                     "overlay requires copyable target".into(),
                 ));
             }
+            let tier = if item.sigma > 0. {
+                BlurTier::choose(size, item.sigma, limit, self.scratch_budget)?
+            } else {
+                BlurTier {
+                    size,
+                    reduction: 1,
+                    sigma: 0.,
+                }
+            };
+            pieces.push(Piece {
+                item,
+                tier,
+                model: 0,
+                list: RenderList::default(),
+            });
         }
-        let mut pieces = self.pieces(instances, items)?;
+        self.collect(instances, &mut pieces)?;
+        pieces.retain(|p| !p.list.root_drawables.is_empty());
+        self.prepare_passes(&pieces, size, limit);
         let mut stats = SceneStats {
             models: self.tables.len(),
             max_reduction: 1,
@@ -427,12 +503,9 @@ impl SceneRenderer {
         }
         self.base
             .explicit_clear_pass(&mut encoder, target.view(), clear, "Scene output");
-        self.base.begin_frame_uniforms(1, false);
         let uniform = self
             .base
             .write_part_uniform(1., glam::Vec3::ONE, glam::Vec3::ZERO, 0.5);
-        self.base.flush_part_uniform_writes();
-        self.base.frame_sizing_closed = false;
         for run in pieces.chunk_by_mut(|a, b| {
             a.item.plane == b.item.plane
                 && a.item.sigma == b.item.sigma
@@ -440,19 +513,19 @@ impl SceneRenderer {
                 && b.item.blend_mode == BlendMode::Normal
         }) {
             let item = run[0].item;
-            let tier = if item.sigma > 0. {
-                BlurTier::choose(size, item.sigma, limit, self.scratch_budget)?
+            let mut tier = run[0].tier;
+            let scratch = if item.sigma > 0. {
+                let pool = self.pool(tier);
+                let padded = self.padded.entry(pool).or_default();
+                tier.size = padded.size;
+                padded
             } else {
-                BlurTier {
-                    size,
-                    reduction: 1,
-                    sigma: 0.,
-                }
+                &mut self.output
             };
             stats.max_reduction = stats.max_reduction.max(tier.reduction);
             let separate = item.blend_mode != BlendMode::Normal;
             let group = (separate || item.sigma > 0.)
-                .then(|| buffer(&self.base, &mut self.scratch.plane, tier.size));
+                .then(|| buffer(&self.base, &mut scratch.plane, &mut stats, tier.size));
             let dest = group
                 .as_ref()
                 .map_or(target, |s| RenderTarget::copyable(&s.view));
@@ -472,8 +545,8 @@ impl SceneRenderer {
                             .root_drawables
                             .iter()
                             .any(|d| d.blend_mode() != BlendMode::Normal));
-                let source =
-                    isolate.then(|| buffer(&self.base, &mut self.scratch.isolated, tier.size));
+                let source = isolate
+                    .then(|| buffer(&self.base, &mut scratch.isolated, &mut stats, tier.size));
                 let table = self
                     .tables
                     .get_mut(&p.model)
@@ -486,21 +559,28 @@ impl SceneRenderer {
                     &[&p.list],
                     &mut encoder,
                     view,
-                    &mut self.passes,
+                    &mut scratch.targets,
                     isolate.then_some(wgpu::Color::TRANSPARENT),
                 );
                 table.used = true;
                 stats.contributions += 1;
                 if let Some(src) = source {
                     stats.isolations += 1;
-                    self.blit(&mut encoder, dest, &src, BlendMode::Normal, uniform);
+                    scratch.blit(
+                        &mut self.base,
+                        &mut encoder,
+                        dest,
+                        &src,
+                        BlendMode::Normal,
+                        uniform,
+                    );
                 }
             }
             if let Some(mut source) = group {
                 if item.sigma > 0. {
                     let filter = self.filter.get_or_insert_with(|| Filter::new(&self.base));
-                    let tmp = buffer(&self.base, &mut self.scratch.horizontal, tier.size);
-                    let out = buffer(&self.base, &mut self.scratch.crop, size);
+                    let tmp = buffer(&self.base, &mut scratch.horizontal, &mut stats, tier.size);
+                    let out = buffer(&self.base, &mut self.output.plane, &mut stats, size);
                     let scale = Vec2::new(
                         size.0 as f32 / tier.size.0 as f32,
                         size.1 as f32 / tier.size.1 as f32,
@@ -510,14 +590,14 @@ impl SceneRenderer {
                     // crop moves the sample grid off texel centres.
                     let vertical_taps = if tier.reduction == 1 { 2. } else { 1. };
                     filter.pass(
-                        &self.base,
+                        &mut self.base,
                         &mut encoder,
                         &source,
                         &tmp,
                         [1., 0., tier.sigma, 2., 1., 1., 0., 0.],
                     );
                     filter.pass(
-                        &self.base,
+                        &mut self.base,
                         &mut encoder,
                         &tmp,
                         &out,
@@ -526,14 +606,41 @@ impl SceneRenderer {
                     source = out;
                     stats.filters += 1;
                 }
-                self.blit(&mut encoder, target, &source, item.blend_mode, uniform);
+                self.output.blit(
+                    &mut self.base,
+                    &mut encoder,
+                    target,
+                    &source,
+                    item.blend_mode,
+                    uniform,
+                );
             }
         }
+        self.base.flush_part_uniform_writes();
+        self.base.frame_sizing_closed = false;
         self.base.queue.submit([encoder.finish()]);
+        if self.exact_borders {
+            // Distinct radii may need many sizes. Only retain as many as
+            // fit the same scratch budget used for selecting a tier.
+            let mut available = self.scratch_budget / 16;
+            self.padded.retain(|_, scratch| {
+                let (w, h) = scratch.size;
+                let cost = u64::from(w) * u64::from(h);
+                if cost > available {
+                    return false;
+                }
+                available -= cost;
+                true
+            });
+        }
         Ok(stats)
     }
+}
+
+impl Scratch {
     fn blit(
         &mut self,
+        base: &mut WgpuRenderer,
         encoder: &mut wgpu::CommandEncoder,
         target: RenderTarget<'_>,
         source: &CompositeTexture,
@@ -546,15 +653,12 @@ impl SceneRenderer {
             slot_mask,
             composites,
             snapshots,
-        } = self.targets.prepare(
-            &self.base.shared,
-            &self.base.device,
-            target.size(),
-            target.size(),
-        );
+        } = self
+            .targets
+            .prepare(&base.shared, &base.device, target.size(), target.size());
         let target = Dest {
             view: target.view(),
-            texture: target.copy_source(self.base.shared.surface_format),
+            texture: target.copy_source(base.shared.surface_format),
             viewport,
             partial: false,
             mask: target_mask,
@@ -575,10 +679,9 @@ impl SceneRenderer {
                 target,
                 labels: &ROOT_PASSES,
             };
-            self.base
-                .blit_composite_dst_in_shader(&mut ctx, blit, shader);
+            base.blit_composite_dst_in_shader(&mut ctx, blit, shader);
         } else {
-            self.base.blit_composite(encoder, blit, target, mode);
+            base.blit_composite(encoder, blit, target, mode);
         }
     }
 }
@@ -651,19 +754,17 @@ struct Kernel { axis:vec2f, sigma:f32, taps:f32, crop:vec2f, pad:vec2f }
     }
     fn pass(
         &self,
-        base: &WgpuRenderer,
+        base: &mut WgpuRenderer,
         encoder: &mut wgpu::CommandEncoder,
         source: &CompositeTexture,
         dest: &CompositeTexture,
         data: [f32; 8],
     ) {
-        let uniform = base
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Gaussian kernel"),
-                contents: bytemuck::cast_slice(&data),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+        // Each pass needs a distinct aligned slot until the submit completes.
+        const { assert!(size_of::<[f32; 8]>() <= size_of::<PartUniform>()) };
+        let offset = base.part_uniforms.reserve(base.shared.part_uniform_stride);
+        let bytes = bytemuck::cast_slice(&data);
+        base.part_uniforms.write(offset, bytes);
         let group = base.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Gaussian source"),
             layout: &self.0.get_bind_group_layout(0),
@@ -678,7 +779,11 @@ struct Kernel { axis:vec2f, sigma:f32, taps:f32, crop:vec2f, pad:vec2f }
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: uniform.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: base.part_uniforms.buffer(),
+                        offset,
+                        size: wgpu::BufferSize::new(bytes.len() as u64),
+                    }),
                 },
             ],
         });

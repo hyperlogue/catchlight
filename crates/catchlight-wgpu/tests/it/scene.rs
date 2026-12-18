@@ -123,6 +123,63 @@ fn overlays_are_filtered_separately_and_preserve_their_destinations() {
 }
 
 #[test]
+fn alternating_sharp_and_blurred_planes_reuse_their_targets() {
+    let mut ctx = target();
+    ctx.resize(320, 240);
+    let view = ctx.target().create_view(&Default::default());
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    let mut model = common::Build::new();
+    let routes = HashMap::from([
+        (art(&mut model, 1.8, [0, 0, 255, 255]), 0),
+        (art(&mut model, 1.2, [255, 0, 0, 255]), 1),
+        (art(&mut model, 1.0, [40, 60, 90, 120]), 2),
+        (art(&mut model, 0.4, [255, 255, 255, 160]), 3),
+    ]);
+    let mut puppet = Puppet::new(&model.model);
+    puppet.tick(&model.model, 0.);
+    let sources = [SceneInstance {
+        model: &model.model,
+        puppet: &puppet,
+        routes: &routes,
+    }];
+    let draw = |renderer: &mut SceneRenderer, far, near| {
+        renderer
+            .render(
+                &sources,
+                &[
+                    item(0, BlendMode::Normal, far),
+                    item(1, BlendMode::Normal, 0.),
+                    item(1, BlendMode::Multiply, 0.),
+                    item(2, BlendMode::Normal, near),
+                ],
+                Framing::centered(2.),
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap()
+    };
+    draw(&mut renderer, 2.1, 1.5);
+    let before = ctx.read_rgba().unwrap();
+    let moved = draw(&mut renderer, 2.6, 1.5);
+    assert_eq!(moved.intermediates_created, 0);
+    assert!(before != ctx.read_rgba().unwrap());
+
+    for budget in [u64::MAX, 336 * 256 * 16] {
+        renderer.scratch_budget = budget;
+        for isolate in [false, true] {
+            renderer.force_isolation = isolate;
+            let first = draw(&mut renderer, 6., 1.5);
+            assert_eq!(first.filters, 2);
+            assert_eq!(first.max_reduction, if budget == u64::MAX { 1 } else { 2 });
+            let pixels = ctx.read_rgba().unwrap();
+            let next = draw(&mut renderer, 6., 1.5);
+            assert_eq!(next.intermediates_created, 0, "{next:?}");
+            assert!(pixels == ctx.read_rgba().unwrap());
+        }
+    }
+}
+
+#[test]
 fn model_switches_preserve_order_without_consuming_camera_slots() {
     let ctx = target();
     let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
