@@ -314,16 +314,6 @@ impl Hair {
                 smoothstep((down - 0.22) / 0.30)
             };
         }
-        // A lock swings across its centre line. Measure the tangent over
-        // a tuft's width to ignore steps in the painted silhouette.
-        let step = 0.08 * self.face_width;
-        let swing = points
-            .iter()
-            .map(|p| {
-                let dx = guide.x_at(p.y - step) - guide.x_at(p.y + step);
-                dvec2(1.0, (0.5 * dx / step).clamp(-0.5, 0.5)).normalize()
-            })
-            .collect::<Vec<_>>();
         let tangent = tangent(&mesh(model, &self.group)?.verts, points);
         let mut links = Vec::new();
         for link in 0..guide.links {
@@ -342,11 +332,20 @@ impl Hair {
                 ParamId::new(&name).map_err(ModelError::from)?,
                 ParamId::new(format!("{name}_z")).map_err(ModelError::from)?,
             ];
+            // The chord from the pivot, not the guide's local tangent: at a
+            // ragged tip the tangent jumps and folds neighbouring rows.
+            let pivot = dvec2(guide.x_at(shape.hinge), shape.hinge);
+            let reach = 0.3 * self.face_width;
+            let swing = points.iter().map(|p| {
+                let on = dvec2(guide.x_at(p.y), p.y);
+                let slope = (on.x - pivot.x) / (pivot.y - on.y).max(reach);
+                dvec2(1.0, slope.clamp(-0.5, 0.5)).normalize()
+            });
             let depth = shares.iter().zip(&shape.depth);
             let offsets = [
                 bend.iter()
-                    .zip(&swing)
-                    .map(|(dx, axis)| tangent * (*dx * *axis))
+                    .zip(swing)
+                    .map(|(dx, axis)| tangent * (*dx * axis))
                     .collect(),
                 depth.map(|(s, depth)| tangent * (*s * *depth)).collect(),
             ];
@@ -366,7 +365,7 @@ impl Hair {
             links.push(Link {
                 xy,
                 z,
-                hinge: dvec2(guide.x_at(shape.hinge), shape.hinge),
+                hinge: pivot,
             });
         }
         Ok(Chain {
