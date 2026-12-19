@@ -455,7 +455,8 @@ pub enum SessionSource {
     Manifest {},
     /// Repaired layers in paint order. Attach `layers` (JSON with world
     /// `[width,height]` and layers with name, file, place `[x,y,w,h]`, optional
-    /// tag, opacity, blend and masks), `texture:<file>` and `drawing`.
+    /// tag, opacity, blend, masks and, on hair, a grey `hair_depth` file),
+    /// `texture:<file>` and `drawing`.
     /// Optional `mouth:<shape>`, `blink:l` and `blink:r` are transparent PNGs.
     /// Supply `mouth:open` to fit speech. `mouth:closed` defaults to the mouth
     /// layer. Optional shapes include `half`, `round`, `wide`, `closed_happy`,

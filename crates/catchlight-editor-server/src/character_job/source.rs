@@ -53,6 +53,7 @@ struct StackLayer {
     name: String,
     file: String,
     drawn: Option<String>,
+    hair_depth: Option<String>,
     /// Left, top, width and height in drawing pixels, whatever the size of
     /// the picture drawn there.
     place: [f64; 4],
@@ -68,13 +69,14 @@ impl Manifest {
 
     /// The files it names besides the layers' own pictures.
     fn extras(&self) -> BTreeSet<&str> {
-        let drawn = self
+        let maps = self
             .layers
             .iter()
-            .filter_map(|layer| layer.drawn.as_deref());
+            .flat_map(|layer| [&layer.drawn, &layer.hair_depth])
+            .filter_map(|key| key.as_deref());
         let mouths = self.mouths.values().map(String::as_str);
         let blinks = self.blinks.iter().flatten().map(String::as_str);
-        drawn.chain(mouths).chain(blinks).collect()
+        maps.chain(mouths).chain(blinks).collect()
     }
 }
 

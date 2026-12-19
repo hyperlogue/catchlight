@@ -34,15 +34,15 @@ To test changes without building the desktop editor, run
 The example accepts repeated `--tune name=value` options. For `--head-graph`
 set `CATCHLIGHT_HRNETV2` to a local copy of the face landmark weights.
 
-To override the inferred hair depth, pass `--hair-depth <dir>` to the example
-or call `Character::with_hair_depth` for each guided layer. Use one grayscale
-RGBA PNG per layer, named after the layer with spaces replaced by hyphens
-(for example, `front-hair.png`). Match the original texture's pixel dimensions
-and placement. Black projects behind the head, 128 follows the head's centre
-and white projects in front. Intermediate grays vary the depth continuously,
-so a lock can curve toward the viewer. Alpha controls how much to trust the
-guide. Leave the rest transparent. The rig smooths details smaller than a
-mesh cell and eases each patch into the surrounding hair.
+The rig infers hair depth from the outline of each layer. To give it the
+depth instead, set `hair_depth` on a hair layer in `layers.json` to the key
+of a grayscale RGBA PNG, or call `Character::with_hair_depth`. The map covers
+the layer's `place` and may have any resolution. Black projects behind the
+head, 128 follows the head's centre and white projects in front. Intermediate
+grays vary the depth continuously, so a lock can curve toward the viewer.
+Alpha controls how much to trust the map. Leave the rest transparent. The rig
+smooths details smaller than a mesh cell and eases each patch into the
+surrounding hair. A layer without a map keeps its inferred depth.
 
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with
@@ -57,7 +57,8 @@ manifest gives `world` as the drawing's width and height and `layers` in
 paint order. Each layer has a unique `name`, a `file` key, `place` in drawing
 pixels (left, top, width, height), and optional `tag`, `opacity`, `blend` and
 `masks` naming other layers. A cleaned garment may supply `drawn`, the key of
-its original PNG with the same dimensions and alpha. Several pieces can share a
+its original PNG with the same dimensions and alpha. A hair layer may supply
+`hair_depth`, described above. Several pieces can share a
 rig tag. For example,
 `fringe` uses `front hair`, `ponytail` uses `back hair`, and `side-hair-l` and
 `side-hair-r` use

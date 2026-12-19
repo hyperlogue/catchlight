@@ -848,8 +848,10 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
             "{key}"
         );
         layer["file"] = key.into();
-        if let Some(drawn) = layer["drawn"].as_str() {
-            assert_eq!(textures[drawn], given(drawn), "{drawn}");
+        for kept in ["drawn", "hair_depth"] {
+            if let Some(key) = layer[kept].as_str() {
+                assert_eq!(textures[key], given(key), "{key}");
+            }
         }
     }
     assert_eq!(rebuilt, expected);

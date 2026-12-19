@@ -689,6 +689,19 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
     };
     let folder = dir.join("lan");
     export.write_stack(&folder).unwrap();
+    let path = folder.join("layers.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let layers = manifest["layers"].as_array_mut().unwrap();
+    let hair = layers.iter_mut().find(|l| l["tag"] == "back hair").unwrap();
+    let map = std::fs::read(folder.join(hair["file"].as_str().unwrap())).unwrap();
+    let mut map = pil::decode_rgba(&map).unwrap();
+    for [r, g, b, _] in map.data_mut() {
+        [*r, *g, *b] = [0; 3];
+    }
+    std::fs::write(folder.join("rear.png"), pil::encode_png(&map).unwrap()).unwrap();
+    hair["hair_depth"] = "rear.png".into();
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let mut files: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()
         .map(|entry| entry.unwrap().path())

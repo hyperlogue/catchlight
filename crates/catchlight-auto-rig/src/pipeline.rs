@@ -112,7 +112,7 @@ impl Character {
         self
     }
 
-    /// Register a depth PNG against an individual hair layer's texture.
+    /// Place a depth PNG of any resolution over an individual hair layer.
     /// Black is behind the skull, mid-grey is at its centre, white is in
     /// front. The alpha channel is confidence in this override.
     pub fn with_hair_depth(mut self, name: &str, png: &[u8]) -> Result<Self> {
@@ -129,9 +129,13 @@ impl Character {
                     && (l.name == name || l.name.replace(' ', "-") == name)
             })
             .ok_or_else(|| RigError::Source(format!("no hair layer named {name:?}")))?;
-        if pil::shape(png)? != layer.image.shape() {
+        let (rows, cols) = pil::shape(png)?;
+        small_enough((rows, cols), "hair depth")?;
+        let [_, _, width, height] = layer.place;
+        // A map made in another frame would stretch over the layer.
+        if (rows as f64 * width - cols as f64 * height).abs() > width.max(height) {
             return Err(RigError::Source(format!(
-                "hair depth dimensions must match the {name} texture"
+                "hair depth must have the proportions of {name}"
             )));
         }
         let map = pil::decode_rgba(png)?;

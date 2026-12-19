@@ -32,6 +32,7 @@ struct Piece {
     name: String,
     file: String,
     drawn: Option<String>,
+    hair_depth: Option<String>,
     tag: Option<String>,
     place: Place,
     opacity: Option<f64>,
@@ -96,6 +97,7 @@ impl Character {
         let mut pixels = 0;
         let mut layers = Vec::new();
         let mut originals = BTreeMap::new();
+        let mut depths = Vec::new();
         let mut texture = |key: &str| {
             let data = read(key)?;
             let (rows, cols) = pil::shape(&data)?;
@@ -124,6 +126,9 @@ impl Character {
                 )));
             }
             let image = texture(&piece.file)?;
+            if let Some(key) = piece.hair_depth {
+                depths.push((name.clone(), key));
+            }
             let mut layer = Layer::new(name, piece.place, image);
             if let Some(tag) = piece.tag {
                 layer.tag = tag;
@@ -187,6 +192,9 @@ impl Character {
                 None => None,
             },
         };
+        for (name, key) in depths {
+            character = character.with_hair_depth(&name, &read(&key)?)?;
+        }
         Ok(character.with_clothing(clothing))
     }
 }
@@ -468,6 +476,52 @@ mod tests {
             .unwrap_err();
             assert!(err.to_string().contains(problem), "{err}");
         }
+    }
+
+    #[test]
+    fn a_hair_layer_turns_at_the_depth_its_map_gives() {
+        let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
+        let mut textures = BTreeMap::new();
+        let mut layers = Vec::new();
+        for layer in crate::rig::frame::tests::portrait().layers {
+            textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
+            layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+        }
+        let place = [90, 10, 120, 60];
+        textures.insert(
+            "lock".into(),
+            pil::encode_png(&Rgba8::new(60, 120, [35, 30, 50, 255])).unwrap(),
+        );
+        // A quarter of the texture's resolution.
+        for (key, grey) in [("far", 0), ("near", 255)] {
+            let map = Rgba8::new(15, 30, [grey, grey, grey, 255]);
+            textures.insert(key.into(), pil::encode_png(&map).unwrap());
+        }
+        let wrong = Rgba8::new(30, 30, [0, 0, 0, 255]);
+        textures.insert("wrong".into(), pil::encode_png(&wrong).unwrap());
+        let hair = node("front-hair").unwrap();
+        let turned = |depth: Option<&str>| -> Result<f64> {
+            let mut layers = layers.clone();
+            layers
+                .push(json!({"name":"front hair","file":"lock","place":place,"hair_depth":depth}));
+            let layout = json!({"world":[300,400],"layers":layers}).to_string();
+            let model = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)?
+                .build(&ExpressionArt::default())?;
+            let pose = [(&param("head_yaw").unwrap(), 30.)];
+            let rest = geometry(&model, &[], [&hair]).unwrap();
+            let pose = geometry(&model, &pose, [&hair]).unwrap();
+            let moved = rest[&hair].iter().zip(&pose[&hair]);
+            Ok(moved.map(|(p, q)| q.x - p.x).sum::<f64>() / rest[&hair].len() as f64)
+        };
+        let [plain, far, near] = [None, Some("far"), Some("near")].map(|key| turned(key).unwrap());
+        assert!(
+            far < -5. && near > 5. && plain > far,
+            "{far} {plain} {near}"
+        );
+        let missing = turned(Some("absent")).unwrap_err().to_string();
+        assert!(missing.contains("absent"), "{missing}");
+        let stretched = turned(Some("wrong")).unwrap_err().to_string();
+        assert!(stretched.contains("proportions"), "{stretched}");
     }
 
     #[test]
