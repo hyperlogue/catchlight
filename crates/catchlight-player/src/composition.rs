@@ -1,4 +1,7 @@
 //! Resolved, independently playable instances in a single ordered scene.
+#[cfg(feature = "wgpu")]
+mod render;
+
 use crate::{HitTester, Playback, playback::Head};
 use catchlight_core::{
     BlendMode, Mat4, Model, NodeId, NodeKind, Puppet, Vec2,

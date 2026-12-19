@@ -33,7 +33,6 @@ use catchlight_editor_workbench::panels::scene::Preview;
 use catchlight_editor_workbench::{
     Backdrop, Background, Content, Look, OverlayStyle, Primitive, Scene,
 };
-use catchlight_scene_render::RenderComposition as _;
 use catchlight_wgpu::{
     FrameTargets, PipelineOptions, PrepareOptions, RenderCache, RenderList, RenderTarget,
     RendererError, WgpuRenderer, create_orthographic_camera_at,

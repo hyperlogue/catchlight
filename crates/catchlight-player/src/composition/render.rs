@@ -1,22 +1,8 @@
-//! The GPU boundary of a resolved cast. Playback and editor views remain CPU-only.
-use catchlight_extension_scene::Error;
-use catchlight_player::composition::Composition;
-type Result<T> = std::result::Result<T, Error>;
+use super::{Composition, Error, Result};
 
-pub trait RenderComposition {
-    fn sources(&self) -> Vec<catchlight_wgpu::SceneInstance<'_>>;
-    fn prepare(&self, renderer: &mut catchlight_wgpu::SceneRenderer) -> Result<()>;
-    fn render(
-        &self,
-        renderer: &mut catchlight_wgpu::SceneRenderer,
-        target: catchlight_wgpu::RenderTarget<'_>,
-        height: u32,
-        clear: wgpu::Color,
-    ) -> Result<catchlight_wgpu::SceneStats>;
-}
-
-impl RenderComposition for Composition {
-    fn sources(&self) -> Vec<catchlight_wgpu::SceneInstance<'_>> {
+impl Composition {
+    #[must_use]
+    pub fn sources(&self) -> Vec<catchlight_wgpu::SceneInstance<'_>> {
         self.instances()
             .map(|(p, routes)| catchlight_wgpu::SceneInstance {
                 model: p.model(),
@@ -25,12 +11,14 @@ impl RenderComposition for Composition {
             })
             .collect()
     }
-    fn prepare(&self, renderer: &mut catchlight_wgpu::SceneRenderer) -> Result<()> {
+
+    pub fn prepare(&self, renderer: &mut catchlight_wgpu::SceneRenderer) -> Result<()> {
         renderer
             .prepare(&self.sources())
             .map_err(|e| Error(e.to_string()))
     }
-    fn render(
+
+    pub fn render(
         &self,
         renderer: &mut catchlight_wgpu::SceneRenderer,
         target: catchlight_wgpu::RenderTarget<'_>,

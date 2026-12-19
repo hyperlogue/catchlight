@@ -7,7 +7,6 @@ use std::sync::Arc;
 use catchlight_core::ParamId;
 use catchlight_core::geometry::Bounds2;
 use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
-use catchlight_scene_render::RenderComposition;
 use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
 use wasm_bindgen::prelude::*;
 

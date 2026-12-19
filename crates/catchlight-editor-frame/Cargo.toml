@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 catchlight-core.workspace = true
 catchlight-editor-workbench = { path = "../catchlight-editor-workbench" }
-catchlight-scene-render.workspace = true
+catchlight-player = { workspace = true, features = ["wgpu"] }
 catchlight-wgpu.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 thiserror.workspace = true

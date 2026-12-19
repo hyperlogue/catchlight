@@ -4,7 +4,6 @@
 use catchlight_core::geometry::{EvaluatedGeometry, GeometryError};
 use catchlight_core::{Model, Puppet};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
-use catchlight_scene_render::RenderComposition;
 use catchlight_wgpu::{
     CameraMotion, CameraTransition, Framing, PrepareOptions, RenderCache, RenderContext,
     RenderList, RendererError, WgpuRenderer, create_orthographic_camera_at,

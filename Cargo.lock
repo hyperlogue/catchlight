@@ -2035,7 +2035,7 @@ dependencies = [
  "catchlight-editor-server",
  "catchlight-editor-workbench",
  "catchlight-extension-animations",
- "catchlight-scene-render",
+ "catchlight-player",
  "catchlight-wgpu",
  "image",
  "pollster 1.0.3",
@@ -2268,9 +2268,11 @@ dependencies = [
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
  "catchlight-extension-scene",
+ "catchlight-wgpu",
  "image",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
@@ -2281,7 +2283,6 @@ dependencies = [
  "catchlight-extension-expressions",
  "catchlight-extension-scene",
  "catchlight-player",
- "catchlight-scene-render",
  "catchlight-wgpu",
  "console_error_panic_hook",
  "glam",
@@ -2332,16 +2333,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "catchlight-scene-render"
-version = "0.13.0"
-dependencies = [
- "catchlight-extension-scene",
- "catchlight-player",
- "catchlight-wgpu",
- "wgpu",
-]
-
-[[package]]
 name = "catchlight-stage"
 version = "0.13.0"
 dependencies = [
@@ -2353,7 +2344,6 @@ dependencies = [
  "catchlight-extension-scene",
  "catchlight-frame-share",
  "catchlight-player",
- "catchlight-scene-render",
  "catchlight-tracking",
  "catchlight-ui",
  "catchlight-wgpu",

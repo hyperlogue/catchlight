@@ -3,7 +3,6 @@ use crate::Playback;
 use catchlight_core::{Model, NodeId, ParamId, Vec2, camera::Framing};
 use catchlight_extension_scene::{Binding, Camera, Cast, Error, Placement};
 use catchlight_player::composition::{Composition, transition};
-use catchlight_scene_render::RenderComposition;
 use catchlight_wgpu::{BlurMode, PrepareOptions, SceneRenderer};
 use serde::Deserialize;
 use serde_json::{Value, json};
