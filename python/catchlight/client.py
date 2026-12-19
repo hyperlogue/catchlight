@@ -199,6 +199,7 @@ from .protocol_gen import (
     CharacterJobFileSelect,
     CharacterJobGet,
     CharacterJobInfo,
+    CharacterJobRepaint,
     CharacterJobRig,
     CharacterJobRun,
     CharacterJobSettingsSet,
@@ -259,6 +260,7 @@ from .protocol_gen import (
     ResponseBodyBrief,
     ResponseBodyCharacterJob,
     ResponseBodyCharacterJobFile,
+    ResponseBodyCharacterJobRepainted,
     ResponseBodyCharacterJobRigged,
     ResponseBodyCharacterJobRun,
     ResponseBodyClipRemoved,
@@ -2072,6 +2074,38 @@ class Client:
         if out is not None:
             Path(_absolute(out)).write_bytes(payload)
         return payload
+
+    def character_job_repaint(
+        self,
+        session: SessionId,
+        keys: Sequence[str],
+        *,
+        within: tuple[int, int, int, int] | None = None,
+        erode: int | None = None,
+        preview: str | os.PathLike[str] | None = None,
+    ) -> ResponseBodyCharacterJobRepainted:
+        """Repaints each layer `keys` names (`layers/<tag>`) with the
+        drawing's colour wherever it shows at rest and gives the result as its
+        current version. With `preview`, a path, draws each layer before and
+        after there and changes nothing."""
+        body, payload = self.send_with(
+            CharacterJobRepaint(
+                session=session,
+                keys=list(keys),
+                within=within,
+                erode=erode,
+                preview=preview is not None,
+            )
+        )
+        if not isinstance(body, ResponseBodyCharacterJobRepainted):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"character_job_repaint answered {body!r}")
+        if preview is not None:
+            if payload is None:
+                raise ProtocolError(
+                    ErrorCode.BAD_REQUEST, "character_job_repaint answered with no picture"
+                )
+            Path(_absolute(preview)).write_bytes(payload)
+        return body
 
     def character_job_rig(
         self, session: SessionId, *, replace_hand_edits: bool = False

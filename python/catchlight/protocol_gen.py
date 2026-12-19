@@ -570,6 +570,35 @@ class CharacterJobFileGet:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CharacterJobRepaint:
+    """Repaint each layer `keys` names (`layers/<tag>`) with the job
+    drawing's colour wherever it shows at rest, as the current layer
+    set puts it together, and give the result as that layer's new
+    current version. With `preview`, change nothing and answer with a
+    PNG of each layer before and after.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_repaint"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    keys: list[str]
+    # Repaint only within `[x0, y0, x1, y1]`, canvas pixels, the far
+    # edges excluded.
+    within: tuple[int, int, int, int] | None = None
+    # Keep this many pixels away from the edge of what shows; 1 when
+    # absent.
+    erode: int | None = None
+    preview: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class CharacterJobRig:
     """Rig the job's current files with its settings into the session's
     model, as one undoable edit. A model that held anything is saved as
@@ -1733,6 +1762,23 @@ class Preview:
     # Draw this saved version's model rather than the live one. Not for a
     # tuning preview, which draws the live model tuned.
     version: int | None = None
+    # Frame on what this humanoid zone (`head`, `full_body` or an
+    # author's own key) draws in the pose asked for; not with `camera`.
+    focus: str | None = None
+    # Multiplies the pixels per world unit, and the picture's size with
+    # them.
+    scale: float | None = None
+    # Draw three labelled panels left to right: this, the model, and
+    # where the two differ.
+    beside: Beside | None = None
+    # With `beside`: draw one tile of the framed area cut into a grid, at
+    # a scale where one drawing pixel is at least one output pixel.
+    tile: PreviewTile | None = None
+    # One labelled sheet, a cell per pose, each set over the options' own
+    # pose; not with `beside`.
+    poses: list[PreviewPose] = field(default_factory=list)
+    # Cells per row of a pose sheet; about square when absent.
+    columns: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2887,6 +2933,12 @@ class ClipRender:
     # Write each cell's time in its top-left corner. The label covers
     # the corner's pixels and nothing else.
     labels: bool = False
+    # Draw the same moments on this saved version too, a row each,
+    # each row labelled with what it draws; not with `columns`.
+    beside: int | None = None
+    # Draw only these parts, as a preview's `keep` names them; masks
+    # still clip them.
+    keep: list[NodeId] | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -3177,6 +3229,7 @@ Command = (
     | CharacterJobFileSelect
     | CharacterJobFileGive
     | CharacterJobFileGet
+    | CharacterJobRepaint
     | CharacterJobRig
     | SessionOpen
     | SessionFork
@@ -3325,6 +3378,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "character_job_file_select": CharacterJobFileSelect,
     "character_job_file_give": CharacterJobFileGive,
     "character_job_file_get": CharacterJobFileGet,
+    "character_job_repaint": CharacterJobRepaint,
     "character_job_rig": CharacterJobRig,
     "session_open": SessionOpen,
     "session_fork": SessionFork,
@@ -3486,6 +3540,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "character_job_file_select": CommandKind.SERVER_QUERY,
     "character_job_file_give": CommandKind.SERVER_QUERY,
     "character_job_file_get": CommandKind.SERVER_QUERY,
+    "character_job_repaint": CommandKind.SERVER_QUERY,
     "character_job_rig": CommandKind.EDIT,
     "session_open": CommandKind.EDIT,
     "session_fork": CommandKind.EDIT,
@@ -3696,6 +3751,10 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
         False,
     ),
     "character_job_file_get": CommandBytes(
+        (),
+        True,
+    ),
+    "character_job_repaint": CommandBytes(
         (),
         True,
     ),
@@ -3952,6 +4011,7 @@ ServerQueryCommand = (
     | CharacterJobFileSelect
     | CharacterJobFileGive
     | CharacterJobFileGet
+    | CharacterJobRepaint
     | ModelExport
     | SessionList
     | ExportClm
@@ -6287,8 +6347,11 @@ class ClipRenderInfo:
     # The zone every frame was framed on: the one asked for, or `head`
     # for a clip that moves only the face through a wider camera.
     focus: str | None = None
-    # In reading order.
+    # In reading order: with `beside`, the first row's and then the
+    # other version's.
     cells: list[SheetCell]
+    # The version drawn in the second row, beside the first.
+    beside: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -6304,6 +6367,9 @@ class SheetCell:
     # Its top-left corner in the PNG, in pixels.
     x: int
     y: int
+    # The saved version it draws, on a sheet beside another version;
+    # absent for the model the render was asked for.
+    version: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -6773,6 +6839,103 @@ class PreviewOptions:
     # Draw this saved version's model rather than the live one. Not for a
     # tuning preview, which draws the live model tuned.
     version: int | None = None
+    # Frame on what this humanoid zone (`head`, `full_body` or an
+    # author's own key) draws in the pose asked for; not with `camera`.
+    focus: str | None = None
+    # Multiplies the pixels per world unit, and the picture's size with
+    # them.
+    scale: float | None = None
+    # Draw three labelled panels left to right: this, the model, and
+    # where the two differ.
+    beside: Beside | None = None
+    # With `beside`: draw one tile of the framed area cut into a grid, at
+    # a scale where one drawing pixel is at least one output pixel.
+    tile: PreviewTile | None = None
+    # One labelled sheet, a cell per pose, each set over the options' own
+    # pose; not with `beside`.
+    poses: list[PreviewPose] = field(default_factory=list)
+    # Cells per row of a pose sheet; about square when absent.
+    columns: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class BesideDrawing:
+    """The character job's drawing, placed as `check_rest` places it."""
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "drawing"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class BesideVersion:
+    """A saved version of the model, drawn the same way."""
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "version"
+
+    version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# What a beside preview holds the model against.
+Beside = (
+    BesideDrawing
+    | BesideVersion
+)
+
+BESIDE_VARIANTS: dict[str, type[Beside]] = {
+    "drawing": BesideDrawing,
+    "version": BesideVersion,
+}
+
+
+def parse_beside(message: Mapping[str, Any]) -> Beside:
+    """One JSON object as the Beside it is, by its "kind" tag."""
+    tag = message.get("kind")
+    found = BESIDE_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no Beside carries the kind {tag!r}")
+    return _decode_class(found, message)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreviewTile:
+    """One tile of a beside preview's framed area."""
+
+    # Columns and rows the framed area is cut into.
+    grid: tuple[int, int]
+    # Its column and row, from the top left, counted from 0.
+    at: tuple[int, int]
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreviewPose:
+    """One cell of a pose sheet: inputs set over the preview's own, in the
+    order given, which its label keeps.
+    """
+
+    inputs: list[PoseInput]
+
+
+@dataclass(frozen=True, kw_only=True)
+class PoseInput:
+    kind: PoseInputKind
+    name: str
+    value: float
+
+
+class PoseInputKind(StrEnum):
+    PARAM = "param"
+    CONTROL = "control"
+    EXPRESSION = "expression"
+    VISEME = "viseme"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -7394,6 +7557,20 @@ class ResponseBodyCharacterJobFile:
 
     key: str
     version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCharacterJobRepainted:
+    """Each layer a repaint took, in the order asked."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "character_job_repainted"
+
+    layers: list[RepaintedLayer]
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -8159,6 +8336,7 @@ ResponseBody = (
     | ResponseBodyBrief
     | ResponseBodyCharacterJob
     | ResponseBodyCharacterJobFile
+    | ResponseBodyCharacterJobRepainted
     | ResponseBodyCharacterJobRun
     | ResponseBodyCharacterJobRigged
     | ResponseBodySaved
@@ -8242,6 +8420,7 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "brief": ResponseBodyBrief,
     "character_job": ResponseBodyCharacterJob,
     "character_job_file": ResponseBodyCharacterJobFile,
+    "character_job_repainted": ResponseBodyCharacterJobRepainted,
     "character_job_run": ResponseBodyCharacterJobRun,
     "character_job_rigged": ResponseBodyCharacterJobRigged,
     "saved": ResponseBodySaved,
@@ -8678,6 +8857,54 @@ class PreviewInfo:
 
     width: int
     height: int
+    # What it was framed through; on a sheet, every cell.
+    camera: Camera | None = None
+    # Each labelled panel or cell, in reading order; empty for a lone
+    # picture.
+    panels: list[PreviewPanel] = field(default_factory=list)
+    # With `beside`, how much of the framed area differs.
+    differs: PreviewDiffers | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreviewPanel:
+    """A labelled picture within a preview's PNG."""
+
+    label: str
+    # Its top-left corner and size in pixels, its label band included.
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreviewDiffers:
+    """Where a beside preview's two sides differ, counted as `check_rest`
+    counts: at the drawing's resolution against the drawing, else at the
+    picture's.
+    """
+
+    # Pixels either side draws.
+    character_pixels: int
+    # Of those, the ones that differ with no close pixel beside them.
+    differing_pixels: int
+    # `differing_pixels` as a percentage of `character_pixels`.
+    differs: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class RepaintedLayer:
+    """What a repaint did to one layer."""
+
+    key: str
+    # Texels that show at rest, which took the drawing's colour.
+    shown: int
+    # Of those, the ones whose colour changed.
+    changed: int
+    # The layer's version now current; absent for a preview, or when
+    # nothing changed.
+    version: int | None = None
 
 
 class ApiKeySource(StrEnum):
@@ -9185,6 +9412,7 @@ __all__ = [
     "CharacterJobFileSelect",
     "CharacterJobFileGive",
     "CharacterJobFileGet",
+    "CharacterJobRepaint",
     "CharacterJobRig",
     "SessionOpen",
     "SessionFork",
@@ -9543,6 +9771,15 @@ __all__ = [
     "ClipKeyframe",
     "LaneInterpolation",
     "PreviewOptions",
+    "BesideDrawing",
+    "BesideVersion",
+    "Beside",
+    "BESIDE_VARIANTS",
+    "parse_beside",
+    "PreviewTile",
+    "PreviewPose",
+    "PoseInput",
+    "PoseInputKind",
     "LiveInput",
     "PreviewBackground",
     "ReplyOk",
@@ -9584,6 +9821,7 @@ __all__ = [
     "ResponseBodyBrief",
     "ResponseBodyCharacterJob",
     "ResponseBodyCharacterJobFile",
+    "ResponseBodyCharacterJobRepainted",
     "ResponseBodyCharacterJobRun",
     "ResponseBodyCharacterJobRigged",
     "ResponseBodySaved",
@@ -9665,6 +9903,9 @@ __all__ = [
     "SlotInfo",
     "WeldInfo",
     "PreviewInfo",
+    "PreviewPanel",
+    "PreviewDiffers",
+    "RepaintedLayer",
     "ApiKeySource",
     "ImageService",
     "JobUnit",

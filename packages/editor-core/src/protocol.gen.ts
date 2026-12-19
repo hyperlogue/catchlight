@@ -124,6 +124,22 @@ export type Command =
     version?: number | null,
   }
   | {
+    "cmd": "character_job_repaint",
+    session: SessionId,
+    keys: Array<string>,
+    /**
+     * Repaint only within `[x0, y0, x1, y1]`, canvas pixels, the far
+     * edges excluded.
+     */
+    within?: [number, number, number, number] | null,
+    /**
+     * Keep this many pixels away from the edge of what shows; 1 when
+     * absent.
+     */
+    erode?: number | null,
+    preview?: boolean,
+  }
+  | {
     "cmd": "character_job_rig",
     session: SessionId,
     replace_hand_edits?: boolean,
@@ -611,6 +627,35 @@ export type Command =
      * tuning preview, which draws the live model tuned.
      */
     version?: number | null,
+    /**
+     * Frame on what this humanoid zone (`head`, `full_body` or an
+     * author's own key) draws in the pose asked for; not with `camera`.
+     */
+    focus?: string | null,
+    /**
+     * Multiplies the pixels per world unit, and the picture's size with
+     * them.
+     */
+    scale?: number | null,
+    /**
+     * Draw three labelled panels left to right: this, the model, and
+     * where the two differ.
+     */
+    beside?: Beside | null,
+    /**
+     * With `beside`: draw one tile of the framed area cut into a grid, at
+     * a scale where one drawing pixel is at least one output pixel.
+     */
+    tile?: PreviewTile | null,
+    /**
+     * One labelled sheet, a cell per pose, each set over the options' own
+     * pose; not with `beside`.
+     */
+    poses?: Array<PreviewPose>,
+    /**
+     * Cells per row of a pose sheet; about square when absent.
+     */
+    columns?: number | null,
   }
   | {
     "cmd": "structure_json_import",
@@ -1064,6 +1109,16 @@ export type Command =
      * the corner's pixels and nothing else.
      */
     labels?: boolean,
+    /**
+     * Draw the same moments on this saved version too, a row each,
+     * each row labelled with what it draws; not with `columns`.
+     */
+    beside?: number | null,
+    /**
+     * Draw only these parts, as a preview's `keep` names them; masks
+     * still clip them.
+     */
+    keep?: Array<NodeId> | null,
   }
   | {
     "cmd": "version_save",
@@ -2832,9 +2887,14 @@ export type ClipRenderInfo = {
    */
   focus?: string | null,
   /**
-   * In reading order.
+   * In reading order: with `beside`, the first row's and then the
+   * other version's.
    */
   cells: Array<SheetCell>,
+  /**
+   * The version drawn in the second row, beside the first.
+   */
+  beside?: number | null,
 };
 
 /**
@@ -2856,6 +2916,11 @@ export type SheetCell = {
    */
   x: number,
   y: number,
+  /**
+   * The saved version it draws, on a sheet beside another version;
+   * absent for the model the render was asked for.
+   */
+  version?: number | null,
 };
 
 /**
@@ -3200,7 +3265,82 @@ export type PreviewOptions = {
    * tuning preview, which draws the live model tuned.
    */
   version?: number | null,
+  /**
+   * Frame on what this humanoid zone (`head`, `full_body` or an
+   * author's own key) draws in the pose asked for; not with `camera`.
+   */
+  focus?: string | null,
+  /**
+   * Multiplies the pixels per world unit, and the picture's size with
+   * them.
+   */
+  scale?: number | null,
+  /**
+   * Draw three labelled panels left to right: this, the model, and
+   * where the two differ.
+   */
+  beside?: Beside | null,
+  /**
+   * With `beside`: draw one tile of the framed area cut into a grid, at
+   * a scale where one drawing pixel is at least one output pixel.
+   */
+  tile?: PreviewTile | null,
+  /**
+   * One labelled sheet, a cell per pose, each set over the options' own
+   * pose; not with `beside`.
+   */
+  poses?: Array<PreviewPose>,
+  /**
+   * Cells per row of a pose sheet; about square when absent.
+   */
+  columns?: number | null,
 };
+
+/**
+ * What a beside preview holds the model against.
+ */
+export type Beside =
+  | {
+    "kind": "drawing"
+  }
+  | {
+    "kind": "version",
+    version: number,
+  };
+
+/**
+ * One tile of a beside preview's framed area.
+ */
+export type PreviewTile = {
+  /**
+   * Columns and rows the framed area is cut into.
+   */
+  grid: [number, number],
+  /**
+   * Its column and row, from the top left, counted from 0.
+   */
+  at: [number, number],
+};
+
+/**
+ * One cell of a pose sheet: inputs set over the preview's own, in the
+ * order given, which its label keeps.
+ */
+export type PreviewPose = {
+  inputs: Array<PoseInput>,
+};
+
+export type PoseInput = {
+  kind: PoseInputKind,
+  name: string,
+  value: number,
+};
+
+export type PoseInputKind =
+  | "param"
+  | "control"
+  | "expression"
+  | "viseme";
 
 /**
  * A live input by name: a control's value, or an expression's or viseme's
@@ -3479,6 +3619,10 @@ export type ResponseBody =
     "result": "character_job_file",
     key: string,
     version: number,
+  }
+  | {
+    "result": "character_job_repainted",
+    layers: Array<RepaintedLayer>,
   }
   | {
     "result": "character_job_run",
@@ -4056,6 +4200,73 @@ export type WeldInfo = {
 export type PreviewInfo = {
   width: number,
   height: number,
+  /**
+   * What it was framed through; on a sheet, every cell.
+   */
+  camera?: Camera | null,
+  /**
+   * Each labelled panel or cell, in reading order; empty for a lone
+   * picture.
+   */
+  panels?: Array<PreviewPanel>,
+  /**
+   * With `beside`, how much of the framed area differs.
+   */
+  differs?: PreviewDiffers | null,
+};
+
+/**
+ * A labelled picture within a preview's PNG.
+ */
+export type PreviewPanel = {
+  label: string,
+  /**
+   * Its top-left corner and size in pixels, its label band included.
+   */
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+};
+
+/**
+ * Where a beside preview's two sides differ, counted as `check_rest`
+ * counts: at the drawing's resolution against the drawing, else at the
+ * picture's.
+ */
+export type PreviewDiffers = {
+  /**
+   * Pixels either side draws.
+   */
+  character_pixels: number,
+  /**
+   * Of those, the ones that differ with no close pixel beside them.
+   */
+  differing_pixels: number,
+  /**
+   * `differing_pixels` as a percentage of `character_pixels`.
+   */
+  differs: number,
+};
+
+/**
+ * What a repaint did to one layer.
+ */
+export type RepaintedLayer = {
+  key: string,
+  /**
+   * Texels that show at rest, which took the drawing's colour.
+   */
+  shown: number,
+  /**
+   * Of those, the ones whose colour changed.
+   */
+  changed: number,
+  /**
+   * The layer's version now current; absent for a preview, or when
+   * nothing changed.
+   */
+  version?: number | null,
 };
 
 /**
@@ -4667,6 +4878,7 @@ export type ServerQueryCommandTag =
   | "character_job_file_select"
   | "character_job_file_give"
   | "character_job_file_get"
+  | "character_job_repaint"
   | "model_export"
   | "session_list"
   | "clm_export"
@@ -4797,6 +5009,10 @@ export const COMMAND_BYTES: Record<
     payload: false,
   },
   character_job_file_get: {
+    attachments: [],
+    payload: true,
+  },
+  character_job_repaint: {
     attachments: [],
     payload: true,
   },
