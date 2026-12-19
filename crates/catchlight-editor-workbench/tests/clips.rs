@@ -2073,6 +2073,81 @@ fn a_threads_box_is_drawn_where_show_plays_a_reply_on_a_replay() {
 }
 
 #[test]
+fn a_selected_threads_spot_is_drawn_at_its_moment_or_inside_its_span() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    let boxed = catchlight_editor_protocol::ReviewSpot {
+        min: [-50.0, 900.0],
+        max: [50.0, 1100.0],
+        parts: Vec::new(),
+    };
+    let add = |from, to| {
+        let ResponseBody::ReviewThread { thread } = body(bench.agent(Command::ReviewThreadAdd {
+            session,
+            target: ReviewTarget::Model,
+            author: ReviewAuthor::Human {
+                id: Some("u1".into()),
+                name: Some("Ana".into()),
+            },
+            body: "A pale line here".into(),
+            pose: Vec::new(),
+            images: Vec::new(),
+            key: None,
+            version: None,
+            place: Some(ReviewPlace {
+                moment: Some(ClipMoment {
+                    clip,
+                    revision: 1,
+                    from,
+                    to,
+                }),
+                camera: None,
+                spot: Some(boxed.clone()),
+                parts: Vec::new(),
+                compare: None,
+                nudge: None,
+            }),
+            options: Vec::new(),
+        })) else {
+            panic!()
+        };
+        thread
+    };
+    let at_moment = add(0.5, None);
+    let over_span = add(0.5, Some(1.0));
+    bench.workbench.pump();
+    let spots = |wb: &Workbench| wb.shown(session).unwrap().scene().lock().spots();
+
+    let first = at_moment.comments[0].comment;
+    bench
+        .workbench
+        .show_place(session, at_moment.thread, first)
+        .unwrap();
+    bench.settle();
+    assert_eq!(spots(&bench.workbench).len(), 1, "Show draws it");
+    bench.workbench.play_clip(session).unwrap();
+    frame(&mut bench, session, 0);
+    frame(&mut bench, session, 1000);
+    let wb = &mut bench.workbench;
+    assert!(at(wb, session).playing);
+    assert!(spots(wb).is_empty(), "a second on, playing");
+    wb.pause_clip(session).unwrap();
+    wb.seek_clip(session, 0.5).unwrap();
+    wb.pump();
+    assert_eq!(spots(wb).len(), 1, "back on its moment");
+    wb.seek_clip(session, 0.75).unwrap();
+    wb.pump();
+    assert!(spots(wb).is_empty(), "past half a frame of it");
+
+    wb.focus_thread(session, Some(over_span.thread)).unwrap();
+    wb.pump();
+    assert_eq!(spots(wb).len(), 1, "inside the span");
+    wb.seek_clip(session, 1.5).unwrap();
+    wb.pump();
+    assert!(spots(wb).is_empty(), "after the span");
+}
+
+#[test]
 fn whatever_opens_a_comment_form_asks_the_panel_to_bring_it_into_view() {
     use catchlight_editor_workbench::panels::review::DraftAt;
     let (mut bench, session, _dir) = lan();

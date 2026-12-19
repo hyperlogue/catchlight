@@ -478,8 +478,8 @@ impl Workbench {
     /// The spots to draw on every view the held clip plays on: the one
     /// being pressed; the one left, and the composer's, on their own
     /// moment alone; and those of the thread being read, on its clip or a
-    /// replay of it. A spot left that no composer holds is dropped once
-    /// the clip plays, moves or changes.
+    /// replay of it, at its moment or inside its span. A spot left that no
+    /// composer holds is dropped once the clip plays, moves or changes.
     pub(crate) fn follow_spots(&mut self) {
         let sessions: Vec<SessionId> = self.replicas.keys().copied().collect();
         for session in sessions {
@@ -496,7 +496,7 @@ impl Workbench {
                     ClipRef::Review(clip) => Some(clip),
                     ClipRef::Animation(_) => None,
                 });
-            let drawn = |spot: &ReviewSpot, at: Option<f32>| Spot {
+            let drawn = |spot: &ReviewSpot, at: Option<[f32; 2]>| Spot {
                 corners: [Vec2::from(spot.min), Vec2::from(spot.max)],
                 at,
             };
@@ -516,14 +516,14 @@ impl Workbench {
                 }
                 let left = timeline.left.as_ref().filter(|left| left.clip == held);
                 if let Some(left) = left {
-                    spots.push(drawn(&left.spot, Some(left.time)));
+                    spots.push(drawn(&left.spot, Some([left.time; 2])));
                 }
                 if let Some(place) = &review.placing
                     && let Some(spot) = &place.spot
                     && left.is_none_or(|left| left.spot != *spot)
                     && let Some(moment) = place.moment.filter(|m| m.clip == held)
                 {
-                    spots.push(drawn(spot, moment.to.is_none().then_some(moment.from)));
+                    spots.push(drawn(spot, moment.to.is_none().then_some([moment.from; 2])));
                 }
                 if let Some(focused) = review.focused {
                     let clips = self.review_clips(session);
@@ -535,13 +535,11 @@ impl Workbench {
                                 .comments
                                 .iter()
                                 .filter_map(|c| c.place.as_ref())
-                                .filter(|p| {
-                                    p.moment.is_some_and(|m| {
-                                        places::replayed_from(&clips, m.clip) == origin
-                                    })
-                                })
-                                .filter_map(|p| p.spot.as_ref())
-                                .map(|spot| drawn(spot, None)),
+                                .filter_map(|p| Some((p.moment?, p.spot.as_ref()?)))
+                                .filter(|(m, _)| places::replayed_from(&clips, m.clip) == origin)
+                                .map(|(m, spot)| {
+                                    drawn(spot, Some([m.from, m.to.unwrap_or(m.from)]))
+                                }),
                         );
                     }
                 }

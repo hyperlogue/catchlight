@@ -54,10 +54,10 @@ pub struct Scene {
 pub struct Spot {
     /// Its two corners in world units; a point has them equal.
     pub corners: [Vec2; 2],
-    /// Seconds into the held clip it was left at: it is drawn only while
-    /// the clip is within half a frame of them. `None` draws it at every
-    /// time.
-    pub at: Option<f32>,
+    /// Seconds into the held clip it belongs to, from and to, equal for a
+    /// moment: it is drawn only while the clip is within half a frame of
+    /// them. `None` draws it at every time.
+    pub at: Option<[f32; 2]>,
 }
 
 /// What the overlay draws of a nudge.
@@ -416,7 +416,10 @@ impl Scene {
             .iter()
             .filter(|spot| match (spot.at, now) {
                 (None, _) => true,
-                (Some(at), Some((time, step))) => (time - at).abs() <= step / 2.0 + 1e-4,
+                (Some([from, to]), Some((time, step))) => {
+                    let slack = step / 2.0 + 1e-4;
+                    time >= from - slack && time <= to + slack
+                }
                 (Some(_), None) => false,
             })
             .map(|spot| spot.corners)
