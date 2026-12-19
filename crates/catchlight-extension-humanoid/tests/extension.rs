@@ -309,3 +309,38 @@ fn copying_values_over_others_leaves_exactly_the_source() {
     copy.clone_from(&source);
     assert_eq!(copy, source);
 }
+
+#[test]
+fn limb_controls_mapped_before_they_were_standard_load_as_standard() {
+    use catchlight_core::extension::RawExtension;
+
+    let humanoid = Humanoid::decode(RawExtension {
+        version: 2,
+        refs: vec![IdRef::Param(pid("smile")), IdRef::Param(pid("brow"))],
+        payload: Payload::Json(serde_json::json!({
+            "controls": {
+                "elbow_left_bend": {"param": 0, "stops": [-1.0, 0.0, 1.0]},
+                "shoulder_right_swing": {"param": 1, "stops": [-1.0, 0.0, 1.0]}
+            }
+        })),
+    })
+    .unwrap();
+    assert_eq!(
+        humanoid.mapping("elbow_left_bend"),
+        Some(map("smile", [-1.0, 0.0, 1.0]))
+    );
+    assert!(humanoid.check(&rig()).is_empty());
+    for joint in [
+        "shoulder_{}_swing",
+        "elbow_{}_bend",
+        "wrist_{}_bend",
+        "knee_{}_bend",
+        "ankle_{}_bend",
+    ] {
+        for side in ["left", "right"] {
+            let name = joint.replace("{}", side);
+            let control = catchlight_extension_humanoid::control(&name);
+            assert!(control.is_some_and(|c| !c.one_sided), "{name}");
+        }
+    }
+}

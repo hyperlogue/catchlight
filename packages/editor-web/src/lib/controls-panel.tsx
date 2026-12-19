@@ -28,7 +28,8 @@ import { useNodeInfo, useParams, useTree } from "./replica.js";
 /** Headings in order, each with the name prefixes it collects. */
 export const CONTROL_GROUPS: readonly (readonly [string, readonly string[]])[] = [
   ["Head", ["head_"]],
-  ["Body", ["body_", "leg_"]],
+  ["Body", ["body_", "leg_", "knee_", "ankle_"]],
+  ["Arms", ["shoulder_", "elbow_", "wrist_"]],
   ["Eyes", ["eye_"]],
   ["Brows", ["brow_"]],
   ["Cheeks", ["cheek_", "blush"]],

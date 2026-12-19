@@ -175,8 +175,7 @@ The rig now carries the sleeve's drawn outline under the shirt. A gap that
 still opens on a full outward swing is hidden paint the layer never had:
 extend the sleeve's hidden edge in the job, or keep the swing short of it
 by mapping less of the param, such as `humanoid map shoulder_left_swing
-shoulder_left_swing --stops -0.7,0,1 --nonstandard` (the arm controls are
-outside the standard list). Check: the `body` clip's
+shoulder_left_swing --stops -0.7,0,1`. Check: the `body` clip's
 `shoulder_* -1` and `body_roll` moments, and `check seams`.
 
 ## 11. "A bow inflates the chest" (3 of 16)

@@ -54,6 +54,11 @@ fn it_fills_only_the_face_controls() {
             .map(|c| c.name)
             .filter(|n| !n.starts_with("head_") && !n.starts_with("body_"))
             .filter(|n| !n.starts_with("leg_") && *n != "blush")
+            .filter(|n| {
+                !["shoulder_", "elbow_", "wrist_", "knee_", "ankle_"]
+                    .iter()
+                    .any(|limb| n.starts_with(limb))
+            })
             .collect();
         face.sort_unstable();
         face

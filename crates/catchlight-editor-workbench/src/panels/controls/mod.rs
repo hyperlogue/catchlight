@@ -30,9 +30,10 @@ pub use marks::{
 
 /// Headings in order, each with the name prefixes it collects; any other
 /// control goes under [`OTHER_GROUP`].
-pub const CONTROL_GROUPS: [(&str, &[&str]); 6] = [
+pub const CONTROL_GROUPS: [(&str, &[&str]); 7] = [
     ("Head", &["head_"]),
-    ("Body", &["body_", "leg_"]),
+    ("Body", &["body_", "leg_", "knee_", "ankle_"]),
+    ("Arms", &["shoulder_", "elbow_", "wrist_"]),
     ("Eyes", &["eye_"]),
     ("Brows", &["brow_"]),
     ("Cheeks", &["cheek_", "blush"]),

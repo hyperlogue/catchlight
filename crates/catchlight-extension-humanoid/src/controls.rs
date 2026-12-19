@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 /// One of the standard humanoid controls. Left and right are the character's
 /// own; positive x is toward the character's left, positive y up. A yaw or a
 /// roll is positive turning or tilting toward the character's left, a pitch
-/// positive looking up.
+/// positive looking up. A leg's swing is positive moving its foot toward the
+/// character's left. The arm and leg joints mirror instead: at +1 a
+/// shoulder swings its arm in across the body, and an elbow, a wrist, a knee
+/// or an ankle turns the piece below it toward the body's middle; at -1 each
+/// turns out, away from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Control {
     pub name: &'static str,
@@ -44,7 +48,7 @@ const fn one(name: &'static str) -> Control {
 }
 
 /// The standard controls: the two-sided ones, then the one-sided ones.
-pub const CONTROLS: [Control; 35] = [
+pub const CONTROLS: [Control; 45] = [
     two("head_yaw"),
     two("head_pitch"),
     two("head_roll"),
@@ -55,6 +59,16 @@ pub const CONTROLS: [Control; 35] = [
     two("body_move_y"),
     two("leg_left_swing"),
     two("leg_right_swing"),
+    two("shoulder_left_swing"),
+    two("shoulder_right_swing"),
+    two("elbow_left_bend"),
+    two("elbow_right_bend"),
+    two("wrist_left_bend"),
+    two("wrist_right_bend"),
+    two("knee_left_bend"),
+    two("knee_right_bend"),
+    two("ankle_left_bend"),
+    two("ankle_right_bend"),
     two("eye_left_open"),
     two("eye_right_open"),
     two("eye_left_gaze_x"),

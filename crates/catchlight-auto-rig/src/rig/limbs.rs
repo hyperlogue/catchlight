@@ -61,13 +61,6 @@ impl Segment {
     }
 }
 
-pub fn controls() -> impl Iterator<Item = String> {
-    ARM.into_iter()
-        .chain(LEG)
-        .filter(|s| s.joint != "hip")
-        .flat_map(|s| SIDES.map(|side| s.control(side)))
-}
-
 /// Every arm piece's side and layer name.
 pub fn arm_pieces() -> impl Iterator<Item = (&'static str, String)> {
     SIDES
@@ -431,6 +424,19 @@ mod tests {
     use super::*;
     use crate::grid::Rgba8;
     use crate::rig::layers::Layer;
+
+    #[test]
+    fn every_joint_drives_a_standard_control() {
+        for segment in ARM.into_iter().chain(LEG) {
+            for side in SIDES {
+                let name = segment.control(side);
+                assert!(
+                    catchlight_extension_humanoid::control(&name).is_some(),
+                    "{name}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn two_arms_brought_in_and_bent_meet_instead_of_crossing() {
