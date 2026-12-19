@@ -206,8 +206,8 @@ catchlight-editor-cli --note "eyes taken from the drawing" character-job repaint
 ```
 
 Lashes and irises take no erosion, or their thin strokes vanish. The
-white must be plain where the iris moves, or the drawn iris shows as a
-ghost at full gaze. Check against playbook 9: the `eyes` clip's gaze,
+white must be plain where the iris moves: where `--preview` shows the
+drawn iris's outline in it, raise `--erode`. Check against playbook 9: the `eyes` clip's gaze,
 half blink and closed moments, and the `head` extremes.
 
 ## 8. The neck stretches on a nod up
