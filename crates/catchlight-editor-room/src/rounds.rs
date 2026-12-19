@@ -5,7 +5,7 @@
 //! in for undo outside manual mode so the person never undoes half of an
 //! agent's round.
 
-use catchlight_editor_protocol::ReviewAuthor;
+use catchlight_editor_protocol::{ReviewAuthor, VersionInfo};
 use serde::{Deserialize, Serialize};
 
 use super::view::{Side, Which};
@@ -56,6 +56,29 @@ pub struct RoundsStrip {
 /// Why going back waits: there is nothing saved to go back to.
 pub const NO_VERSION: &str = "There is no saved version to go back to yet.";
 
+/// A version the host saved on its own, as before a re-rig, by its mark or
+/// in an older project by its label, which nothing in the review points at:
+/// no clip was written for it, no comment points at it or offers it, and
+/// the person did not accept it. The rounds strip, the round card and
+/// Compare leave these out.
+#[must_use]
+pub fn automatic(version: &VersionInfo, facts: &Facts<'_>) -> bool {
+    let v = version.version;
+    let labelled = version
+        .label
+        .as_deref()
+        .is_some_and(|label| facts.automatic_labels.contains(&label.trim()));
+    let pointed = facts.accepted == Some(v)
+        || facts.clips.iter().any(|clip| clip.version == Some(v))
+        || facts
+            .review
+            .threads
+            .iter()
+            .flat_map(|t| &t.comments)
+            .any(|c| c.version == Some(v) || c.options.contains(&v));
+    (version.automatic || labelled) && !pointed
+}
+
 /// "Go back to vN".
 #[must_use]
 pub fn go_back_label(version: u64) -> String {
@@ -79,9 +102,9 @@ pub fn strip(
             None
         }
     };
+    let rounds = facts.rounds();
     RoundsStrip {
-        chips: facts
-            .versions
+        chips: rounds
             .iter()
             .map(|v| {
                 let (by, who) = match &v.author {
@@ -117,6 +140,6 @@ pub fn strip(
             selected: shown.is_none() && comparing.is_none(),
             side: side_of(Side::Live),
         },
-        empty: facts.versions.is_empty().then_some("No rounds yet"),
+        empty: rounds.is_empty().then_some("No rounds yet"),
     }
 }

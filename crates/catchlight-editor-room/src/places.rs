@@ -5,7 +5,8 @@
 //! besides. "Show" on an agent's comment plays its place.
 
 use catchlight_editor_protocol::{
-    Camera, ClipFrames, Command, NodeId, ReviewPlace, ReviewSpot, SessionId, ThreadId, ThreadStatus,
+    Camera, ClipFrames, ClipMoment, Command, NodeId, ReviewPlace, ReviewSpot, SessionId, ThreadId,
+    ThreadStatus,
 };
 use serde::Serialize;
 
@@ -73,17 +74,30 @@ pub fn chip(
         }
         label.push_str(&format!("{title} · {when}"));
     }
+    if let Some(nudge) = &place.nudge {
+        let said = match nudge.nodes.as_slice() {
+            [one] => format!("nudged {}", name(&one.node)),
+            many => format!("nudged {} parts", many.len()),
+        };
+        if label.is_empty() {
+            label = format!("N{}", &said[1..]);
+        } else {
+            label.push_str(&format!(" · {said}"));
+        }
+    }
     if label.is_empty() {
         return None;
     }
-    if let Some(spot) = &place.spot {
+    // A nudge's parts are the ones it nudged, named already.
+    let spot = place.spot.as_ref().filter(|_| place.nudge.is_none());
+    if let Some(spot) = spot {
         let parts: Vec<String> = spot.parts.iter().take(2).map(&name).collect();
         if parts.is_empty() {
             label.push_str(" · spot");
         } else {
             label.push_str(&format!(" · spot on {}", parts.join(", ")));
         }
-    } else if !place.parts.is_empty() {
+    } else if !place.parts.is_empty() && place.nudge.is_none() {
         let parts: Vec<String> = place.parts.iter().take(2).map(&name).collect();
         label.push_str(&format!(" · on {}", parts.join(", ")));
     }
@@ -91,10 +105,13 @@ pub fn chip(
         label,
         title: if place.compare.is_some() {
             "Play this place on both versions, side by side"
+        } else if place.nudge.is_some() {
+            "Show this nudge where it was made"
         } else {
             "Play this place in the clip"
         },
-        show: agent.then_some("Show"),
+        // A nudge shows again for whoever made it.
+        show: (agent || place.nudge.is_some()).then_some("Show"),
     })
 }
 
@@ -160,9 +177,10 @@ pub struct FrameAsk {
     pub thread: ThreadId,
     pub comment: u64,
     pub body: String,
-    pub clip: u64,
-    pub from: f32,
-    pub to: Option<f32>,
+    /// `None` for a nudge made at the thread's pose.
+    pub moment: Option<ClipMoment>,
+    /// Drawn beside the frame it was made on, in place of that frame.
+    pub nudged: bool,
     /// The live revision the comment was written on.
     pub revision: u64,
     pub version: Option<u64>,
@@ -192,13 +210,14 @@ impl FrameAsk {
     fn draw(
         &self,
         session: SessionId,
+        clip: u64,
         frames: ClipFrames,
         camera: Option<Camera>,
         size: [u32; 2],
     ) -> FrameDraw {
         let render = |revision: Option<u64>| Command::ClipRender {
             session,
-            clip: Some(self.clip),
+            clip: Some(clip),
             animation: None,
             frames: frames.clone(),
             version: self.version,
@@ -224,23 +243,45 @@ impl FrameAsk {
         }
     }
 
-    /// The pictures to draw, in order: the moment's frame or the span's
-    /// sheet, close around the spot when there is one, then the whole frame
-    /// while the comment has room for it.
+    /// The pictures to draw, in order: a nudge beside the frame it was
+    /// made on; else the moment's frame or the span's sheet, close around
+    /// the spot when there is one, then the whole frame while the comment
+    /// has room for it.
     #[must_use]
     pub fn draws(&self, session: SessionId) -> Vec<FrameDraw> {
-        let frames = match self.to {
-            None => ClipFrames::At { time: self.from },
+        if self.nudged {
+            return vec![FrameDraw {
+                command: Command::ReviewNudgeRender {
+                    session,
+                    thread: self.thread,
+                    comment: Some(self.comment),
+                    camera: None,
+                    size: Some(self.size),
+                },
+                fallback: None,
+            }];
+        }
+        let Some(moment) = self.moment else {
+            return Vec::new();
+        };
+        let frames = match moment.to {
+            None => ClipFrames::At { time: moment.from },
             Some(to) => ClipFrames::Span {
-                from: Some(self.from),
+                from: Some(moment.from),
                 to: Some(to),
                 count: SHEET_FRAMES,
             },
         };
-        let mut draws = vec![self.draw(session, frames, self.close.or(self.camera), self.size)];
+        let mut draws = vec![self.draw(
+            session,
+            moment.clip,
+            frames,
+            self.close.or(self.camera),
+            self.size,
+        )];
         if self.close.is_some() && self.room > 1 {
-            let whole = ClipFrames::At { time: self.from };
-            draws.push(self.draw(session, whole, self.camera, self.whole));
+            let whole = ClipFrames::At { time: moment.from };
+            draws.push(self.draw(session, moment.clip, whole, self.camera, self.whole));
         }
         draws
     }
@@ -248,17 +289,26 @@ impl FrameAsk {
     /// What says, for a notice, that this comment's frames went without.
     #[must_use]
     pub fn problem(&self, why: &str) -> String {
-        format!(
-            "The frames for your comment at {} could not be attached: {why}",
-            self.to
-                .map_or_else(|| seconds(self.from), |to| span_text(self.from, to))
-        )
+        format!("{}: {why}", self.problem_lead())
+    }
+
+    /// [`Self::problem`] before its reason.
+    #[must_use]
+    pub fn problem_lead(&self) -> String {
+        let at = self.moment.map_or_else(
+            || "the pose".to_owned(),
+            |m| {
+                m.to.map_or_else(|| seconds(m.from), |to| span_text(m.from, to))
+            },
+        );
+        let what = if self.nudged { "nudge" } else { "frames" };
+        format!("The {what} for your comment at {at} could not be attached")
     }
 }
 
 /// The frames Send draws: one for each unsent comment at a moment, a review
-/// sheet for each at a span, in a viewport of `viewport` pixels. A comment
-/// takes at most `max_images` pictures.
+/// sheet for each at a span, and a nudge beside its frame, in a viewport
+/// of `viewport` pixels. A comment takes at most `max_images` pictures.
 #[must_use]
 pub fn frames_to_send(facts: &Facts<'_>, viewport: [u32; 2], max_images: usize) -> Vec<FrameAsk> {
     let mut asks = Vec::new();
@@ -272,16 +322,18 @@ pub fn frames_to_send(facts: &Facts<'_>, viewport: [u32; 2], max_images: usize) 
             let Some(place) = &comment.place else {
                 continue;
             };
-            let Some(moment) = place.moment else {
+            let nudged = place.nudge.is_some();
+            if place.moment.is_none() && !nudged {
                 continue;
-            };
+            }
             let room = max_images.saturating_sub(comment.images.len());
             if room == 0 {
                 continue;
             }
+            let span = place.moment.is_some_and(|m| m.to.is_some());
             let size = frame_size(
                 viewport,
-                if moment.to.is_some() {
+                if span && !nudged {
                     CELL_SIDE
                 } else {
                     FRAME_SIDE
@@ -291,9 +343,8 @@ pub fn frames_to_send(facts: &Facts<'_>, viewport: [u32; 2], max_images: usize) 
                 thread: thread.thread,
                 comment: comment.comment,
                 body: comment.body.clone(),
-                clip: moment.clip,
-                from: moment.from,
-                to: moment.to,
+                moment: place.moment,
+                nudged,
                 revision: comment.rev,
                 version: comment.version,
                 camera: place.camera,
@@ -301,7 +352,9 @@ pub fn frames_to_send(facts: &Facts<'_>, viewport: [u32; 2], max_images: usize) 
                 close: place
                     .spot
                     .as_ref()
+                    .filter(|_| !nudged)
                     .and_then(|spot| spot_camera(spot, place.camera, size)),
+
                 whole: frame_size(viewport, FRAME_SIDE),
                 room,
             });

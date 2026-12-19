@@ -224,6 +224,11 @@ impl Room {
     }
 }
 
+/// The labels the host gave versions it saved on its own before it marked
+/// them, for projects saved then.
+pub(crate) const AUTOMATIC_LABELS: &[&str] =
+    &[catchlight_editor_server::character_job::BEFORE_RERIG];
+
 impl Workbench {
     /// What the shared room rules read, from what the host last listed.
     pub(crate) fn room_facts<'a>(
@@ -238,6 +243,7 @@ impl Workbench {
             review,
             clips,
             viewer: self.reviewer(),
+            automatic_labels: AUTOMATIC_LABELS,
         }
     }
 

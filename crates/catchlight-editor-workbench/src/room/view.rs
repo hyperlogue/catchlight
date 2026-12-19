@@ -18,77 +18,11 @@ use crate::replica::Replica;
 use crate::scene::{Pane, Panes, PixelRect, TimeLink};
 use crate::workbench::{Refusal, Workbench};
 
-/// What the viewport shows for a tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ViewMode {
-    /// The live model, moving as the agent edits it.
-    Live,
-    /// A saved version, held still and read-only.
-    Version,
-    /// Two sides at once.
-    Compare,
-}
-
-/// What one side of a compare shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Side {
-    Live,
-    Version(u64),
-    /// The brief's drawing ([`super::drawing`]).
-    Drawing,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Which {
-    A,
-    B,
-}
-
-impl Which {
-    #[must_use]
-    pub const fn other(self) -> Self {
-        match self {
-            Self::A => Self::B,
-            Self::B => Self::A,
-        }
-    }
-
-    #[must_use]
-    pub const fn letter(self) -> &'static str {
-        match self {
-            Self::A => "A",
-            Self::B => "B",
-        }
-    }
-}
-
-/// How a compare lays its two sides out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum CompareLayout {
-    /// Two panes, A at the left.
-    #[default]
-    SideBySide,
-    /// One pane, A left of a divider the person drags and B right of it.
-    Wipe,
-    /// One pane showing A or B, flipped by F or a button.
-    Flip,
-}
-
-/// What a compare keeps the same on both sides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Link {
-    /// Panning and zooming either side moves both.
-    Camera,
-    /// The Pose instrument and the live inputs pose both.
-    Pose,
-    /// A clip played plays on both at the same time.
-    Time,
-}
-
-pub const NO_VERSIONS: &str = "Save a version to hold it or compare it.";
-pub const SAME_SIDES: &str = "Choose two different versions to compare.";
-pub const NOT_FLIPPING: &str = "Flip shows one side at a time; choose the Flip layout first.";
-pub const MANUAL_SHOWS_LIVE: &str = "Turn off Manual mode to compare versions.";
+use catchlight_editor_room::view::{self as shared, in_order};
+pub use catchlight_editor_room::view::{
+    CompareLayout, FlipButton, LayoutButton, Link, LinkToggle, MANUAL_SHOWS_LIVE, NO_VERSIONS,
+    NOT_FLIPPING, SAME_SIDES, Side, SideChoice, SideView, ViewButton, ViewMode, ViewSwitch, Which,
+};
 
 /// Logical pixels between side-by-side panes.
 pub const GAP: f32 = 2.0;
@@ -193,61 +127,6 @@ pub(crate) struct Placed {
     pub scale: f32,
 }
 
-/// One of the switch's three buttons.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ViewButton {
-    pub mode: ViewMode,
-    pub label: &'static str,
-    pub title: &'static str,
-    pub active: bool,
-    pub enabled: bool,
-}
-
-/// Live, Version and Compare, above the viewport.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ViewSwitch {
-    pub buttons: [ViewButton; 3],
-}
-
-/// A side as the compare bar names it, with what it can show instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SideView {
-    pub which: Which,
-    pub side: Side,
-    /// "v5", or "Live · v7 + 2 edits".
-    pub label: String,
-    pub title: String,
-    /// A version still opening shows nothing yet.
-    pub ready: bool,
-    /// Live, then every version newest first; choosing the other side's
-    /// swaps the two.
-    pub choices: Vec<SideChoice>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SideChoice {
-    pub side: Side,
-    pub label: String,
-    pub selected: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LayoutButton {
-    pub layout: CompareLayout,
-    pub label: &'static str,
-    pub icon: &'static str,
-    pub title: &'static str,
-    pub active: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkToggle {
-    pub link: Link,
-    pub label: &'static str,
-    pub title: &'static str,
-    pub on: bool,
-}
-
 /// What a pane says it shows, over its top corner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneLabel {
@@ -269,14 +148,6 @@ pub struct Divider {
     /// A wipe's moves; the gap between side-by-side panes does not.
     pub draggable: bool,
     pub title: &'static str,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FlipButton {
-    /// "Show B".
-    pub label: String,
-    pub title: &'static str,
-    pub shows: Which,
 }
 
 /// Everything a compare draws over the viewport.
@@ -326,26 +197,6 @@ fn lay_out(
 
 fn divider_x(width: u32, wipe: f32) -> u32 {
     ((width as f32 * wipe.clamp(0.0, 1.0)).round() as u32).min(width)
-}
-
-/// Older first, Live last, so a compare reads from before to after; the
-/// drawing is always B.
-const fn in_order(one: Side, other: Side) -> (Side, Side) {
-    match (one, other) {
-        (Side::Drawing, _) => (other, one),
-        (_, Side::Drawing) => (one, other),
-        (Side::Version(x), Side::Version(y)) if y < x => (other, one),
-        (Side::Live, Side::Version(_)) => (other, one),
-        _ => (one, other),
-    }
-}
-
-fn edits_text(count: usize) -> String {
-    if count == 1 {
-        "1 edit".to_owned()
-    } else {
-        format!("{count} edits")
-    }
 }
 
 impl Replica {
@@ -511,43 +362,7 @@ impl Workbench {
         }
         let mode = self.view_mode(session)?;
         let versions = !self.versions_of(session).versions.is_empty();
-        let button = |button, label, title, enabled| ViewButton {
-            mode: button,
-            label,
-            title,
-            active: mode == button,
-            enabled,
-        };
-        Some(ViewSwitch {
-            buttons: [
-                button(
-                    ViewMode::Live,
-                    "Live",
-                    "The model as it is now, moving as your agent edits it",
-                    true,
-                ),
-                button(
-                    ViewMode::Version,
-                    "Version",
-                    if versions {
-                        "Hold a saved version still, read-only, while edits land"
-                    } else {
-                        NO_VERSIONS
-                    },
-                    versions,
-                ),
-                button(
-                    ViewMode::Compare,
-                    "Compare",
-                    if versions {
-                        "Two versions, or one against Live, side by side, as a wipe or a flip"
-                    } else {
-                        NO_VERSIONS
-                    },
-                    versions,
-                ),
-            ],
-        })
+        Some(shared::switch(mode, versions))
     }
 
     /// Shows the tab as `mode` says. Version holds the version a compare
@@ -597,13 +412,10 @@ impl Workbench {
         let rounds = self.round_versions(session);
         let newest = rounds.last()?;
         let unchanged = self.edits_since(session, newest) == Some(0);
-        match rounds.iter().rev().nth(1) {
-            Some(previous) if unchanged => Some((
-                Side::Version(previous.version),
-                Side::Version(newest.version),
-            )),
-            _ => Some((Side::Version(newest.version), Side::Live)),
-        }
+        let list = self.versions_of(session);
+        let review = self.review_of(session);
+        let clips = self.review_clips(session);
+        shared::compare_default(&self.room_facts(&list, &review, &clips), unchanged)
     }
 
     fn known_side(&self, session: SessionId, side: Side) -> Result<(), Refusal> {
@@ -914,54 +726,32 @@ impl Workbench {
     }
 
     fn side_choices(&self, session: SessionId, selected: Option<Side>) -> Vec<SideChoice> {
-        let rounds = self.round_versions(session);
-        let drawing = self.has_drawing(session).then_some(Side::Drawing);
-        std::iter::once(Side::Live)
-            .chain(rounds.iter().rev().map(|v| Side::Version(v.version)))
-            .chain(drawing)
-            .map(|side| SideChoice {
-                side,
-                label: self.side_label(session, side),
-                selected: Some(side) == selected,
-            })
-            .collect()
+        let list = self.versions_of(session);
+        let review = self.review_of(session);
+        let clips = self.review_clips(session);
+        shared::side_choices(
+            &self.room_facts(&list, &review, &clips),
+            selected,
+            self.live_edits(session),
+            self.has_drawing(session),
+        )
+    }
+
+    /// Edits since the newest version, for Live's label.
+    fn live_edits(&self, session: SessionId) -> Option<usize> {
+        let list = self.versions_of(session);
+        self.edits_since(session, list.versions.last()?)
     }
 
     /// "v5", or for Live the newest version and the edits since it:
     /// "Live · v7 + 2 edits".
     #[must_use]
     pub fn side_label(&self, session: SessionId, side: Side) -> String {
-        match side {
-            Side::Version(version) => format!("v{version}"),
-            Side::Drawing => "Drawing".to_owned(),
-            Side::Live => {
-                let list = self.versions_of(session);
-                let Some(newest) = list.versions.last() else {
-                    return "Live".to_owned();
-                };
-                match self.edits_since(session, newest) {
-                    Some(0) => format!("Live · v{}", newest.version),
-                    Some(count) => format!("Live · v{} + {}", newest.version, edits_text(count)),
-                    None => "Live".to_owned(),
-                }
-            }
-        }
-    }
-
-    fn side_title(&self, session: SessionId, side: Side) -> String {
-        match side {
-            Side::Live => "The model as it is now, as your agent edits it".to_owned(),
-            Side::Drawing => "The brief’s drawing, as the character should look at rest".to_owned(),
-            Side::Version(version) => self
-                .versions_of(session)
-                .versions
-                .iter()
-                .find(|v| v.version == version)
-                .map_or_else(
-                    || format!("v{version}"),
-                    crate::panels::versions::version_name,
-                ),
-        }
+        shared::side_label(
+            &self.versions_of(session).versions,
+            side,
+            self.live_edits(session),
+        )
     }
 
     /// Edits the live model has had since `version`, counted along its
@@ -989,21 +779,7 @@ impl Workbench {
                         current, entries, ..
                     },
                 ..
-            } => {
-                let mut at = Some(current);
-                let mut count = 0;
-                loop {
-                    let Some(entry) = at.and_then(|r| entries.iter().find(|e| e.revision == r))
-                    else {
-                        break None;
-                    };
-                    if entry.revisions.contains(&version.rev) {
-                        break Some(count);
-                    }
-                    count += 1;
-                    at = entry.parent;
-                }
-            }
+            } => shared::edits_since(&entries, current, version.rev),
             _ => None,
         };
         *state.edits.borrow_mut() = Some(EditsSince {
@@ -1019,29 +795,24 @@ impl Workbench {
     pub fn compare_view(&self, session: SessionId) -> Option<CompareView> {
         let compare = self.comparing_state(session)?;
         let (width, scale) = self.placed_logical(session);
-        let side_view = |which: Which| {
-            let side = compare.side(which);
-            SideView {
-                which,
-                side: side.side,
-                label: self.side_label(session, side.side),
-                title: self.side_title(session, side.side),
-                ready: side.ready(),
-                choices: self.side_choices(session, Some(side.side)),
-            }
-        };
-        let sides = [side_view(Which::A), side_view(Which::B)];
-        let text = |which: Which| {
-            let side = &sides[match which {
-                Which::A => 0,
-                Which::B => 1,
-            }];
-            if side.ready {
-                format!("{} · {}", which.letter(), side.label)
-            } else {
-                format!("{} · opening {}…", which.letter(), side.label)
-            }
-        };
+        let list = self.versions_of(session);
+        let review = self.review_of(session);
+        let clips = self.review_clips(session);
+        let bar = shared::compare_bar(
+            &self.room_facts(&list, &review, &clips),
+            &shared::Comparing {
+                a: compare.a.side,
+                b: compare.b.side,
+                ready: [compare.a.ready(), compare.b.ready()],
+                layout: compare.layout,
+                flip: compare.flip,
+                camera: compare.camera,
+                pose: compare.pose,
+                time: compare.time,
+            },
+            self.live_edits(session),
+            self.has_drawing(session),
+        );
         let rects = self
             .placed_size(session)
             .map(|size| lay_out(compare.layout, size, scale, compare.wipe, compare.flip));
@@ -1058,90 +829,36 @@ impl Workbench {
                 (frame.x + frame.width) as f32 / scale,
             )
         };
-        let label = |which: Which, at_right: bool| {
-            let (left, right) = edges(which);
-            PaneLabel {
-                which,
-                text: text(which),
-                left,
-                right,
-                at_right,
-            }
-        };
-        let labels = match compare.layout {
-            CompareLayout::SideBySide => vec![label(Which::A, false), label(Which::B, false)],
-            CompareLayout::Wipe => vec![label(Which::A, false), label(Which::B, true)],
-            CompareLayout::Flip => vec![label(compare.flip, false)],
-        };
-        let divider = match compare.layout {
-            CompareLayout::SideBySide => Some(Divider {
-                x: width / 2.0,
-                draggable: false,
-                title: "A at the left, B at the right",
-            }),
-            CompareLayout::Wipe => Some(Divider {
-                x: width * compare.wipe,
-                draggable: true,
-                title: "Drag to wipe between A and B",
-            }),
-            CompareLayout::Flip => None,
-        };
-        let layout_button = |layout, label, icon, title| LayoutButton {
-            layout,
-            label,
-            icon,
-            title,
-            active: compare.layout == layout,
-        };
-        let link = |link, label, title| LinkToggle {
-            link,
-            label,
-            title,
-            on: compare.linked(link),
-        };
+        let labels = bar
+            .labels
+            .into_iter()
+            .map(|pane| {
+                let (left, right) = edges(pane.which);
+                PaneLabel {
+                    which: pane.which,
+                    text: pane.text,
+                    left,
+                    right,
+                    at_right: pane.at_right,
+                }
+            })
+            .collect();
+        let divider = bar.divider.map(|divider| Divider {
+            x: match compare.layout {
+                CompareLayout::Wipe => width * compare.wipe,
+                CompareLayout::SideBySide | CompareLayout::Flip => width / 2.0,
+            },
+            draggable: divider.draggable,
+            title: divider.title,
+        });
         Some(CompareView {
-            layout: compare.layout,
-            layouts: [
-                layout_button(
-                    CompareLayout::SideBySide,
-                    "Side by side",
-                    "panel",
-                    "A and B in two panes",
-                ),
-                layout_button(
-                    CompareLayout::Wipe,
-                    "Wipe",
-                    "composite",
-                    "One pane with a divider to drag between A and B",
-                ),
-                layout_button(
-                    CompareLayout::Flip,
-                    "Flip",
-                    "history",
-                    "One pane showing A or B; F flips",
-                ),
-            ],
-            links: [
-                link(Link::Camera, "Camera", "Pan and zoom move both sides"),
-                link(
-                    Link::Pose,
-                    "Pose",
-                    "The Pose instrument and live inputs pose both sides",
-                ),
-                link(
-                    Link::Time,
-                    "Time",
-                    "A clip plays on both sides at the same time",
-                ),
-            ],
-            flip: (compare.layout == CompareLayout::Flip).then(|| FlipButton {
-                label: format!("Show {}", compare.flip.other().letter()),
-                title: "Flip between A and B (F)",
-                shows: compare.flip,
-            }),
-            sides,
+            layout: bar.layout,
+            sides: bar.sides,
+            layouts: bar.layouts,
+            links: bar.links,
             labels,
             divider,
+            flip: bar.flip,
         })
     }
 

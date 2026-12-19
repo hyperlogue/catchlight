@@ -8,8 +8,8 @@
 //! picked. Both go to the agent with the next Send.
 
 use catchlight_editor_protocol::{
-    ClipMoment, ReviewAuthor, ReviewClipInfo, ReviewComment, ReviewPlace, ReviewThread, ThreadId,
-    ThreadStatus, VersionInfo,
+    ClipMoment, Review, ReviewAuthor, ReviewClipInfo, ReviewComment, ReviewPlace, ReviewThread,
+    ThreadId, ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,18 @@ impl Verdict {
     }
 }
 
+/// Where a clip's verdict comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerdictFrom {
+    /// The person pressed Right or Needs work.
+    Hand,
+    /// The person's threads on the clip: one still open, or all resolved.
+    Threads,
+    /// The person accepted the round's version.
+    Accepted,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerdictButton {
     pub verdict: Verdict,
@@ -63,6 +75,10 @@ pub struct RoundClip {
     /// As in "4.00 s".
     pub length_text: String,
     pub verdict: Option<Verdict>,
+    pub from: Option<VerdictFrom>,
+    /// Why it shows that verdict, as in "Set by hand" or "Your comment on
+    /// it is open".
+    pub why: Option<&'static str>,
     pub buttons: [VerdictButton; 2],
     /// It is held in the timeline.
     pub playing: bool,
@@ -124,6 +140,12 @@ pub struct RoundCard {
     pub questions: Vec<QuestionView>,
     /// What the agent's checks found, once it ran them for this version.
     pub checks: Option<RoundChecks>,
+    /// The summary, what changed and the checks show. Closed by default
+    /// once the person has opened the round, so their threads stay in
+    /// view below it.
+    pub detail: bool,
+    /// "Show details" or "Hide details".
+    pub detail_toggle: &'static str,
 }
 
 /// Why a verdict waits.
@@ -148,6 +170,7 @@ pub fn whole(info: &ReviewClipInfo) -> ReviewPlace {
         spot: None,
         parts: Vec::new(),
         compare: None,
+        nudge: None,
     }
 }
 
@@ -172,6 +195,72 @@ pub fn verdict_thread<'a>(
                     })
         })
     })
+}
+
+/// The verdict the person's threads on the clip give, other than its own
+/// thread: Needs work while one is open, Right once all are resolved; else
+/// Right when the person accepted the round's version.
+fn from_threads(
+    threads: &[ReviewThread],
+    info: &ReviewClipInfo,
+    own: Option<ThreadId>,
+    accepted: bool,
+) -> Option<(Verdict, VerdictFrom)> {
+    let on_clip = |thread: &&ReviewThread| {
+        Some(thread.thread) != own
+            && thread
+                .comments
+                .iter()
+                .any(|c| matches!(c.author, ReviewAuthor::Human { .. }))
+            && thread.comments.iter().any(|c| {
+                c.place
+                    .as_ref()
+                    .and_then(|p| p.moment)
+                    .is_some_and(|m| m.clip == info.clip)
+            })
+    };
+    let mut theirs = threads.iter().filter(on_clip).peekable();
+    if theirs.peek().is_some() {
+        let open = theirs.any(|t| t.status == ThreadStatus::Open);
+        return Some(if open {
+            (Verdict::NeedsWork, VerdictFrom::Threads)
+        } else {
+            (Verdict::Right, VerdictFrom::Threads)
+        });
+    }
+    accepted.then_some((Verdict::Right, VerdictFrom::Accepted))
+}
+
+const fn why(verdict: Verdict, from: VerdictFrom) -> &'static str {
+    match (from, verdict) {
+        (VerdictFrom::Hand, _) => "Set by hand",
+        (VerdictFrom::Threads, Verdict::NeedsWork) => "Your comment on it is open",
+        (VerdictFrom::Threads, Verdict::Right) => "Your comments on it are resolved",
+        (VerdictFrom::Accepted, _) => "You accepted this round",
+    }
+}
+
+/// The person has opened the round on `version`: commented on it, on one
+/// of its clips, or pointed a comment at it.
+#[must_use]
+pub fn opened(review: &Review, clips: &[ReviewClipInfo], version: u64) -> bool {
+    let round_clip = |clip: u64| {
+        clips
+            .iter()
+            .any(|c| c.clip == clip && c.version == Some(version))
+    };
+    review
+        .threads
+        .iter()
+        .flat_map(|t| &t.comments)
+        .filter(|c| matches!(c.author, ReviewAuthor::Human { .. }))
+        .any(|c| {
+            c.version == Some(version)
+                || c.place
+                    .as_ref()
+                    .and_then(|p| p.moment)
+                    .is_some_and(|m| round_clip(m.clip))
+        })
 }
 
 fn verdict_of(thread: &ReviewThread) -> Option<Verdict> {
@@ -214,15 +303,6 @@ pub fn verdict_write(facts: &Facts<'_>, clip: u64, verdict: Verdict) -> Option<V
             body,
         },
     })
-}
-
-/// The newest version an agent saved: the round on the card.
-#[must_use]
-pub fn round_version(versions: &[VersionInfo]) -> Option<&VersionInfo> {
-    versions
-        .iter()
-        .rev()
-        .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))
 }
 
 /// The reply that picks `version`.
@@ -276,9 +356,10 @@ pub fn option_sides(
     })
 }
 
-/// The card for the newest version an agent saved; `None` before one.
+/// The card for the newest round an agent saved; `None` before one.
 /// `held` is the review clip held in the timeline, `looking` the option on
-/// show as its question's comment and version.
+/// show as its question's comment and version, and `detail` the round
+/// whose detail the person opened or closed, and which.
 #[must_use]
 pub fn card(
     facts: &Facts<'_>,
@@ -286,19 +367,33 @@ pub fn card(
     looking: Option<(u64, u64)>,
     changed: Option<WhatChanged>,
     checks: Option<RoundChecks>,
+    detail: Option<(u64, bool)>,
 ) -> Option<RoundCard> {
-    let saved = round_version(facts.versions)?;
+    let saved = facts.round_card_version()?;
+    let accepted = facts.accepted == Some(saved.version);
     let round: Vec<RoundClip> = facts
         .clips
         .iter()
         .filter(|c| c.version == Some(saved.version))
         .enumerate()
         .map(|(at, info)| {
-            let verdict = verdict_thread(&facts.review.threads, info).and_then(verdict_of);
+            let own = verdict_thread(&facts.review.threads, info);
+            let shown = own
+                .and_then(verdict_of)
+                .map(|v| (v, VerdictFrom::Hand))
+                .or_else(|| {
+                    from_threads(&facts.review.threads, info, own.map(|t| t.thread), accepted)
+                });
+            let verdict = shown.map(|(v, _)| v);
             let button = |v: Verdict| VerdictButton {
                 verdict: v,
                 label: v.word(),
-                title: format!("{} “{}”", v.word(), info.title),
+                title: match shown {
+                    Some((shown, from)) if shown == v => {
+                        format!("{} “{}”: {}", v.word(), info.title, why(v, from))
+                    }
+                    _ => format!("{} “{}”", v.word(), info.title),
+                },
                 active: verdict == Some(v),
             };
             RoundClip {
@@ -307,6 +402,8 @@ pub fn card(
                 title: info.title.clone(),
                 length_text: seconds(end_of(info)),
                 verdict,
+                from: shown.map(|(_, from)| from),
+                why: shown.map(|(v, from)| why(v, from)),
                 buttons: [button(Verdict::Right), button(Verdict::NeedsWork)],
                 playing: held == Some(info.clip),
                 play: format!("Play “{}”", info.title),
@@ -375,8 +472,21 @@ pub fn card(
             });
         }
     }
+    let detail = detail
+        .filter(|(round, _)| *round == saved.version)
+        .map_or_else(
+            || !opened(facts.review, facts.clips, saved.version),
+            |(_, open)| open,
+        );
     Some(RoundCard {
+        detail,
+        detail_toggle: if detail {
+            "Hide details"
+        } else {
+            "Show details"
+        },
         version: saved.version,
+
         heading: format!(
             "Round · v{} · {}",
             saved.version,

@@ -5,7 +5,7 @@
 use catchlight_editor_protocol::{EditHistoryEntry, ReviewAuthor, VersionInfo};
 use serde::Serialize;
 
-use super::Viewer;
+use super::{Facts, Viewer};
 
 /// The model's changes a round card lists before "Show all".
 pub const FIRST_CHANGES: usize = 5;
@@ -39,8 +39,10 @@ pub struct WhatChanged {
 /// What changed between two versions, as read from the host.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Changed {
-    /// The diff's plain lines.
+    /// For the agent: items by name, with their values.
     pub summary: Vec<String>,
+    /// For the person: a line per part or control, in plain words.
+    pub plain: Vec<String>,
     /// The edits' authors and notes, oldest first.
     pub notes: Vec<(Option<ReviewAuthor>, String)>,
 }
@@ -59,14 +61,19 @@ pub fn author_name(author: Option<&ReviewAuthor>, viewer: Option<&Viewer>) -> St
 }
 
 /// The round's version and the one its changes are counted from: the
-/// previous round's, else the previous saved version.
+/// previous round's, else the previous saved version; versions the host
+/// saved on its own are no rounds.
 #[must_use]
-pub fn round_pair(versions: &[VersionInfo]) -> Option<(u64, u64)> {
-    let round = versions
+pub fn round_pair(facts: &Facts<'_>) -> Option<(u64, u64)> {
+    pair_of(&facts.rounds())
+}
+
+fn pair_of(rounds: &[&VersionInfo]) -> Option<(u64, u64)> {
+    let round = rounds
         .iter()
         .rev()
         .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))?;
-    let older = || versions.iter().rev().filter(|v| v.version < round.version);
+    let older = || rounds.iter().rev().filter(|v| v.version < round.version);
     let previous = older()
         .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))
         .or_else(|| older().next())?;
@@ -161,9 +168,9 @@ pub fn what_changed(
         Some(Err(why)) => view.note = Some(format!("What changed could not be read: {why}")),
         Some(Ok(changed)) => {
             view.notes = note_lines(&changed.notes, viewer);
-            let count = changed.summary.len();
+            let count = changed.plain.len();
             view.lines = changed
-                .summary
+                .plain
                 .iter()
                 .take(if all { count } else { FIRST_CHANGES })
                 .cloned()
@@ -187,4 +194,22 @@ pub fn what_changed(
         }
     }
     view
+}
+
+/// The round card's changes item by item, as the agent reads them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RawChanges {
+    /// As in "v7: every change since v2".
+    pub heading: String,
+    pub lines: Vec<String>,
+}
+
+/// The round's changes for the agent's sake, once read for `pair`.
+#[must_use]
+pub fn raw_changes(pair: (u64, u64), changed: &Changed) -> RawChanges {
+    let (from, to) = pair;
+    RawChanges {
+        heading: format!("v{to}: every change since v{from}"),
+        lines: changed.summary.clone(),
+    }
 }

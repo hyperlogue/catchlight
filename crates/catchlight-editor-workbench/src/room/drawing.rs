@@ -11,7 +11,7 @@ use catchlight_core::formats::clm::{ClmIndices, ClmMesh, TextureAlpha, TextureEn
 use catchlight_core::{
     Model, ModelNode, ModelNodeKind, ModelPart, ModelTexture, NodeId, SeededHex,
 };
-use catchlight_editor_protocol::{Camera, CheckLevel, ErrorCode, SessionId};
+use catchlight_editor_protocol::{Camera, ErrorCode, SessionId};
 
 use super::view::{CompareLayout, Side};
 use crate::replica::Replica;
@@ -172,14 +172,7 @@ impl Workbench {
         }
         let center = version
             .and_then(|v| self.checks_of(session, v))
-            .and_then(|run| {
-                let rest = run.rest.as_ref()?;
-                let first = rest.problems.iter().find(|p| p.level != CheckLevel::Pass)?;
-                Some([
-                    (first.min[0] + first.max[0]) / 2.0,
-                    (first.min[1] + first.max[1]) / 2.0,
-                ])
-            })
+            .and_then(|run| catchlight_editor_room::checks::rest_center(&run))
             .unwrap_or([0.0, 0.0]);
         let height = self
             .side_replica(session, super::view::Which::B)

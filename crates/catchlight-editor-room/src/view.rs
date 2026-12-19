@@ -22,12 +22,17 @@ pub enum ViewMode {
     Compare,
 }
 
-/// What one side of a compare shows: `"live"`, or `{"version": 3}`.
+/// What one side of a compare shows: `"live"`, `{"version": 3}` or
+/// `"drawing"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Live,
     Version(u64),
+    /// The brief's drawing: a picture laid over the world where the rest
+    /// check holds it, one drawing pixel to a world unit and centred on the
+    /// origin. Nothing poses it or plays on it.
+    Drawing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -187,7 +192,10 @@ impl Comparing {
         Self {
             a,
             b,
-            ready: [matches!(a, Side::Live), matches!(b, Side::Live)],
+            ready: [
+                matches!(a, Side::Live | Side::Drawing),
+                matches!(b, Side::Live | Side::Drawing),
+            ],
             layout,
             flip: Which::A,
             camera: true,
@@ -270,23 +278,27 @@ pub fn switch(mode: ViewMode, versions: bool) -> ViewSwitch {
     }
 }
 
-/// Older first, Live last, so a compare reads from before to after.
+/// Older first, Live last, so a compare reads from before to after; the
+/// drawing is always B.
 #[must_use]
 pub const fn in_order(one: Side, other: Side) -> (Side, Side) {
     match (one, other) {
+        (Side::Drawing, _) => (other, one),
+        (_, Side::Drawing) => (one, other),
         (Side::Version(x), Side::Version(y)) if y < x => (other, one),
         (Side::Live, Side::Version(_)) => (other, one),
         _ => (one, other),
     }
 }
 
-/// The previous round's version against Live, or, when Live has no edits
-/// since the newest version (`unchanged`), the two newest versions. `None`
-/// while the model has no version.
+/// The newest round against Live, or, when Live has no edits since it
+/// (`unchanged`), the two newest rounds. `None` while the model has no
+/// round.
 #[must_use]
-pub fn compare_default(versions: &[VersionInfo], unchanged: bool) -> Option<(Side, Side)> {
-    let newest = versions.last()?;
-    match versions.iter().rev().nth(1) {
+pub fn compare_default(facts: &Facts<'_>, unchanged: bool) -> Option<(Side, Side)> {
+    let rounds = facts.rounds();
+    let newest = rounds.last()?;
+    match rounds.iter().rev().nth(1) {
         Some(previous) if unchanged => Some((
             Side::Version(previous.version),
             Side::Version(newest.version),
@@ -326,6 +338,7 @@ fn edits_text(count: usize) -> String {
 pub fn side_label(versions: &[VersionInfo], side: Side, edits: Option<usize>) -> String {
     match side {
         Side::Version(version) => format!("v{version}"),
+        Side::Drawing => "Drawing".to_owned(),
         Side::Live => {
             let Some(newest) = versions.last() else {
                 return "Live".to_owned();
@@ -343,27 +356,31 @@ pub fn side_label(versions: &[VersionInfo], side: Side, edits: Option<usize>) ->
 pub fn side_title(facts: &Facts<'_>, side: Side) -> String {
     match side {
         Side::Live => "The model as it is now, as your agent edits it".to_owned(),
+        Side::Drawing => "The brief’s drawing, as the character should look at rest".to_owned(),
         Side::Version(version) => facts
             .version(version)
             .map_or_else(|| format!("v{version}"), version_name),
     }
 }
 
-/// Live, then every version newest first, `selected` marked.
+/// Live, then every round newest first, then the drawing when the
+/// character job has one, `selected` marked.
 #[must_use]
 pub fn side_choices(
     facts: &Facts<'_>,
     selected: Option<Side>,
     edits: Option<usize>,
+    drawing: bool,
 ) -> Vec<SideChoice> {
     std::iter::once(Side::Live)
         .chain(
             facts
-                .versions
-                .iter()
+                .rounds()
+                .into_iter()
                 .rev()
                 .map(|v| Side::Version(v.version)),
         )
+        .chain(drawing.then_some(Side::Drawing))
         .map(|side| SideChoice {
             side,
             label: side_label(facts.versions, side, edits),
@@ -373,9 +390,14 @@ pub fn side_choices(
 }
 
 /// The compare bar for `compare`, Live counted `edits` since the newest
-/// version.
+/// version, the drawing offered when the character job has one.
 #[must_use]
-pub fn compare_bar(facts: &Facts<'_>, compare: &Comparing, edits: Option<usize>) -> CompareBar {
+pub fn compare_bar(
+    facts: &Facts<'_>,
+    compare: &Comparing,
+    edits: Option<usize>,
+    drawing: bool,
+) -> CompareBar {
     let side_view = |which: Which| {
         let side = compare.side(which);
         SideView {
@@ -387,7 +409,7 @@ pub fn compare_bar(facts: &Facts<'_>, compare: &Comparing, edits: Option<usize>)
                 Which::A => 0,
                 Which::B => 1,
             }],
-            choices: side_choices(facts, Some(side), edits),
+            choices: side_choices(facts, Some(side), edits, drawing),
         }
     };
     let sides = [side_view(Which::A), side_view(Which::B)];

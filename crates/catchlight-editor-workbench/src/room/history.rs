@@ -9,18 +9,18 @@ use std::sync::Arc;
 use catchlight_editor_protocol::{
     Command, EditHistoryEntry, ModelAt, Reply, ResponseBody, ReviewAuthor, SessionId,
 };
+use catchlight_editor_room::changes::{self, Changed, author_name};
 use catchlight_editor_server::Editor;
 
 use crate::jobs::JobKind;
 use crate::modes::workspace::LeftTab;
 use crate::panels::official::EmptyState;
-use crate::panels::review::Reviewer;
+
 use crate::panels::versions::version_name;
 use crate::room::{InspectTab, LookTool};
 use crate::workbench::Workbench;
 
-/// The model's changes a round card lists before "Show all".
-pub const FIRST_CHANGES: usize = 5;
+pub use catchlight_editor_room::changes::{FIRST_CHANGES, MoreButton, RawChanges, WhatChanged};
 
 pub const NO_EDITS: EmptyState = EmptyState {
     icon: "history",
@@ -29,7 +29,6 @@ pub const NO_EDITS: EmptyState = EmptyState {
 };
 
 const READING_HISTORY: &str = "Reading the history…";
-const READING_CHANGES: &str = "Reading what changed…";
 
 /// History's and the round card's reads on a replica.
 #[derive(Debug, Default)]
@@ -54,17 +53,6 @@ struct History {
     root: u64,
     current: u64,
     entries: Vec<EditHistoryEntry>,
-}
-
-/// What changed between two versions.
-#[derive(Debug)]
-struct Changed {
-    /// For the agent: items by name, with their values.
-    summary: Vec<String>,
-    /// For the person: a line per part or control, in plain words.
-    plain: Vec<String>,
-    /// The edits' authors and notes, oldest first.
-    notes: Vec<(Option<ReviewAuthor>, String)>,
 }
 
 impl History {
@@ -113,35 +101,6 @@ impl History {
         line.reverse();
         line
     }
-
-    /// The edits after the model at revision `from` up to the one at
-    /// revision `to`, oldest first; `None` when `to` does not lead back to
-    /// `from`.
-    fn between(&self, from: u64, to: u64) -> Option<Vec<&EditHistoryEntry>> {
-        let mut edits = Vec::new();
-        let mut at = self.entries.iter().find(|e| e.revisions.contains(&to));
-        while let Some(entry) = at {
-            if entry.revisions.contains(&from) {
-                edits.reverse();
-                return Some(edits);
-            }
-            edits.push(entry);
-            at = entry.parent.and_then(|parent| self.entry(parent));
-        }
-        None
-    }
-}
-
-/// An author as History and the round card name them.
-fn author_name(author: Option<&ReviewAuthor>, reviewer: Option<&Reviewer>) -> String {
-    match author {
-        Some(ReviewAuthor::Agent { name, .. }) => name.clone(),
-        Some(ReviewAuthor::Human { name, .. }) => name
-            .clone()
-            .or_else(|| reviewer.map(|r| r.name.clone()))
-            .unwrap_or_else(|| "You".to_owned()),
-        None => "Unknown author".to_owned(),
-    }
 }
 
 /// One edit in History.
@@ -168,14 +127,6 @@ pub struct HistoryGroup {
     pub entries: Vec<HistoryEntry>,
 }
 
-/// The round card's changes item by item, as the agent reads them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RawChanges {
-    /// As in "v7: every change since v2".
-    pub heading: String,
-    pub lines: Vec<String>,
-}
-
 /// History, read-only: in Inspect, and in manual mode's left panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryView {
@@ -189,59 +140,6 @@ pub struct HistoryView {
     /// The round on the card: what changed since the round before, item
     /// by item and with values, for the agent's sake.
     pub changes: Option<RawChanges>,
-}
-
-/// "Show all" or "Show fewer" under a round's changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MoreButton {
-    pub label: String,
-    /// What pressing it asks for: every change, or the first few.
-    pub all: bool,
-}
-
-/// What changed in a round, on its card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WhatChanged {
-    /// As in "What changed since v5".
-    pub heading: String,
-    /// The notes of the edits between the two versions, oldest first, as
-    /// in "Claude: fit hair sway".
-    pub notes: Vec<String>,
-    /// The model's changes: the first few until "Show all".
-    pub lines: Vec<String>,
-    pub more: Option<MoreButton>,
-    /// Said while reading, when nothing changed, or when the changes
-    /// could not be read.
-    pub note: Option<String>,
-}
-
-/// The notes as the card lists them: one line per author and note, with
-/// how many edits it covers.
-fn note_lines(
-    notes: &[(Option<ReviewAuthor>, String)],
-    reviewer: Option<&Reviewer>,
-) -> Vec<String> {
-    let mut lines: Vec<(String, usize)> = Vec::new();
-    for (author, note) in notes {
-        let line = match author {
-            Some(_) => format!("{}: {note}", author_name(author.as_ref(), reviewer)),
-            None => note.clone(),
-        };
-        match lines.iter_mut().find(|(seen, _)| *seen == line) {
-            Some((_, count)) => *count += 1,
-            None => lines.push((line, 1)),
-        }
-    }
-    lines
-        .into_iter()
-        .map(|(line, count)| {
-            if count > 1 {
-                format!("{line} ({count} edits)")
-            } else {
-                line
-            }
-        })
-        .collect()
 }
 
 impl Workbench {
@@ -258,16 +156,10 @@ impl Workbench {
     /// The round's version and the one its changes are counted from: the
     /// previous round's, else the previous saved version.
     pub(crate) fn round_pair(&self, session: SessionId) -> Option<(u64, u64)> {
-        let rounds = self.round_versions(session);
-        let round = rounds
-            .iter()
-            .rev()
-            .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))?;
-        let older = || rounds.iter().rev().filter(|v| v.version < round.version);
-        let previous = older()
-            .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))
-            .or_else(|| older().next())?;
-        Some((previous.version, round.version))
+        let list = self.versions_of(session);
+        let review = self.review_of(session);
+        let clips = self.review_clips(session);
+        changes::round_pair(&self.room_facts(&list, &review, &clips))
     }
 
     /// Starts the reads the views on show want: the history at the live
@@ -357,18 +249,10 @@ impl Workbench {
                 };
                 // A history that no longer reaches back, as after a
                 // restart, only loses the notes.
-                let notes = History::read(host, session)
-                    .ok()
-                    .and_then(|history| {
-                        Some(
-                            history
-                                .between(from_rev, to_rev)?
-                                .into_iter()
-                                .filter_map(|e| Some((e.author.clone(), e.note.clone()?)))
-                                .collect(),
-                        )
-                    })
-                    .unwrap_or_default();
+                let notes = History::read(host, session).map_or_else(
+                    |_| Vec::new(),
+                    |history| changes::notes_between(&history.entries, from_rev, to_rev),
+                );
                 Ok(Changed {
                     summary,
                     plain,
@@ -401,10 +285,7 @@ impl Workbench {
                 let Ok(changed) = &**changed else {
                     return None;
                 };
-                (*read == (from, to)).then(|| RawChanges {
-                    heading: format!("v{to}: every change since v{from}"),
-                    lines: changed.summary.clone(),
-                })
+                (*read == (from, to)).then(|| changes::raw_changes((from, to), changed))
             }),
         };
         let history = match replica.panels.history.history.as_ref().map(|(_, h)| &**h) {
@@ -465,50 +346,17 @@ impl Workbench {
     pub(crate) fn what_changed(&self, session: SessionId, round: u64) -> Option<WhatChanged> {
         let (from, to) = self.round_pair(session).filter(|(_, to)| *to == round)?;
         let state = &self.replica(session)?.panels.history;
-        let mut view = WhatChanged {
-            heading: format!("What changed since v{from}"),
-            notes: Vec::new(),
-            lines: Vec::new(),
-            more: None,
-            note: None,
-        };
         let read = state
             .changed
             .as_ref()
             .filter(|(pair, _)| *pair == (from, to))
-            .map(|(_, read)| &**read);
-        match read {
-            None => view.note = Some(READING_CHANGES.to_owned()),
-            Some(Err(why)) => view.note = Some(format!("What changed could not be read: {why}")),
-            Some(Ok(changed)) => {
-                view.notes = note_lines(&changed.notes, self.reviewer());
-                let all = state.all_changes == Some(round);
-                let count = changed.plain.len();
-                view.lines = changed
-                    .plain
-                    .iter()
-                    .take(if all { count } else { FIRST_CHANGES })
-                    .cloned()
-                    .collect();
-                if count > FIRST_CHANGES {
-                    view.more = Some(if all {
-                        MoreButton {
-                            label: "Show fewer".to_owned(),
-                            all: false,
-                        }
-                    } else {
-                        MoreButton {
-                            label: format!("Show all {count}"),
-                            all: true,
-                        }
-                    });
-                }
-                if count == 0 {
-                    view.note = Some("The model is the same as before.".to_owned());
-                }
-            }
-        }
-        Some(view)
+            .map(|(_, read)| read.as_ref().as_ref().map_err(String::as_str));
+        Some(changes::what_changed(
+            from,
+            read,
+            state.all_changes == Some(round),
+            self.reviewer(),
+        ))
     }
 
     /// Lists every change of the round on the card, or the first few.

@@ -11,7 +11,9 @@ use catchlight_editor_protocol::{
     ClipMoment, ErrorCode, NodeId, NudgedNode, ReviewNudge, ReviewPlace, ReviewTarget, SessionId,
 };
 
-use super::clips::{ClipRef, seconds};
+use catchlight_editor_room::seconds;
+
+use super::clips::ClipRef;
 use super::{LookTool, MANUAL_ONLY};
 use crate::modes::workspace::TabButton;
 use crate::scene::NudgeMarks;

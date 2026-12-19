@@ -40,12 +40,35 @@ pub struct Facts<'a> {
     /// The review clips, oldest first.
     pub clips: &'a [ReviewClipInfo],
     pub viewer: Option<&'a Viewer>,
+    /// The labels the host gave versions it saved on its own before it
+    /// marked them, for projects saved then.
+    pub automatic_labels: &'a [&'a str],
 }
 
-impl Facts<'_> {
+impl<'a> Facts<'a> {
     #[must_use]
     pub fn version(&self, version: u64) -> Option<&VersionInfo> {
         self.versions.iter().find(|v| v.version == version)
+    }
+
+    /// The versions shown as rounds, oldest first: every saved version but
+    /// those the host saved on its own ([`rounds::automatic`]).
+    #[must_use]
+    pub fn rounds(&self) -> Vec<&'a VersionInfo> {
+        let versions: &'a [VersionInfo] = self.versions;
+        versions
+            .iter()
+            .filter(|v| !rounds::automatic(v, self))
+            .collect()
+    }
+
+    /// The newest round an agent saved: the one the round card shows.
+    #[must_use]
+    pub fn round_card_version(&self) -> Option<&'a VersionInfo> {
+        self.rounds()
+            .into_iter()
+            .rev()
+            .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))
     }
 
     #[must_use]

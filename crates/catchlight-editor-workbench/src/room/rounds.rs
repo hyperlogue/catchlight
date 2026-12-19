@@ -7,95 +7,17 @@
 
 use std::path::Path;
 
-use catchlight_editor_protocol::{
-    Command, ErrorCode, Reply, ResponseBody, Review, ReviewAuthor, ReviewClipInfo, SessionId,
-    VersionInfo,
-};
+use catchlight_editor_protocol::{Command, ErrorCode, Reply, ResponseBody, SessionId, VersionInfo};
+use catchlight_editor_room::rounds;
 
 use crate::jobs::{JobId, JobKind};
 use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
-use crate::panels::review::is_viewer;
-use crate::panels::versions::version_name;
-use crate::room::view::{Side, Which};
 use crate::workbench::{Refusal, Workbench};
 
-/// Who saved a version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SavedBy {
-    Agent,
-    Person,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoundChip {
-    pub version: u64,
-    /// "v3".
-    pub label: String,
-    /// As in "v3 · tidier hair, saved by Claude. Accepted."
-    pub title: String,
-    pub by: SavedBy,
-    pub accepted: bool,
-    /// The view is held on it.
-    pub selected: bool,
-    /// The compare side showing it.
-    pub side: Option<Which>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveChip {
-    pub label: &'static str,
-    pub title: &'static str,
-    /// The view shows the live session alone.
-    pub selected: bool,
-    /// The compare side showing it.
-    pub side: Option<Which>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoundsStrip {
-    /// Oldest first.
-    pub chips: Vec<RoundChip>,
-    pub live: LiveChip,
-    /// Said while there is no version yet.
-    pub empty: Option<&'static str>,
-}
-
-/// Why going back waits: there is nothing saved to go back to.
-pub const NO_VERSION: &str = "There is no saved version to go back to yet.";
-
-/// The labels the host gave versions it saved on its own before it
-/// marked them, for projects saved then.
-const AUTOMATIC_LABELS: &[&str] = &[catchlight_editor_server::character_job::BEFORE_RERIG];
-
-/// A version the host saved on its own, as before a re-rig, by its mark or
-/// in an older project by its label, which nothing in the review points at: no clip was written for it, no comment points
-/// at it or offers it, and the person did not accept it. The rounds strip,
-/// the round card and Compare leave these out.
-pub(crate) fn automatic(
-    version: &VersionInfo,
-    review: &Review,
-    clips: &[ReviewClipInfo],
-    accepted: Option<u64>,
-) -> bool {
-    let v = version.version;
-    let labelled = version
-        .label
-        .as_deref()
-        .is_some_and(|label| AUTOMATIC_LABELS.contains(&label.trim()));
-    let pointed = accepted == Some(v)
-        || clips.iter().any(|clip| clip.version == Some(v))
-        || review
-            .threads
-            .iter()
-            .flat_map(|t| &t.comments)
-            .any(|c| c.version == Some(v) || c.options.contains(&v));
-    (version.automatic || labelled) && !pointed
-}
-
-fn go_back_label(version: u64) -> String {
-    format!("Go back to v{version}")
-}
+pub use catchlight_editor_room::rounds::{
+    LiveChip, NO_VERSION, RoundChip, RoundsStrip, SavedBy, go_back_label,
+};
 
 impl Workbench {
     /// The strip for the tab; `None` for a tab whose model keeps no
@@ -107,70 +29,25 @@ impl Workbench {
             return None;
         }
         let list = self.versions_of(session);
-        let rounds = self.round_versions(session);
+        let review = self.review_of(session);
+        let clips = self.review_clips(session);
         let shown = self.viewing(session).map(|v| v.version.version);
-        let comparing = self.comparing(session);
-        let side_of = |side: Side| {
-            let (a, b) = comparing?;
-            if a == side {
-                Some(Which::A)
-            } else if b == side {
-                Some(Which::B)
-            } else {
-                None
-            }
-        };
-        let reviewer = self.reviewer();
-        Some(RoundsStrip {
-            chips: rounds
-                .iter()
-                .map(|v| {
-                    let (by, who) = match &v.author {
-                        ReviewAuthor::Agent { name, .. } => (SavedBy::Agent, name.clone()),
-                        author if is_viewer(author, reviewer) => {
-                            (SavedBy::Person, "you".to_owned())
-                        }
-                        ReviewAuthor::Human { name, .. } => (
-                            SavedBy::Person,
-                            name.clone().unwrap_or_else(|| "a reviewer".to_owned()),
-                        ),
-                    };
-                    let accepted = list.accepted == Some(v.version);
-                    RoundChip {
-                        version: v.version,
-                        label: format!("v{}", v.version),
-                        title: format!(
-                            "{}, saved by {who}.{}",
-                            version_name(v),
-                            if accepted { " Accepted." } else { "" }
-                        ),
-                        by,
-                        accepted,
-                        selected: shown == Some(v.version),
-                        side: side_of(Side::Version(v.version)),
-                    }
-                })
-                .collect(),
-            live: LiveChip {
-                label: "Live",
-                title: "The model as it is now, as your agent edits it. Drag a version here \
-                        to compare it with Live.",
-                selected: shown.is_none() && comparing.is_none(),
-                side: side_of(Side::Live),
-            },
-            empty: rounds.is_empty().then_some("No rounds yet"),
-        })
+        Some(rounds::strip(
+            &self.room_facts(&list, &review, &clips),
+            shown,
+            self.comparing(session),
+        ))
     }
 
     /// The versions shown as rounds, oldest first: every saved version but
-    /// those the host saved on its own ([`automatic`]).
+    /// those the host saved on its own ([`rounds::automatic`]).
     pub(crate) fn round_versions(&self, session: SessionId) -> Vec<VersionInfo> {
         let list = self.versions_of(session);
         let review = self.review_of(session);
         let clips = self.review_clips(session);
-        list.versions
-            .iter()
-            .filter(|v| !automatic(v, &review, &clips, list.accepted))
+        self.room_facts(&list, &review, &clips)
+            .rounds()
+            .into_iter()
             .cloned()
             .collect()
     }
