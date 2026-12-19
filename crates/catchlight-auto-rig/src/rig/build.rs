@@ -150,6 +150,7 @@ pub struct Rig {
     travel: DVec2,
     neck_lean_override: bool,
     pub(crate) cast: crate::headgraph::shadow::Cast,
+    pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
     arms: arm_front::Split,
 }
 
@@ -219,6 +220,7 @@ impl Rig {
             travel,
             neck_lean_override: overrides.iter().any(|v| v.key() == "neck_follow_degrees"),
             cast: crate::headgraph::shadow::Cast::default(),
+            hair_depth: BTreeMap::new(),
             arms,
         })
     }
@@ -1571,14 +1573,43 @@ impl<'a> Builder<'a> {
                 })
                 .collect()
         });
-        let mut children = nodes(members);
+        let guided = hanging.iter().any(|l| rig.hair_depth.contains_key(&l.name));
+        let (mut children, mut turns) = if guided {
+            // Members can share a spring chain, but two overlapping pieces
+            // may sit at different depths at the same canvas coordinate.
+            let mut children = Vec::new();
+            for member in members {
+                let layer = member.layer;
+                let mut turn = follow.clone();
+                let mut resolution = cells;
+                if let Some(map) = rig.hair_depth.get(&layer.name) {
+                    let step = |length: f64| (length / a.rx * 15.).ceil().clamp(12., 144.) as usize;
+                    resolution = (step(layer.place[2]), step(layer.place[3]));
+                    let follow = follow.clone();
+                    turn = Deform::new(turn_axes(), move |points, v| {
+                        let (yaw, pitch) = rig.angles(v);
+                        let pole = dvec2(a.cx, a.eye_y);
+                        let shift = rig.hair_surface(yaw, pitch)(pole);
+                        let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
+                        map.project(points, (follow.field)(points, v), front, resolution.0)
+                    });
+                }
+                children.push(
+                    Group::new(
+                        format!("{} Depth", layer.name),
+                        [turn],
+                        resolution,
+                        vec![member.into()],
+                    )
+                    .into(),
+                );
+            }
+            (children, Vec::new())
+        } else {
+            (nodes(members), vec![follow])
+        };
         if hanging.is_empty() {
-            return Some(Group::new(
-                format!("{name} Follow"),
-                [follow],
-                cells,
-                children,
-            ));
+            return Some(Group::new(format!("{name} Follow"), turns, cells, children));
         }
         // A cheek lock has no painted connection to the fringe. A spring
         // running down from the crown swings it off the jaw in motion.
@@ -1604,7 +1635,8 @@ impl<'a> Builder<'a> {
         }
         children.push(sensor.into());
         let name = format!("{name} Follow");
-        Some(Group::new(name, [follow, lift], cells, children))
+        turns.push(lift);
+        Some(Group::new(name, turns, cells, children))
     }
 
     fn strands(

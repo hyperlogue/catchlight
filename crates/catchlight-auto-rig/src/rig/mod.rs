@@ -14,6 +14,7 @@ pub mod fits;
 pub mod fixture;
 pub mod frame;
 pub mod gaze_rotation;
+pub(crate) mod hair_depth;
 pub mod hair_regions;
 pub mod hair_sway;
 pub mod head_fit;

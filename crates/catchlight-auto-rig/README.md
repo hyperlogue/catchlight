@@ -34,6 +34,15 @@ To test changes without building the desktop editor, run
 The example accepts repeated `--tune name=value` options. For `--head-graph`
 set `CATCHLIGHT_HRNETV2` to a local copy of the face landmark weights.
 
+To override the inferred hair depth, pass `--hair-depth <dir>` to the example
+or call `Character::with_hair_depth` for each guided layer. Use one grayscale
+RGBA PNG per layer, named after the layer with spaces replaced by hyphens
+(for example, `front-hair.png`). Match the original texture's pixel dimensions
+and placement. Black projects behind the head, 128 follows the head's centre
+and white projects in front. Alpha controls how much to trust the guide.
+Leave the rest transparent. The rig eases each patch into the surrounding hair
+so the mesh stays connected.
+
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with
 `Character::guides` and reuse it with `build_with_guides` on clones of that

@@ -44,6 +44,7 @@ pub struct Character {
     tune_hair: bool,
     head: Option<FittedHead>,
     tuning: Vec<Override>,
+    hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
     pub(crate) pictures: ExpressionPictures,
     clothing: crate::Clothing,
 }
@@ -90,6 +91,7 @@ impl Character {
             tune_hair,
             head: None,
             tuning: Vec::new(),
+            hair_depth: Default::default(),
             pictures: ExpressionPictures::default(),
             clothing: crate::Clothing::new(),
         })
@@ -108,6 +110,47 @@ impl Character {
     pub fn with_tuning(mut self, tuning: Vec<Override>) -> Self {
         self.tuning = tuning;
         self
+    }
+
+    /// Register a depth PNG against an individual hair layer's texture.
+    /// Black is behind the skull, mid-grey is at its centre, white is in
+    /// front. The alpha channel is confidence in this override.
+    pub fn with_hair_depth(mut self, name: &str, png: &[u8]) -> Result<Self> {
+        use crate::ops::pil;
+        use crate::rig::layers::HairPiece;
+
+        let layer = self
+            .stack
+            .layers
+            .iter()
+            .find(|l| {
+                HairPiece::of(l).is_some()
+                    && l.tag != "hair-shadow"
+                    && (l.name == name || l.name.replace(' ', "-") == name)
+            })
+            .ok_or_else(|| RigError::Source(format!("no hair layer named {name:?}")))?;
+        if pil::shape(png)? != layer.image.shape() {
+            return Err(RigError::Source(format!(
+                "hair depth dimensions must match the {name} texture"
+            )));
+        }
+        let map = pil::decode_rgba(png)?;
+        if map
+            .data()
+            .iter()
+            .any(|&[r, g, b, a]| a != 0 && (r != g || g != b))
+        {
+            return Err(RigError::Source(format!(
+                "expected grayscale hair depth for {name}"
+            )));
+        }
+        if map.data().iter().any(|p| p[3] != 0) {
+            let map = crate::rig::hair_depth::Guide::new(layer, &map, self.anchors.rx);
+            self.hair_depth.insert(layer.name.clone(), map);
+        } else {
+            self.hair_depth.remove(&layer.name);
+        }
+        Ok(self)
     }
 
     /// Fits the head's turn and nod to a head graph, the picture
@@ -276,7 +319,7 @@ impl Character {
 
     fn base(self, guides: &ExpressionGuides) -> Result<Model> {
         guides.check()?;
-        let rig = if let Some(head) = self.head {
+        let mut rig = if let Some(head) = self.head {
             drop(self.stack);
             let mut rig = Rig::measured(
                 &head.stack,
@@ -293,6 +336,7 @@ impl Character {
             let stack = prepare(self.stack, self.anchors, None);
             Rig::tuned(&stack, Some(guides), &self.tuning)?
         };
+        rig.hair_depth = self.hair_depth;
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
         crate::standard::mark_body(&mut model, crate::standard::Waypoints::of(&rig))?;
@@ -328,6 +372,87 @@ mod tests {
         ));
         let reference = expressions::reference(&expressions::tests::layers(&stack));
         Character::from_stack(stack, reference, true).unwrap()
+    }
+
+    #[test]
+    fn registered_hair_depth_separates_a_tie_and_tail_from_the_fringe() {
+        use crate::grid::Rgba8;
+        use crate::rig::layers::Layer;
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+        use catchlight_core::NodeId;
+        use glam::{DVec2, dvec2};
+
+        let mut stack = character();
+        let index = stack.position("front hair").unwrap();
+        stack.layers[index] = Layer::new(
+            "front hair",
+            [90., 20., 120., 100.],
+            Rgba8::new(50, 60, [55, 70, 80, 255]),
+        );
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let base = Character::from_stack(stack, reference, false).unwrap();
+        let art = ExpressionArt::default();
+        let map = |colour| pil::encode_png(&Rgba8::new(50, 60, colour)).unwrap();
+        let blank = map([0; 4]);
+        assert!(base.clone().with_hair_depth("face", &blank).is_err());
+        assert!(base.clone().with_hair_depth("back-hair", &blank).is_err());
+        assert!(
+            base.clone()
+                .with_hair_depth("front-hair", &map([1, 50, 70, 255]))
+                .is_err()
+        );
+        let initial = base.clone().build(&art).unwrap();
+        let ignored = base
+            .clone()
+            .with_hair_depth("front-hair", &blank)
+            .unwrap()
+            .build(&art)
+            .unwrap();
+        let tie = Rgba8::from_fn(50, 60, |y, x| {
+            if y < 10 && (20..40).contains(&x) {
+                [128, 128, 128, 255]
+            } else {
+                [0; 4]
+            }
+        });
+        let tail = Rgba8::new(160, 130, [0, 0, 0, 255]);
+        let model = base
+            .with_hair_depth("front-hair", &pil::encode_png(&tie).unwrap())
+            .unwrap()
+            .with_hair_depth("back-hair", &pil::encode_png(&tail).unwrap())
+            .unwrap()
+            .build(&art)
+            .unwrap();
+        let parts = ["front-hair", "back-hair"].map(|s| NodeId::new(s).unwrap());
+        let [yaw, pitch] = ["head_yaw", "head_pitch"].map(|s| ParamId::new(s).unwrap());
+        let rest = geometry(&model, &[], &parts).unwrap();
+        let points = [dvec2(-8., 170.), dvec2(8., 170.), dvec2(0., 100.)];
+        let tracks = parts
+            .each_ref()
+            .map(|id| bind(&rest[id], &mesh(&model, id).unwrap().tris, &points));
+        for sign in [-1., 1.] {
+            let pose = [(&yaw, sign * 30.)];
+            let without = geometry(&initial, &pose, &parts).unwrap();
+            assert_eq!(geometry(&ignored, &pose, &parts).unwrap(), without);
+            let moved = geometry(&model, &pose, &parts).unwrap();
+            let front = tracks[0].evaluate(&moved[&parts[0]]);
+            let back = tracks[1].evaluate(&moved[&parts[1]]);
+            for i in 0..2 {
+                assert!(front[i].unwrap().distance(points[i]) < 1., "{front:?}");
+                assert!(sign * (back[i].unwrap().x - points[i].x) < -10., "{back:?}");
+            }
+            assert!(sign * front[2].unwrap().x > 10., "{front:?}");
+            for nod in [-30., 30.] {
+                let moved = geometry(&model, &[(&yaw, sign * 30.), (&pitch, nod)], &parts).unwrap();
+                for id in &parts {
+                    for [i, j, k] in mesh(&model, id).unwrap().tris {
+                        let area = |p: &[DVec2]| (p[j] - p[i]).perp_dot(p[k] - p[i]);
+                        assert!(area(&moved[id]) * area(&rest[id]) > 0., "{id} {sign} {nod}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
