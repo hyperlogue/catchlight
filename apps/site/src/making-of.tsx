@@ -19,7 +19,7 @@ type Shot = "figure" | "face" | "parts" | "move";
 const STEPS: { shot: Shot; seconds: number; tag: string; title: string; text: string }[] = [
   {
     shot: "figure", seconds: 5, tag: "1 illustration", title: "Start with one illustration",
-    text: "Begin with a single character illustration on a plain background. No layered PSD required.",
+    text: "Hand your agent a single character illustration on a plain background. No layered PSD required.",
   },
   {
     shot: "figure", seconds: 9, tag: `${counts.layers} layers`, title: "Split into layers",
@@ -39,7 +39,7 @@ const STEPS: { shot: Shot; seconds: number; tag: string; title: string; text: st
   },
   {
     shot: "move", seconds: 13, tag: `${counts.params} parameters`, title: "Rig motion and physics",
-    text: `${counts.params} animation parameters drive the meshes—turning and nodding her head, tracking her eyes, and swaying her hair naturally with spring physics.`,
+    text: `${counts.params} animation parameters drive the meshes—turning and nodding her head, tracking her eyes, and swaying her hair naturally with spring physics. Then the agent shows you its work in review clips, and you direct the rest.`,
   },
 ];
 
@@ -166,7 +166,7 @@ export function MakingOf() {
   return (
     <section className="home-section home-wrap home-made" id="how" aria-labelledby="how-title" ref={section}>
       <h2 id="how-title">From one illustration to a living character</h2>
-      <p className="home-section-lede">She started as a single illustration. Here’s how Catchlight Editor turns her into a rigged, animated character.</p>
+      <p className="home-section-lede">She started as a single illustration. Here’s what an agent does with it in Catchlight Editor before the first review round.</p>
       <div className="home-made-body">
         <div className="home-made-stage" ref={stage} data-step={step} style={pictures as CSSProperties} aria-hidden="true">
           <div className="home-made-shot" data-shot="figure" data-on={shot === "figure" || undefined}>
@@ -220,8 +220,8 @@ export function MakingOf() {
         </ol>
       </div>
       <p className="home-links">
-        <a href="#download">Download the Editor</a>
-        <a href={SKILL}>Or let your AI agent build one</a>
+        <a href="?demo=editor">Watch an agent and a person review her</a>
+        <a href={SKILL}>Give your agent the authoring skill</a>
       </p>
     </section>
   );

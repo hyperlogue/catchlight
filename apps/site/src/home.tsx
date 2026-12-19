@@ -133,9 +133,9 @@ function System({ id, name, current, children }: { id: string; name: string; cur
 
 const APPS = [
   {
-    name: "Editor", icon: editorIcon, tagline: "Build & rig", status: "available", badge: "Available",
-    summary: "Turn a single illustration or layered art into a rigged, animated character.",
-    points: ["Auto-rig from a drawing or layered PSD", "Expressions, lip-sync visemes, and controls", "Works alongside AI coding agents"],
+    name: "Editor", icon: editorIcon, tagline: "Direct your agent", status: "available", badge: "Available",
+    summary: "Hand a drawing or layered art to your AI agent, then review its work as clips played on the character.",
+    points: ["Bring your own agent: Claude Code, Codex, or Antigravity", "Comment on a moment of a clip, or pick between takes", "Compare rounds side by side, then accept one"],
   },
   {
     name: "Stage", icon: stageIcon, tagline: "Perform live", status: "beta", badge: "Beta · coming soon",
@@ -151,8 +151,8 @@ const APPS = [
 
 const DEMOS = [
   {
-    href: "?demo=editor", number: "01 / CREATE", title: "Editor demo", action: "Open the editor",
-    text: "Explore the character’s layers and rig, pose her, and try out animations right in your browser.",
+    href: "?demo=editor", number: "01 / DIRECT", title: "Editor demo", action: "Watch the session",
+    text: "Replay a real session: an agent builds the character in rounds of review clips while a person comments, picks, and accepts. Pause to take over.",
   },
   {
     href: "?demo=face", number: "02 / PERFORM", title: "Face tracking", action: "Try face tracking",
@@ -200,7 +200,7 @@ export function Home() {
           <HeroStage />
           <div className="home-hero-body">
             <p className="home-lede">
-              Open-source 2.5D character animation. Turn a single illustration into a character that moves, speaks, and looks back at you.
+              Open-source 2.5D character animation. Hand a single illustration to your AI agent and direct it into a character that moves, speaks, and looks back at you.
             </p>
           </div>
         </section>
@@ -253,7 +253,7 @@ export function Home() {
 
         <section className="home-section home-wrap" id="apps" aria-labelledby="apps-title">
           <h2 id="apps-title">Apps</h2>
-          <p className="home-section-lede">Build your character once, then perform live or render videos.</p>
+          <p className="home-section-lede">Direct your character once, then perform live or render videos.</p>
           <div className="home-apps">
             {APPS.map(app => (
               <article className="home-app" key={app.name} aria-labelledby={`app-${app.name.toLowerCase()}`}>
