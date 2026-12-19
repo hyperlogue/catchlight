@@ -28,6 +28,7 @@ export async function openScene(canvas: HTMLCanvasElement) {
     if (!player.actor().play("cafe_idle") || !player.actor("hostess").play("idle")) {
       throw new Error("Missing café or character animation");
     }
+    player.actor("hostess").setControl("mouth_smile", 1);
     const { layout, camera } = player.info;
     const subjects = framing.map(subject => {
       const plane = layout.planes.find(p => p.layers.some(l => l.id === subject.layer));
