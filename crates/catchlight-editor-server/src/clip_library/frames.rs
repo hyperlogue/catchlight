@@ -487,11 +487,13 @@ fn band(points: &[Vec2], head: Bounds2, heads: f32, full_body: Bounds2) -> Bound
 
 /// The share of a feature's box it is grown by on each side, so the art
 /// round what its controls move is judged with it.
+#[cfg(not(target_arch = "wasm32"))]
 const FEATURE_ROOM: f32 = 1.3;
 
 /// Where the eyes, brows and mouth lie at rest, each the art its controls
 /// carry when posed to their ends, and the face round all three. A feature
 /// whose controls the model maps none of, or that move nothing, is left out.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn features(model: &Model) -> Vec<(&'static str, Bounds2)> {
     let Ok(humanoid) = model.extension::<Humanoid>() else {

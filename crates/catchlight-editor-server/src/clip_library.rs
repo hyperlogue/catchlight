@@ -19,7 +19,10 @@ use catchlight_extension_animations::{Animations, Clip};
 use catchlight_extension_expressions::{Expressions, Group};
 use catchlight_extension_humanoid::{Humanoid, control};
 
-pub use frames::{Frames, Poses, Shot, features};
+pub use frames::{Frames, Poses, Shot};
+// The checks, which judge the face by its features, are native only.
+#[cfg(not(target_arch = "wasm32"))]
+pub use frames::features;
 pub use standard::standard;
 pub use talk::talk;
 pub use uses::made_for;
