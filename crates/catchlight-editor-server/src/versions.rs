@@ -352,6 +352,27 @@ impl Versions {
         Ok(true)
     }
 
+    /// Marks `version` automatic; whether that changed anything.
+    fn supersede(&mut self, files: &mut KeptFiles, version: u64) -> Result<bool, EditorError> {
+        let at = self.record(version)?.info.version as usize - 1;
+        if self.accepted == Some(version) {
+            return Err(EditorError::BadRequest(format!(
+                "version {version} is the accepted one"
+            )));
+        }
+        if self.records[at].info.automatic {
+            return Ok(false);
+        }
+        let mut record = self.records[at].clone();
+        record.info.automatic = true;
+        if self.unreadable.is_none() {
+            let document = serde_json::to_vec(&record).map_err(bad)?;
+            files.write(&record_name(version), document.as_slice())?;
+        }
+        self.records[at] = record;
+        Ok(true)
+    }
+
     /// The last version saved.
     pub(crate) fn newest(&self) -> Option<u64> {
         self.records.last().map(|r| r.info.version)
@@ -693,6 +714,29 @@ impl Editor {
                 }
                 Ok(Captured {
                     value: list,
+                    rev: captured.rev,
+                })
+            }
+            Command::VersionSupersede { session, version } => {
+                let captured = self.with_session_captured(session, |s| {
+                    s.writable()?;
+                    s.versions.record(version)?;
+                    if let Some(why) = s.review.names_version(version) {
+                        return Err(EditorError::BadRequest(format!(
+                            "version {version} is a round already: {why}"
+                        )));
+                    }
+                    let changed = s.versions.supersede(&mut s.files, version)?;
+                    s.hand_files_to_project();
+                    let info = s.versions.record(version)?.info.clone();
+                    Ok((info, changed))
+                })?;
+                let (version, changed) = captured.value;
+                if changed {
+                    self.notify(Event::VersionsChanged { session });
+                }
+                Ok(Captured {
+                    value: ResponseBody::Version { version },
                     rev: captured.rev,
                 })
             }

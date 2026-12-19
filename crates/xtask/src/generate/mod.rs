@@ -176,6 +176,8 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::SeamsCheck,
         proto::MotionCheck,
         proto::CheckRun,
+        proto::TaskProgress,
+        proto::StageProgress,
         proto::CheckSheetCell,
         proto::ReadOnly,
         proto::ReviewThread,

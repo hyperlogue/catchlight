@@ -2746,6 +2746,9 @@ class ReviewClipPut:
     # As for [`Command::ReviewThreadAdd`]: the same author putting again
     # under it gets the clip back and changes nothing.
     key: str | None = None
+    # Replacing `clip` without the attachment `sound` keeps its sound
+    # unless this is set.
+    no_sound: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2845,6 +2848,29 @@ class ReviewClipMake:
     version: int | None = None
     # Write nothing; answer with what would be written.
     dry_run: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewClipMove:
+    """Put each of `clips` again for `version`, in its place: its Id, name,
+    sound and the clip it replays are kept, and its camera is framed
+    again on what it framed, as `version`'s model has it. A standard
+    clip as the clip library made it is made again from `version`'s
+    model; any other keeps its lanes.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_clip_move"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.REVIEW
+
+    session: SessionId
+    clips: list[int]
+    version: int
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -3091,6 +3117,26 @@ class VersionAccept:
 
 
 @dataclass(frozen=True, kw_only=True)
+class VersionSupersede:
+    """Mark `version` automatic, as a round saved again before it was
+    presented: kept, but no round. Refused for the accepted version and
+    for one a comment points at or offers.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "version_supersede"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.VERSION
+
+    session: SessionId
+    version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class CheckRest:
     """Draw the rest pose at the drawing's size and count the character's
     pixels that differ from it, grouped by the part that draws them.
@@ -3207,6 +3253,25 @@ class CheckGet:
 
     session: SessionId
     version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProgressGet:
+    """The stages of the long command running on the session, such as a
+    rig or [`Command::CheckAll`], so far; read from another connection
+    while it runs.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "progress_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -3345,6 +3410,7 @@ Command = (
     | ReviewClipRemove
     | ReviewClipSoundGet
     | ReviewClipMake
+    | ReviewClipMove
     | BriefGet
     | BriefSet
     | ClipRender
@@ -3355,11 +3421,13 @@ Command = (
     | VersionOpen
     | ModelDiff
     | VersionAccept
+    | VersionSupersede
     | CheckRest
     | CheckSeams
     | CheckMotion
     | CheckAll
     | CheckGet
+    | ProgressGet
 )
 
 COMMAND_VARIANTS: dict[str, type[Command]] = {
@@ -3494,6 +3562,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "review_clip_remove": ReviewClipRemove,
     "review_clip_sound_get": ReviewClipSoundGet,
     "review_clip_make": ReviewClipMake,
+    "review_clip_move": ReviewClipMove,
     "brief_get": BriefGet,
     "brief_set": BriefSet,
     "clip_render": ClipRender,
@@ -3504,11 +3573,13 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "version_open": VersionOpen,
     "model_diff": ModelDiff,
     "version_accept": VersionAccept,
+    "version_supersede": VersionSupersede,
     "check_rest": CheckRest,
     "check_seams": CheckSeams,
     "check_motion": CheckMotion,
     "check_all": CheckAll,
     "check_get": CheckGet,
+    "progress_get": ProgressGet,
 }
 
 
@@ -3656,6 +3727,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "review_clip_remove": CommandKind.REVIEW,
     "review_clip_sound_get": CommandKind.SERVER_QUERY,
     "review_clip_make": CommandKind.REVIEW,
+    "review_clip_move": CommandKind.REVIEW,
     "brief_get": CommandKind.SERVER_QUERY,
     "brief_set": CommandKind.REVIEW,
     "clip_render": CommandKind.SERVER_QUERY,
@@ -3666,11 +3738,13 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "version_open": CommandKind.EDIT,
     "model_diff": CommandKind.SERVER_QUERY,
     "version_accept": CommandKind.VERSION,
+    "version_supersede": CommandKind.VERSION,
     "check_rest": CommandKind.SERVER_QUERY,
     "check_seams": CommandKind.SERVER_QUERY,
     "check_motion": CommandKind.SERVER_QUERY,
     "check_all": CommandKind.VERSION,
     "check_get": CommandKind.SERVER_QUERY,
+    "progress_get": CommandKind.SERVER_QUERY,
 }
 
 
@@ -3954,6 +4028,7 @@ ReviewCommand = (
     | ReviewClipPut
     | ReviewClipRemove
     | ReviewClipMake
+    | ReviewClipMove
     | BriefSet
 )
 
@@ -3964,6 +4039,7 @@ ReviewCommand = (
 VersionCommand = (
     VersionSave
     | VersionAccept
+    | VersionSupersede
     | CheckAll
 )
 
@@ -4043,6 +4119,7 @@ ServerQueryCommand = (
     | CheckSeams
     | CheckMotion
     | CheckGet
+    | ProgressGet
 )
 
 # A command that reads, whoever answers it.
@@ -5691,6 +5768,26 @@ class CheckRun:
     # Why there is no motion check, such as a version with no review
     # clips written for it.
     motion_skipped: str | None = None
+    # The version whose review clips were played, when the version
+    # checked has none written for it.
+    clips_from: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class TaskProgress:
+    """A long command running on a session, as [`Command::ProgressGet`] reads it."""
+
+    # What runs, such as `rig` or `check all`.
+    task: str
+    # Begun so far, oldest first; the last may still run.
+    stages: list[StageProgress]
+
+
+@dataclass(frozen=True, kw_only=True)
+class StageProgress:
+    stage: str
+    # How long it took; absent while it runs.
+    seconds: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5942,6 +6039,9 @@ class ReviewClip:
     note: str | None = None
     # The clip it plays again, for its own version, as a replay wrote it.
     replays: ClipReplay | None = None
+    # What the clip library calls it, such as `head` or `use`, kept by
+    # its replays and by a put that replaces it.
+    name: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5962,6 +6062,7 @@ class ReviewClipInfo:
     version: int | None = None
     note: str | None = None
     replays: ClipReplay | None = None
+    name: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -8165,6 +8266,20 @@ class ResponseBodyReviewClipsMade:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyProgress:
+    """What [`Command::ProgressGet`] found running."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "progress"
+
+    task: TaskProgress | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyClipRender:
     """What the PNG payload shows."""
 
@@ -8376,6 +8491,7 @@ ResponseBody = (
     | ResponseBodyReviewClips
     | ResponseBodyReviewClipSound
     | ResponseBodyReviewClipsMade
+    | ResponseBodyProgress
     | ResponseBodyClipRender
     | ResponseBodyNudgeRender
     | ResponseBodyVersion
@@ -8460,6 +8576,7 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "review_clips": ResponseBodyReviewClips,
     "review_clip_sound": ResponseBodyReviewClipSound,
     "review_clips_made": ResponseBodyReviewClipsMade,
+    "progress": ResponseBodyProgress,
     "clip_render": ResponseBodyClipRender,
     "nudge_render": ResponseBodyNudgeRender,
     "version": ResponseBodyVersion,
@@ -9528,6 +9645,7 @@ __all__ = [
     "ReviewClipRemove",
     "ReviewClipSoundGet",
     "ReviewClipMake",
+    "ReviewClipMove",
     "BriefGet",
     "BriefSet",
     "ClipRender",
@@ -9538,11 +9656,13 @@ __all__ = [
     "VersionOpen",
     "ModelDiff",
     "VersionAccept",
+    "VersionSupersede",
     "CheckRest",
     "CheckSeams",
     "CheckMotion",
     "CheckAll",
     "CheckGet",
+    "ProgressGet",
     "Command",
     "COMMAND_VARIANTS",
     "parse_command",
@@ -9682,6 +9802,8 @@ __all__ = [
     "SeamsCheck",
     "MotionCheck",
     "CheckRun",
+    "TaskProgress",
+    "StageProgress",
     "CheckSheetCell",
     "ReadOnlyModel",
     "ReadOnlyOpenElsewhere",
@@ -9861,6 +9983,7 @@ __all__ = [
     "ResponseBodyReviewClips",
     "ResponseBodyReviewClipSound",
     "ResponseBodyReviewClipsMade",
+    "ResponseBodyProgress",
     "ResponseBodyClipRender",
     "ResponseBodyNudgeRender",
     "ResponseBodyVersion",

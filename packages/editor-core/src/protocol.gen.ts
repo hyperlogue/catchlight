@@ -1008,6 +1008,11 @@ export type Command =
      * under it gets the clip back and changes nothing.
      */
     key?: string | null,
+    /**
+     * Replacing `clip` without the attachment `sound` keeps its sound
+     * unless this is set.
+     */
+    no_sound?: boolean,
   }
   | {
     "cmd": "review_clip_get",
@@ -1046,6 +1051,12 @@ export type Command =
      * Write nothing; answer with what would be written.
      */
     dry_run?: boolean,
+  }
+  | {
+    "cmd": "review_clip_move",
+    session: SessionId,
+    clips: Array<number>,
+    version: number,
   }
   | {
     "cmd": "brief_get",
@@ -1171,6 +1182,11 @@ export type Command =
     version?: number | null,
   }
   | {
+    "cmd": "version_supersede",
+    session: SessionId,
+    version: number,
+  }
+  | {
     "cmd": "check_rest",
     session: SessionId,
     /**
@@ -1220,6 +1236,10 @@ export type Command =
     "cmd": "check_get",
     session: SessionId,
     version: number,
+  }
+  | {
+    "cmd": "progress_get",
+    session: SessionId,
   };
 
 export type NodeKindArg =
@@ -2344,6 +2364,33 @@ export type CheckRun = {
    * clips written for it.
    */
   motion_skipped?: string | null,
+  /**
+   * The version whose review clips were played, when the version
+   * checked has none written for it.
+   */
+  clips_from?: number | null,
+};
+
+/**
+ * A long command running on a session, as [`Command::ProgressGet`] reads it.
+ */
+export type TaskProgress = {
+  /**
+   * What runs, such as `rig` or `check all`.
+   */
+  task: string,
+  /**
+   * Begun so far, oldest first; the last may still run.
+   */
+  stages: Array<StageProgress>,
+};
+
+export type StageProgress = {
+  stage: string,
+  /**
+   * How long it took; absent while it runs.
+   */
+  seconds?: number | null,
 };
 
 /**
@@ -2610,6 +2657,11 @@ export type ReviewClip = {
    * The clip it plays again, for its own version, as a replay wrote it.
    */
   replays?: ClipReplay | null,
+  /**
+   * What the clip library calls it, such as `head` or `use`, kept by
+   * its replays and by a put that replaces it.
+   */
+  name?: string | null,
 };
 
 /**
@@ -2629,6 +2681,7 @@ export type ReviewClipInfo = {
   version?: number | null,
   note?: string | null,
   replays?: ClipReplay | null,
+  name?: string | null,
 };
 
 /**
@@ -3891,6 +3944,10 @@ export type ResponseBody =
     skipped?: Array<SkippedClip>,
   }
   | {
+    "result": "progress",
+    task?: TaskProgress | null,
+  }
+  | {
     "result": "clip_render",
     render: ClipRenderInfo,
   }
@@ -4815,6 +4872,7 @@ export type ReviewCommandTag =
   | "review_clip_put"
   | "review_clip_remove"
   | "review_clip_make"
+  | "review_clip_move"
   | "brief_set";
 export type ReviewCommand = Extract<Command, { cmd: ReviewCommandTag }>;
 
@@ -4827,6 +4885,7 @@ export type ReviewCommand = Extract<Command, { cmd: ReviewCommandTag }>;
 export type VersionCommandTag =
   | "version_save"
   | "version_accept"
+  | "version_supersede"
   | "check_all";
 export type VersionCommand = Extract<Command, { cmd: VersionCommandTag }>;
 
@@ -4909,7 +4968,8 @@ export type ServerQueryCommandTag =
   | "check_rest"
   | "check_seams"
   | "check_motion"
-  | "check_get";
+  | "check_get"
+  | "progress_get";
 export type ServerQueryCommand = Extract<Command, { cmd: ServerQueryCommandTag }>;
 
 /**

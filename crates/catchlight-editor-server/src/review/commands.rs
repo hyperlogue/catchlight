@@ -344,9 +344,17 @@ impl Editor {
                 version,
                 note,
                 key,
+                no_sound,
             } => {
                 self.check_version(session, version)?;
-                let sound = attachments.take("sound");
+                let sound = match (attachments.take("sound"), clip) {
+                    (Some(sound), _) => Some(sound),
+                    (None, Some(id)) if !no_sound => self
+                        .with_session(session, |s| Self::review_clip(s, id, None))?
+                        .1
+                        .map(|wav| wav.to_vec()),
+                    (None, _) => None,
+                };
                 let draft = ClipDraft {
                     clip,
                     title,
@@ -359,6 +367,7 @@ impl Editor {
                     note,
                     key,
                     replays: None,
+                    name: None,
                 };
                 self.review_session(session, |review, _, _| {
                     let (clip, revision, wrote) = review.put_clip(draft, sound)?;
@@ -417,6 +426,11 @@ impl Editor {
                 let video = attachments.take("video");
                 self.make_clips(session, recipe, author, version, dry_run, sound, video)
             }
+            Command::ReviewClipMove {
+                session,
+                clips,
+                version,
+            } => self.move_clips(session, &clips, version),
             other => Err(EditorError::BadRequest(format!(
                 "{} is not a review command",
                 other.tag()

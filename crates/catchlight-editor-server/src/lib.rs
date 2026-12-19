@@ -38,6 +38,7 @@ mod ops;
 mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 mod preview;
+mod progress;
 mod project;
 mod query;
 #[cfg(not(target_arch = "wasm32"))]

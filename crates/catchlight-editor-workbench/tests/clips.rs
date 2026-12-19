@@ -121,6 +121,7 @@ fn put(
                 version,
                 note: Some("Watch the fringe".into()),
                 key: None,
+                no_sound: false,
             },
         ),
         attachments,

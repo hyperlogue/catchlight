@@ -483,10 +483,30 @@ impl Editor {
                     sheet,
                 };
                 let (subject, rev) = self.subject(&ask)?;
-                let played = self
-                    .played(session, &subject.model, clip, animation, motion::HOLD)?
-                    .ok_or_else(|| bad("check motion over a review clip or an animation"))?;
-                let mut runs = vec![played];
+                let mut runs = Vec::new();
+                match self.played(session, &subject.model, clip, animation, motion::HOLD)? {
+                    Some(played) => runs.push(played),
+                    None => {
+                        let (clips, _) = self.round_clips(session, version)?;
+                        for clip in clips {
+                            if let Some(played) = self.played(
+                                session,
+                                &subject.model,
+                                Some(clip),
+                                None,
+                                motion::HOLD,
+                            )? {
+                                runs.push(played);
+                            }
+                        }
+                    }
+                }
+                if runs.is_empty() {
+                    return Err(bad(
+                        "no review clip is written for a version yet: name a clip or an \
+                         animation, or write the round's clips first",
+                    ));
+                }
                 let (check, findings) = motion::check(&subject, &mut runs);
                 let cells = self.sheet_of(&ask, &subject, &mut runs, &findings, 0, payload)?;
                 Ok(Captured {
@@ -545,24 +565,24 @@ impl Editor {
         payload: &mut Option<Payload>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let session = ask.session;
+        let tracker = self.progress.track(session, "check all", self.clock);
+        tracker.stage("reading the model");
         let (subject, rev) = self.subject(ask)?;
         let asked = !(clips.is_empty() && animations.is_empty());
-        let (clips, written_for) = if asked {
-            (clips, None)
+        let (clips, written_for, clips_from) = if asked {
+            (clips, None, None)
         } else {
-            self.with_session(session, |s| {
-                // The live model is checked over the newest round's clips.
-                let version = ask.version.or_else(|| s.versions.newest());
-                let clips = s
-                    .review
-                    .clip_list()
-                    .into_iter()
-                    .filter(|clip| version.is_some() && clip.version == version)
-                    .map(|clip| clip.clip)
-                    .collect();
-                Ok((clips, version))
-            })?
+            // The live model is checked over the newest round's clips; a
+            // version none are written for, over the round's before it.
+            let version = match ask.version {
+                Some(version) => Some(version),
+                None => self.with_session(session, |s| Ok(s.versions.newest()))?,
+            };
+            let (clips, round) = self.round_clips(session, version)?;
+            let from = round.filter(|round| Some(*round) != version);
+            (clips, version, from)
         };
+        tracker.stage("the rest pose against the drawing");
         let drawing = self.drawing(session, image, rect, attachments)?;
         let (rest, rest_skipped, rest_findings) = match &drawing {
             Ok(drawing) => {
@@ -593,13 +613,17 @@ impl Editor {
                 }
             }
         }
+        tracker.stage(&format!(
+            "seams and motion over the standard poses and {} clip(s)",
+            motion_runs.len()
+        ));
         let (seams, seam_findings, motion, motion_findings) =
             together(&subject, &reference, &mut seam_runs, &mut motion_runs);
         let motion_skipped = motion.is_none().then(|| match written_for {
             _ if asked => "none of the clips or animations named could be played".to_owned(),
             Some(version) => format!(
-                "no review clips are written for version {version}: write them with \
-                 `review clip standard`, or name them with --clip"
+                "no review clips are written for version {version} or one before it: \
+                 write them with `round prepare`, or name them with --clip"
             ),
             None => "no version is saved, so no review clips are written for one: \
                      save a version and write its clips, or name them with --clip"
@@ -612,6 +636,7 @@ impl Editor {
                 .chain(motion.iter().map(|m| m.level)),
         );
         let run = CheckRun {
+            clips_from,
             version: ask.version,
             rev: ask.version.is_none().then_some(rev).flatten(),
             time: (self.clock)(),
@@ -639,6 +664,7 @@ impl Editor {
                     .iter()
                     .map(|f| sheet::Shown::run(f.clone(), 1)),
             );
+            tracker.stage("the review sheet");
             let mut groups = [seam_runs, motion_runs];
             let (png, drawn) = self.draw_sheet(session, &subject, &mut groups, &parts)?;
             cells = drawn;
@@ -663,6 +689,29 @@ impl Editor {
                 sheet: cells,
             },
             rev,
+        })
+    }
+
+    /// The review clips of the newest version, at or before `version` when
+    /// given, that has clips written for it; and that version.
+    fn round_clips(
+        &self,
+        session: SessionId,
+        version: Option<u64>,
+    ) -> Result<(Vec<u64>, Option<u64>), EditorError> {
+        self.with_session(session, |s| {
+            let clips = s.review.clip_list();
+            let round = clips
+                .iter()
+                .filter_map(|clip| clip.version)
+                .filter(|v| version.is_none_or(|at| *v <= at))
+                .max();
+            let ids = clips
+                .iter()
+                .filter(|clip| round.is_some() && clip.version == round)
+                .map(|clip| clip.clip)
+                .collect();
+            Ok((ids, round))
         })
     }
 

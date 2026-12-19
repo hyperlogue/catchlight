@@ -79,6 +79,19 @@ fn listed(made: &Made, version: Option<u64>, sound: bool, tracked: Option<f32>) 
     }
 }
 
+/// The standard clip `clip` is, by its name.
+fn standard_of(clip: &ReviewClip) -> Option<StandardClip> {
+    let name = clip.name.as_deref()?;
+    StandardClip::ALL.into_iter().find(|c| c.name() == name)
+}
+
+/// The moments worth a frame of a standard clip, and its sheet's cell, as
+/// the library makes it for `cast`, when that plays as long as `clip`.
+fn library_marks(cast: &Cast, clip: &ReviewClip) -> Option<(Vec<ClipMark>, [u32; 2])> {
+    let made = clip_library::standard(cast, standard_of(clip)?).ok()?;
+    (made.length == clip.length).then_some((made.marks, made.cell))
+}
+
 impl ReviewState {
     /// The clip `id` replays, and the one that replays, back to the first.
     fn origin(&self, mut id: u64) -> u64 {
@@ -118,7 +131,8 @@ impl ReviewState {
     }
 
     /// What a replay for `version` puts again, oldest first: for each clip
-    /// named or commented on, the newest of it and the clips replaying it,
+    /// named, commented on or, with `all`, written for an older version,
+    /// the newest of it and the clips replaying it,
     /// with the open threads whose person's comments name them; and what it
     /// skips, already written for the version.
     fn to_replay(&self, asked: &Asked<'_>, version: u64) -> Result<Replays, EditorError> {
@@ -132,16 +146,13 @@ impl ReviewState {
             wanted.extend(threads.keys());
         }
         if asked.all {
-            let before = self
-                .clips
-                .iter()
-                .filter_map(|c| c.clip.version)
-                .filter(|v| *v < version)
-                .max();
+            // Every clip written for an older version, each followed to
+            // its latest replay below: a round that replayed only some
+            // leaves the rest to the round before it.
             wanted.extend(
                 self.clips
                     .iter()
-                    .filter(|c| before.is_some() && c.clip.version == before)
+                    .filter(|c| c.clip.version.is_some_and(|v| v < version))
                     .map(|c| c.clip.clip),
             );
         }
@@ -428,6 +439,7 @@ impl Editor {
                     note: made.note.clone(),
                     key: Some(key),
                     replays: None,
+                    name: Some(made.name.clone()),
                 };
                 let (clip, revision, wrote) = review.put_clip(draft, sound.clone())?;
                 changed |= wrote;
@@ -442,6 +454,105 @@ impl Editor {
                 ResponseBody::ReviewClipsMade {
                     clips,
                     skipped: skipped.clone(),
+                },
+                changed,
+            ))
+        })
+    }
+
+    /// Puts each of `clips` again for `version` in its place; see
+    /// [`Command::ReviewClipMove`].
+    pub(super) fn move_clips(
+        &self,
+        session: SessionId,
+        clips: &[u64],
+        version: u64,
+    ) -> Result<Captured<ResponseBody>, EditorError> {
+        self.check_version(session, Some(version))?;
+        let mut copies = self.with_session(session, |s| {
+            clips
+                .iter()
+                .map(|&id| {
+                    let (clip, sound) = Self::review_clip(s, id, None)?;
+                    Ok((clip, sound, ()))
+                })
+                .collect::<Result<Vec<_>, EditorError>>()
+        })?;
+        let new = Cast::of(&self.made_from(session, Some(version))?);
+        let mut casts: BTreeMap<u64, Option<Cast>> = BTreeMap::new();
+        let mut remade: BTreeMap<u64, Made> = BTreeMap::new();
+        for (clip, ..) in &copies {
+            let (Some(which), Some(old)) = (standard_of(clip), clip.version) else {
+                continue;
+            };
+            let old = casts.entry(old).or_insert_with(|| {
+                self.made_from(session, Some(old))
+                    .ok()
+                    .map(|model| Cast::of(&model))
+            });
+            let as_made = old.as_ref().is_some_and(|old| {
+                clip_library::standard(old, which)
+                    .is_ok_and(|made| made.lanes == clip.lanes && made.length == clip.length)
+            });
+            if as_made && let Ok(made) = clip_library::standard(&new, which) {
+                remade.insert(clip.clip, made);
+            }
+        }
+        self.refit_cameras(session, version, &mut copies)?;
+        self.review_session(session, |review, _, _| {
+            let mut out = Vec::with_capacity(copies.len());
+            let mut changed = false;
+            for (clip, sound, ()) in &copies {
+                let made = remade.get(&clip.clip);
+                let lanes = made.map_or(&clip.lanes, |m| &m.lanes);
+                let draft = ClipDraft {
+                    clip: Some(clip.clip),
+                    title: made.map_or_else(|| clip.title.clone(), |m| m.title.clone()),
+                    timestep: made.map_or(clip.timestep, |m| m.timestep),
+                    length: made.map_or(clip.length, |m| m.length),
+                    lanes: lanes.clone(),
+                    camera: made.map_or_else(|| clip.camera.clone(), |m| m.camera.clone()),
+                    author: clip.author.clone(),
+                    version: Some(version),
+                    note: made.map_or_else(|| clip.note.clone(), |m| m.note.clone()),
+                    key: Some(format!("move:{}:v{version}", clip.clip)),
+                    replays: clip.replays,
+                    name: clip.name.clone(),
+                };
+                let title = draft.title.clone();
+                let camera = draft.camera.clone();
+                let (timestep, length, note) = (draft.timestep, draft.length, draft.note.clone());
+                let sound_bytes = sound.as_ref().map(|bytes| bytes.to_vec());
+                let (id, revision, wrote) = review.put_clip(draft, sound_bytes)?;
+                changed |= wrote;
+                let (marks, cell) = match made {
+                    Some(made) => (made.marks.clone(), made.cell),
+                    None => library_marks(&new, clip).unwrap_or((Vec::new(), [768, 768])),
+                };
+                out.push(MadeClip {
+                    name: clip.name.clone().unwrap_or_else(|| "clip".to_owned()),
+                    clip: Some(id),
+                    revision: Some(revision),
+                    wrote,
+                    title,
+                    timestep,
+                    length,
+                    lanes: lanes.iter().filter_map(lane_info).collect(),
+                    camera,
+                    cell,
+                    sound: clip.sound.is_some(),
+                    version: Some(version),
+                    note,
+                    marks,
+                    replays: clip.replays,
+                    threads: Vec::new(),
+                    tracked: None,
+                });
+            }
+            Ok((
+                ResponseBody::ReviewClipsMade {
+                    clips: out,
+                    skipped: Vec::new(),
                 },
                 changed,
             ))
@@ -473,8 +584,9 @@ impl Editor {
             Ok((copies, skipped))
         })?;
         self.refit_cameras(session, version, &mut copies)?;
+        let cast = Cast::of(&self.made_from(session, Some(version))?);
         let shown = |clip: &ReviewClip, threads: &[ThreadId]| MadeClip {
-            name: "replay".to_owned(),
+            name: clip.name.clone().unwrap_or_else(|| "replay".to_owned()),
             clip: None,
             revision: None,
             wrote: false,
@@ -483,11 +595,11 @@ impl Editor {
             length: clip.length,
             lanes: clip.lanes.iter().filter_map(lane_info).collect(),
             camera: clip.camera.clone(),
-            cell: [768, 768],
+            cell: library_marks(&cast, clip).map_or([768, 768], |(_, cell)| cell),
             sound: clip.sound.is_some(),
             version: Some(version),
             note: clip.note.clone(),
-            marks: Vec::new(),
+            marks: library_marks(&cast, clip).map_or_else(Vec::new, |(marks, _)| marks),
             replays: Some(ClipReplay {
                 clip: clip.clip,
                 revision: clip.revision,
@@ -528,6 +640,7 @@ impl Editor {
                         clip: clip.clip,
                         revision: clip.revision,
                     }),
+                    name: clip.name.clone(),
                 };
                 let sound = sound.as_ref().map(|bytes| bytes.to_vec());
                 let (id, revision, wrote) = review.put_clip(draft, sound)?;

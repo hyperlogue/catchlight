@@ -472,6 +472,10 @@ pub struct ReviewClip {
     /// The clip it plays again, for its own version, as a replay wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replays: Option<ClipReplay>,
+    /// What the clip library calls it, such as `head` or `use`, kept by
+    /// its replays and by a put that replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The clip and revision a replay plays again. Comments made at its moments
@@ -506,6 +510,8 @@ pub struct ReviewClipInfo {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replays: Option<ClipReplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Which clips of the clip library a [`Command::ReviewClipMake`] writes.

@@ -78,6 +78,7 @@ fn the_round_card_tells_what_the_checks_kept_and_shows_a_problem_on_its_clip() {
         version: Some(version),
         note: None,
         key: None,
+        no_sound: false,
     }));
     let ResponseBody::ReviewClipPut { clip, .. } = put else {
         panic!("{put:?}")

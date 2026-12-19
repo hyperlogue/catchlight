@@ -1365,6 +1365,10 @@ pub enum Command {
         /// under it gets the clip back and changes nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+        /// Replacing `clip` without the attachment `sound` keeps its sound
+        /// unless this is set.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_sound: bool,
     },
     /// A review clip as it is now, or as an earlier put left it.
     #[serde(rename = "review_clip_get")]
@@ -1416,6 +1420,18 @@ pub enum Command {
         /// Write nothing; answer with what would be written.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+    },
+    /// Put each of `clips` again for `version`, in its place: its Id, name,
+    /// sound and the clip it replays are kept, and its camera is framed
+    /// again on what it framed, as `version`'s model has it. A standard
+    /// clip as the clip library made it is made again from `version`'s
+    /// model; any other keeps its lanes.
+    #[serde(rename = "review_clip_move")]
+    #[command(Review)]
+    ReviewClipMove {
+        session: SessionId,
+        clips: Vec<u64>,
+        version: u64,
     },
     /// The session's brief, if it has one: the art and the person's words.
     #[serde(rename = "brief_get")]
@@ -1570,6 +1586,15 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u64>,
     },
+    /// Mark `version` automatic, as a round saved again before it was
+    /// presented: kept, but no round. Refused for the accepted version and
+    /// for one a comment points at or offers.
+    #[serde(rename = "version_supersede")]
+    #[command(Version)]
+    VersionSupersede {
+        session: SessionId,
+        version: u64,
+    },
     /// Draw the rest pose at the drawing's size and count the character's
     /// pixels that differ from it, grouped by the part that draws them.
     /// Against the character job's drawing, or with `image` against
@@ -1656,6 +1681,14 @@ pub enum Command {
     CheckGet {
         session: SessionId,
         version: u64,
+    },
+    /// The stages of the long command running on the session, such as a
+    /// rig or [`Command::CheckAll`], so far, or of the last one; read from
+    /// another connection while it runs.
+    #[serde(rename = "progress_get")]
+    #[command(ServerQuery)]
+    ProgressGet {
+        session: SessionId,
     },
 }
 }
@@ -1881,6 +1914,7 @@ impl Command {
             | Self::ReviewClipRemove { session, .. }
             | Self::ReviewClipSoundGet { session, .. }
             | Self::ReviewClipMake { session, .. }
+            | Self::ReviewClipMove { session, .. }
             | Self::BriefGet { session }
             | Self::BriefSet { session, .. }
             | Self::ClipRender { session, .. }
@@ -1891,11 +1925,13 @@ impl Command {
             | Self::VersionOpen { session, .. }
             | Self::ModelDiff { session, .. }
             | Self::VersionAccept { session, .. }
+            | Self::VersionSupersede { session, .. }
             | Self::CheckRest { session, .. }
             | Self::CheckSeams { session, .. }
             | Self::CheckMotion { session, .. }
             | Self::CheckAll { session, .. }
-            | Self::CheckGet { session, .. } => Some(*session),
+            | Self::CheckGet { session, .. }
+            | Self::ProgressGet { session } => Some(*session),
         }
     }
 }

@@ -101,6 +101,7 @@ fn put_clip(bench: &Bench, session: SessionId, version: u64) {
         version: Some(version),
         note: None,
         key: None,
+        no_sound: false,
     }));
 }
 

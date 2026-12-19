@@ -69,6 +69,7 @@ impl Bench {
             version: None,
             note: None,
             key: None,
+            no_sound: false,
         };
         match self
             .editor
@@ -328,6 +329,7 @@ fn an_earlier_clip_revision_draws_as_it_did() {
         version: None,
         note: None,
         key: None,
+        no_sound: false,
     };
     assert!(matches!(
         b.editor.handle(Request::new(b.next, replace)),

@@ -578,6 +578,11 @@ pub enum ResponseBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skipped: Vec<SkippedClip>,
     },
+    /// What [`Command::ProgressGet`] found running, or last ran.
+    Progress {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<TaskProgress>,
+    },
     /// What the PNG payload shows.
     ClipRender {
         render: ClipRenderInfo,
@@ -1230,4 +1235,26 @@ mod tests {
         let line = r#"{"reply":"event","event":"sessions_changed","later":true}"#;
         serde_json::from_str::<Reply>(line).unwrap();
     }
+}
+
+/// A long command running on a session, as [`Command::ProgressGet`] reads it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TaskProgress {
+    /// What runs, such as `rig` or `check all`.
+    pub task: String,
+    /// Begun so far, oldest first; the last may still run.
+    pub stages: Vec<StageProgress>,
+    /// It has ended; kept until the next task on the session begins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct StageProgress {
+    pub stage: String,
+    /// How long it took; absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f32>,
 }

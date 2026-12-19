@@ -158,6 +158,8 @@ pub struct Editor {
     pub(crate) version_limits: versions::VersionLimits,
     /// What its character jobs keep in memory.
     pub(crate) job_caches: crate::character_job::Caches,
+    /// What its long commands have done so far.
+    pub(crate) progress: crate::progress::Progress,
     /// This editor, once [`Self::allow_runs`] was told it is shared.
     pub(crate) shared: std::sync::OnceLock<Weak<Self>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -276,6 +278,7 @@ impl Editor {
             instance: mint_instance(),
             version_limits: versions::VersionLimits::default(),
             job_caches: crate::character_job::Caches::default(),
+            progress: crate::progress::Progress::default(),
             shared: std::sync::OnceLock::new(),
             #[cfg(not(target_arch = "wasm32"))]
             preview: Mutex::new(None),
@@ -894,13 +897,20 @@ impl Editor {
             | Command::ReviewClipList { .. }
             | Command::ReviewClipRemove { .. }
             | Command::ReviewClipSoundGet { .. }
-            | Command::ReviewClipMake { .. }) => self.review(command, attachments, payload),
+            | Command::ReviewClipMake { .. }
+            | Command::ReviewClipMove { .. }) => self.review(command, attachments, payload),
             command @ (Command::VersionSave { .. }
             | Command::VersionList { .. }
             | Command::VersionGet { .. }
             | Command::VersionRestore { .. }
             | Command::VersionOpen { .. }
-            | Command::VersionAccept { .. }) => self.version(command, stamp, payload),
+            | Command::VersionAccept { .. }
+            | Command::VersionSupersede { .. }) => self.version(command, stamp, payload),
+            Command::ProgressGet { session } => self.with_session_captured(session, |_| {
+                Ok(ResponseBody::Progress {
+                    task: self.progress.get(session),
+                })
+            }),
             Command::ModelDiff { session, from, to } => self.model_diff(session, from, to),
             #[cfg(not(target_arch = "wasm32"))]
             command @ (Command::CheckRest { .. }

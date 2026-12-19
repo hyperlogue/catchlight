@@ -91,6 +91,7 @@ pub(super) struct ClipDraft {
     pub(super) note: Option<String>,
     pub(super) key: Option<String>,
     pub(super) replays: Option<ClipReplay>,
+    pub(super) name: Option<String>,
 }
 
 fn bad(why: impl Into<String>) -> EditorError {
@@ -223,6 +224,21 @@ impl ReviewState {
             })
     }
 
+    /// What in the review names `version`: a clip written for it, or a
+    /// comment pointing at it or offering it.
+    pub(crate) fn names_version(&self, version: u64) -> Option<String> {
+        if let Some(clip) = self.clips.iter().find(|c| c.clip.version == Some(version)) {
+            return Some(format!("review clip {} is written for it", clip.clip.clip));
+        }
+        self.threads.iter().find_map(|thread| {
+            thread
+                .comments
+                .iter()
+                .any(|c| c.version == Some(version) || c.options.contains(&version))
+                .then(|| format!("a comment in thread {} points at it", thread.id.0))
+        })
+    }
+
     pub(crate) fn clip_list(&self) -> Vec<ReviewClipInfo> {
         self.clips
             .iter()
@@ -241,6 +257,7 @@ impl ReviewState {
                     version: c.version,
                     note: c.note.clone(),
                     replays: c.replays,
+                    name: c.name.clone(),
                 }
             })
             .collect()
@@ -272,11 +289,12 @@ impl ReviewState {
     ) -> Result<(u64, u64, bool), EditorError> {
         checked(&draft)?;
         let replacing = draft.clip.map(|id| self.clip_at(id)).transpose()?;
-        // A replay stays one when its clip is written again whole.
-        if draft.replays.is_none()
-            && let Some(at) = replacing
-        {
-            draft.replays = self.clips[at].clip.replays;
+        // A replay stays one, and a library clip keeps its name, when the
+        // clip is written again whole.
+        if let Some(at) = replacing {
+            let was = &self.clips[at].clip;
+            draft.replays = draft.replays.or(was.replays);
+            draft.name = draft.name.or_else(|| was.name.clone());
         }
         let title = bounded("a review clip's title", &draft.title, MAX_TITLE_BYTES)?;
         if title.contains(['\n', '\r']) {
@@ -298,6 +316,7 @@ impl ReviewState {
             "version": draft.version,
             "note": note,
             "replays": draft.replays,
+            "name": draft.name,
         });
         let scope = draft
             .clip
@@ -374,6 +393,7 @@ impl ReviewState {
                 version: draft.version,
                 note,
                 replays: draft.replays,
+                name: draft.name,
             },
             keys,
             sound: sound.map(Arc::new),

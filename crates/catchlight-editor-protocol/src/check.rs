@@ -218,6 +218,10 @@ pub struct CheckRun {
     /// clips written for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_skipped: Option<String>,
+    /// The version whose review clips were played, when the version
+    /// checked has none written for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clips_from: Option<u64>,
 }
 
 /// One cell of a check's review sheet: a problem's frame, drawn round its

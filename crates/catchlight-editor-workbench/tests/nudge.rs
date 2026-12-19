@@ -77,6 +77,7 @@ fn paused_at(bench: &mut Bench, session: SessionId, at: f32) -> u64 {
         version: None,
         note: None,
         key: None,
+        no_sound: false,
     })) {
         ResponseBody::ReviewClipPut { clip, .. } => clip,
         other => panic!("{other:?}"),

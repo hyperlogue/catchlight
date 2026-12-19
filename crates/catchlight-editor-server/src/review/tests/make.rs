@@ -471,3 +471,148 @@ fn a_replay_of_all_frames_each_clip_on_the_new_version_and_a_put_keeps_it_a_repl
         .unwrap();
     assert_eq!(f.clip(id).replays, replayed[0].replays, "still a replay");
 }
+
+#[test]
+fn a_replay_of_all_follows_each_clip_to_its_latest_replay() {
+    let mut f = Fixture::of(&figure(true));
+    let session = f.session;
+    f.save_version();
+    let both = [StandardClip::Head, StandardClip::Body];
+    let (made, _) = f.make(standard(&both), None, false, None).unwrap();
+    let (head, body) = (made[0].clip.unwrap(), made[1].clip.unwrap());
+    f.at(Some(moment(head, 1, 1.0, None)), Vec::new(), human());
+    f.ok(Command::ReviewSubmit { session });
+    f.save_version();
+    let commented = ClipRecipe::Replay {
+        clips: Vec::new(),
+        commented: true,
+        all: false,
+    };
+    let (first, _) = f.make(commented, None, false, None).unwrap();
+    let head_again = first[0].clip.unwrap();
+    assert_eq!(first.len(), 1, "only the head was commented on");
+    f.save_version();
+
+    let all = ClipRecipe::Replay {
+        clips: Vec::new(),
+        commented: false,
+        all: true,
+    };
+    let (replayed, _) = f.make(all, None, false, None).unwrap();
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|c| c.replays.map(|r| r.clip))
+            .collect::<Vec<_>>(),
+        [Some(body), Some(head_again)],
+        "the body from the first round, the head as the second replayed it"
+    );
+    assert_eq!(
+        replayed.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["body", "head"],
+        "a replay keeps the library's name"
+    );
+    assert!(
+        replayed.iter().all(|c| !c.marks.is_empty()),
+        "with the library's moments to draw"
+    );
+    let id = replayed[1].clip.unwrap();
+    assert_eq!(f.clip(id).name.as_deref(), Some("head"));
+    f.put_clip(put(session, Some(id), "edited", None), None)
+        .unwrap();
+    assert_eq!(f.clip(id).name.as_deref(), Some("head"), "a put keeps it");
+}
+
+#[test]
+fn a_rounds_clips_move_to_a_new_version_in_place_and_the_old_one_goes_automatic() {
+    let mut f = Fixture::of(&figure(true));
+    let session = f.session;
+    let first = f.save_version();
+    let (made, _) = f
+        .make(standard(&[StandardClip::Head]), None, false, None)
+        .unwrap();
+    let head = made[0].clip.unwrap();
+    let mut own = put(session, None, "a wave", None);
+    if let Command::ReviewClipPut { version, .. } = &mut own {
+        *version = Some(first);
+    }
+    let (own, _) = f.put_clip(own, Some(&wav())).unwrap();
+    let before = f.clip(own);
+    for node in ["body", "arm-l", "top"] {
+        f.ok(Command::NodeSet {
+            session,
+            node: NodeId::new(node).unwrap(),
+            patch: NodePatch {
+                translate: Some([4.0, -2.0, 0.0]),
+                scale: Some([2.0, 2.0]),
+                ..NodePatch::default()
+            },
+        });
+    }
+    let second = f.save_version();
+    let moved = match f.ok(Command::ReviewClipMove {
+        session,
+        clips: vec![head, own],
+        version: second,
+    }) {
+        ResponseBody::ReviewClipsMade { clips, .. } => clips,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        moved
+            .iter()
+            .map(|c| (c.clip, c.revision, c.version, c.wrote))
+            .collect::<Vec<_>>(),
+        [
+            (Some(head), Some(2), Some(second), true),
+            (Some(own), Some(2), Some(second), true)
+        ],
+        "each keeps its Id"
+    );
+    let (fresh, _) = f
+        .make(standard(&[StandardClip::Head]), Some(second), true, None)
+        .unwrap();
+    assert_eq!(
+        f.clip(head).camera,
+        fresh[0].camera,
+        "a library clip as made is made again"
+    );
+    assert!(!moved[0].marks.is_empty());
+    let kept = f.clip(own);
+    assert_eq!(kept.lanes, before.lanes, "any other clip keeps its lanes");
+    assert_ne!(kept.camera, before.camera, "framed on the moved figure");
+    assert_eq!(f.sound(own).unwrap().bytes, wav(), "the sound stays");
+    assert_eq!(f.clips().len(), 2, "nothing new is written");
+    let again = match f.ok(Command::ReviewClipMove {
+        session,
+        clips: vec![head, own],
+        version: second,
+    }) {
+        ResponseBody::ReviewClipsMade { clips, .. } => clips,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        again.iter().all(|c| !c.wrote),
+        "moving again writes nothing"
+    );
+
+    assert_eq!(
+        f.refused(Command::VersionSupersede {
+            session,
+            version: second
+        }),
+        ErrorCode::BadRequest,
+        "its clips make version {second} a round"
+    );
+    f.ok(Command::VersionSupersede {
+        session,
+        version: first,
+    });
+    let ResponseBody::Versions { versions, .. } = f.ok(Command::VersionList { session }) else {
+        panic!("versions");
+    };
+    assert_eq!(
+        versions.iter().map(|v| v.automatic).collect::<Vec<_>>(),
+        [true, false]
+    );
+}

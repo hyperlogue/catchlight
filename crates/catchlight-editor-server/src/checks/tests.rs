@@ -218,6 +218,7 @@ fn clip(
         version: None,
         note: None,
         key: None,
+        no_sound: false,
     };
     match send(editor, put) {
         (ResponseBody::ReviewClipPut { clip, .. }, _) => clip,
@@ -595,5 +596,109 @@ fn a_redrawn_mouth_fails_its_own_region_while_the_whole_body_passes() {
         check.level,
         CheckLevel::Fail,
         "the face fails the rest pose"
+    );
+}
+
+#[test]
+fn a_version_without_clips_and_a_motion_check_without_one_play_the_last_rounds() {
+    let editor = Editor::new();
+    let (doll, param, _) = halves(10.0, 4.0);
+    let session = doll.open(&editor);
+    let save = || {
+        send(
+            &editor,
+            Command::VersionSave {
+                session,
+                label: None,
+                summary: None,
+                author: ReviewAuthor::Agent {
+                    id: "claude:checks".into(),
+                    name: "claude".into(),
+                },
+                key: None,
+            },
+        )
+    };
+    save();
+    let moved = clip(
+        &editor,
+        session,
+        &param,
+        &[(0, -1.0), (59, 1.0)],
+        LaneInterpolation::Linear,
+    );
+    let ResponseBody::ReviewClip { clip: written } = send(
+        &editor,
+        Command::ReviewClipGet {
+            session,
+            clip: moved,
+            revision: None,
+        },
+    )
+    .0
+    else {
+        panic!("the clip reads back");
+    };
+    send(
+        &editor,
+        Command::ReviewClipPut {
+            session,
+            clip: Some(moved),
+            title: written.title,
+            timestep: written.timestep,
+            length: written.length,
+            lanes: written.lanes,
+            camera: written.camera,
+            author: written.author,
+            version: Some(1),
+            note: None,
+            key: None,
+            no_sound: false,
+        },
+    );
+    save();
+
+    let all = Command::CheckAll {
+        session,
+        version: Some(2),
+        clips: Vec::new(),
+        animations: Vec::new(),
+        image: false,
+        rect: None,
+        sheet: false,
+    };
+    let run = match send(&editor, all) {
+        (ResponseBody::CheckRun { run: Some(run), .. }, _) => run,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(run.clips_from, Some(1), "version 2 has no clips of its own");
+    assert_eq!(run.motion_skipped, None);
+    let motion = run.motion.expect("motion over version 1's clip");
+    assert_eq!(motion.runs.len(), 1);
+
+    let check = match send(
+        &editor,
+        Command::CheckMotion {
+            session,
+            version: None,
+            clip: None,
+            animation: None,
+            sheet: false,
+        },
+    ) {
+        (ResponseBody::CheckMotion { check, .. }, _) => check,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        check
+            .runs
+            .iter()
+            .map(|r| r.source.clone())
+            .collect::<Vec<_>>(),
+        [CheckSource::Clip {
+            clip: moved,
+            revision: 2
+        }],
+        "the newest round's clips"
     );
 }

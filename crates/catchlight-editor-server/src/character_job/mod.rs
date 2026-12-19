@@ -1552,6 +1552,11 @@ impl<'a> CharacterJobs<'a> {
         landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
         hand: HandEdits,
     ) -> Result<Rigged, EditorError> {
+        let tracker = self
+            .editor
+            .progress
+            .track(session, "rig", self.editor.clock);
+        tracker.stage("reading the layers");
         let Held { job, files } = self.held(session)?;
         job.can_rig().map_err(bad)?;
         let record = &job.record;
@@ -1571,6 +1576,7 @@ impl<'a> CharacterJobs<'a> {
         let graph = read(&record.head_graph)?;
         let tuning = tuning_overrides(&record.rig.tuning).map_err(bad)?;
         let options = crate::see_through::rig_options(record.rig.options);
+        tracker.stage("rigging the layers");
         let (model, warnings) = crate::see_through::rig_source(
             source.character(options)?,
             &art,
@@ -1588,6 +1594,7 @@ impl<'a> CharacterJobs<'a> {
             made: None,
         };
         let notes = catchlight_auto_rig::notes(&model.model);
+        tracker.stage("installing the model and carrying the hand edits");
         let installed = self.install(session, &model, rigging, hand)?;
         let (saved, carried) = installed.value;
         self.editor.notify(Event::CharacterJobChanged { session });

@@ -80,6 +80,7 @@ fn review(lanes: Vec<ClipLane>) -> String {
         version: None,
         note: None,
         replays: None,
+        name: None,
     })
     .unwrap()
 }

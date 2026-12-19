@@ -48,6 +48,7 @@ pub(super) fn put(
         version: None,
         note: Some("watch the fringe".into()),
         key: key.map(Into::into),
+        no_sound: false,
     }
 }
 
@@ -150,14 +151,20 @@ fn a_clip_is_written_replaced_whole_and_removed_and_moves_no_revision() {
     if let Command::ReviewClipPut { lanes, .. } = &mut replaced {
         *lanes = vec![lane(-1.0)];
     }
-    assert_eq!(f.put_clip(replaced, None), Ok((1, 2)));
+    assert_eq!(f.put_clip(replaced.clone(), None), Ok((1, 2)));
     let got = f.clip(1);
     assert_eq!(
         (got.title.as_str(), got.revision, got.sound),
-        ("head turn, wider", 2, None),
-        "a put replaces the clip whole, its sound too"
+        ("head turn, wider", 2, Some(heard)),
+        "a put replaces the clip whole but keeps its sound"
     );
     assert_eq!(got.lanes, [lane(-1.0)]);
+    assert_eq!(f.sound(1).unwrap().bytes, sound);
+    if let Command::ReviewClipPut { no_sound, .. } = &mut replaced {
+        *no_sound = true;
+    }
+    assert_eq!(f.put_clip(replaced, None), Ok((1, 3)));
+    assert_eq!(f.clip(1).sound, None, "unless asked to drop it");
     assert_eq!(f.sound(1), Err(ErrorCode::BadRequest));
 
     f.ok(Command::ReviewClipRemove { session, clip: 1 });
