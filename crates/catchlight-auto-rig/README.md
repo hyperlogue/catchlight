@@ -71,8 +71,9 @@ slightly under the torso to keep seams closed when scaled down. Where an upper
 arm overlaps the torso, from the shoulder down to the armpit, the rig welds the
 two and holds that part of the sleeve on the body, so the rest stretches from
 it when the shoulder turns. A `neck-shadow` layer with no `masks` is clipped to
-`neck` and follows the jaw, and any detached torso paint lying wholly on the
-neck is dropped.
+`neck` and follows the jaw. Without one, a chin shadow painted on `neck` is
+lifted onto its own `neck-shadow` part, and the lit skin is restored beneath
+it. Any detached torso paint lying wholly on the neck is dropped.
 
 `joints` maps names such as `elbow-l` to `[x, y]` in drawing pixels. For each
 side, `shoulder`, `elbow`, `wrist`, `hip`, `knee` and `ankle` rotate the

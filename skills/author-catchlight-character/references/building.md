@@ -47,7 +47,9 @@ pixels, beside `drawing.png` and the PNGs. Name pieces `torso`, `pelvis`,
 and `upper-arm`, `forearm`, `hand`, `thigh`, `shin`, `foot` with `-l` and
 `-r`; `joints` may give `shoulder-l`, `elbow-l`, `wrist-l`, `hip-l`,
 `knee-l`, `ankle-l` and the right ones as [x, y]. Keep `front hair`, `back
-hair`, `fringe`, `ponytail`, `side-hair-l` and `side-hair-r` apart. The
+hair`, `fringe`, `ponytail`, `side-hair-l` and `side-hair-r` apart. Leave the
+chin's shadow painted on `neck`: the rig lifts it onto a `neck-shadow` part
+that follows the jaw. The
 [auto-rig README](../../../crates/catchlight-auto-rig/README.md) has the
 full format. A See-through export paints each arm whole, sleeve to
 fingertips, on its `handwear` layer; the rig cuts it into upper arm,

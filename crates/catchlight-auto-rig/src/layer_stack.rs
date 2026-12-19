@@ -8,10 +8,12 @@ use glam::dvec2;
 use serde::Deserialize;
 
 use crate::expressions::{decode, on_white, small_enough};
-use crate::layers::{Blend, Place};
-use crate::layers::{MAX_PIXELS, MAX_SIDE};
+use crate::grid::Rgb8;
+use crate::layers::{Blend, Layers, MAX_PIXELS, MAX_SIDE, Part, Place};
+use crate::ops::color::{linear_u8, srgb_u8};
 use crate::ops::label::label;
 use crate::ops::pil;
+use crate::repair::neck_shadow_split;
 use crate::rig::layers::{Layer, Stack};
 use crate::{Character, ExpressionPictures, MouthName, Result, RigError};
 
@@ -169,6 +171,7 @@ impl Character {
             cast.masks.push("neck".to_owned());
         }
         join_segments(&mut layers, &mut originals);
+        split_cast(&mut layers, &mut originals, &picture);
         let clothing = layers
             .iter()
             .filter_map(|layer| {
@@ -197,6 +200,62 @@ impl Character {
         }
         Ok(character.with_clothing(clothing))
     }
+}
+
+// A cast painted into the neck stays behind when the head turns. Lift it
+// onto its own layer, which the rig carries with the jaw.
+fn split_cast(layers: &mut Vec<Layer>, originals: &mut BTreeMap<String, Layer>, drawing: &Rgb8) {
+    let cast = "neck-shadow";
+    if layers
+        .iter()
+        .any(|l| l.name == cast || l.tag == "face-shadow")
+    {
+        return;
+    }
+    let Some(at) = layers.iter().position(|l| l.name == "neck" && plain(l)) else {
+        return;
+    };
+    let Some(face) = layers.iter().position(|l| l.tag == "face") else {
+        return;
+    };
+    let [x, y, w, h] = layers[at].place;
+    let meets = |[left, top, width, height]: Place| {
+        left < x + w && x < left + width && top < y + h && y < top + height
+    };
+    let mut near = Layers {
+        width: drawing.w(),
+        height: drawing.h(),
+        parts: Vec::new(),
+        source: Some(drawing.clone()),
+        mattes: BTreeMap::new(),
+        head: None,
+    };
+    for (i, layer) in layers.iter().enumerate() {
+        if i != at && i != face && (i < at || !plain(layer) || !meets(layer.place)) {
+            continue;
+        }
+        let name = if i == face { "face" } else { &layer.name };
+        near.parts
+            .push(Part::new(name, layer.place, layer.image.clone()));
+    }
+    neck_shadow_split(&mut near);
+    let (Some(neck), Some(shadow)) = (near.get("neck"), near.get("face-shadow")) else {
+        return;
+    };
+    if let Some(original) = originals.get_mut("neck") {
+        let lifted = layers[at].image.zip(&neck.image, |&from, &to| (from, to));
+        original.image.zip_apply(&lifted, |pixel, &(from, to)| {
+            for c in 0..3 {
+                let gain = linear_u8(to[c]) / linear_u8(from[c]).max(1e-3);
+                pixel[c] = srgb_u8((linear_u8(pixel[c]) * gain).min(1.0));
+            }
+        });
+    }
+    layers[at].image = neck.image.clone();
+    let mut layer = Layer::new(cast, shadow.place, shadow.image.clone());
+    layer.blend = shadow.blend;
+    layer.masks.clone_from(&shadow.masks);
+    layers.insert(at + 1, layer);
 }
 
 fn plain(layer: &Layer) -> bool {
@@ -575,6 +634,61 @@ mod tests {
         assert!(alpha.w() >= 56, "{}", alpha.w());
         let (_, alpha) = textured(model, &node("torso").unwrap()).unwrap();
         assert_eq!((alpha[(2, 60)], alpha[(12, 60)]), (0, 255));
+    }
+
+    #[test]
+    fn a_cast_painted_on_the_neck_is_lifted_and_follows_the_head() {
+        use crate::rig::material::bind;
+        use crate::rigmeasure::mesh;
+
+        let mut portrait = crate::rig::frame::tests::portrait().layers;
+        portrait.retain(|layer| layer.name != "torso");
+        // The face's oval ends at y = 160.
+        let jaw = |x: f64| 100.0 + 60.0 * (1.0 - ((x - 150.0) / 50.0).powi(2)).sqrt();
+        let neck = Rgba8::from_fn(90, 50, |y, x| {
+            let depth = y as f64 + 120.5 - jaw(x as f64 + 125.5);
+            let light = if depth < 12.0 { 0.7 } else { 1.0 };
+            let [r, g, b] = [230.0, 190.0, 170.0].map(|c| (c * light) as u8);
+            [r, g, b, 255]
+        });
+        portrait.insert(1, Layer::new("neck", [125., 120., 50., 90.], neck));
+        let mut page = Rgb8::new(400, 300, [255; 3]);
+        let mut textures = BTreeMap::new();
+        let mut layers = Vec::new();
+        for layer in &portrait {
+            let [x, y, _, _] = layer.place.map(|v| v as usize);
+            for (row, column, &[r, g, b, a]) in layer.image.cells() {
+                if a > 127 {
+                    page[(y + row, x + column)] = [r, g, b];
+                }
+            }
+            textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
+            layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+        }
+        let drawing = pil::encode_rgb_png(&page).unwrap();
+        let layout = json!({"world":[300,400],"layers":layers}).to_string();
+        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+            .unwrap()
+            .build_project("test", &ExpressionArt::default())
+            .unwrap();
+        let model = &project.models.values().next().unwrap().model;
+        let cast = node("neck-shadow").unwrap();
+        let catchlight_core::ModelNodeKind::Part(part) = &model.node(&cast).unwrap().kind else {
+            panic!("the cast is a part");
+        };
+        assert_eq!(part.masks()[0].source().as_str(), "neck");
+        let rest = geometry(model, &[], [&cast]).unwrap();
+        let under_chin = [dvec2(0., 34.)];
+        let track = bind(&rest[&cast], &mesh(model, &cast).unwrap().tris, &under_chin);
+        let yaw = param("head_yaw").unwrap();
+        for turn in [-30., 30.] {
+            let posed = geometry(model, &[(&yaw, turn)], [&cast]).unwrap();
+            let moved = track.evaluate(&posed[&cast])[0].unwrap() - under_chin[0];
+            assert!(
+                moved.x * turn > 0.0 && moved.x.abs() > 2.0,
+                "{turn} {moved}"
+            );
+        }
     }
 
     #[test]

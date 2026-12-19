@@ -40,6 +40,8 @@ mod silhouette_refine;
 mod skin_tone;
 mod unclaimed_adopt;
 
+pub use neck_shadow_split::neck_shadow_split;
+
 use crate::lashsplit::eyelash_split;
 use crate::layers::Layers;
 
@@ -70,7 +72,7 @@ const AFTER_BLUSH: &[Repair] = &[
     mouth_shadow::mouth_shadow,
     legwear_deshadow::legwear_deshadow,
     collar_cut::collar_cut,
-    neck_shadow_split::neck_shadow_split,
+    neck_shadow_split,
     shadows::shadows,
     garment_project::garment_project,
     neck_join_clean::neck_join_clean,
