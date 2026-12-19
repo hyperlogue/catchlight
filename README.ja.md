@@ -16,7 +16,7 @@
 [![stars](https://img.shields.io/github/stars/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/stargazers)
 [![discussions](https://img.shields.io/github/discussions/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/discussions)
 
-**1 枚のイラストから、生き生きと動く 2.5D キャラクターへ。** Catchlight はオープンソースの 2.5D キャラクターアニメーションツールキットです。イラストをレイヤーに分け、変形するメッシュとしてリグを組み、髪の揺れ・表情・リップシンクを付けて、ブラウザ（WebGPU / WebGL2）やネイティブの Rust で滑らかに再生できます。
+**1 枚のイラストから、生き生きと動く 2.5D キャラクターへ。** Catchlight はオープンソースの 2.5D キャラクターアニメーションツールキットです。イラストを自分の AI コーディングエージェントに渡し、あなたが方向を示します。エージェントがイラストをレイヤーに分け、変形するメッシュとしてリグを組み、髪の揺れ・表情・リップシンクを付けて、その成果をラウンドごとのレビュー用クリップで見せ、あなたはそこにコメントします。キャラクターはブラウザ（WebGPU / WebGL2）やネイティブの Rust で滑らかに再生できます。
 
 <p align="center">
   <a href="https://catchlight.hyperlogue.tech/">
@@ -36,7 +36,7 @@
 | デモ | 内容 | リンク |
 | --- | --- | --- |
 | **キャラクターと遊ぶ** | カーソルを目で追い、クリックやタップに反応して、英語・中国語・日本語で話します。 | [ホームページを開く](https://catchlight.hyperlogue.tech/) |
-| **エディター** | モデルのレイヤー・メッシュ・パラメーターを確認したり、自由にポーズを付けたりできます。 | [エディターを開く](https://catchlight.hyperlogue.tech/?demo=editor) |
+| **エディター** | 実際の制作セッションを再生します。エージェントがラウンドごとにレビュー用クリップを出し、人がコメント・選択・承認します。一時停止すれば自分で操作できます。 | [エディターを開く](https://catchlight.hyperlogue.tech/?demo=editor) |
 | **フェイストラッキング** | Web カメラで頭の動き・まばたき・肩の傾きをリアルタイムに反映します。 | [フェイストラッキングを試す](https://catchlight.hyperlogue.tech/?demo=face) |
 | **リップシンク** | サンプル音声、手元の音声ファイル、マイク入力に合わせて口の動きを同期します。 | [リップシンクを試す](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 | **灯台カフェ** | 眠る猫から港へピントを移したり、カメラを動かしたりできます。シーンとキャラクターのモデルもダウンロードできます。 | [シーンを試す](https://catchlight.hyperlogue.tech/?demo=scene) |

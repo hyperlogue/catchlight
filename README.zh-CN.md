@@ -16,7 +16,7 @@
 [![stars](https://img.shields.io/github/stars/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/stargazers)
 [![discussions](https://img.shields.io/github/discussions/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/discussions)
 
-**只需一张立绘，让 2.5D 角色动起来。** Catchlight 是一套开源的 2.5D 角色动画工具链：把一张插画拆分为图层，自动绑定为可形变的网格，加上头发物理、表情与口型同步，并支持在浏览器（WebGPU / WebGL2）和原生 Rust 中流畅运行。
+**只需一张立绘，让 2.5D 角色动起来。** Catchlight 是一套开源的 2.5D 角色动画工具链：把插画交给你自己的 AI 编程智能体，由你来指导它。智能体会把插画拆分为图层，绑定为可形变的网格，加上头发物理、表情与口型同步，再以一轮轮审阅片段展示成果，供你评论。角色可在浏览器（WebGPU / WebGL2）和原生 Rust 中流畅运行。
 
 <p align="center">
   <a href="https://catchlight.hyperlogue.tech/">
@@ -36,7 +36,7 @@
 | 演示 | 内容 | 链接 |
 | --- | --- | --- |
 | **角色互动** | 视线会跟随你的光标，点击或轻触她会有互动反应，还能用英语、中文和日语说话。 | [打开首页](https://catchlight.hyperlogue.tech/) |
-| **编辑器** | 查看模型的图层、网格与参数，也可以亲手给她摆姿势。 | [打开编辑器](https://catchlight.hyperlogue.tech/?demo=editor) |
+| **编辑器** | 回放一次真实的创作过程：智能体按轮次提交审阅片段，人来评论、挑选并最终确认。随时暂停，亲自上手。 | [打开编辑器](https://catchlight.hyperlogue.tech/?demo=editor) |
 | **面部捕捉** | 通过摄像头实时捕捉你的转头、眨眼和肩部动作，驱动模型同步运动。 | [试试面捕](https://catchlight.hyperlogue.tech/?demo=face) |
 | **口型同步** | 用示例语音、本地音频文件或麦克风，实时驱动她的口型。 | [试试口型同步](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 | **灯塔咖啡馆** | 把焦点从熟睡的小猫移到远处的港口，移动镜头感受景深和视差。还可以下载场景和角色模型。 | [体验场景](https://catchlight.hyperlogue.tech/?demo=scene) |

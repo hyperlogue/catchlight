@@ -21,9 +21,11 @@
 [![license: MIT / Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg)](#license)
 
 **Turn a single illustration into a living 2.5D character.** Catchlight is an
-open-source toolkit for 2.5D character animation. It splits an illustration into
-layers, rigs them into animated meshes with hair physics, expressions, and lip
-sync, and runs in the browser (WebGPU and WebGL2) or natively in Rust.
+open-source toolkit for 2.5D character animation. Hand the illustration to your
+own AI coding agent and direct it: the agent splits it into layers, rigs them
+into animated meshes with hair physics, expressions, and lip sync, and shows you
+its work in rounds of review clips you comment on. Characters run in the browser
+(WebGPU and WebGL2) or natively in Rust.
 
 <p align="center">
   <a href="https://catchlight.hyperlogue.tech/">
@@ -43,7 +45,7 @@ Every demo runs in your browser without installation.
 | Demo | What you can do | Link |
 | --- | --- | --- |
 | **Interactive character** | Move your cursor to guide the character’s gaze, click or tap for a reaction, and hear the character speak English, Chinese, and Japanese. | [Open the homepage](https://catchlight.hyperlogue.tech/) |
-| **Editor** | Explore layers, meshes, and parameters, or pose the model yourself. | [Open the editor](https://catchlight.hyperlogue.tech/?demo=editor) |
+| **Editor** | Replay a real authoring session: an agent presents rounds of review clips while a person comments, picks, and accepts. Pause to take over. | [Open the editor](https://catchlight.hyperlogue.tech/?demo=editor) |
 | **Face tracking** | Mirror your head movements, blinks, and shoulder tilt using your webcam. | [Try face tracking](https://catchlight.hyperlogue.tech/?demo=face) |
 | **Lip sync** | Sync her mouth to a sample voice, your own audio file, or your microphone. | [Try lip sync](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 | **Lighthouse Café** | Shift focus from the sleeping cat to the harbor, move the camera, and download the scene and character models. | [Explore the scene](https://catchlight.hyperlogue.tech/?demo=scene) |
