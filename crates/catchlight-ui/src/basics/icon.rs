@@ -59,6 +59,8 @@ pub enum Icon {
     Face,
     Film,
     Stop,
+    /// Manual mode: a hand moving a mesh point.
+    Manual,
 }
 
 into_element!(Icon);
@@ -66,7 +68,7 @@ into_element!(TippedIcon);
 
 impl Icon {
     /// Every icon, in the web's order.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::Select,
         Self::Hand,
         Self::Plus,
@@ -113,6 +115,7 @@ impl Icon {
         Self::Face,
         Self::Film,
         Self::Stop,
+        Self::Manual,
     ];
 
     /// The icon at `size` in the text colour, which `text_color` changes.
@@ -209,6 +212,7 @@ impl Icon {
             Self::Face => "face",
             Self::Film => "film",
             Self::Stop => "stop",
+            Self::Manual => "manual",
         }
     }
 
@@ -260,6 +264,7 @@ impl Icon {
             Self::Face => include_bytes!("../../icons/face.svg"),
             Self::Film => include_bytes!("../../icons/film.svg"),
             Self::Stop => include_bytes!("../../icons/stop.svg"),
+            Self::Manual => include_bytes!("../../icons/manual.svg"),
         }
     }
 }

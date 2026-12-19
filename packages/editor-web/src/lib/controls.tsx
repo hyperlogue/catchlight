@@ -51,6 +51,8 @@ const paths = {
   face: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01",
   film: "M3 4h18v16H3ZM7 4v16M17 4v16M3 9h4m-4 6h4m10-6h4m-4 6h4",
   stop: "M6 6h12v12H6Z",
+  manual:
+    "M9.5 2.5 12 5 9.5 7.5 7 5ZM7 5 3 6.5M12 5l4 1.5M8 19v-9.5a1.5 1.5 0 0 1 3 0V15m0-1.5a1.5 1.5 0 0 1 3 0V15m0-.5a1.5 1.5 0 0 1 3 0v2.5a5.5 5.5 0 0 1-5.5 5.5H11a4 4 0 0 1-3-1.4L5 17.6a1.3 1.3 0 0 1 2-1.7L8 17",
 } as const;
 export type IconName = keyof typeof paths;
 export function Icon({ name, ...props }: { name: IconName } & ComponentProps<"svg">) {
