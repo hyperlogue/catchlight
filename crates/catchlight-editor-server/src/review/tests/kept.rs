@@ -475,8 +475,11 @@ fn an_earlier_clip_revision_and_its_sound_are_kept_with_the_project() {
     };
     assert_eq!(played(&h, Some(1)), first);
     assert_eq!(played(&h, None), second);
-    h.put_clip(put(session, Some(1), "silent", None), None)
-        .unwrap();
+    let mut silent = put(session, Some(1), "silent", None);
+    if let Command::ReviewClipPut { no_sound, .. } = &mut silent {
+        *no_sound = true;
+    }
+    h.put_clip(silent, None).unwrap();
     h.save("m.clp");
     assert_eq!(
         names(&path),
