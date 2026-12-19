@@ -443,7 +443,7 @@ fn rest_line(now: &RestCheck, was: Option<&RestCheck>, keys: &[String]) -> Strin
                     })
                 })
                 .map(|p| p.size)
-                .sum();
+                .fold(0.0, |sum, size| sum + size);
             let share = pixels * 100.0 / now.character_pixels.max(1) as f32;
             format!("{slug} {share:.1} %")
         })

@@ -118,7 +118,10 @@ impl Merged {
 /// Sets on `ours` what was changed by hand from `base` to `live`.
 pub fn merge(base: &Model, live: &Model, ours: &mut Model) -> Merged {
     let mut out = Merged::default();
-    params(base, live, ours, &mut out);
+    // Whether the rig changed a field is told on the rig as it came, not
+    // after an edit kept here refitted it.
+    let rig = ours.clone();
+    params(base, live, &rig, ours, &mut out);
     let (added, deleted) = (subtrees(live, base), subtrees(base, live));
     let by_hand: HashSet<&NodeId> = added.iter().chain(&deleted).flatten().collect();
     for subtree in &deleted {
@@ -129,10 +132,10 @@ pub fn merge(base: &Model, live: &Model, ours: &mut Model) -> Merged {
     }
     for id in live.nodes_in_order() {
         if let (Some(was), Some(now)) = (base.node(&id), live.node(&id)) {
-            node(&id, was, now, ours, &mut out);
+            node(&id, was, now, &rig, ours, &mut out);
         }
     }
-    bindings(base, live, &by_hand, ours, &mut out);
+    bindings(base, live, &by_hand, &rig, ours, &mut out);
     animations(base, live, ours, &mut out);
     out
 }
@@ -168,12 +171,12 @@ fn subtrees(from: &Model, without: &Model) -> Vec<Vec<NodeId>> {
         .collect()
 }
 
-fn params(base: &Model, live: &Model, ours: &mut Model, out: &mut Merged) {
+fn params(base: &Model, live: &Model, rig: &Model, ours: &mut Model, out: &mut Merged) {
     for id in live.param_ids().to_vec() {
         let (Some(was), Some(now)) = (base.param(&id), live.param(&id)) else {
             continue;
         };
-        let theirs = ours.param(&id).cloned();
+        let theirs = rig.param(&id).cloned();
         let item = id.to_string();
         if was.default != now.default {
             let ops = vec![EditOp::ParamSet {
@@ -367,7 +370,14 @@ fn added_node(live: &Model, subtree: &[NodeId], ours: &mut Model, out: &mut Merg
     );
 }
 
-fn node(id: &NodeId, was: &ModelNode, now: &ModelNode, ours: &mut Model, out: &mut Merged) {
+fn node(
+    id: &NodeId,
+    was: &ModelNode,
+    now: &ModelNode,
+    rig: &Model,
+    ours: &mut Model,
+    out: &mut Merged,
+) {
     let item = id.to_string();
     let mut field = |ours: &mut Model,
                      kind: HandEditKind,
@@ -387,7 +397,7 @@ fn node(id: &NodeId, was: &ModelNode, now: &ModelNode, ours: &mut Model, out: &m
             out.push(kind, item.clone(), ops(now), false, covers, Some(gone(id)));
             return;
         };
-        let over = !same(was, theirs);
+        let over = rig.node(id).is_some_and(|made| !same(was, made));
         let ops = ops(theirs);
         out.apply(ours, kind, item.clone(), ops, over, covers);
     };
@@ -763,6 +773,7 @@ fn bindings(
     base: &Model,
     live: &Model,
     by_hand: &HashSet<&NodeId>,
+    rig: &Model,
     ours: &mut Model,
     out: &mut Merged,
 ) {
@@ -817,7 +828,7 @@ fn bindings(
             (Some(_), CoreTarget::Deform) => HandEditKind::DeformOffsets,
             (Some(_), CoreTarget::Scalar(_)) => HandEditKind::BindingRekeyed,
         };
-        let over = match (before, theirs) {
+        let over = match (before, rig.binding(key)) {
             (Some(b), Some(t)) => !same_binding(b, t),
             (None, Some(_)) | (Some(_), None) => true,
             (None, None) => false,
@@ -1333,6 +1344,32 @@ mod tests {
         };
         assert_eq!(found.edit.kind, HandEditKind::DrawOrder);
         assert!(found.edit.over_rig);
+    }
+
+    #[test]
+    fn a_mesh_kept_by_hand_is_not_told_as_the_rigs_change_to_its_offsets() {
+        let base = rig();
+        let mut live = base.clone();
+        let mut moved = part("b", 10.0).swap_remove(1);
+        if let EditOp::MeshSet { edit } = &mut moved {
+            edit.verts[2] = [12.0, 12.0];
+        }
+        run(
+            &mut live,
+            vec![
+                moved,
+                cells("b", BindingTarget::Deform, vec![offsets(1, 5.0)]),
+            ],
+        );
+        let mut ours = base.clone();
+        let merged = merge(&base, &live, &mut ours);
+        assert!(merged.not_kept.is_empty(), "{:?}", kinds(&merged.not_kept));
+        assert!(
+            merged.kept.iter().all(|f| !f.edit.over_rig),
+            "{:?}",
+            kinds(&merged.kept)
+        );
+        assert_eq!(differs(&live, &ours), Vec::<String>::new());
     }
 
     #[test]
