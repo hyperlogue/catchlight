@@ -657,7 +657,7 @@ const fn kind_arg(kind: &ModelNodeKind) -> NodeKindArg {
 }
 
 fn mesh_set(id: &NodeId, mesh: &ClmMesh) -> EditOp {
-    let pairs = |v: &[f32]| v.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+    let pairs = |v: &[f32]| v.as_chunks::<2>().0.to_vec();
     let indices: Vec<u32> = match &mesh.indices {
         ClmIndices::U16(v) => v.iter().copied().map(u32::from).collect(),
         ClmIndices::U32(v) => v.clone(),
@@ -667,10 +667,7 @@ fn mesh_set(id: &NodeId, mesh: &ClmMesh) -> EditOp {
             node: id.clone(),
             verts: pairs(&mesh.verts),
             uvs: pairs(&mesh.uvs),
-            indices: indices
-                .chunks_exact(3)
-                .map(|t| [t[0], t[1], t[2]])
-                .collect(),
+            indices: indices.as_chunks::<3>().0.to_vec(),
             origin: mesh.origin,
             deform_mapping: None,
         },
@@ -743,9 +740,7 @@ fn binding_ops(binding: &ModelBinding, replace: bool) -> Vec<EditOp> {
             .iter()
             .map(|c| BindingCellWrite {
                 cell: [c.x, c.y],
-                value: BindingCellValue::Offsets(
-                    c.value.chunks_exact(2).map(|p| [p[0], p[1]]).collect(),
-                ),
+                value: BindingCellValue::Offsets(c.value.as_chunks::<2>().0.to_vec()),
             })
             .collect(),
         (None, None) => Vec::new(),
@@ -860,8 +855,9 @@ fn animations(base: &Model, live: &Model, ours: &mut Model, out: &mut Merged) {
         model
             .extension::<Animations>()
             .ok()
-            .map(|a| a.clips().map(|c| (c.name.clone(), c)).collect())
-            .unwrap_or_default()
+            .map_or_else(BTreeMap::new, |a| {
+                a.clips().map(|c| (c.name.clone(), c)).collect()
+            })
     };
     let (was, now, theirs) = (clips(base), clips(live), clips(ours));
     for name in was

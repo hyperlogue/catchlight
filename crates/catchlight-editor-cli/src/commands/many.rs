@@ -139,7 +139,7 @@ fn matching(root: &TreeNode, patterns: &[String]) -> Result<Vec<NodeId>> {
 }
 
 /// One field of one node, before and after.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub field: &'static str,
     pub old: String,
