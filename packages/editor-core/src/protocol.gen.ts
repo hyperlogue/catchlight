@@ -2977,6 +2977,11 @@ export type ClipRenderInfo = {
    * The version drawn in the second row, beside the first.
    */
   beside?: number | null,
+  /**
+   * The saved version drawn, or in the first row beside another;
+   * absent for the live model.
+   */
+  version?: number | null,
 };
 
 /**

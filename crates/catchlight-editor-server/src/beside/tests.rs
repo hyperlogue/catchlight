@@ -180,13 +180,13 @@ fn the_model_beside_its_drawing_paints_where_they_differ_and_tiles_find_it() {
 fn a_version_beside_the_same_model_differs_nowhere() {
     let _gpu = crate::clip_render::test_gpu();
     let (editor, session) = bench();
-    let version = match editor
+    let save = |label: &str| match editor
         .handle_with(
             Request::new(
                 3,
                 Command::VersionSave {
                     session,
-                    label: Some("one".into()),
+                    label: Some(label.into()),
                     summary: None,
                     author: ReviewAuthor::Agent {
                         id: "claude:beside".into(),
@@ -205,6 +205,7 @@ fn a_version_beside_the_same_model_differs_nowhere() {
         } => version.version,
         other => panic!("{other:?}"),
     };
+    let version = save("one");
     let (info, _) = preview(
         &editor,
         session,
@@ -225,6 +226,27 @@ fn a_version_beside_the_same_model_differs_nowhere() {
     );
     let differs = info.differs.unwrap();
     assert!(differs.character_pixels > 0 && differs.differing_pixels == 0);
+
+    // A saved version drawn as the model names itself, never `live`.
+    let later = save("two");
+    let (info, _) = preview(
+        &editor,
+        session,
+        PreviewOptions {
+            version: Some(later),
+            beside: Some(Beside::Version { version }),
+            focus: Some("head".into()),
+            ..PreviewOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        labels(&info)[..2],
+        [
+            format!("version {version}").as_str(),
+            format!("version {later}").as_str()
+        ]
+    );
 }
 
 #[test]

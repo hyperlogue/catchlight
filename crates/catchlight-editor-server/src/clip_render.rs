@@ -582,6 +582,7 @@ impl Editor {
                     focus: zone,
                     cells,
                     beside: ask.beside,
+                    version: ask.version,
                 },
             },
             rev,

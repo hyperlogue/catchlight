@@ -96,6 +96,7 @@ mod tests {
             focus: None,
             cells: vec![cell(0, 1.0), cell(104, 2.0)],
             beside: None,
+            version: None,
         };
         assert_eq!(
             cell_at(&render, [150.0, 40.0]),

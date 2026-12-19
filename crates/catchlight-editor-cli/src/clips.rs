@@ -631,7 +631,10 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
                 let _ = write!(what, "framed on zone {zone}, ");
             }
             if let Some(other) = render.beside {
-                let _ = write!(what, "a row each for live and version {other}, ");
+                let drawn = render
+                    .version
+                    .map_or_else(|| "live".to_owned(), |v| format!("version {v}"));
+                let _ = write!(what, "a row each for {drawn} and version {other}, ");
             }
             let _ = writeln!(
                 text,
@@ -1226,6 +1229,26 @@ mod tests {
             })
         ));
         assert!(made(&["video"]).is_err(), "a video clip needs its file");
+    }
+
+    #[test]
+    fn a_render_beside_a_version_names_the_version_it_draws_first() {
+        let said = |version: Option<u64>| {
+            let render = ClipRenderInfo {
+                width: 10,
+                height: 22,
+                columns: 1,
+                cell: [10, 10],
+                revision: None,
+                focus: None,
+                cells: Vec::new(),
+                beside: Some(1),
+                version,
+            };
+            describe(&ResponseBody::ClipRender { render }, Some("o.png")).unwrap()
+        };
+        assert!(said(Some(4)).starts_with("a row each for version 4 and version 1"));
+        assert!(said(None).starts_with("a row each for live and version 1"));
     }
 }
 

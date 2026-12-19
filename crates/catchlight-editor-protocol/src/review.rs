@@ -809,6 +809,10 @@ pub struct ClipRenderInfo {
     /// The version drawn in the second row, beside the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside: Option<u64>,
+    /// The saved version drawn, or in the first row beside another;
+    /// absent for the live model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
 }
 
 /// One frame of a review sheet.

@@ -6540,6 +6540,9 @@ class ClipRenderInfo:
     cells: list[SheetCell]
     # The version drawn in the second row, beside the first.
     beside: int | None = None
+    # The saved version drawn, or in the first row beside another;
+    # absent for the live model.
+    version: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

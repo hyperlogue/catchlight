@@ -535,6 +535,22 @@ fn beside_a_version_each_draws_the_same_moments_in_a_labelled_row() {
         }
     });
     assert_eq!(info.beside, Some(version));
+    assert_eq!(info.version, None, "the first row is the live model");
+    let later = b.save_version();
+    let (drawn, _) = b.render_with(clip, ClipFrames::At { time: 0.5 }, |command| {
+        if let Command::ClipRender {
+            beside, version: v, ..
+        } = command
+        {
+            *beside = Some(version);
+            *v = Some(later);
+        }
+    });
+    assert_eq!(
+        drawn.version,
+        Some(later),
+        "the first row names its version"
+    );
     assert_eq!(info.columns, 2);
     assert_eq!(info.cells.len(), 4);
     let (ours, theirs) = info.cells.split_at(2);
