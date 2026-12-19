@@ -612,7 +612,7 @@ fn a_preview_beside_the_drawing_writes_and_names_a_picture_a_tile() {
     whole.extend(framing);
     let said = s.ok(&whole);
     assert!(said.starts_with("wrote "), "{said}");
-    assert!(said.contains("drawing | model | differs"), "{said}");
+    assert!(said.contains("drawing | live | differs"), "{said}");
     assert!(s.dir.join("whole.png").exists());
 
     let mut tiles = vec![

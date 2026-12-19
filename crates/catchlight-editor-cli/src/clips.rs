@@ -606,7 +606,7 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
                 let _ = write!(what, "framed on zone {zone}, ");
             }
             if let Some(other) = render.beside {
-                let _ = write!(what, "a row each for this model and version {other}, ");
+                let _ = write!(what, "a row each for live and version {other}, ");
             }
             let _ = writeln!(
                 text,

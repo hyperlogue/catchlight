@@ -495,7 +495,7 @@ impl Editor {
                 0,
                 match ask.version {
                     Some(version) => format!("version {version}"),
-                    None => "model".to_owned(),
+                    None => "live".to_owned(),
                 },
             ));
             let row = band + height + GAP;

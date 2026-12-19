@@ -111,7 +111,7 @@ fn the_model_beside_its_drawing_paints_where_they_differ_and_tiles_find_it() {
         ..PreviewOptions::default()
     };
     let (whole, picture) = preview(&editor, session, beside.clone()).unwrap();
-    assert_eq!(labels(&whole)[..2], ["drawing", "model"]);
+    assert_eq!(labels(&whole)[..2], ["drawing", "live"]);
     assert!(labels(&whole)[2].starts_with("differs "));
     let differs = whole.differs.unwrap();
     // The square, give or take the 1 px allowance at its edge, and a thin
@@ -219,7 +219,7 @@ fn a_version_beside_the_same_model_differs_nowhere() {
         labels(&info),
         [
             format!("version {version}").as_str(),
-            "model",
+            "live",
             "differs 0.0%"
         ]
     );

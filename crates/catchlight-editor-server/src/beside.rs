@@ -389,7 +389,7 @@ impl Editor {
         let tile = tile.unwrap_or_default();
         let model_label = match options.version {
             Some(version) => format!("version {version}"),
-            None => "model".to_owned(),
+            None => "live".to_owned(),
         };
         let (area, other_label, other_panel, model_panel, compared, marked) =
             match (&other, &drawing) {

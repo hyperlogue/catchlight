@@ -23,8 +23,9 @@ use crate::transport::Transport;
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct SheetArgs {
     /// Draw three labelled panels: `drawing` (the character job's, placed
-    /// as `check rest` places it) or `version:N`, the model, and where they
-    /// differ, painted as the `check rest` sheet paints it.
+    /// as `check rest` places it) or `version:N`; the model, `live` or the
+    /// `--version`; and where they differ, painted as the `check rest`
+    /// sheet paints it.
     #[arg(long, value_parser = parse_beside, value_name = "drawing|version:N")]
     beside: Option<Beside>,
     /// Frame on what a humanoid zone draws in the pose: `head`, `face`,
