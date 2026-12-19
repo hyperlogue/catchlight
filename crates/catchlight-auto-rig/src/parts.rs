@@ -30,8 +30,7 @@ const PIECES: [(&str, &str); 17] = [
     ("neck-shadow", "face-shadow"),
 ];
 
-/// What each eye needs, beside the face that every rig needs. One eye may be
-/// hidden, and then has none of these.
+/// The pieces of an eye that blinks and looks.
 const EYE: [&str; 3] = ["eyewhite", "irides", "eyelash"];
 
 /// `pattern` for each side it has.
@@ -108,13 +107,23 @@ fn given(layers: &[Layer], label: &str) -> bool {
     })
 }
 
-/// The eyes no piece is given for.
-fn hidden_eyes(layers: &[Layer]) -> Vec<&'static str> {
-    let shown = |side: &&str| {
-        EYE.iter()
-            .any(|piece| given(layers, &format!("{piece}-{side}")))
+/// What an eye given without all its pieces cannot do.
+fn eye_note(layers: &[Layer], side: &str) -> Option<String> {
+    let names = EYE.map(|piece| format!("{piece}-{side}"));
+    let missing: Vec<String> = names
+        .iter()
+        .filter(|name| !given(layers, name))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    let [white, iris, _] = names.each_ref().map(|name| given(layers, name));
+    let loss = match (missing.len(), white, iris) {
+        (0, ..) => return None,
+        (3, ..) => "that eye is taken as hidden",
+        (_, false, _) => "that eye follows the head but cannot blink or look",
+        (_, true, false) => "that eye blinks but has nothing to look with",
+        (_, true, true) => "that eye looks and shuts, but without a line where it shuts",
     };
-    SIDES.into_iter().filter(|side| !shown(side)).collect()
+    Some(format!("No {}: {loss}.", missing.join(", ")))
 }
 
 /// Refuse a folder whose labels the rig would misread, naming everything
@@ -154,19 +163,8 @@ pub fn check(layers: &[Layer]) -> Result<()> {
             }
         }
     }
-    let hidden = hidden_eyes(layers);
-    let eyes = EYE.iter().flat_map(|piece| {
-        SIDES
-            .into_iter()
-            .filter(|side| hidden.len() == SIDES.len() || !hidden.contains(side))
-            .map(move |side| format!("{piece}-{side}"))
-    });
-    let missing: Vec<String> = std::iter::once("face".to_owned())
-        .chain(eyes)
-        .filter(|label| !given(layers, label))
-        .collect();
-    if !missing.is_empty() {
-        problems.push(format!("missing {}", missing.join(", ")));
+    if !given(layers, "face") {
+        problems.push("missing face".to_owned());
     }
     if problems.is_empty() {
         Ok(())
@@ -214,12 +212,9 @@ pub fn notes(layers: &[Layer]) -> Vec<String> {
             }
         }
     }
-    let mut out: Vec<String> = hidden_eyes(layers)
+    let mut out: Vec<String> = SIDES
         .into_iter()
-        .map(|side| {
-            let pieces = EYE.map(|piece| format!("`{piece}-{side}`")).join(", ");
-            format!("No {pieces}: that eye is taken as hidden, and cannot blink or look.")
-        })
+        .filter_map(|side| eye_note(layers, side))
         .collect();
     if !missing.is_empty() {
         out.push(format!("Parts not given: {}.", missing.join(", ")));
@@ -273,33 +268,46 @@ pub(crate) mod tests {
     ];
 
     #[test]
-    fn a_face_and_its_eyes_are_enough_and_all_that_miss_are_named() {
-        let head = [&["face"], &WHOLE[4..]].concat();
-        check(&layers(&head)).unwrap();
-        let note = &notes(&layers(&head))[0];
+    fn a_face_alone_is_enough_and_the_notes_say_what_the_rest_would_do() {
+        let face = layers(&["face"]);
+        check(&face).unwrap();
+        let said = notes(&face).join(" ");
         for part in ["`mouth` opens", "`neck` joins", "`torso` carries"] {
-            assert!(note.contains(part), "{note}");
+            assert!(said.contains(part), "{said}");
         }
-        assert!(!notes(&layers(&WHOLE))[0].contains("`torso`"));
-        let error = check(&layers(&WHOLE[3..8])).unwrap_err().to_string();
-        assert!(
-            error.contains("missing face, eyelash-l, eyelash-r"),
-            "{error}"
-        );
+        assert!(!notes(&layers(&WHOLE)).join(" ").contains("`torso`"));
+        let error = check(&layers(&WHOLE[3..])).unwrap_err().to_string();
+        assert!(error.contains("missing face"), "{error}");
     }
 
     #[test]
-    fn one_eye_may_be_hidden_but_not_both_or_half_of_one() {
-        let error = |names: &[&str]| check(&layers(names)).map_err(|e| e.to_string());
-        let body = &WHOLE[..4];
-        let left = ["eyewhite-l", "irides-l", "eyelash-l"];
-        let lone = [body, &left].concat();
-        assert_eq!(error(&lone), Ok(()));
-        assert!(notes(&layers(&lone))[0].starts_with("No `eyewhite-r`"));
-        let half = error(&[&lone[..], &["eyewhite-r"]].concat()).unwrap_err();
-        assert!(half.ends_with("missing irides-r, eyelash-r"), "{half}");
-        let none = error(body).unwrap_err();
-        assert!(none.contains("missing eyewhite-l, eyewhite-r"), "{none}");
+    fn the_notes_say_what_an_eye_short_of_a_piece_cannot_do() {
+        let said = |pieces: &[&str]| {
+            let given =
+                layers(&[&["face", "eyewhite-r", "irides-r", "eyelash-r"], pieces].concat());
+            check(&given).unwrap();
+            notes(&given).remove(0)
+        };
+        for (pieces, note) in [
+            (
+                &[][..],
+                "No `eyewhite-l`, `irides-l`, `eyelash-l`: that eye is taken as hidden.",
+            ),
+            (&["irides-l"], "cannot blink or look"),
+            (&["eyelash-l"], "cannot blink or look"),
+            (
+                &["eyewhite-l", "eyelash-l"],
+                "No `irides-l`: that eye blinks",
+            ),
+            (
+                &["eyewhite-l", "irides-l"],
+                "No `eyelash-l`: that eye looks and shuts",
+            ),
+        ] {
+            let said = said(pieces);
+            assert!(said.contains(note), "{said}");
+        }
+        assert!(said(&["eyewhite-l", "irides-l", "eyelash-l"]).starts_with("Parts not given"));
     }
 
     #[test]

@@ -66,7 +66,8 @@ left or right:
 
 | | Pieces |
 |---|---|
-| Required | `face`, and for each eye shown `eyewhite-*`, `irides-*` and `eyelash-*` |
+| Required | `face` |
+| Eyes | `eyewhite-*`, `irides-*`, `eyelash-*` |
 | Hair | `front hair` or `front-hair`, `back hair` or `back-hair`, `fringe`, `ponytail`, `side-hair-*`, `side hair`, `hair` |
 | Face | `mouth`, `eyebrow-*`, `nose`, `ears-*`, `eyelash-bottom-*`, `eyelid-crease-*`, `eye-gloss-*`, `blush-*`, `blush-deep-*` |
 | Body | `neck`, `torso`, `pelvis`, each arm and each leg |
@@ -86,13 +87,13 @@ The rig cuts a limb given in one or two pieces at its joints, so every choice
 has the same controls. Little paint is hidden under such a cut, so that joint
 bends only slightly. Mark the `joints` of a limb drawn bent.
 
-One eye may be hidden, as by an eyepatch: leave out its `eyewhite-*`,
-`irides-*` and `eyelash-*` together. The other eye still blinks and looks.
-Paint the white only where the open eye shows it, and the lash in one piece:
+Leave out the pieces of an eye hidden by an eyepatch or a blindfold, and give
+that as `eyewear`. An eye needs its `eyewhite-*` to blink and look. Without
+one, as with dot eyes or eyes drawn shut, it only follows the head. Paint the white only where the open eye shows it, and the lash in one piece:
 the rig makes the `eye-aperture-*` the lids close, and cuts off the lower lash
 and the lid crease.
 
-A missing required piece, an unknown name or paint given twice, such as
+A missing `face`, an unknown name or paint given twice, such as
 `arm-l` beside `forearm-l`, is refused. `Character::notes` says what the
 optional pieces left out would have moved.
 

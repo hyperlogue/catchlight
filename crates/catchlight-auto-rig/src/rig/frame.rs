@@ -233,6 +233,8 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
     let apart = |[left, right]: [Option<&Layer>; 2]| Some(centre(left)? - centre(right)?);
     let pair = |tag: &str| SIDES.map(|side| stack.get(&format!("{tag}-{side}")));
     let level = apart(SIDES.map(|side| opening(stack, side)))
+        .or_else(|| apart(pair("irides")))
+        .or_else(|| apart(pair("eyelash")))
         .or_else(|| apart(pair("ears")))
         .or_else(|| apart(pair("eyebrow")));
     if let Some(level) = level {
@@ -280,16 +282,26 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
     });
 
     let brows = sided("eyebrow");
-    let mut eye_centre = if eyes.is_empty() {
+    let sockets: Vec<DVec2> = SIDES
+        .into_iter()
+        .filter_map(|side| {
+            let drawn = ["irides", "eyelash"].iter();
+            let found = eyes.get(side).map(|eye| eye.opening);
+            found.or_else(|| {
+                drawn
+                    .into_iter()
+                    .find_map(|tag| aligned(&format!("{tag}-{side}")))
+            })
+        })
+        .map(|found| dvec2(found.cx(), found.cy()))
+        .collect();
+    let mut eye_centre = if sockets.is_empty() {
         dvec2(face.cx(), face.y0 + face.h() * 0.45)
     } else {
-        mean(
-            eyes.values()
-                .map(|eye| dvec2(eye.opening.cx(), eye.opening.cy())),
-        )
+        mean(sockets.iter().copied())
     };
     // A lone eye gives the height of the pair but not its middle.
-    if eyes.len() == 1 {
+    if sockets.len() < 2 {
         eye_centre.x = match (brows.get("l"), brows.get("r"), mouth) {
             (Some(left), Some(right), _) => f64::midpoint(left.cx(), right.cx()),
             (_, _, Some(mouth)) => mouth.cx(),
@@ -446,15 +458,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_hidden_eye_leaves_the_face_centred_and_upright() {
-        for hidden in ["l", "r"] {
+    fn hidden_eyes_leave_the_face_centred_and_upright() {
+        for (hidden, seen, eye_y) in [
+            (&["eyewhite-l", "irides-l"][..], 1, 96.0),
+            (&["eyewhite-r", "irides-r"], 1, 96.0),
+            (&["eyewhite-l", "eyewhite-r"], 0, 96.0),
+            (
+                &["eyewhite-l", "eyewhite-r", "irides-l", "irides-r"],
+                0,
+                94.05,
+            ),
+        ] {
             let mut stack = portrait();
-            stack.layers.retain(|layer| {
-                !["eyewhite", "irides"].contains(&layer.tag.trim_end_matches(&format!("-{hidden}")))
-            });
+            stack
+                .layers
+                .retain(|layer| !hidden.contains(&layer.tag.as_str()));
             let a = measure(&stack).unwrap();
-            assert_eq!(a.eyes.len(), 1);
-            assert_eq!((a.cx, a.eye_y, a.roll.angle), (150.0, 96.0, 0.0));
+            assert_eq!(a.eyes.len(), seen);
+            assert_eq!((a.cx, a.roll.angle), (150.0, 0.0));
+            assert!((a.eye_y - eye_y).abs() < 1e-9, "{}", a.eye_y);
+            if hidden.len() == 2 && seen == 0 {
+                continue;
+            }
 
             stack.layers.extend([
                 layer("ears-r", [94.0, 80.0, 10.0, 20.0]),

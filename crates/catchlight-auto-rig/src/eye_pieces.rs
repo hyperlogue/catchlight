@@ -82,7 +82,8 @@ fn split_lashes(layers: &mut Vec<Layer>) {
             "eyelid-top",
             "eyelid-bottom",
         ];
-        !cut.iter().any(|piece| given(format!("{piece}-{side}")))
+        given(format!("eye-aperture-{side}"))
+            && !cut.iter().any(|piece| given(format!("{piece}-{side}")))
     });
     let lashes: Vec<String> = whole.map(|side| format!("eyelash-{side}")).collect();
     let mut near = Layers {
