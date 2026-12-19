@@ -169,3 +169,39 @@ fn an_option_compares_in_the_options_order() {
         "before": null }));
     assert_eq!(sides, json!([4, 5, "B"]));
 }
+
+#[test]
+fn a_version_the_host_saved_on_its_own_is_no_round_and_the_drawing_is_b() {
+    let mut known = known();
+    let mut automatic = version(3, &agent(), "Before re-rig");
+    automatic["automatic"] = json!(true);
+    known["versions"].as_array_mut().unwrap().push(automatic);
+    let shown = ask(&json!({
+        "want": "show",
+        "known": known,
+        "working": {
+            "compare": { "a": { "version": 2 }, "b": "drawing", "ready": [true, true],
+                "layout": "side_by_side", "flip": "A", "camera": true, "pose": true,
+                "time": true },
+            "drawing": true,
+        },
+    }));
+    let chips: Vec<&str> = shown["strip"]["chips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(chips, ["v1", "v2"]);
+    assert_eq!(shown["card"]["version"], 2);
+    let b = &shown["compare"]["sides"][1];
+    assert_eq!(b["label"], "Drawing");
+    let choices: Vec<&Value> = b["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["side"])
+        .collect();
+    assert_eq!(choices.last(), Some(&&json!("drawing")));
+    assert_eq!(choices.len(), 4, "Live, v2, v1 and the drawing");
+}

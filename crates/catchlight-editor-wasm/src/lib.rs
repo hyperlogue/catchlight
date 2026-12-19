@@ -45,11 +45,11 @@ pub fn see_through_attachments_js(names: Vec<String>) -> Result<Vec<String>, JsV
         .collect())
 }
 
-/// The review room's rules: see [`room`].
+/// The review room's rules: see [`room()`].
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(js_name = room)]
 pub fn room_js(request: &str) -> Result<String, JsValue> {
-    room::room(request).map_err(|e| JsValue::from_str(&e))
+    room(request).map_err(|e| JsValue::from_str(&e))
 }
 
 #[cfg(target_arch = "wasm32")]

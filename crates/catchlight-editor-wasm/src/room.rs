@@ -9,8 +9,8 @@ use catchlight_editor_protocol::{
     Camera, CheckProblem, CheckRun, EditHistoryEntry, NodeId, Review, ReviewAuthor, ReviewClipInfo,
     SessionId, ThreadId, VersionInfo,
 };
-use catchlight_editor_room::changes::{self, Changed, WhatChanged};
-use catchlight_editor_room::checks::{self, RoundChecks};
+use catchlight_editor_room::changes::{self, Changed, RawChanges, WhatChanged};
+use catchlight_editor_room::checks::{self, CheckContext, RoundChecks};
 use catchlight_editor_room::clips::{
     self, Animation, ClipRef, HeldClip, Playhead, Settings, Timeline,
 };
@@ -22,6 +22,10 @@ use catchlight_editor_room::view::{self, CompareBar, Comparing, Side, ViewMode, 
 use catchlight_editor_room::{Facts, Viewer};
 use catchlight_editor_server::MAX_COMMENT_IMAGES;
 use serde::{Deserialize, Serialize};
+
+/// The labels the host gave versions it saved on its own before it marked
+/// them, for projects saved then.
+const AUTOMATIC_LABELS: &[&str] = &[catchlight_editor_server::character_job::BEFORE_RERIG];
 
 /// What the host last listed, which every answer is worked out from.
 #[derive(Debug, Deserialize)]
@@ -46,6 +50,7 @@ impl Known {
             review: &self.review,
             clips: &self.clips,
             viewer: self.viewer.as_ref(),
+            automatic_labels: AUTOMATIC_LABELS,
         }
     }
 }
@@ -57,9 +62,12 @@ struct ChangedRead {
     /// The two versions it was read between.
     from: u64,
     to: u64,
-    /// The diff's plain lines; with `notes`, the read's result.
+    /// The diff's lines for the agent, and for the person; with `notes`,
+    /// the read's result.
     #[serde(default)]
     summary: Vec<String>,
+    #[serde(default)]
+    plain: Vec<String>,
     #[serde(default)]
     notes: Vec<(Option<ReviewAuthor>, String)>,
     /// Why it could not be read.
@@ -90,7 +98,13 @@ struct Working {
     changed: Option<ChangedRead>,
     all_changes: bool,
     checks: Option<CheckRun>,
-    /// Part names, for the chips of comments with a spot.
+    /// The round whose checks show under their line.
+    checks_open: Option<u64>,
+    /// The round whose detail the person opened or closed, and which.
+    detail: Option<(u64, bool)>,
+    /// The character job has a drawing to compare with.
+    drawing: bool,
+    /// Part names, for the chips of comments with a spot and the checks.
     names: HashMap<NodeId, String>,
 }
 
@@ -132,11 +146,14 @@ enum Ask {
         rev: u64,
     },
     CompareDefault {
-        versions: Vec<VersionInfo>,
+        known: Known,
         unchanged: bool,
     },
     /// The seconds playing loops over, for a clip ending at `end`.
-    LoopRange { settings: Settings, end: f32 },
+    LoopRange {
+        settings: Settings,
+        end: f32,
+    },
     /// Where playing starts from `time`.
     PlayFrom {
         time: f32,
@@ -155,11 +172,24 @@ enum Ask {
         taste: Option<String>,
     },
     /// The reply that picks `version` of a question's options.
-    Pick { version: u64 },
+    Pick {
+        version: u64,
+    },
     /// Two versions dragged together, older first and Live last.
-    InOrder { one: Side, other: Side },
+    InOrder {
+        one: Side,
+        other: Side,
+    },
     /// Problem `index` of a run of checks, with where showing it goes.
-    Check { run: Box<CheckRun>, index: usize },
+    Check {
+        run: Box<CheckRun>,
+        index: usize,
+    },
+    /// Where comparing with the drawing looks first, from the round's
+    /// checks; the drawing's middle without them.
+    RestCenter {
+        run: Option<Box<CheckRun>>,
+    },
 }
 
 /// A problem a check found, and how to show it.
@@ -186,6 +216,8 @@ struct Show {
     card: Option<RoundCard>,
     /// The round on the card and the version its changes count from.
     round_pair: Option<(u64, u64)>,
+    /// The round's changes item by item, as the agent reads them.
+    raw_changes: Option<RawChanges>,
     timeline: Timeline,
     /// `None` in manual mode, which shows Live.
     switch: Option<ViewSwitch>,
@@ -198,6 +230,8 @@ struct Show {
 struct Frames {
     ask: FrameAsk,
     draws: Vec<FrameDraw>,
+    /// What a notice says when they could not be attached, before why.
+    problem: String,
 }
 
 fn show(known: &Known, working: &Working) -> Show {
@@ -209,16 +243,25 @@ fn show(known: &Known, working: &Working) -> Show {
     } else {
         ViewMode::Live
     };
-    let round_pair = changes::round_pair(&known.versions);
-    let changed: Option<WhatChanged> = round_pair.map(|(from, to)| {
-        let read = working
+    let round_pair = changes::round_pair(&facts);
+    let read = round_pair.and_then(|(from, to)| {
+        working
             .changed
             .as_ref()
-            .filter(|r| (r.from, r.to) == (from, to) && !r.reading);
-        let held = read.map(|r| Changed {
-            summary: r.summary.clone(),
-            notes: r.notes.clone(),
-        });
+            .filter(|r| (r.from, r.to) == (from, to) && !r.reading)
+    });
+    let held = read.map(|r| Changed {
+        summary: r.summary.clone(),
+        plain: r.plain.clone(),
+        notes: r.notes.clone(),
+    });
+    let raw_changes = round_pair
+        .zip(
+            held.as_ref()
+                .filter(|_| read.is_some_and(|r| r.error.is_none())),
+        )
+        .map(|(pair, changed)| changes::raw_changes(pair, changed));
+    let changed: Option<WhatChanged> = round_pair.map(|(from, _)| {
         let result = match (read.and_then(|r| r.error.as_deref()), &held) {
             (Some(why), _) => Some(Err(why)),
             (None, Some(changed)) => Some(Ok(changed)),
@@ -226,7 +269,20 @@ fn show(known: &Known, working: &Working) -> Show {
         };
         changes::what_changed(from, result, working.all_changes, facts.viewer)
     });
-    let round_checks: Option<RoundChecks> = working.checks.as_ref().map(checks::round_checks);
+    let round_checks: Option<RoundChecks> = working.checks.as_ref().map(|run| {
+        let open = facts
+            .round_card_version()
+            .is_some_and(|v| working.checks_open == Some(v.version));
+        checks::round_checks(
+            run,
+            CheckContext {
+                names: &working.names,
+                clips: &known.clips,
+                drawing: working.drawing,
+                open,
+            },
+        )
+    });
     let held_review = working.held.as_ref().and_then(|h| match h.clip {
         ClipRef::Review(clip) => Some(clip),
         ClipRef::Animation(_) => None,
@@ -269,8 +325,16 @@ fn show(known: &Known, working: &Working) -> Show {
         .collect();
     Show {
         strip: rounds::strip(&facts, working.shown, working.compare.map(|c| (c.a, c.b))),
-        card: round::card(&facts, held_review, working.looking, changed, round_checks),
+        card: round::card(
+            &facts,
+            held_review,
+            working.looking,
+            changed,
+            round_checks,
+            working.detail,
+        ),
         round_pair,
+        raw_changes,
         timeline: Timeline {
             list: clips::list(
                 &facts,
@@ -285,7 +349,7 @@ fn show(known: &Known, working: &Working) -> Show {
         compare: working
             .compare
             .as_ref()
-            .map(|compare| view::compare_bar(&facts, compare, working.live_edits)),
+            .map(|compare| view::compare_bar(&facts, compare, working.live_edits, working.drawing)),
         places,
     }
 }
@@ -304,6 +368,7 @@ pub fn room(request: &str) -> Result<String, String> {
                 .into_iter()
                 .map(|ask| Frames {
                     draws: ask.draws(session),
+                    problem: ask.problem_lead(),
                     ask,
                 })
                 .collect::<Vec<_>>(),
@@ -333,10 +398,9 @@ pub fn room(request: &str) -> Result<String, String> {
             current,
             rev,
         } => serde_json::to_value(view::edits_since(&entries, current, rev)),
-        Ask::CompareDefault {
-            versions,
-            unchanged,
-        } => serde_json::to_value(view::compare_default(&versions, unchanged)),
+        Ask::CompareDefault { known, unchanged } => {
+            serde_json::to_value(view::compare_default(&known.facts(), unchanged))
+        }
         Ask::LoopRange { settings, end } => serde_json::to_value(settings.loop_range(end)),
         Ask::PlayFrom {
             time,
@@ -361,6 +425,10 @@ pub fn room(request: &str) -> Result<String, String> {
                 camera: checks::framing(problem),
             })
         }
+        Ask::RestCenter { run } => serde_json::to_value(
+            run.and_then(|run| checks::rest_center(&run))
+                .unwrap_or([0.0, 0.0]),
+        ),
         Ask::Connect { title, taste } => serde_json::to_value::<ConnectCard>(connect::card(
             title.as_deref(),
             None,
