@@ -176,8 +176,12 @@ function useFocus(replay: Replay, state: ReplayState): void {
   const room = useRoom();
   const roomNow = useRef(room);
   roomNow.current = room;
+  // The newest beat with a focus: a beat without one, stepped to before the
+  // room has caught up, must not cancel the focus still waiting for it.
+  let focused = state.applied - 1;
+  while (focused >= 0 && replay.beats[focused]!.focus.kind === "none") focused -= 1;
   useEffect(() => {
-    const beat = replay.beats[state.applied - 1];
+    const beat = replay.beats[focused];
     if (!beat || beat.focus.kind === "none") return;
     const { focus } = beat;
     const ids = replay.replayer;
@@ -234,7 +238,7 @@ function useFocus(replay: Replay, state: ReplayState): void {
     return () => {
       live = false;
     };
-  }, [replay, state.applied, state.generation]);
+  }, [replay, focused, state.generation]);
 }
 
 /** The visitor reaching into the room while it plays pauses the replay. */
