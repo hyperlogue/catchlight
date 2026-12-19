@@ -32,10 +32,12 @@ tuning! {
     /// The same over the face alone, and over each of its eyes, brows and
     /// mouth: a feature drawn again differs over much of its own pixels
     /// while it is a small share of the whole body's. Thin lines make up
-    /// most of the eyes and brows, so a faithful rig still differs over
-    /// about a tenth of them: an accepted bench face measured 5 % whole,
-    /// eyes 11 %, brows 13 % and mouth 2 %.
-    face_warn: 12.0,
+    /// most of the eyes and brows, so faithful faces differ too. On the
+    /// bench's 37 reviewed rounds, above 8.5 % held 11 of the 21 faces
+    /// marked down for a feature off the drawing and 3 of the other 16.
+    /// An accepted face reached 19 %, above both rest poses scored
+    /// lowest, so none fails short of far more.
+    face_warn: 8.5,
     face_fail: 30.0,
 
     /// A gap or tear smaller than this is not told.
