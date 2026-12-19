@@ -2,6 +2,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
+#[cfg(not(target_arch = "wasm32"))]
+mod beside;
 mod brief;
 mod casts;
 pub mod character_job;
@@ -26,6 +28,7 @@ mod image_model;
 mod kept;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod launch;
+mod lettering;
 mod lifecycle;
 mod limits;
 mod model_diff;

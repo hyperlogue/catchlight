@@ -297,6 +297,27 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u32>,
     },
+    /// Repaint each layer `keys` names (`layers/<tag>`) with the job
+    /// drawing's colour wherever it shows at rest, as the current layer
+    /// set puts it together, and give the result as that layer's new
+    /// current version. With `preview`, change nothing and answer with a
+    /// PNG of each layer before and after.
+    #[serde(rename = "character_job_repaint")]
+    #[command(ServerQuery, payload)]
+    CharacterJobRepaint {
+        session: SessionId,
+        keys: Vec<String>,
+        /// Repaint only within `[x0, y0, x1, y1]`, canvas pixels, the far
+        /// edges excluded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        within: Option<[u32; 4]>,
+        /// Keep this many pixels away from the edge of what shows; 1 when
+        /// absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        erode: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preview: bool,
+    },
     /// Rig the job's current files with its settings into the session's
     /// model, as one undoable edit. A model that held anything is saved as
     /// an automatic version first. What was set by hand since the last rig
@@ -1466,6 +1487,14 @@ pub enum Command {
         /// the corner's pixels and nothing else.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         labels: bool,
+        /// Draw the same moments on this saved version too, a row each,
+        /// each row labelled with what it draws; not with `columns`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        beside: Option<u64>,
+        /// Draw only these parts, as a preview's `keep` names them; masks
+        /// still clip them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<Vec<NodeId>>,
     },
 
     /// Keep the session's model as it is now as the next numbered version.
@@ -1696,6 +1725,7 @@ impl Command {
                 ExtensionSet::Bytes | ExtensionSet::Maintained { value: None, .. }
             ),
             Self::TuningPreview { render, .. } => render.is_some(),
+            Self::CharacterJobRepaint { preview, .. } => *preview,
             Self::CheckRest { image, sheet, .. } | Self::CheckAll { image, sheet, .. }
                 if !sheet =>
             {
@@ -1737,6 +1767,7 @@ impl Command {
             | Self::CharacterJobFileSelect { session, .. }
             | Self::CharacterJobFileGive { session, .. }
             | Self::CharacterJobFileGet { session, .. }
+            | Self::CharacterJobRepaint { session, .. }
             | Self::CharacterJobRig { session, .. } => Some(*session),
             Self::SessionClose { session, .. }
             | Self::ExportClm { session, .. }

@@ -296,20 +296,7 @@ impl RenderArgs {
             background: self.background,
             size: self.size,
             camera: self.camera,
-            version: None,
+            ..PreviewOptions::default()
         }
     }
-}
-
-pub fn preview<'a>(out: &'a str, version: Option<u64>, render: &'a RenderArgs) -> Route<'a> {
-    Route::plain(move |cli| {
-        let command = Command::Preview {
-            session: resolve_session(cli)?,
-            options: PreviewOptions {
-                version,
-                ..render.options()
-            },
-        };
-        Ok(Call::from(command).sibling("out", absolute(out)?))
-    })
 }

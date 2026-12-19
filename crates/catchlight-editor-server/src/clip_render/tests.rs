@@ -1,5 +1,7 @@
 use catchlight_editor_protocol::*;
 
+use catchlight_core::NodeId;
+
 use crate::{Attachments, Editor};
 
 const SIZE: [u32; 2] = [192, 192];
@@ -121,6 +123,8 @@ impl Bench {
             focus: None,
             still: false,
             labels: false,
+            beside: None,
+            keep: None,
         };
         look(&mut command);
         match self
@@ -455,4 +459,161 @@ fn a_sheet_takes_as_many_columns_as_fill_its_rows() {
     for (count, columns) in [(1, 1), (4, 2), (5, 5), (6, 3), (7, 3), (12, 4), (64, 8)] {
         assert_eq!(super::columns_for(count), columns, "{count}");
     }
+}
+
+impl Bench {
+    fn save_version(&mut self) -> u64 {
+        self.next += 1;
+        let command = Command::VersionSave {
+            session: self.session,
+            label: Some("then".into()),
+            summary: None,
+            author: ReviewAuthor::Agent {
+                id: "claude:s1".into(),
+                name: "claude".into(),
+            },
+            key: None,
+        };
+        match self.editor.handle(Request::new(self.next, command)) {
+            Reply::Ok {
+                body: ResponseBody::Version { version },
+                ..
+            } => version.version,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn refused(&mut self, clip: u64, look: impl FnOnce(&mut Command)) -> String {
+        self.next += 1;
+        let mut command = Command::ClipRender {
+            session: self.session,
+            clip: Some(clip),
+            animation: None,
+            frames: ClipFrames::Times {
+                times: vec![0.0, 1.0],
+            },
+            version: None,
+            revision: None,
+            camera: None,
+            size: Some(SIZE),
+            columns: None,
+            transparent: false,
+            clip_revision: None,
+            focus: None,
+            still: false,
+            labels: false,
+            beside: None,
+            keep: None,
+        };
+        look(&mut command);
+        match self
+            .editor
+            .handle_with(Request::new(self.next, command), Attachments::none())
+            .0
+        {
+            Reply::Err { message, .. } => message,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn beside_a_version_each_draws_the_same_moments_in_a_labelled_row() {
+    let _gpu = super::test_gpu();
+    let mut b = Bench::new();
+    let clip = b.put(head_turn(), None);
+    let version = b.save_version();
+    let times = ClipFrames::Times {
+        times: vec![0.5, 1.5],
+    };
+    let (info, png) = b.render_with(clip, times, |command| {
+        if let Command::ClipRender { beside, labels, .. } = command {
+            *beside = Some(version);
+            *labels = true;
+        }
+    });
+    assert_eq!(info.beside, Some(version));
+    assert_eq!(info.columns, 2);
+    assert_eq!(info.cells.len(), 4);
+    let (ours, theirs) = info.cells.split_at(2);
+    let sheet = pixels(&png);
+    assert_eq!(sheet.height(), info.height);
+    for (a, b) in ours.iter().zip(theirs) {
+        assert_eq!((a.version, b.version), (None, Some(version)));
+        assert_eq!(
+            (a.time, a.frame, a.camera, a.x),
+            (b.time, b.frame, b.camera, b.x)
+        );
+        assert!(b.y > a.y + SIZE[1]);
+        let cell = |c: &SheetCell| {
+            image::imageops::crop_imm(&sheet, c.x, c.y + 40, SIZE[0], SIZE[1] - 40).to_image()
+        };
+        assert_eq!(cell(a), cell(b), "the version saved is the model as it is");
+    }
+    let plate = image::Rgba([0x20, 0x20, 0x20, 0xff]);
+    assert!(ours[0].y > 0, "a band above the first row");
+    assert_eq!(
+        *sheet.get_pixel(SIZE[0] * 2, 1),
+        plate,
+        "the band spans the row"
+    );
+    assert_eq!(*sheet.get_pixel(SIZE[0] * 2, theirs[0].y - 2), plate);
+
+    assert!(
+        b.refused(clip, |c| {
+            if let Command::ClipRender {
+                beside, columns, ..
+            } = c
+            {
+                *beside = Some(version);
+                *columns = Some(1);
+            }
+        })
+        .contains("one row")
+    );
+    assert!(
+        b.refused(clip, |c| if let Command::ClipRender { beside, .. } = c {
+            *beside = Some(99);
+        })
+        .contains("99")
+    );
+    assert!(
+        b.refused(clip, |c| {
+            if let Command::ClipRender {
+                beside, version: v, ..
+            } = c
+            {
+                *beside = Some(version);
+                *v = Some(version);
+            }
+        })
+        .contains("drawn already")
+    );
+}
+
+#[test]
+fn keeping_a_zone_draws_only_its_parts() {
+    let _gpu = super::test_gpu();
+    let mut b = Bench::new();
+    let clip = b.put(head_turn(), None);
+    let painted = |png: &[u8]| {
+        pixels(png)
+            .pixels()
+            .filter(|p| **p != image::Rgba([0xff, 0xff, 0xff, 0xff]))
+            .count()
+    };
+    let whole = painted(&b.at(clip, 0.0));
+    let (_, head) = b.render_with(clip, ClipFrames::At { time: 0.0 }, |command| {
+        if let Command::ClipRender { keep, .. } = command {
+            *keep = Some(vec![NodeId::new("head").unwrap()]);
+        }
+    });
+    let head = painted(&head);
+    assert!(head > 0 && head < whole / 2, "{head} of {whole}");
+    assert!(
+        b.refused(clip, |c| if let Command::ClipRender { keep, .. } = c {
+            *keep = Some(vec![NodeId::new("tail").unwrap()]);
+        })
+        .contains("tail")
+    );
 }

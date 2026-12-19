@@ -20,6 +20,7 @@ mod guide;
 #[cfg(unix)]
 mod listen;
 mod official;
+mod preview;
 mod print;
 mod renders;
 mod review;
@@ -233,7 +234,8 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
             out,
             version,
             render,
-        } => model::preview(out, *version, render),
+            sheet,
+        } => preview::route(out, *version, render, sheet),
     }
 }
 

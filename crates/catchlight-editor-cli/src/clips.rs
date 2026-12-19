@@ -605,6 +605,9 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
             if let Some(zone) = &render.focus {
                 let _ = write!(what, "framed on zone {zone}, ");
             }
+            if let Some(other) = render.beside {
+                let _ = write!(what, "a row each for this model and version {other}, ");
+            }
             let _ = writeln!(
                 text,
                 "{}{} frame(s) of {}x{} in {} column(s), {}x{} in all -> {}",
@@ -618,9 +621,12 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
                 out.unwrap_or("?")
             );
             for cell in &render.cells {
+                let drawn = cell
+                    .version
+                    .map_or_else(String::new, |v| format!("version {v}  "));
                 let _ = writeln!(
                     text,
-                    "  {:.3} s  frame {}  at x {} y {}  camera centre {:.1},{:.1} height {:.1}",
+                    "  {drawn}{:.3} s  frame {}  at x {} y {}  camera centre {:.1},{:.1} height {:.1}",
                     cell.time,
                     cell.frame,
                     cell.x,
@@ -722,6 +728,27 @@ pub struct RenderArgs {
     /// Draw over transparency rather than white.
     #[arg(long)]
     transparent: bool,
+    /// Draw the same moments on a saved version too: `version:N`. Each
+    /// version's frames take a row, labelled with the version.
+    #[arg(long, value_parser = parse_beside_version, value_name = "version:N",
+          conflicts_with = "columns")]
+    beside: Option<u64>,
+    /// Draw only these parts, as `preview --keep` names them: a group or
+    /// other node stands for every part under it, a zone's name for the
+    /// parts it marks. Masks still clip them.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        allow_hyphen_values = true,
+        value_name = "node|zone,..."
+    )]
+    keep: Option<Vec<NodeId>>,
+}
+
+fn parse_beside_version(s: &str) -> Result<u64> {
+    s.strip_prefix("version:")
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| anyhow!("a clip is drawn beside `version:N`, got {s:?}"))
 }
 
 impl RenderArgs {
@@ -762,6 +789,8 @@ impl RenderArgs {
             focus: self.focus.clone(),
             still: self.still,
             labels: sheet && !self.no_labels,
+            beside: self.beside,
+            keep: self.keep.clone(),
         }
     }
 }
@@ -887,6 +916,48 @@ mod tests {
             render(&["--clip", "1", "--from", "1"]).is_err(),
             "a span counts"
         );
+    }
+
+    #[test]
+    fn a_render_draws_beside_a_version_and_keeps_a_few_parts() {
+        assert!(matches!(
+            render(&["--clip", "7", "--times", "0.7,2.1", "--beside", "version:2"]),
+            Ok(Command::ClipRender {
+                beside: Some(2),
+                keep: None,
+                ..
+            })
+        ));
+        let Ok(Command::ClipRender {
+            keep: Some(keep), ..
+        }) = render(&[
+            "--clip",
+            "6",
+            "--at",
+            "8.4",
+            "--keep",
+            "upper-arm-l,forearm-l",
+        ])
+        else {
+            panic!("two parts kept");
+        };
+        assert_eq!(keep.len(), 2);
+        for bad in [
+            &["--clip", "7", "--at", "1", "--beside", "drawing"][..],
+            &["--clip", "7", "--at", "1", "--beside", "version:x"],
+            &[
+                "--clip",
+                "7",
+                "--times",
+                "1,2",
+                "--beside",
+                "version:2",
+                "--columns",
+                "1",
+            ],
+        ] {
+            assert!(render(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

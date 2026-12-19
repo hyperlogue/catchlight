@@ -2466,3 +2466,90 @@ fn a_diff_across_a_rerig_sums_it_up_and_any_saved_version_can_be_diffed() {
     let summary = diff(first, None);
     assert!(!summary.is_empty(), "the oldest version still diffs");
 }
+
+#[test]
+fn a_repaint_takes_the_drawings_colour_where_a_layer_shows_and_a_preview_changes_nothing() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    let drawn = image::Rgba([10, 200, 30, 255]);
+    jobs.give(
+        &id,
+        DRAWING,
+        &png(&image::RgbaImage::from_pixel(300, 260, drawn)),
+        "drawing.png",
+    )
+    .unwrap();
+    let repaint = |keys: &[&str], within: Option<[u32; 4]>, preview: bool| {
+        let command = Command::CharacterJobRepaint {
+            session: id,
+            keys: keys.iter().map(|k| (*k).to_owned()).collect(),
+            within,
+            erode: Some(0),
+            preview,
+        };
+        match jobs
+            .editor
+            .handle_with(Request::new(1, command), crate::Attachments::none())
+        {
+            (
+                Answer::Ok {
+                    body: ResponseBody::CharacterJobRepainted { layers },
+                    ..
+                },
+                payload,
+            ) => Ok((layers, payload)),
+            (Answer::Err { message, .. }, _) => Err(message),
+            other => panic!("{other:?}"),
+        }
+    };
+    let before = jobs.full_canvas_layer(&id, "mouth").unwrap();
+    let revision = jobs.open(&id).unwrap().revision();
+
+    let (layers, picture) = repaint(&["layers/mouth"], None, true).unwrap();
+    assert_eq!(layers.len(), 1);
+    assert!(layers[0].shown > 0 && layers[0].changed == layers[0].shown);
+    assert_eq!(layers[0].version, None);
+    let picture = image::load_from_memory(&picture.expect("a picture").bytes).unwrap();
+    assert!(picture.width() > 0);
+    assert_eq!(jobs.open(&id).unwrap().revision(), revision);
+    assert_eq!(jobs.full_canvas_layer(&id, "mouth").unwrap(), before);
+
+    let (layers, picture) = repaint(&["layers/mouth"], None, false).unwrap();
+    assert!(picture.is_none());
+    let version = layers[0].version.expect("given");
+    let job = jobs.open(&id).unwrap();
+    assert_eq!(job.file_of("layers/mouth").unwrap().current, Some(version));
+    let after = pil::decode_rgba(&jobs.full_canvas_layer(&id, "mouth").unwrap()).unwrap();
+    let old = pil::decode_rgba(&before).unwrap();
+    let mut painted = 0;
+    for y in 0..260 {
+        for x in 0..300 {
+            let (a, b) = (after[(y, x)], old[(y, x)]);
+            assert_eq!(a[3], b[3], "alpha stays at ({x}, {y})");
+            if a[3] > 0 && a[..3] != b[..3] {
+                assert_eq!(a[..3], drawn.0[..3]);
+                painted += 1;
+            }
+        }
+    }
+    assert_eq!(painted, layers[0].changed);
+
+    let again = repaint(&["layers/mouth"], None, false).unwrap().0;
+    assert_eq!((again[0].changed, again[0].version), (0, None));
+    let boxed = repaint(&["layers/face"], Some([0, 0, 10, 10]), true)
+        .unwrap()
+        .0;
+    assert!(boxed[0].shown <= 100);
+
+    for (keys, within, why) in [
+        (&["layers/nose"][..], None, "no layer"),
+        (&["drawing"], None, "is no layer"),
+        (&["layers/info"], None, "is no layer"),
+        (&["layers/mouth", "layers/mouth"], None, "twice"),
+        (&["layers/mouth"], Some([5, 5, 5, 9]), "a box"),
+        (&[], None, "name the layers"),
+    ] {
+        let message = repaint(keys, within, false).unwrap_err();
+        assert!(message.contains(why), "{keys:?}: {message}");
+    }
+}

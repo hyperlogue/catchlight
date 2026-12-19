@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use catchlight_core::Model;
+use catchlight_core::{Model, NodeId};
 use catchlight_editor_protocol::*;
 use catchlight_extension_animations::{Animations, Clip};
 use catchlight_player::{ClipSeek, drawn_bounds, read_wav};
@@ -116,6 +116,8 @@ pub struct RenderAsk {
     pub(crate) focus: Option<String>,
     pub(crate) still: bool,
     pub(crate) labels: bool,
+    pub(crate) beside: Option<u64>,
+    pub(crate) keep: Option<Vec<NodeId>>,
 }
 
 fn bad(why: impl Into<String>) -> EditorError {
@@ -344,18 +346,44 @@ impl Editor {
             .map(|t| seek.frame_at(t))
             .collect();
         let count = frames.len() as u32;
-        let columns = ask
-            .columns
-            .unwrap_or_else(|| columns_for(count))
-            .clamp(1, count);
+        if let Some(other) = ask.beside {
+            if ask.columns.is_some() {
+                return Err(bad(
+                    "beside another version, each version's frames take one row",
+                ));
+            }
+            if ask.version == Some(other) {
+                return Err(bad(format!("version {other} is the one drawn already")));
+            }
+        }
+        let columns = if ask.beside.is_some() {
+            count
+        } else {
+            ask.columns
+                .unwrap_or_else(|| columns_for(count))
+                .clamp(1, count)
+        };
         let rows = count.div_ceil(columns);
+        // Beside another version each row is labelled in a band above it.
+        let band = if ask.beside.is_some() {
+            crate::lettering::band_height(crate::lettering::scale_for(height))
+        } else {
+            0
+        };
         // A short last row is centred, so no empty frame shows in the grid.
         let last_row = count - (rows - 1) * columns;
         let indent = (columns - last_row) * (width + GAP) / 2;
         let across = |cells: u32, side: u32| {
             u64::from(cells) * u64::from(side) + u64::from(cells - 1) * u64::from(GAP)
         };
-        let (sheet_width, sheet_height) = (across(columns, width), across(rows, height));
+        let (sheet_width, sheet_height) = if ask.beside.is_some() {
+            (
+                across(columns, width),
+                2 * u64::from(band + height) + u64::from(GAP),
+            )
+        } else {
+            (across(columns, width), across(rows, height))
+        };
         let pixels = sheet_width.saturating_mul(sheet_height);
         if pixels > crate::editor::MAX_PREVIEW_PIXELS {
             return Err(EditorError::Limit {
@@ -415,7 +443,11 @@ impl Editor {
             } else {
                 Background::WHITE
             },
-            keep: None,
+            keep: ask
+                .keep
+                .as_ref()
+                .map(|keep| crate::still::kept_parts(model, keep))
+                .transpose()?,
         };
 
         let mut renderer = lock(&self.preview);
@@ -452,9 +484,75 @@ impl Editor {
                 frame,
                 camera,
                 x: (at % columns) * (width + GAP) + shift,
-                y: (at / columns) * (height + GAP),
+                y: (at / columns) * (height + GAP) + band,
+                version: None,
             });
             drawn.push(png);
+        }
+        let mut bands = Vec::new();
+        if let Some(other) = ask.beside {
+            bands.push((
+                0,
+                match ask.version {
+                    Some(version) => format!("version {version}"),
+                    None => "model".to_owned(),
+                },
+            ));
+            let row = band + height + GAP;
+            bands.push((row, format!("version {other}")));
+            let theirs = self.seeked(&RenderAsk {
+                session,
+                clip: ask.clip,
+                animation: ask.animation.clone(),
+                frames: ask.frames.clone(),
+                version: Some(other),
+                revision: None,
+                camera: None,
+                size: None,
+                columns: None,
+                transparent: ask.transparent,
+                clip_revision: ask.clip_revision,
+                focus: None,
+                still: ask.still,
+                labels: ask.labels,
+                beside: None,
+                keep: None,
+            })?;
+            let mut theirs = lock(&theirs.seeking);
+            let Seeking {
+                model: other_model,
+                seek: other_seek,
+            } = &mut *theirs;
+            let look = Look {
+                keep: ask
+                    .keep
+                    .as_ref()
+                    .map(|keep| crate::still::kept_parts(other_model, keep))
+                    .transpose()?,
+                ..look.clone()
+            };
+            let ours: Vec<SheetCell> = cells.clone();
+            for cell in ours {
+                let frame = other_seek.frame_at(cell.time);
+                let puppet = other_seek.seek(other_model, frame);
+                let png = renderer.render_png(
+                    session,
+                    other_model,
+                    puppet,
+                    &look,
+                    width,
+                    height,
+                    framing(cell.camera),
+                )?;
+                cells.push(SheetCell {
+                    time: other_seek.time_of(frame),
+                    frame,
+                    y: cell.y + row,
+                    version: Some(other),
+                    ..cell
+                });
+                drawn.push(png);
+            }
         }
         let bytes = if drawn.len() == 1 && !ask.labels {
             drawn.pop().unwrap_or_default()
@@ -466,6 +564,7 @@ impl Editor {
                 [width, height],
                 ask.transparent,
                 ask.labels.then_some(height),
+                &bands,
             )?
         };
         *payload = Some(Payload {
@@ -482,6 +581,7 @@ impl Editor {
                     revision,
                     focus: zone,
                     cells,
+                    beside: ask.beside,
                 },
             },
             rev,
@@ -492,7 +592,8 @@ impl Editor {
 /// The frames, each a PNG of `cell` pixels, laid out where `cells` put
 /// them, grey between them and the frames' own background round a short
 /// last row; with `labelled`, each cell's height, its time written in its
-/// top-left corner.
+/// top-left corner; and each of `bands`, a label across the sheet at its
+/// `y`.
 pub fn sheet(
     frames: &[Vec<u8>],
     cells: &[SheetCell],
@@ -500,6 +601,7 @@ pub fn sheet(
     cell: [u32; 2],
     transparent: bool,
     labelled: Option<u32>,
+    bands: &[(u32, String)],
 ) -> Result<Vec<u8>, EditorError> {
     let (gap, background) = if transparent {
         (image::Rgba([0, 0, 0, 0]), image::Rgba([0, 0, 0, 0]))
@@ -528,14 +630,18 @@ pub fn sheet(
             .into_rgba8();
         image::imageops::replace(&mut out, &frame, cell.x.into(), cell.y.into());
         if let Some(cell_height) = labelled {
-            label(
+            crate::lettering::plate(
                 &mut out,
                 cell.x,
                 cell.y,
-                cell_height,
+                crate::lettering::scale_for(cell_height),
                 &format!("{:.2}s", cell.time),
             );
         }
+    }
+    let scale = crate::lettering::scale_for(cell[1]);
+    for (y, text) in bands {
+        crate::lettering::band(&mut out, 0, *y, size[0], scale, text);
     }
     let mut png = Vec::new();
     out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -578,63 +684,6 @@ fn columns_for(count: u32) -> u32 {
         .find(|c| count.is_multiple_of(*c))
         .unwrap_or(square)
         .max(1)
-}
-
-/// 3 by 5 glyphs, a row to a string, for the few characters a time needs.
-const fn glyph(c: char) -> [&'static str; 5] {
-    match c {
-        '0' => ["###", "#.#", "#.#", "#.#", "###"],
-        '1' => [".#.", "##.", ".#.", ".#.", "###"],
-        '2' => ["###", "..#", "###", "#..", "###"],
-        '3' => ["###", "..#", "###", "..#", "###"],
-        '4' => ["#.#", "#.#", "###", "..#", "..#"],
-        '5' => ["###", "#..", "###", "..#", "###"],
-        '6' => ["###", "#..", "###", "#.#", "###"],
-        '7' => ["###", "..#", "..#", "..#", "..#"],
-        '8' => ["###", "#.#", "###", "#.#", "###"],
-        '9' => ["###", "#.#", "###", "..#", "###"],
-        '.' => ["...", "...", "...", "...", ".#."],
-        '-' => ["...", "...", "###", "...", "..."],
-        's' => ["...", ".##", "#..", "..#", "##."],
-        _ => ["...", "...", "...", "...", "..."],
-    }
-}
-
-/// Writes `text` white on a dark plate at (`x`, `y`), sized for a cell
-/// `cell_height` pixels high.
-fn label(out: &mut image::RgbaImage, x: u32, y: u32, cell_height: u32, text: &str) {
-    let scale = (cell_height / 170).max(2);
-    let advance = 4 * scale;
-    let width = advance * text.chars().count() as u32 + scale;
-    let height = 7 * scale;
-    let plate = image::Rgba([0x20, 0x20, 0x20, 0xff]);
-    let ink = image::Rgba([0xff, 0xff, 0xff, 0xff]);
-    for dy in 0..height {
-        for dx in 0..width {
-            if let Some(pixel) = out.get_pixel_mut_checked(x + dx, y + dy) {
-                *pixel = plate;
-            }
-        }
-    }
-    for (at, c) in text.chars().enumerate() {
-        let left = x + scale + advance * at as u32;
-        for (row, bits) in glyph(c).iter().enumerate() {
-            for (column, bit) in bits.chars().enumerate() {
-                if bit != '#' {
-                    continue;
-                }
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        let px = left + column as u32 * scale + dx;
-                        let py = y + scale + row as u32 * scale + dy;
-                        if let Some(pixel) = out.get_pixel_mut_checked(px, py) {
-                            *pixel = ink;
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Some Vulkan drivers crash when one thread makes or drops a device while

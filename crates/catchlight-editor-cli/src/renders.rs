@@ -85,6 +85,7 @@ mod tests {
             camera: camera(c),
             x,
             y: 0,
+            version: None,
         };
         let render = ClipRenderInfo {
             width: 204,
@@ -94,6 +95,7 @@ mod tests {
             revision: Some(1),
             focus: None,
             cells: vec![cell(0, 1.0), cell(104, 2.0)],
+            beside: None,
         };
         assert_eq!(
             cell_at(&render, [150.0, 40.0]),

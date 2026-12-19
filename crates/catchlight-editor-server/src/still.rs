@@ -119,7 +119,7 @@ impl Still {
     }
 
     /// Poses `puppet` and ticks it, holding still.
-    fn pose(&self, model: &Model, puppet: &mut Puppet) {
+    pub(crate) fn pose(&self, model: &Model, puppet: &mut Puppet) {
         puppet.apply_pose(&self.pose);
         AnimationPlayer::default().advance_with(puppet, 0.0, Rig::of(model), &self.inputs);
         puppet.tick(model, 0.0);
@@ -166,6 +166,43 @@ impl Editor {
         )?)
     }
 
+    /// `model` posed as `still` says on a puppet of its own, as straight
+    /// RGBA.
+    pub(crate) fn still_rgba(
+        &self,
+        session: SessionId,
+        model: &Model,
+        still: &Still,
+    ) -> Result<image::RgbaImage, EditorError> {
+        let mut puppet = Puppet::new(model);
+        puppet.set_motion_responses_enabled(false);
+        still.pose(model, &mut puppet);
+        let mut renderer = lock(&self.preview);
+        if renderer.is_none() {
+            *renderer = Some(PreviewRenderer::new()?);
+        }
+        let renderer = renderer.as_mut().ok_or(PreviewError::RendererUnavailable)?;
+        let side = still.width.max(still.height);
+        if side > renderer.max_texture_dimension() {
+            return Err(EditorError::Limit {
+                resource: "preview_dimension",
+                limit: renderer.max_texture_dimension().into(),
+                requested: side.into(),
+            });
+        }
+        let (pixels, w, h) = renderer.render_rgba(
+            session,
+            model,
+            &puppet,
+            &still.look,
+            still.width,
+            still.height,
+            still.framing,
+        )?;
+        image::RgbaImage::from_raw(w, h, pixels)
+            .ok_or_else(|| EditorError::BadRequest("the renderer drew no picture".into()))
+    }
+
     /// `model`, which need not be the session's, on a puppet of its own.
     pub(crate) fn render_model(
         &self,
@@ -185,7 +222,7 @@ impl Editor {
 /// The parts `keep` names: a part itself, any other node every part under
 /// it, and a humanoid zone's name the parts it marks, as `humanoid list`
 /// shows them.
-fn kept_parts(
+pub fn kept_parts(
     model: &Model,
     keep: &[catchlight_core::NodeId],
 ) -> Result<Vec<catchlight_core::NodeId>, EditorError> {

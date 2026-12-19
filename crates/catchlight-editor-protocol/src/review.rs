@@ -797,8 +797,12 @@ pub struct ClipRenderInfo {
     /// for a clip that moves only the face through a wider camera.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
-    /// In reading order.
+    /// In reading order: with `beside`, the first row's and then the
+    /// other version's.
     pub cells: Vec<SheetCell>,
+    /// The version drawn in the second row, beside the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<u64>,
 }
 
 /// One frame of a review sheet.
@@ -814,6 +818,10 @@ pub struct SheetCell {
     /// Its top-left corner in the PNG, in pixels.
     pub x: u32,
     pub y: u32,
+    /// The saved version it draws, on a sheet beside another version;
+    /// absent for the model the render was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
 }
 
 /// What a [`Command::Preview`] poses and how it draws it, as
@@ -850,6 +858,103 @@ pub struct PreviewOptions {
     /// tuning preview, which draws the live model tuned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
+    /// Frame on what this humanoid zone (`head`, `full_body` or an
+    /// author's own key) draws in the pose asked for; not with `camera`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    /// Multiplies the pixels per world unit, and the picture's size with
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+    /// Draw three labelled panels left to right: this, the model, and
+    /// where the two differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<Beside>,
+    /// With `beside`: draw one tile of the framed area cut into a grid, at
+    /// a scale where one drawing pixel is at least one output pixel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<PreviewTile>,
+    /// One labelled sheet, a cell per pose, each set over the options' own
+    /// pose; not with `beside`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub poses: Vec<PreviewPose>,
+    /// Cells per row of a pose sheet; about square when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u32>,
+}
+
+/// What a beside preview holds the model against.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum Beside {
+    /// The character job's drawing, placed as `check_rest` places it.
+    Drawing,
+    /// A saved version of the model, drawn the same way.
+    Version { version: u64 },
+}
+
+/// One tile of a beside preview's framed area.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PreviewTile {
+    /// Columns and rows the framed area is cut into.
+    pub grid: [u32; 2],
+    /// Its column and row, from the top left, counted from 0.
+    pub at: [u32; 2],
+}
+
+/// One cell of a pose sheet: inputs set over the preview's own, in the
+/// order given, which its label keeps.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PreviewPose {
+    pub inputs: Vec<PoseInput>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PoseInput {
+    pub kind: PoseInputKind,
+    pub name: String,
+    pub value: f32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum PoseInputKind {
+    Param,
+    Control,
+    Expression,
+    Viseme,
+}
+
+impl PoseInputKind {
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Param => "param",
+            Self::Control => "control",
+            Self::Expression => "expression",
+            Self::Viseme => "viseme",
+        }
+    }
+}
+
+impl PreviewPose {
+    /// `kind:name=value,…`, as the CLI's `--pose` takes it.
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.inputs
+            .iter()
+            .map(|i| format!("{}:{}={}", i.kind.word(), i.name, i.value))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
 }
 
 /// A live input by name: a control's value, or an expression's or viseme's

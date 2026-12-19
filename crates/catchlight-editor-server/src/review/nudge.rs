@@ -147,6 +147,8 @@ impl Editor {
                         focus: None,
                         still: false,
                         labels: false,
+                        beside: None,
+                        keep: None,
                     };
                     self.seeked(&ask).map(|seeked| {
                         let Seeked {
@@ -264,6 +266,7 @@ impl Editor {
             camera,
             x,
             y: 0,
+            version: None,
         };
         let size = [width * 2 + GAP, height];
         let bytes = sheet(
@@ -273,6 +276,7 @@ impl Editor {
             [width, height],
             false,
             None,
+            &[],
         )?;
         *payload = Some(Payload {
             content_type: "image/png",

@@ -12,6 +12,7 @@ mod commands;
 mod estimate;
 mod info;
 mod record;
+mod repaint;
 mod run;
 #[cfg(not(target_arch = "wasm32"))]
 mod running;

@@ -164,6 +164,22 @@ impl CharacterJobs<'_> {
                 });
                 ResponseBody::Empty
             }
+            Command::CharacterJobRepaint {
+                session,
+                keys,
+                within,
+                erode,
+                preview,
+            } => {
+                let (layers, picture) = self.repaint(session, &keys, within, erode, preview)?;
+                if let Some(bytes) = picture {
+                    *payload = Some(Payload {
+                        content_type: "image/png",
+                        bytes,
+                    });
+                }
+                ResponseBody::CharacterJobRepainted { layers }
+            }
             Command::CharacterJobRig {
                 session,
                 replace_hand_edits,

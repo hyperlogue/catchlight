@@ -204,7 +204,6 @@ pub fn read_offsets(path: &str) -> Result<Vec<[f32; 2]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build_command;
     use crate::cli::Cli;
     use catchlight_editor_protocol::{Command, NodeId};
     use clap::Parser;
@@ -297,7 +296,7 @@ mod tests {
             "#ff800080",
         ])
         .unwrap();
-        match build_command(&cli).unwrap() {
+        match crate::preview::command_of(&cli) {
             Command::Preview { options, .. } => {
                 assert_eq!(options.pose[0].value, -0.5);
                 assert_eq!(options.size, Some([64, 32]));

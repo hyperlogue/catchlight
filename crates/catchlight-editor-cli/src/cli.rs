@@ -372,9 +372,11 @@ pub enum Cmd {
         #[command(subcommand)]
         action: TuningCmd,
     },
-    /// Render a preview to a PNG, as `catchlight-cli render` would.
+    /// Render a preview to a PNG, as `catchlight-cli render` would; or the
+    /// model beside the drawing or another version, whole or in close-up
+    /// tiles; or a labelled sheet of poses.
     Preview {
-        /// Where the PNG is written.
+        /// Where the PNG is written; tiles are written beside it.
         #[arg(long)]
         out: String,
         /// Draw this saved version's model rather than the live one.
@@ -382,6 +384,8 @@ pub enum Cmd {
         version: Option<u64>,
         #[command(flatten)]
         render: RenderArgs,
+        #[command(flatten)]
+        sheet: crate::preview::SheetArgs,
     },
 }
 

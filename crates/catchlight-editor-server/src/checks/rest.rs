@@ -63,7 +63,11 @@ impl Drawing {
         })
     }
 
-    fn raster(&self) -> Raster {
+    pub const fn image(&self) -> &RgbaImage {
+        &self.image
+    }
+
+    pub fn raster(&self) -> Raster {
         Raster {
             corner: Vec2::new(self.rect[0], self.rect[1] + self.rect[3]),
             scale: self.image.width() as f32 / self.rect[2],
@@ -92,7 +96,29 @@ impl Drawing {
         Reference::of_pixels(self.raster(), contrast)
     }
 
-    fn camera(&self) -> Camera {
+    /// The world box of its paint that is not its canvas; `None` when it
+    /// has none.
+    pub fn painted_bounds(&self) -> Option<catchlight_core::geometry::Bounds2> {
+        let mut found: Option<[u32; 4]> = None;
+        for (x, y, p) in self.image.enumerate_pixels() {
+            if p[3] >= 128 && painted(on_white(*p)) {
+                let b = found.get_or_insert([x, y, x, y]);
+                *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+            }
+        }
+        let [x0, y0, x1, y1] = found?;
+        let raster = self.raster();
+        let at = |x: u32, y: u32| {
+            Vec2::new(
+                raster.corner.x + x as f32 / raster.scale,
+                raster.corner.y - y as f32 / raster.scale,
+            )
+        };
+        let (a, b) = (at(x0, y1 + 1), at(x1 + 1, y0));
+        Some(catchlight_core::geometry::Bounds2 { min: a, max: b })
+    }
+
+    pub fn camera(&self) -> Camera {
         let [x, y, w, h] = self.rect;
         Camera {
             center: [x + w / 2.0, y + h / 2.0],
@@ -116,12 +142,88 @@ fn off(a: [i16; 3], b: [i16; 3]) -> bool {
 
 /// Each pixel's verdict.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Verdict {
+pub enum Verdict {
     Outside,
     Same,
     /// Differs, but a drawing pixel beside it is close.
     Shifted,
     Differs,
+}
+
+/// Each pixel's verdict, and the counts the check reports.
+pub struct Compared {
+    pub verdicts: Vec<Verdict>,
+    /// Pixels either picture draws.
+    pub character: u64,
+    /// Of those, the ones off by more than [`OFF`].
+    pub unshifted: u64,
+    /// Of those, the ones with no close pixel of `drawing` beside them.
+    pub shifted: u64,
+}
+
+/// `rest` against `drawing`, two pictures of one size, pixel by pixel.
+pub fn compare(drawing: &RgbaImage, rest: &RgbaImage) -> Compared {
+    let (w, h) = drawing.dimensions();
+    let pixel = |image: &RgbaImage, x: u32, y: u32| on_white(*image.get_pixel(x, y));
+    let mut verdicts = vec![Verdict::Outside; (w * h) as usize];
+    let (mut character, mut unshifted, mut shifted) = (0u64, 0u64, 0u64);
+    for y in 0..h {
+        for x in 0..w {
+            let d = *drawing.get_pixel(x, y);
+            let r = *rest.get_pixel(x, y);
+            let drawn = d[3] > 0 && painted(on_white(d));
+            if !(drawn || r[3] > 0) {
+                continue;
+            }
+            character += 1;
+            let (dc, rc) = (on_white(d), on_white(r));
+            let verdict = if off(dc, rc) {
+                let near = (y.saturating_sub(1)..(y + 2).min(h)).any(|v| {
+                    (x.saturating_sub(1)..(x + 2).min(w)).any(|u| !off(rc, pixel(drawing, u, v)))
+                });
+                if near {
+                    Verdict::Shifted
+                } else {
+                    Verdict::Differs
+                }
+            } else {
+                Verdict::Same
+            };
+            unshifted += u64::from(verdict != Verdict::Same);
+            shifted += u64::from(verdict == Verdict::Differs);
+            verdicts[(y * w + x) as usize] = verdict;
+        }
+    }
+    Compared {
+        verdicts,
+        character,
+        unshifted,
+        shifted,
+    }
+}
+
+/// `image` laid over opaque white.
+pub fn whitened(image: &RgbaImage) -> RgbaImage {
+    RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b] = on_white(*image.get_pixel(x, y));
+        Rgba([r as u8, g as u8, b as u8, 255])
+    })
+}
+
+/// Where `drawing` differs, as the sheet paints it: the drawing faded to
+/// grey, red where a pixel differs and orange where one beside it is close.
+pub fn marked(drawing: &RgbaImage, verdicts: &[Verdict]) -> RgbaImage {
+    let w = drawing.width();
+    RgbaImage::from_fn(w, drawing.height(), |x, y| {
+        let [r, g, b] = on_white(*drawing.get_pixel(x, y));
+        let grey = ((i32::from(r) * 3 + i32::from(g) * 6 + i32::from(b)) / 10) as f32;
+        let faded = (grey * 0.35 + 166.0) as u8;
+        match verdicts[(y * w + x) as usize] {
+            Verdict::Differs => Rgba([220, 0, 0, 255]),
+            Verdict::Shifted => Rgba([255, 170, 0, 255]),
+            _ => Rgba([faded, faded, faded, 255]),
+        }
+    })
 }
 
 /// What the rest check found, its problems, and the sheet's PNG if asked.
@@ -146,37 +248,12 @@ impl Editor {
             drawing.camera(),
             true,
         )?;
-        let pixel = |image: &RgbaImage, x: u32, y: u32| on_white(*image.get_pixel(x, y));
-        let mut verdicts = vec![Verdict::Outside; (w * h) as usize];
-        let (mut character, mut unshifted, mut shifted) = (0u64, 0u64, 0u64);
-        for y in 0..h {
-            for x in 0..w {
-                let d = *drawing.image.get_pixel(x, y);
-                let r = *rest.get_pixel(x, y);
-                let drawn = d[3] > 0 && painted(on_white(d));
-                if !(drawn || r[3] > 0) {
-                    continue;
-                }
-                character += 1;
-                let (dc, rc) = (on_white(d), on_white(r));
-                let verdict = if off(dc, rc) {
-                    let near = (y.saturating_sub(1)..(y + 2).min(h)).any(|v| {
-                        (x.saturating_sub(1)..(x + 2).min(w))
-                            .any(|u| !off(rc, pixel(&drawing.image, u, v)))
-                    });
-                    if near {
-                        Verdict::Shifted
-                    } else {
-                        Verdict::Differs
-                    }
-                } else {
-                    Verdict::Same
-                };
-                unshifted += u64::from(verdict != Verdict::Same);
-                shifted += u64::from(verdict == Verdict::Differs);
-                verdicts[(y * w + x) as usize] = verdict;
-            }
-        }
+        let Compared {
+            verdicts,
+            character,
+            unshifted,
+            shifted,
+        } = compare(&drawing.image, &rest);
         let percent = |n: u64| {
             if character == 0 {
                 0.0
@@ -337,22 +414,7 @@ fn trio(
     findings: &[Finding],
 ) -> Result<Vec<u8>, EditorError> {
     let (w, h) = drawing.image.dimensions();
-    let white = |image: &RgbaImage| {
-        RgbaImage::from_fn(w, h, |x, y| {
-            let [r, g, b] = on_white(*image.get_pixel(x, y));
-            Rgba([r as u8, g as u8, b as u8, 255])
-        })
-    };
-    let mut marked = RgbaImage::from_fn(w, h, |x, y| {
-        let [r, g, b] = on_white(*drawing.image.get_pixel(x, y));
-        let grey = ((i32::from(r) * 3 + i32::from(g) * 6 + i32::from(b)) / 10) as f32;
-        let faded = (grey * 0.35 + 166.0) as u8;
-        match verdicts[(y * w + x) as usize] {
-            Verdict::Differs => Rgba([220, 0, 0, 255]),
-            Verdict::Shifted => Rgba([255, 170, 0, 255]),
-            _ => Rgba([faded, faded, faded, 255]),
-        }
-    });
+    let mut marked = marked(&drawing.image, verdicts);
     let raster = drawing.raster();
     for finding in findings {
         let to_pixel = |p: Vec2| {
@@ -378,7 +440,7 @@ fn trio(
     );
     let gap = super::sheet::GAP;
     let mut out = RgbaImage::from_pixel(sw * 3 + gap * 2, sh, super::sheet::GAP_COLOUR);
-    for (i, picture) in [white(&drawing.image), white(rest), marked]
+    for (i, picture) in [whitened(&drawing.image), whitened(rest), marked]
         .iter()
         .enumerate()
     {

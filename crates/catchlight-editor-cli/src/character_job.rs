@@ -109,6 +109,31 @@ pub enum JobCmd {
         #[arg(long = "file-name")]
         file_name: Option<String>,
     },
+    /// Repaint layers from the drawing: each texel a layer shows at rest,
+    /// as the current layer set puts it together, takes the drawing's
+    /// colour, and every hidden texel stays as it is. Each result becomes
+    /// that layer's current version; prints the texels changed per layer.
+    Repaint {
+        /// The layers, as `layers/<tag>`.
+        #[arg(required = true, value_name = "KEY")]
+        keys: Vec<String>,
+        /// Repaint only within this box of canvas pixels: `x0,y0,x1,y1`,
+        /// the far edges excluded.
+        #[arg(long = "box", value_parser = parse_box, value_name = "x0,y0,x1,y1",
+              allow_hyphen_values = true)]
+        within: Option<[u32; 4]>,
+        /// Keep this many pixels off the edge of what shows, so a
+        /// neighbour's rim is not painted in: 1 without it, 0 for lashes
+        /// and irises, whose thin strokes would vanish.
+        #[arg(long, value_name = "N")]
+        erode: Option<u32>,
+        /// Draw each layer before and after to this PNG and change nothing.
+        #[arg(long, value_name = "PATH", conflicts_with = "rig")]
+        preview: Option<PathBuf>,
+        /// Rig after repainting, as `rig` does.
+        #[arg(long)]
+        rig: bool,
+    },
     /// Write a file of the job: a version, else the current one. A layer
     /// comes on the canvas; `layers/` is the layer set put together.
     Copy {
@@ -249,6 +274,19 @@ fn folder(dir: &Path, files: &mut Map<String, Value>) -> Result<()> {
         .and_then(|name| name.to_str())
         .ok_or_else(|| anyhow!("{}: no folder name", dir.display()))?;
     walk(dir, name, files)
+}
+
+fn parse_box(s: &str) -> Result<[u32; 4]> {
+    let bad = || anyhow!("a box is x0,y0,x1,y1 in canvas pixels, got {s:?}");
+    let sides: Vec<u32> = s
+        .split(',')
+        .map(|v| v.trim().parse().map_err(|_| bad()))
+        .collect::<Result<_>>()?;
+    let [x0, y0, x1, y1] = <[u32; 4]>::try_from(sides).map_err(|_| bad())?;
+    if x0 >= x1 || y0 >= y1 {
+        bail!("a box's far corner is right of and below its near one, got {s:?}");
+    }
+    Ok([x0, y0, x1, y1])
 }
 
 fn path_str(path: &Path) -> Result<String> {
@@ -420,6 +458,24 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
                 version: *version,
             }
         }
+        JobCmd::Repaint {
+            keys,
+            within,
+            erode,
+            preview,
+            ..
+        } => {
+            if let Some(out) = preview {
+                siblings.insert("out".into(), path_str(out)?.into());
+            }
+            Command::CharacterJobRepaint {
+                session: session()?,
+                keys: keys.clone(),
+                within: *within,
+                erode: *erode,
+                preview: preview.is_some(),
+            }
+        }
         JobCmd::Rig { replace_hand_edits } => Command::CharacterJobRig {
             session: session()?,
             replace_hand_edits: *replace_hand_edits,
@@ -475,6 +531,18 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
             println!("wrote {}", out.display());
         }
         (
+            JobCmd::Repaint {
+                preview: Some(out), ..
+            },
+            Reply::Ok { body, .. },
+        ) if !cli.json => {
+            print!("{}", describe(body));
+            println!(
+                "wrote {}: each layer before and after; nothing was given",
+                out.display()
+            );
+        }
+        (
             JobCmd::Get { tuning: true },
             Reply::Ok {
                 body: ResponseBody::CharacterJob { job: Some(job) },
@@ -488,6 +556,15 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
     }
     match action {
         JobCmd::Run { wait: true, .. } => wait(cli, session()?, stream),
+        JobCmd::Repaint { rig: true, .. } => {
+            let rig = Command::CharacterJobRig {
+                session: session()?,
+                replace_hand_edits: false,
+            };
+            let reply = stream.call(Request::new(1, rig), Map::new())?;
+            print_reply(cli, &reply);
+            Ok(i32::from(matches!(reply, Reply::Err { .. })))
+        }
         _ => Ok(0),
     }
 }
@@ -842,6 +919,21 @@ pub fn describe(body: &ResponseBody) -> String {
         ResponseBody::CharacterJob { job: Some(info) } => job(info),
         ResponseBody::CharacterJobFile { key, version } => {
             format!("{key}: version {version} is current\n")
+        }
+        ResponseBody::CharacterJobRepainted { layers } => {
+            let mut out = String::new();
+            for layer in layers {
+                let _ = write!(
+                    out,
+                    "{}: {} texels show at rest, {} changed colour",
+                    layer.key, layer.shown, layer.changed
+                );
+                let _ = match layer.version {
+                    Some(version) => writeln!(out, "; version {version} is current"),
+                    None => writeln!(out),
+                };
+            }
+            out
         }
         ResponseBody::CharacterJobRun { run, plan: planned } => format!(
             "run {} started: {}\n`character-job get` or `--wait` follows it\n",

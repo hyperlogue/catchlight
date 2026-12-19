@@ -6,7 +6,7 @@
 mod motion;
 mod play;
 mod poses;
-mod rest;
+pub mod rest;
 mod seams;
 mod sheet;
 #[cfg(test)]

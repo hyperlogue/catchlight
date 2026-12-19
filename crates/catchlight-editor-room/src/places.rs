@@ -232,6 +232,8 @@ impl FrameAsk {
             focus: None,
             still: false,
             labels: false,
+            beside: None,
+            keep: None,
         };
         match self.version {
             Some(_) => FrameDraw {

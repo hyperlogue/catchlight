@@ -98,6 +98,18 @@ impl Editor {
                         "a tuning preview draws the live model tuned, not a version".into(),
                     ));
                 }
+                if render.as_ref().is_some_and(|r| {
+                    r.beside.is_some()
+                        || r.tile.is_some()
+                        || !r.poses.is_empty()
+                        || r.columns.is_some()
+                        || r.focus.is_some()
+                        || r.scale.is_some()
+                }) {
+                    return Err(EditorError::BadRequest(
+                        "a tuning preview draws one picture through a camera".into(),
+                    ));
+                }
                 let captured = self.with_session_captured(session, |s| {
                     s.check_revision(Some(if_rev))?;
                     let mut held = held(s);

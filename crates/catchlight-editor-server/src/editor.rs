@@ -544,6 +544,7 @@ impl Editor {
             | Command::CharacterJobFileSelect { .. }
             | Command::CharacterJobFileGive { .. }
             | Command::CharacterJobFileGet { .. }
+            | Command::CharacterJobRepaint { .. }
             | Command::CharacterJobRig { .. }) => {
                 self.character_jobs()
                     .stamped(stamp)
@@ -938,6 +939,8 @@ impl Editor {
                 focus,
                 still,
                 labels,
+                beside,
+                keep,
             } => {
                 let ask = crate::clip_render::RenderAsk {
                     session,
@@ -954,6 +957,8 @@ impl Editor {
                     focus,
                     still,
                     labels,
+                    beside,
+                    keep,
                 };
                 self.render_clip(&ask, payload)
             }
@@ -1221,10 +1226,24 @@ impl Editor {
         options: &PreviewOptions,
         payload: &mut Option<Payload>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
+        if options.beside.is_some() || !options.poses.is_empty() {
+            return self.preview_sheet(session, options, payload);
+        }
+        if options.tile.is_some() {
+            return Err(EditorError::BadRequest(
+                "tiles cut a beside preview: name what to set beside".into(),
+            ));
+        }
+        if options.columns.is_some() {
+            return Err(EditorError::BadRequest(
+                "columns lay out a pose sheet: name the poses".into(),
+            ));
+        }
         if let Some(version) = options.version {
             let captured =
                 self.with_session_captured(session, |s| s.versions.bytes(&s.files, version))?;
             let model = Model::from_clm_bytes(&captured.value.1)?;
+            let options = &crate::beside::reframe(&model, options, None)?;
             let still = crate::still::Still::new(&model, options)?;
             *payload = Some(Payload {
                 content_type: "image/png",
@@ -1235,6 +1254,9 @@ impl Editor {
                     preview: PreviewInfo {
                         width: still.width,
                         height: still.height,
+                        camera: None,
+                        panels: Vec::new(),
+                        differs: None,
                     },
                 },
                 captured.rev.unwrap_or_default(),
@@ -1248,10 +1270,12 @@ impl Editor {
             let puppet = s.take_preview_puppet()?;
             (s.model.clone(), puppet, s.rev)
         };
-        let rendered = crate::still::Still::new(&model, options).and_then(|still| {
-            let png = self.render_still(session, &model, &mut puppet, &still)?;
-            Ok((png, still))
-        });
+        let rendered = crate::beside::reframe(&model, options, None)
+            .and_then(|options| crate::still::Still::new(&model, &options))
+            .and_then(|still| {
+                let png = self.render_still(session, &model, &mut puppet, &still)?;
+                Ok((png, still))
+            });
 
         if let Ok(mut s) = self.enter(session, &handle)
             && s.rev == rev
@@ -1270,6 +1294,9 @@ impl Editor {
                 preview: PreviewInfo {
                     width: still.width,
                     height: still.height,
+                    camera: None,
+                    panels: Vec::new(),
+                    differs: None,
                 },
             },
             rev,

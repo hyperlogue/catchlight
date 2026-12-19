@@ -64,6 +64,7 @@ pub fn print_body(body: &ResponseBody) {
         }
         ResponseBody::CharacterJob { .. }
         | ResponseBody::CharacterJobFile { .. }
+        | ResponseBody::CharacterJobRepainted { .. }
         | ResponseBody::CharacterJobRun { .. }
         | ResponseBody::CharacterJobRigged { .. } => print!("{}", character_job::describe(body)),
         ResponseBody::Tuning { report } => {

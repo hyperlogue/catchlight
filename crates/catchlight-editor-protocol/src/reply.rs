@@ -356,6 +356,10 @@ pub enum ResponseBody {
         key: String,
         version: u32,
     },
+    /// Each layer a repaint took, in the order asked.
+    CharacterJobRepainted {
+        layers: Vec<RepaintedLayer>,
+    },
     /// The run as it starts, and what it asks for.
     CharacterJobRun {
         run: JobRunInfo,
@@ -964,6 +968,57 @@ pub enum ApiKeySource {
 pub struct PreviewInfo {
     pub width: u32,
     pub height: u32,
+    /// What it was framed through; on a sheet, every cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera>,
+    /// Each labelled panel or cell, in reading order; empty for a lone
+    /// picture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<PreviewPanel>,
+    /// With `beside`, how much of the framed area differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub differs: Option<PreviewDiffers>,
+}
+
+/// What a repaint did to one layer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RepaintedLayer {
+    pub key: String,
+    /// Texels that show at rest, which took the drawing's colour.
+    pub shown: u64,
+    /// Of those, the ones whose colour changed.
+    pub changed: u64,
+    /// The layer's version now current; absent for a preview, or when
+    /// nothing changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+}
+
+/// A labelled picture within a preview's PNG.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PreviewPanel {
+    pub label: String,
+    /// Its top-left corner and size in pixels, its label band included.
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Where a beside preview's two sides differ, counted as `check_rest`
+/// counts: at the drawing's resolution against the drawing, else at the
+/// picture's.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PreviewDiffers {
+    /// Pixels either side draws.
+    pub character_pixels: u64,
+    /// Of those, the ones that differ with no close pixel beside them.
+    pub differing_pixels: u64,
+    /// `differing_pixels` as a percentage of `character_pixels`.
+    pub differs: f32,
 }
 
 #[cfg(test)]

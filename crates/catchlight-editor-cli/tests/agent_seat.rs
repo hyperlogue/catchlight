@@ -600,3 +600,66 @@ fn a_persons_nudge_is_kept_shown_and_drawn_beside_its_frame() {
     let why = s.refused(&["review", "nudge", "show", "2"]);
     assert!(why.contains("holds no nudge"), "{why}");
 }
+
+#[test]
+fn a_preview_beside_the_drawing_writes_and_names_a_picture_a_tile() {
+    let s = serve("beside", false);
+    s.ok(&["save", "seat.clp"]);
+    std::fs::write(s.dir.join("girl.png"), DRAWING).unwrap();
+    s.ok(&["character-job", "create", "--drawing", "girl.png"]);
+    let framing = ["--camera", "0,0,8", "--size", "16x16"];
+    let mut whole = vec!["preview", "--beside", "drawing", "--out", "whole.png"];
+    whole.extend(framing);
+    let said = s.ok(&whole);
+    assert!(said.starts_with("wrote "), "{said}");
+    assert!(said.contains("drawing | model | differs"), "{said}");
+    assert!(s.dir.join("whole.png").exists());
+
+    let mut tiles = vec![
+        "preview", "--beside", "drawing", "--tiles", "2x1", "--out", "t.png",
+    ];
+    tiles.extend(framing);
+    let said = s.ok(&tiles);
+    assert!(
+        said.starts_with("2x1 tiles, the most differing first:"),
+        "{said}"
+    );
+    for tile in ["r1c1", "r1c2"] {
+        let path = s.dir.join(format!("t-{tile}.png"));
+        assert!(path.exists(), "{tile}");
+        assert!(said.contains(path.to_str().unwrap()), "{said}");
+    }
+    let mut json = vec!["--json"];
+    json.extend(&tiles);
+    let reply: Value = serde_json::from_str(&s.ok(&json)).unwrap();
+    assert_eq!(reply["body"]["tiles"].as_array().unwrap().len(), 2);
+
+    let why = s.refused(&["preview", "--tiles", "2x2", "--out", "t.png"]);
+    assert!(why.contains("--beside"), "{why}");
+    let why = s.refused(&["preview", "--beside", "version:9", "--out", "v.png"]);
+    assert!(why.contains('9'), "{why}");
+    let why = s.refused(&["preview", "--focus", "tail", "--out", "f.png"]);
+    assert!(why.contains("tail"), "{why}");
+    let why = s.refused(&["preview", "--pose", "mouth:aa=1", "--out", "p.png"]);
+    assert!(why.contains("kind:name=value"), "{why}");
+
+    let why = s.refused(&["character-job", "repaint", "layers/torso"]);
+    assert!(why.contains("no layers"), "{why}");
+    let why = s.refused(&[
+        "character-job",
+        "repaint",
+        "layers/torso",
+        "--box",
+        "4,4,2,8",
+    ]);
+    assert!(why.contains("box"), "{why}");
+    let why = s.refused(&[
+        "character-job",
+        "repaint",
+        "layers/torso",
+        "--preview",
+        "p.png",
+        "--rig",
+    ]);
+    assert!(why.contains("--rig"), "{why}");
+}
