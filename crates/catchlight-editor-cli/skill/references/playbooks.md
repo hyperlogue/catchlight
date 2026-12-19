@@ -154,8 +154,8 @@ strands bend into curves the drawing never had, or are still swinging at
 the "settled" frame. Render the lagging moments with and without `--still`
 to see how far the hair lags.
 
-For the whole head of hair, pick another `hair-swing` choice from those
-`tuning get` lists for this model, with `if_revision` from the same read:
+For the whole head of hair, pick another `hair-swing` choice `tuning get`
+lists for this model, with `if_revision` from that read:
 
 ```sh
 echo '{"if_revision": 12, "selections": {"hair-swing": {"choice": "<listed choice>"}}}' > hair.json
@@ -197,19 +197,18 @@ Side by side with the drawing, the eyes are rounder, the whites flat and
 bright, the lash line thinner or lighter, the irises another shape. The
 person reads it as another character. `check rest` counts pixels, and the
 eyes are few of them, so it can pass while the face is wrong. Repaint the
-eye layers in the job from the drawing, then rig; it leaves what a lid,
-lash or shadow paints over at rest (building.md, "Fixing a layer"):
+eye layers in the job from the drawing, then rig; what lids, lashes and
+shadows cover stays (building.md, "Fixing a layer"):
 
 ```sh
 catchlight-editor-cli character-job repaint "layers/eyelash-l" "layers/irides-l" --erode 0
 catchlight-editor-cli --note "eyes taken from the drawing" character-job repaint "layers/eyewhite-l" --erode 1 --rig
 ```
 
-Lashes and irises take no erosion, or their thin strokes vanish; the white
-takes `--erode 1` so the drawn iris rim stays out of it. The white must be
-plain where the iris moves, or the drawn iris shows as a ghost at full
-gaze. Check against playbook 9: the `eyes` clip's gaze, half blink and
-closed moments, and the `head` extremes.
+Lashes and irises take no erosion, or their thin strokes vanish. The
+white must be plain where the iris moves, or the drawn iris shows as a
+ghost at full gaze. Check against playbook 9: the `eyes` clip's gaze,
+half blink and closed moments, and the `head` extremes.
 
 ## 8. The neck stretches on a nod up
 
@@ -222,9 +221,9 @@ the `head` clip's `head_pitch +1` and both corners, and `check seams`.
 After the eyes or face were repainted from the drawing: a grey ghost ring
 of the iris left in the white at full gaze, the iris cut on a straight
 edge, a jagged band or a skin patch over the fringe when the lid closes,
-broken seam lines along the lids on a head turn. Repaint in the job, keep
-the white plain under the iris, and draw the `eyes` and `head` clips on the version before and the
-live model (`clip render --version`). To go back, make the layer's earlier
+broken seam lines along the lids on a head turn. Keep the white plain
+under the iris, and draw the `eyes` and `head` clips on the version
+before and the live model (`clip render --version`). To go back, make the layer's earlier
 version current and rig: `character-job select "layers/<tag>" <version>`
 (`get` lists them).
 

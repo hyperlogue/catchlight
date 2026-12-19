@@ -189,8 +189,7 @@ were given has your reply, pointing at the new version.
 ### 8. Stop when the person accepts
 
 The person accepts a version in the Editor, and `version list` marks it.
-Then clear your status with `review status --clear` and run `review
-unlisten`.
+Then run `review status --clear` and `review unlisten`.
 Export only when asked. Until then, every send starts again at step 5.
 
 ## Design preferences

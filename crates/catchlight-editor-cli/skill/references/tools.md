@@ -49,10 +49,10 @@ Nodes, params and textures are named by Id, the string the `.clm` stores.
 `--expression` and `--viseme`, draws only `--keep <node|zone,…>` (a group
 for every part under it, a zone for its parts), frames
 `--camera <centre x>,<centre y>,<height>` in world units, and draws a saved
-version with `--version N`. A control takes the values of its
-`control_range` in `humanoid list`, never its param's stops, in `preview
---control` and `--pose control:`, `expression set` and `viseme set
---control`, and clip moments. `structure get` prints the whole model as JSON
+version with `--version N`. Controls in `--control`, `--pose control:`,
+`expression set`, `viseme set --control` and clip moments take values in
+their `control_range` from `humanoid list`, never a param's stops.
+`structure get` prints the whole model as JSON
 (`--node <id> --detail` for one subtree's vertices), and `geometry` posed
 vertices.
 
@@ -81,8 +81,7 @@ read again. `undo` and `redo` step through everyone's edits.
 
 The rig's tuning controls (hair swing, mouth lead) set groups of
 properties at once. `update.json` holds `if_revision` from `tuning get`
-and `selections` among the choices it lists, such as `{"hair-swing":
-{"choice": "<listed choice>"}}`:
+and `selections` among the choices it lists:
 
 ```sh
 catchlight-editor-cli tuning get
