@@ -13,19 +13,23 @@ pub enum Zone {
     /// The face, the ears, the hair around the skull and small accessories
     /// on it. Not long hair that hangs below the head, nor a large hat.
     Head,
+    /// The face alone, from the brows to the chin and cheek to cheek, with
+    /// the eyes, the nose and the mouth on it: no hair, ears or neck.
+    Face,
     /// The whole character, without props or a background. Unmarked, it is
     /// every part.
     FullBody,
 }
 
 impl Zone {
-    pub const ALL: [Self; 2] = [Self::Head, Self::FullBody];
+    pub const ALL: [Self; 3] = [Self::Head, Self::Face, Self::FullBody];
 
     /// The name it is marked under.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Head => "head",
+            Self::Face => "face",
             Self::FullBody => "full_body",
         }
     }
@@ -85,12 +89,13 @@ impl Band {
 }
 
 /// Where a model's marked zones and landmarks lie in one pose, in world
-/// units, Y up. The head is `None` unless marked; the full body, when not
+/// units, Y up. The head and the face are `None` unless marked; the full body, when not
 /// marked, is every part. A landmark is `None` unless marked on a filled
 /// slot. A zone whose parts draw nothing is `None` too.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Body {
     pub head: Option<Bounds2>,
+    pub face: Option<Bounds2>,
     pub full_body: Option<Bounds2>,
     pub chest: Option<Vec2>,
     pub waist: Option<Vec2>,
@@ -102,6 +107,7 @@ impl Body {
     pub fn measure(model: &Model, geometry: &EvaluatedGeometry) -> Result<Self, GeometryError> {
         Ok(Self {
             head: Self::zone(model, geometry, Zone::Head)?,
+            face: Self::zone(model, geometry, Zone::Face)?,
             full_body: Self::zone(model, geometry, Zone::FullBody)?,
             chest: Self::landmark(model, geometry, Landmark::Chest)?,
             waist: Self::landmark(model, geometry, Landmark::Waist)?,
@@ -257,6 +263,7 @@ impl Body {
     pub const fn get(&self, zone: Zone) -> Option<Bounds2> {
         match zone {
             Zone::Head => self.head,
+            Zone::Face => self.face,
             Zone::FullBody => self.full_body,
         }
     }

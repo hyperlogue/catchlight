@@ -698,8 +698,8 @@ pub struct RenderArgs {
     #[arg(long = "clip-revision", value_name = "N")]
     clip_revision: Option<u64>,
     /// Frame every frame on what a humanoid zone draws at the clip's start:
-    /// `head` for a close-up of the face, `full_body`, or a model's own
-    /// zone. In place of the clip's camera.
+    /// `head` for a close-up of the head, `face` for a closer one,
+    /// `full_body`, or a model's own zone. In place of the clip's camera.
     #[arg(long, value_name = "ZONE", conflicts_with = "camera_height")]
     focus: Option<String>,
     /// Hold motion responses (hair, cloth and other lag and sway) still, to

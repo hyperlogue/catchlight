@@ -394,7 +394,7 @@ fn humanoid_get_lists_the_standard_zones_and_landmarks_and_no_marks_on_a_new_mod
             ..
         } => {
             assert_eq!(zones, []);
-            assert_eq!(standard_zones, ["head", "full_body"]);
+            assert_eq!(standard_zones, ["head", "face", "full_body"]);
             assert_eq!(landmarks, []);
             assert_eq!(standard_landmarks, ["chest", "waist"]);
         }

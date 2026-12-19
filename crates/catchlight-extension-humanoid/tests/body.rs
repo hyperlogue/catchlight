@@ -413,13 +413,13 @@ fn an_edit_takes_custom_keys_and_takes_unknown_words_only_when_told_to() {
         assert_eq!(authoring::check_zone_key(key, KNOWN), Ok(()), "{key}");
     }
     assert_eq!(
-        authoring::check_zone_key("tail", KNOWN),
+        authoring::check_zone_key("wings", KNOWN),
         Err(AuthoringError::NonstandardZone {
-            name: "tail".into(),
+            name: "wings".into(),
             nearest: None
         })
     );
-    assert_eq!(authoring::check_zone_key("tail", ANY), Ok(()));
+    assert_eq!(authoring::check_zone_key("wings", ANY), Ok(()));
     // A zone's key is no standard landmark, nor the other way round.
     assert!(authoring::check_landmark_key("head", KNOWN).is_err());
     let long = format!("mystudio.{}", "a".repeat(256));

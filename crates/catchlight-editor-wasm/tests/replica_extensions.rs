@@ -76,7 +76,7 @@ fn a_replica_lists_marked_zones_by_node() {
     );
     assert_eq!(
         reply["body"]["standard_zones"],
-        json!(["head", "full_body"])
+        json!(["head", "face", "full_body"])
     );
     assert_eq!(reply["body"]["landmarks"], json!([]));
     assert_eq!(

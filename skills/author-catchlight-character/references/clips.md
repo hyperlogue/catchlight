@@ -139,12 +139,12 @@ catchlight-editor-cli clip render --clip 7 --clip-revision 1 --version 1 --at 1.
 ```
 
 `--version` draws a saved version (the live model without it),
-`--clip-revision` the revision a comment was made on, `--focus head` or
-`full_body` frames a marked zone, `--still` holds hair and cloth still, and
-`--camera-center`/`--camera-height` replace the camera. A clip that moves
-only the face is framed on the `head` zone by itself. Cells are 768 pixels
-by default, and a sheet's rows are full. Each cell's line names its
-camera, which turns a pixel into a world point.
+`--clip-revision` the revision a comment was made on, `--focus head`,
+`face` or `full_body` frames a zone the rig marks, `--still` holds hair
+and cloth still, and `--camera-center`/`--camera-height` replace the
+camera. A clip that moves only the face is framed on the `head` zone by
+itself. Cells are 768 pixels by default, and a sheet's rows are full. Each
+cell's line names its camera, which turns a pixel into a world point.
 
 ## Placing your own comments
 

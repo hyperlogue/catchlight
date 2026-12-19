@@ -71,7 +71,7 @@ pub struct Poses {
 /// Where each subject lies at rest, in world units with Y up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frames {
-    /// From the brows to the chin, and cheek to cheek.
+    /// The marked face, or from the brows to the chin and cheek to cheek.
     face: Bounds2,
     head: Bounds2,
     bust: Bounds2,
@@ -125,6 +125,7 @@ impl Frames {
             .flat_map(|id| points_of(&geometry, id))
             .collect();
         let marked = Body::zone(model, &geometry, Zone::Head).ok().flatten();
+        let marked_face = Body::zone(model, &geometry, Zone::Face).ok().flatten();
         let pose = |pose: &[(&str, f32)]| posed(model, humanoid, pose);
         let face = (!poses.eyes.is_empty() && !poses.mouth.is_empty())
             .then(|| {
@@ -176,7 +177,7 @@ impl Frames {
                 .unwrap_or_else(|| band(&points, head, heads, full_body))
         };
         Some(Self {
-            face: face.map_or(head, |face| meet(face, head)),
+            face: marked_face.unwrap_or_else(|| face.map_or(head, |face| meet(face, head))),
             head,
             bust: down_to(Landmark::Chest, BUST_HEADS),
             waist_up: down_to(Landmark::Waist, WAIST_HEADS),

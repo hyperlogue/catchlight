@@ -282,6 +282,25 @@ fn cameras_frame_the_head_for_the_face_and_the_whole_figure_for_the_body() {
 }
 
 #[test]
+fn a_marked_face_frames_the_face_clips() {
+    use catchlight_extension_humanoid::authoring as humanoid;
+    let mut model = figure(true);
+    humanoid::mark_zone(
+        &mut model,
+        Zone::Face.name(),
+        &[nid("head")],
+        MarkKeys::StandardOrCustom,
+    )
+    .unwrap();
+    // The head part alone, without the hair: x -1 to 1, y 8 to 10.
+    let face = standard(&Cast::of(&model), StandardClip::Eyes)
+        .unwrap()
+        .camera;
+    assert!((face[0].center[1] - 9.0).abs() < 1e-4, "{face:?}");
+    assert!((face[0].height - 2.0 * 1.15).abs() < 1e-3, "{face:?}");
+}
+
+#[test]
 fn the_same_model_makes_the_same_clips() {
     let model = figure(false);
     let again = Model::from_clm_bytes(&model.to_clm_bytes().unwrap()).unwrap();
