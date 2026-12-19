@@ -64,7 +64,7 @@ fn shape(points: &[DVec2], guide: &Guide, layer: &Layer, link: usize, width: f64
         let progress = (top - p.y) / run;
         let local = ((progress - stops[link]) / (1.0 - stops[link])).clamp(0.0, 1.0);
         bend.push(if link == 0 {
-            let start = progress / (0.75 * width / run).min(0.65);
+            let start = progress / (2.0 * width / run).min(0.65);
             let fade = 0.47 * smoothstep((progress - 0.36) / 0.60);
             upper * smoothstep(start) * (1.0 - fade)
         } else {
@@ -307,11 +307,14 @@ impl Hair {
                         x.abs().max(y.abs()) < 1e-6
                     })
                 });
-            *share *= if held {
-                0.0
-            } else {
+            // Back hair lies against the skull down to the jaw; a fringe
+            // hangs free from the hairline.
+            let hold = if self.piece.front() {
                 smoothstep((down - 0.22) / 0.30)
+            } else {
+                smoothstep((down - 0.35) / 0.75)
             };
+            *share *= if held { 0.0 } else { hold };
         }
         let tangent = tangent(&mesh(model, &self.group)?.verts, points);
         let mut links = Vec::new();
@@ -614,7 +617,7 @@ pub fn fit(model: &mut Model, amplitude: f64, damping: f64) -> Result<Option<Fol
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rig::fixture::{add_part, hair, node};
+    use crate::rig::fixture::{add_part, back_hair, hair, node};
     use crate::rigmeasure::hair_trace;
 
     #[test]
@@ -696,6 +699,29 @@ mod tests {
                 assert_eq!(z.damping_ratio, xy.damping_ratio);
             }
         }
+    }
+
+    #[test]
+    fn back_hair_holds_to_the_skull_and_sways_below_the_jaw() {
+        let mut model = back_hair().unwrap();
+        let installed = install(&mut model, 5.0, 1.0).unwrap();
+        assert_eq!(installed[0].piece, HairPiece::Back);
+        let group = node("mg-back-hair").unwrap();
+        let links: Vec<ParamId> = installed[0]
+            .chains
+            .iter()
+            .flat_map(|chain| chain.links.iter().map(|link| link.xy.clone()))
+            .collect();
+        let swung: Vec<(&ParamId, f64)> = links.iter().map(|link| (link, 1.0)).collect();
+        let rest = &geometry(&model, &[], [&group]).unwrap()[&group];
+        let posed = &geometry(&model, &swung, [&group]).unwrap()[&group];
+        let most = |band: std::ops::Range<f64>| {
+            let moved = rest.iter().zip(posed).filter(|(p, _)| band.contains(&p.y));
+            moved.map(|(p, q)| p.distance(*q)).fold(0.0, f64::max)
+        };
+        let (temple, below_jaw) = (most(-10.0..61.0), most(-181.0..-80.0));
+        assert!(below_jaw > 1.0, "{below_jaw}");
+        assert!(temple < 0.1 * below_jaw, "{temple} {below_jaw}");
     }
 
     #[test]

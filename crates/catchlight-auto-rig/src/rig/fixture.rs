@@ -139,3 +139,20 @@ pub fn hair(squash: f64, gain: f32) -> Result<Model> {
     })?;
     Ok(model)
 }
+
+pub fn back_hair() -> Result<Model> {
+    let mut model = head()?;
+    let root = model.roots()[0].clone();
+    let area = Rect::new(-70.0, -180.0, 70.0, 70.0);
+    let group = ModelNodeKind::MeshGroup(ModelMeshGroup::new(sheet(area, 12)));
+    let id = node("mg-back-hair")?;
+    model.add_node_with_id(id.clone(), &root, ModelNode::new("back hair", group))?;
+    add_part(&mut model, "back-hair", &id, area)?;
+    add_param(&mut model, "back_hair_lift", 1.0)?;
+    respond(&mut model, "mg-back-hair", "back_hair_lift", 0.02)?;
+    let lift = deform("back_hair_lift", "mg-back-hair")?;
+    bend(&mut model, &lift, &[0.0, 0.5, 1.0], |x, p| {
+        dvec2(0.0, (x as f64 - 1.0) * 0.02 * (70.0 - p.y))
+    })?;
+    Ok(model)
+}
