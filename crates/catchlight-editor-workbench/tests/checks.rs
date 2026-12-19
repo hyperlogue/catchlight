@@ -1,5 +1,6 @@
-//! The round card's checks: the line `check all` kept beside the round's
-//! version, the problems under it, and a problem shown where it is.
+//! The round card's checks: the agent's self-check `check all` kept
+//! beside the round's version, as one calm line that opens to each check
+//! and its problems in plain words, and a problem shown where it is.
 
 mod common;
 
@@ -9,6 +10,7 @@ use catchlight_editor_protocol::{
     CheckLevel, ClipKeyframe, ClipLane, Command, LaneInterpolation, ParamId, ResponseBody,
     ReviewAuthor,
 };
+use catchlight_editor_workbench::room::checks::CheckKind;
 use catchlight_editor_workbench::room::clips::ClipRef;
 
 use common::{Bench, body, granted};
@@ -93,19 +95,67 @@ fn the_round_card_tells_what_the_checks_kept_and_shows_a_problem_on_its_clip() {
 
     let wb = &mut bench.workbench;
     let checks = wb.round_card(session).unwrap().checks.unwrap();
+    assert_eq!(
+        checks.line, "Agent’s checks: 2 failed",
+        "the seams and the motion"
+    );
     assert!(
-        checks.line.starts_with("Checks: seams ") && checks.line.ends_with(", motion 2 fail"),
-        "both halves jump: {}",
-        checks.line
+        checks.title.ends_with("fail, motion 2 fail"),
+        "the agent's own line: {}",
+        checks.title
     );
     assert_eq!(checks.level, CheckLevel::Fail);
-    let problem = checks
+    assert!(checks.failed);
+    assert!(!checks.open, "closed until asked");
+    assert_eq!(checks.toggle, "Show");
+    let groups: Vec<(CheckKind, &str)> = checks
+        .groups
+        .iter()
+        .map(|g| (g.check, g.line.as_str()))
+        .collect();
+    assert_eq!(
+        groups[0],
+        (CheckKind::Rest, "At rest: not held against a drawing")
+    );
+    assert_eq!(groups[1].0, CheckKind::Seams);
+    assert!(
+        groups[1].1.ends_with(" gaps or tears where parts meet"),
+        "{groups:?}"
+    );
+    assert_eq!(groups[2], (CheckKind::Motion, "2 places move unsteadily"));
+    let tears: Vec<&str> = checks.groups[1]
         .problems
         .iter()
-        .find(|p| p.text.starts_with("\"node-1\" jumps"))
+        .map(|p| p.text.as_str())
+        .collect();
+    assert!(
+        tears
+            .iter()
+            .all(|t| t.starts_with("Upper pulls away from lower in ")),
+        "by the parts' names: {tears:?}"
+    );
+    assert!(
+        tears.iter().any(|t| t.ends_with(" times)")),
+        "the same tear in other poses is listed once: {tears:?}"
+    );
+    wb.show_check_details(session, true);
+    let checks = wb.round_card(session).unwrap().checks.unwrap();
+    assert!(checks.open);
+    assert_eq!(checks.toggle, "Hide");
+    let problem = checks
+        .groups
+        .iter()
+        .flat_map(|g| &g.problems)
+        .find(|p| p.detail.starts_with("\"node-1\" jumps"))
         .unwrap();
     assert_eq!(problem.level, CheckLevel::Fail);
-    assert!(problem.text.ends_with("at 0.50 s"), "{}", problem.text);
+    assert!(
+        problem.text.ends_with(" jumps in “Snap” at 0.50 s") && !problem.text.contains('"'),
+        "by the part's name, on its clip: {}",
+        problem.text
+    );
+    wb.show_check_details(session, false);
+    assert!(!wb.round_card(session).unwrap().checks.unwrap().open);
 
     // Its clip is held, paused at the jump, with the jump boxed.
     wb.show_check(session, version, problem.index).unwrap();

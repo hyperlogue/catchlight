@@ -17,12 +17,12 @@ use std::time::Duration;
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{
     Camera, ClipKeyframe, ClipLane, ClipMoment, Command, LaneInterpolation, NodeId, ResponseBody,
-    ReviewAuthor, ReviewPlace, ReviewTarget, SessionId, ThreadId,
+    ReviewAuthor, ReviewPlace, ReviewTarget, SessionId, ThreadId, ThreadStatus,
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::room::clips::{ClipCamera, ClipRef, Looping, MarkerState, Speed};
-use catchlight_editor_workbench::room::round::Verdict;
+use catchlight_editor_workbench::room::round::{Verdict, VerdictFrom};
 use catchlight_editor_workbench::room::view::{Side, ViewMode, Which};
 use catchlight_editor_workbench::room::{Instrument, LookTool};
 use catchlight_editor_workbench::workspace::DockPanel;
@@ -1281,4 +1281,159 @@ fn clips_a_comment_names_are_links_that_play_them() {
     assert_eq!(transport.clip, ClipRef::Review(hair));
     assert!(transport.playing);
     assert!(wb.play_review_clip(session, 999).is_err());
+}
+
+/// The person's own comment on `clip`, at one moment of it.
+fn comment_on(bench: &Bench, session: SessionId, clip: u64, text: &str) -> ThreadId {
+    let added = body(bench.host.handle(catchlight_editor_protocol::Request::new(
+        9100,
+        Command::ReviewThreadAdd {
+            session,
+            target: ReviewTarget::Model,
+            author: ReviewAuthor::Human {
+                id: Some("u1".into()),
+                name: Some("Ana".into()),
+            },
+            body: text.into(),
+            pose: Vec::new(),
+            images: Vec::new(),
+            key: None,
+            version: None,
+            place: Some(ReviewPlace {
+                moment: Some(ClipMoment {
+                    clip,
+                    revision: 1,
+                    from: 1.0,
+                    to: None,
+                }),
+                camera: None,
+                spot: None,
+                parts: Vec::new(),
+                compare: None,
+                nudge: None,
+            }),
+            options: Vec::new(),
+        },
+    )));
+    match added {
+        ResponseBody::ReviewThread { thread } => thread.thread,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_clip_verdict_follows_the_persons_threads_unless_set_by_hand() {
+    let (mut bench, session, _dir) = lan();
+    let v1 = save_version(&mut bench, session, "Calmer fringe");
+    let sweep = put(&bench, session, "Head sweep", Some(v1), None, Vec::new());
+    let hair = put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(v1),
+        None,
+        Vec::new(),
+    );
+    bench.workbench.pump();
+    let verdicts = |wb: &Workbench| {
+        wb.round_card(session)
+            .unwrap()
+            .clips
+            .iter()
+            .map(|c| (c.verdict, c.from, c.why))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        verdicts(&bench.workbench),
+        [(None, None, None), (None, None, None)]
+    );
+
+    let thread = comment_on(&bench, session, hair, "The fringe snaps back here.");
+    bench.workbench.pump();
+    assert_eq!(
+        verdicts(&bench.workbench)[1],
+        (
+            Some(Verdict::NeedsWork),
+            Some(VerdictFrom::Threads),
+            Some("Your comment on it is open")
+        ),
+        "an open comment of the person's says Needs work on its own"
+    );
+    let card = bench.workbench.round_card(session).unwrap();
+    assert!(card.clips[1].buttons[1].active && !card.clips[1].buttons[0].active);
+    assert_eq!(card.clips[0].verdict, None, "the other clip has no thread");
+
+    body(bench.agent(Command::ReviewThreadSet {
+        session,
+        thread,
+        status: ThreadStatus::Resolved,
+    }));
+    bench.workbench.pump();
+    assert_eq!(
+        verdicts(&bench.workbench)[1],
+        (
+            Some(Verdict::Right),
+            Some(VerdictFrom::Threads),
+            Some("Your comments on it are resolved")
+        )
+    );
+
+    // By hand, the person's word stands, and says so.
+    bench
+        .workbench
+        .set_verdict(session, hair, Verdict::NeedsWork)
+        .unwrap();
+    assert_eq!(
+        verdicts(&bench.workbench)[1],
+        (
+            Some(Verdict::NeedsWork),
+            Some(VerdictFrom::Hand),
+            Some("Set by hand")
+        )
+    );
+
+    // Accepting the round says Right of a clip no thread is about.
+    bench.workbench.accept_version(session, Some(v1)).unwrap();
+    bench.workbench.pump();
+    assert_eq!(
+        verdicts(&bench.workbench)[0],
+        (
+            Some(Verdict::Right),
+            Some(VerdictFrom::Accepted),
+            Some("You accepted this round")
+        )
+    );
+    let _ = sweep;
+}
+
+#[test]
+fn the_round_card_folds_its_detail_once_the_person_has_opened_the_round() {
+    let (mut bench, session, _dir) = lan();
+    let v1 = save_version(&mut bench, session, "Calmer fringe");
+    let hair = put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(v1),
+        None,
+        Vec::new(),
+    );
+    bench.workbench.pump();
+    let card = bench.workbench.round_card(session).unwrap();
+    assert!(
+        card.detail,
+        "a round the person has not opened shows its detail"
+    );
+    assert_eq!(card.detail_toggle, "Hide details");
+
+    comment_on(&bench, session, hair, "The fringe snaps back here.");
+    bench.workbench.pump();
+    let card = bench.workbench.round_card(session).unwrap();
+    assert!(!card.detail, "folded, so the threads stay in view");
+    assert_eq!(card.detail_toggle, "Show details");
+
+    bench.workbench.show_round_detail(session, true);
+    assert!(bench.workbench.round_card(session).unwrap().detail);
+    bench.workbench.show_round_detail(session, false);
+    assert!(!bench.workbench.round_card(session).unwrap().detail);
 }

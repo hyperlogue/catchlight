@@ -613,3 +613,97 @@ fn a_press_picks_its_side_and_the_wipe_divider_drags() {
         "looking never edits"
     );
 }
+
+/// A drawing `width` by `height`, grey.
+fn drawing(width: u32, height: u32) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([90, 90, 90, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+#[test]
+fn compare_shows_the_brief_s_drawing_beside_the_rest_pose() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, storage) = common::granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    let top = root(wb, session);
+    wb.send(add_group(session, top, "Head")).unwrap();
+    wb.save_as(session, &dir.path().join("hero.clp")).unwrap();
+    bench.settle();
+    bench.workbench.place_viewport([800, 600], 1.0);
+    save(&mut bench, session, "round 1");
+
+    let wb = &mut bench.workbench;
+    assert_eq!(
+        wb.compare_with_drawing(session, None).unwrap_err().message,
+        catchlight_editor_workbench::room::drawing::NO_DRAWING
+    );
+    wb.set_view_mode(session, ViewMode::Compare).unwrap();
+    bench.settle();
+    let sides = bench.workbench.compare_view(session).unwrap().sides;
+    assert!(
+        sides[1].choices.iter().all(|c| c.side != Side::Drawing),
+        "no drawing, no choice of it"
+    );
+
+    let mut attachments = catchlight_editor_server::Attachments::none();
+    attachments.insert("drawing", drawing(400, 300));
+    let (reply, _) = bench.host.handle_with(
+        catchlight_editor_protocol::Request::new(
+            9200,
+            Command::CharacterJobCreate {
+                session,
+                file_name: Some("hero.png".into()),
+            },
+        ),
+        attachments,
+    );
+    common::body(reply);
+    bench.settle();
+
+    let wb = &mut bench.workbench;
+    wb.compare_with_drawing(session, Some(1)).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    assert_eq!(wb.comparing(session), Some((V1, Side::Drawing)));
+    let view = wb.compare_view(session).unwrap();
+    assert_eq!(view.layout, CompareLayout::SideBySide);
+    assert_eq!(view.sides[1].label, "Drawing");
+    assert!(view.sides[1].ready);
+    assert!(
+        view.sides[0]
+            .choices
+            .iter()
+            .any(|c| c.side == Side::Drawing),
+        "the drawing is a side to choose"
+    );
+    let drawn = wb.side_replica(session, Which::B).unwrap();
+    assert_eq!(drawn.model().node_count(), 2, "the root and the drawing");
+    let pane = drawn.scene().lock().viewport();
+    let [_, _, height] = camera(wb, session, Which::B);
+    assert!(
+        (height - pane[1] as f32).abs() < 1e-3,
+        "one drawing pixel to a pixel: {height} over a pane {pane:?}"
+    );
+    assert_eq!(
+        camera(wb, session, Which::A),
+        camera(wb, session, Which::B),
+        "the camera is linked"
+    );
+    assert_ne!(
+        wb.shown(session).map(Replica::title),
+        Some("Drawing"),
+        "the panels show the rest pose, never the drawing"
+    );
+
+    // Wipe and flip hold it too.
+    wb.set_compare_layout(session, CompareLayout::Flip).unwrap();
+    assert_eq!(wb.flip(session).unwrap(), Which::B);
+    wb.set_compare_layout(session, CompareLayout::Wipe).unwrap();
+    assert_eq!(wb.viewport_panes().panes.len(), 2);
+}

@@ -9,6 +9,7 @@ pub mod checks;
 pub mod clips;
 pub mod connect;
 mod drafts;
+pub mod drawing;
 pub mod history;
 pub mod inspect;
 mod memory;

@@ -12,9 +12,10 @@
 mod common;
 
 use catchlight_editor_protocol::{
-    Command, EditStamp, Request, ResponseBody, ReviewAuthor, SessionId,
+    Command, EditStamp, Request, ResponseBody, ReviewAuthor, ReviewTarget, SessionId,
 };
 use catchlight_editor_workbench::room::history::FIRST_CHANGES;
+use catchlight_editor_workbench::room::view::Side;
 use catchlight_editor_workbench::room::{InspectTab, LookTool};
 use catchlight_editor_workbench::workspace::LeftTab;
 
@@ -127,7 +128,7 @@ fn the_round_card_says_what_changed_since_the_round_before() {
         .unwrap();
     assert_eq!(changed.lines.len(), count);
     for added in ["Hair", "Fringe", "Scarf", "Bow 4"] {
-        let line = format!("added node {added}");
+        let line = format!("{added} added");
         assert!(changed.lines.contains(&line), "{line}: {:?}", changed.lines);
     }
     assert!(
@@ -171,7 +172,7 @@ fn the_round_card_says_what_changed_since_the_round_before() {
         .unwrap();
     assert_eq!(changed.notes, ["Claude: tidy the hat"]);
     assert_eq!(changed.lines.len(), 1);
-    assert_eq!(changed.lines, ["added node Hat"], "by its name");
+    assert_eq!(changed.lines, ["Hat added"], "by its name, in plain words");
     assert!(changed.more.is_none() && changed.note.is_none());
 }
 
@@ -208,6 +209,12 @@ fn history_lists_each_edit_under_the_version_saved_after_it() {
     );
     assert_eq!(history.groups[0].heading, "Live, not saved yet");
     assert_eq!(history.groups[1].heading, format!("v{v2} · calmer hair"));
+    let raw = history.changes.as_ref().unwrap();
+    assert_eq!(raw.heading, format!("v{v2}: every change since v{v1}"));
+    assert!(
+        raw.lines.contains(&"added node Hair".to_owned()),
+        "the round's changes as the agent reads them: {raw:?}"
+    );
     let latest = &history.groups[0].entries[0];
     assert_eq!(
         (latest.author.as_str(), latest.agent, latest.note.as_str()),
@@ -245,4 +252,68 @@ fn history_lists_each_edit_under_the_version_saved_after_it() {
     wb.choose_left_tab(LeftTab::History);
     bench.settle();
     assert_eq!(bench.workbench.history_view(session).unwrap(), history);
+}
+
+#[test]
+fn versions_the_host_saved_on_its_own_are_no_rounds() {
+    let (mut bench, session, [v1, v2]) = rounds();
+    let before_rerig = save(
+        &mut bench,
+        session,
+        catchlight_editor_server::character_job::BEFORE_RERIG,
+    );
+    let top = root(&bench.workbench, session);
+    by_claude(&bench, add_group(session, top, "Cape"), "add a cape");
+    let v4 = save(&mut bench, session, "round 3");
+    bench.settle();
+
+    let wb = &bench.workbench;
+    let chips: Vec<u64> = wb
+        .rounds_strip(session)
+        .unwrap()
+        .chips
+        .iter()
+        .map(|c| c.version)
+        .collect();
+    assert_eq!(
+        chips,
+        [v1, v2, v4],
+        "no chip for the version saved before a re-rig"
+    );
+    let card = wb.round_card(session).unwrap();
+    assert_eq!(card.version, v4);
+    assert_eq!(
+        card.changed.unwrap().heading,
+        format!("What changed since v{v2}"),
+        "counted from the round before, not the automatic version"
+    );
+    assert!(
+        !wb.compare_default(session).is_some_and(
+            |(a, b)| a == Side::Version(before_rerig) || b == Side::Version(before_rerig)
+        )
+    );
+
+    // Once a comment points at it, it is a round of its own.
+    body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: claude(),
+        body: "This is how it looked before I re-rigged.".into(),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version: Some(before_rerig),
+        place: None,
+        options: Vec::new(),
+    }));
+    bench.workbench.pump();
+    let chips: Vec<u64> = bench
+        .workbench
+        .rounds_strip(session)
+        .unwrap()
+        .chips
+        .iter()
+        .map(|c| c.version)
+        .collect();
+    assert_eq!(chips, [v1, v2, before_rerig, v4]);
 }

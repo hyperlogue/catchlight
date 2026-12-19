@@ -59,7 +59,10 @@ struct History {
 /// What changed between two versions.
 #[derive(Debug)]
 struct Changed {
+    /// For the agent: items by name, with their values.
     summary: Vec<String>,
+    /// For the person: a line per part or control, in plain words.
+    plain: Vec<String>,
     /// The edits' authors and notes, oldest first.
     notes: Vec<(Option<ReviewAuthor>, String)>,
 }
@@ -165,6 +168,14 @@ pub struct HistoryGroup {
     pub entries: Vec<HistoryEntry>,
 }
 
+/// The round card's changes item by item, as the agent reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawChanges {
+    /// As in "v7: every change since v2".
+    pub heading: String,
+    pub lines: Vec<String>,
+}
+
 /// History, read-only: in Inspect, and in manual mode's left panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryView {
@@ -175,6 +186,9 @@ pub struct HistoryView {
     pub empty: Option<EmptyState>,
     /// Said while the history is read, or why it could not be.
     pub note: Option<String>,
+    /// The round on the card: what changed since the round before, item
+    /// by item and with values, for the agent's sake.
+    pub changes: Option<RawChanges>,
 }
 
 /// "Show all" or "Show fewer" under a round's changes.
@@ -244,18 +258,12 @@ impl Workbench {
     /// The round's version and the one its changes are counted from: the
     /// previous round's, else the previous saved version.
     pub(crate) fn round_pair(&self, session: SessionId) -> Option<(u64, u64)> {
-        let list = self.versions_of(session);
-        let round = list
-            .versions
+        let rounds = self.round_versions(session);
+        let round = rounds
             .iter()
             .rev()
             .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))?;
-        let older = || {
-            list.versions
-                .iter()
-                .rev()
-                .filter(|v| v.version < round.version)
-        };
+        let older = || rounds.iter().rev().filter(|v| v.version < round.version);
         let previous = older()
             .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))
             .or_else(|| older().next())?;
@@ -332,7 +340,7 @@ impl Workbench {
             "Reading what changed",
             Some(session),
             move |host| {
-                let summary = match host.handle(crate::host::by_person(
+                let (summary, plain) = match host.handle(crate::host::by_person(
                     0,
                     Command::ModelDiff {
                         session,
@@ -341,9 +349,9 @@ impl Workbench {
                     },
                 )) {
                     Reply::Ok {
-                        body: ResponseBody::ModelDiff { summary, .. },
+                        body: ResponseBody::ModelDiff { summary, plain, .. },
                         ..
-                    } => summary,
+                    } => (summary, plain),
                     Reply::Err { message, .. } => return Err(message),
                     _ => return Err("the host gave no changes".to_owned()),
                 };
@@ -361,7 +369,11 @@ impl Workbench {
                         )
                     })
                     .unwrap_or_default();
-                Ok(Changed { summary, notes })
+                Ok(Changed {
+                    summary,
+                    plain,
+                    notes,
+                })
             },
             move |workbench, read| {
                 if let Some(state) = workbench.history_state(session) {
@@ -384,6 +396,16 @@ impl Workbench {
             groups: Vec::new(),
             empty: None,
             note: None,
+            changes: self.round_pair(session).and_then(|(from, to)| {
+                let (read, changed) = replica.panels.history.changed.as_ref()?;
+                let Ok(changed) = &**changed else {
+                    return None;
+                };
+                (*read == (from, to)).then(|| RawChanges {
+                    heading: format!("v{to}: every change since v{from}"),
+                    lines: changed.summary.clone(),
+                })
+            }),
         };
         let history = match replica.panels.history.history.as_ref().map(|(_, h)| &**h) {
             None => {
@@ -461,9 +483,9 @@ impl Workbench {
             Some(Ok(changed)) => {
                 view.notes = note_lines(&changed.notes, self.reviewer());
                 let all = state.all_changes == Some(round);
-                let count = changed.summary.len();
+                let count = changed.plain.len();
                 view.lines = changed
-                    .summary
+                    .plain
                     .iter()
                     .take(if all { count } else { FIRST_CHANGES })
                     .cloned()

@@ -8,7 +8,8 @@
 use std::path::Path;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, Reply, ResponseBody, ReviewAuthor, SessionId,
+    Command, ErrorCode, Reply, ResponseBody, Review, ReviewAuthor, ReviewClipInfo, SessionId,
+    VersionInfo,
 };
 
 use crate::jobs::{JobId, JobKind};
@@ -63,6 +64,34 @@ pub struct RoundsStrip {
 /// Why going back waits: there is nothing saved to go back to.
 pub const NO_VERSION: &str = "There is no saved version to go back to yet.";
 
+/// The labels the host gives versions it saves on its own.
+const AUTOMATIC_LABELS: &[&str] = &[catchlight_editor_server::character_job::BEFORE_RERIG];
+
+/// A version the host saved on its own, as before a re-rig, which nothing
+/// in the review points at: no clip was written for it, no comment points
+/// at it or offers it, and the person did not accept it. The rounds strip,
+/// the round card and Compare leave these out.
+pub(crate) fn automatic(
+    version: &VersionInfo,
+    review: &Review,
+    clips: &[ReviewClipInfo],
+    accepted: Option<u64>,
+) -> bool {
+    let v = version.version;
+    let labelled = version
+        .label
+        .as_deref()
+        .is_some_and(|label| AUTOMATIC_LABELS.contains(&label.trim()));
+    let pointed = accepted == Some(v)
+        || clips.iter().any(|clip| clip.version == Some(v))
+        || review
+            .threads
+            .iter()
+            .flat_map(|t| &t.comments)
+            .any(|c| c.version == Some(v) || c.options.contains(&v));
+    labelled && !pointed
+}
+
 fn go_back_label(version: u64) -> String {
     format!("Go back to v{version}")
 }
@@ -77,6 +106,7 @@ impl Workbench {
             return None;
         }
         let list = self.versions_of(session);
+        let rounds = self.round_versions(session);
         let shown = self.viewing(session).map(|v| v.version.version);
         let comparing = self.comparing(session);
         let side_of = |side: Side| {
@@ -91,8 +121,7 @@ impl Workbench {
         };
         let reviewer = self.reviewer();
         Some(RoundsStrip {
-            chips: list
-                .versions
+            chips: rounds
                 .iter()
                 .map(|v| {
                     let (by, who) = match &v.author {
@@ -128,8 +157,21 @@ impl Workbench {
                 selected: shown.is_none() && comparing.is_none(),
                 side: side_of(Side::Live),
             },
-            empty: list.versions.is_empty().then_some("No rounds yet"),
+            empty: rounds.is_empty().then_some("No rounds yet"),
         })
+    }
+
+    /// The versions shown as rounds, oldest first: every saved version but
+    /// those the host saved on its own ([`automatic`]).
+    pub(crate) fn round_versions(&self, session: SessionId) -> Vec<VersionInfo> {
+        let list = self.versions_of(session);
+        let review = self.review_of(session);
+        let clips = self.review_clips(session);
+        list.versions
+            .iter()
+            .filter(|v| !automatic(v, &review, &clips, list.accepted))
+            .cloned()
+            .collect()
     }
 
     /// The newest saved version, which undo goes back to outside manual

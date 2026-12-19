@@ -133,9 +133,11 @@ impl Workbench {
         }
         if let Some(compare) = &replica.panels.view.compare {
             let focus = compare.focus;
-            return self
-                .side_replica(session, focus)
-                .or_else(|| self.side_replica(session, focus.other()))
+            // The panels never show the drawing, only a model.
+            return [focus, focus.other()]
+                .into_iter()
+                .filter(|&which| compare.side(which).side != Side::Drawing)
+                .find_map(|which| self.side_replica(session, which))
                 .or(Some(replica));
         }
         Some(replica)
@@ -155,12 +157,11 @@ impl Workbench {
         }
         if let Some(compare) = &replica.panels.view.compare {
             let focus = compare.focus;
-            let which = if self.side_replica(session, focus).is_some() {
-                focus
-            } else {
-                focus.other()
-            };
-            if self.side_replica(session, which).is_some() {
+            let which = [focus, focus.other()].into_iter().find(|&which| {
+                compare.side(which).side != Side::Drawing
+                    && self.side_replica(session, which).is_some()
+            });
+            if let Some(which) = which {
                 return self.side_replica_mut(session, which);
             }
         }

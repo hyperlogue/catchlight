@@ -338,6 +338,7 @@ impl Workbench {
                 Message::Host(Event::CharacterJobChanged { session }) => {
                     self.character_job_changed(session);
                     self.brief_changed(session);
+                    self.drawing_changed(session);
                     self.how_changed(session);
                 }
                 Message::Host(Event::PresenceChanged { session, presence }) => {

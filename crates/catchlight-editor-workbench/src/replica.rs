@@ -24,6 +24,9 @@ use crate::workbench::Refusal;
 
 type QueryAnswer = Result<Arc<catchlight_editor_protocol::ResponseBody>, Refusal>;
 
+/// The session a [`Replica::picture`] names, which no host gives out.
+const PICTURE: SessionId = SessionId(u64::MAX);
+
 /// The workbench's replica of one session: a copy of its model at a known
 /// revision, fed in process by copying from the host and never edited here,
 /// with the session's status as of that revision, the answers to model
@@ -105,6 +108,50 @@ impl Replica {
             clock,
             changes,
         })
+    }
+
+    /// A picture shown beside a session, such as the brief's drawing in
+    /// Compare: a model of its own that no host session holds, read-only,
+    /// so the host refuses whatever is sent for it.
+    pub(crate) fn picture(
+        model: Model,
+        title: &str,
+        clock: Arc<dyn Clock>,
+        changes: Changes,
+    ) -> Self {
+        let model = Arc::new(model);
+        let mut view = EditorView::new();
+        view.replace_model(&model);
+        view.tick(0.0);
+        let scene = Scene::new(view);
+        Self {
+            camera: scene.camera(),
+            results: scene.results_now(),
+            scene: SceneHandle::new(scene),
+            session: PICTURE,
+            model,
+            status: SessionStatus {
+                rev: 0,
+                title: title.to_owned(),
+                file: None,
+                dirty: false,
+                undo_steps: 0,
+                redo_steps: 0,
+                viewing: None,
+                read_only_why: Some(catchlight_editor_protocol::ReadOnly::Model),
+                save_problem: None,
+            },
+            queries: RefCell::default(),
+            selection: None,
+            selected_param: None,
+            tools: ToolState::default(),
+            mode: ModeState::default(),
+            panels: PanelState::default(),
+            presence: Outgoing::default(),
+            attending: Attending::default(),
+            clock,
+            changes,
+        }
     }
 
     /// Brings the copy to the session's current revision, keeping pose and

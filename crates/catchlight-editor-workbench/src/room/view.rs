@@ -34,6 +34,8 @@ pub enum ViewMode {
 pub enum Side {
     Live,
     Version(u64),
+    /// The brief's drawing ([`super::drawing`]).
+    Drawing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,7 +109,7 @@ impl CompareSide {
     }
 
     const fn ready(&self) -> bool {
-        matches!(self.side, Side::Live) || self.opened.is_some()
+        matches!(self.side, Side::Live | Side::Drawing) || self.opened.is_some()
     }
 }
 
@@ -169,6 +171,7 @@ impl Comparing {
 #[derive(Debug, Default)]
 pub struct State {
     pub(crate) compare: Option<Comparing>,
+    pub(crate) drawing: super::drawing::State,
     /// The history is read once per live revision and version.
     edits: RefCell<Option<EditsSince>>,
 }
@@ -325,9 +328,12 @@ fn divider_x(width: u32, wipe: f32) -> u32 {
     ((width as f32 * wipe.clamp(0.0, 1.0)).round() as u32).min(width)
 }
 
-/// Older first, Live last, so a compare reads from before to after.
+/// Older first, Live last, so a compare reads from before to after; the
+/// drawing is always B.
 const fn in_order(one: Side, other: Side) -> (Side, Side) {
     match (one, other) {
+        (Side::Drawing, _) => (other, one),
+        (_, Side::Drawing) => (one, other),
         (Side::Version(x), Side::Version(y)) if y < x => (other, one),
         (Side::Live, Side::Version(_)) => (other, one),
         _ => (one, other),
@@ -361,7 +367,8 @@ impl Replica {
             .flat_map(|c| [c.a.opened.as_mut(), c.b.opened.as_mut()])
             .flatten()
             .map(|viewing| &mut *viewing.replica);
-        held.into_iter().chain(sides)
+        let drawing = self.panels.view.drawing.replica.as_deref_mut();
+        held.into_iter().chain(sides).chain(drawing)
     }
 
     /// The camera is the one the last fit chose.
@@ -469,6 +476,7 @@ impl Workbench {
         match side.side {
             Side::Live => Some(live),
             Side::Version(_) => side.opened.as_ref().map(Viewing::replica),
+            Side::Drawing => live.panels.view.drawing.replica.as_deref(),
         }
     }
 
@@ -478,12 +486,10 @@ impl Workbench {
         which: Which,
     ) -> Option<&mut Replica> {
         let live = self.replica_mut(session)?;
-        let live_side = matches!(
-            live.panels.view.compare.as_ref()?.side(which).side,
-            Side::Live
-        );
-        if live_side {
-            return Some(live);
+        match live.panels.view.compare.as_ref()?.side(which).side {
+            Side::Live => return Some(live),
+            Side::Drawing => return live.panels.view.drawing.replica.as_deref_mut(),
+            Side::Version(_) => {}
         }
         live.panels
             .view
@@ -556,8 +562,8 @@ impl Workbench {
             ViewMode::Live => self.back_to_current(session),
             ViewMode::Version => {
                 let from_compare = self.comparing(session).and_then(|(a, b)| match (a, b) {
-                    (Side::Version(v), _) | (Side::Live, Side::Version(v)) => Some(v),
-                    (Side::Live, Side::Live) => None,
+                    (Side::Version(v), _) | (_, Side::Version(v)) => Some(v),
+                    _ => None,
                 });
                 let version = from_compare
                     .or_else(|| self.newest_version(session))
@@ -588,10 +594,10 @@ impl Workbench {
     /// while the model has no version.
     #[must_use]
     pub fn compare_default(&self, session: SessionId) -> Option<(Side, Side)> {
-        let list = self.versions_of(session);
-        let newest = list.versions.last()?;
+        let rounds = self.round_versions(session);
+        let newest = rounds.last()?;
         let unchanged = self.edits_since(session, newest) == Some(0);
-        match list.versions.iter().rev().nth(1) {
+        match rounds.iter().rev().nth(1) {
             Some(previous) if unchanged => Some((
                 Side::Version(previous.version),
                 Side::Version(newest.version),
@@ -634,6 +640,9 @@ impl Workbench {
         }
         self.known_side(session, a)?;
         self.known_side(session, b)?;
+        if a == Side::Drawing || b == Side::Drawing {
+            self.ensure_drawing(session)?;
+        }
         let shown = self
             .shown(session)
             .ok_or_else(|| crate::panels::official::no_session(session))?;
@@ -757,6 +766,9 @@ impl Workbench {
         side: Side,
     ) -> Result<(), Refusal> {
         self.known_side(session, side)?;
+        if side == Side::Drawing {
+            self.ensure_drawing(session)?;
+        }
         let compare = self
             .comparing_mut(session)
             .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "nothing is being compared"))?;
@@ -902,9 +914,11 @@ impl Workbench {
     }
 
     fn side_choices(&self, session: SessionId, selected: Option<Side>) -> Vec<SideChoice> {
-        let list = self.versions_of(session);
+        let rounds = self.round_versions(session);
+        let drawing = self.has_drawing(session).then_some(Side::Drawing);
         std::iter::once(Side::Live)
-            .chain(list.versions.iter().rev().map(|v| Side::Version(v.version)))
+            .chain(rounds.iter().rev().map(|v| Side::Version(v.version)))
+            .chain(drawing)
             .map(|side| SideChoice {
                 side,
                 label: self.side_label(session, side),
@@ -919,6 +933,7 @@ impl Workbench {
     pub fn side_label(&self, session: SessionId, side: Side) -> String {
         match side {
             Side::Version(version) => format!("v{version}"),
+            Side::Drawing => "Drawing".to_owned(),
             Side::Live => {
                 let list = self.versions_of(session);
                 let Some(newest) = list.versions.last() else {
@@ -936,6 +951,7 @@ impl Workbench {
     fn side_title(&self, session: SessionId, side: Side) -> String {
         match side {
             Side::Live => "The model as it is now, as your agent edits it".to_owned(),
+            Side::Drawing => "The brief’s drawing, as the character should look at rest".to_owned(),
             Side::Version(version) => self
                 .versions_of(session)
                 .versions
@@ -1257,7 +1273,15 @@ impl Workbench {
 
     /// The other side takes `from`'s pose while the pose is linked.
     fn link_pose(&mut self, session: SessionId, from: Which) {
-        if !self.comparing_state(session).is_some_and(|c| c.pose) {
+        let drawn = |c: &Comparing| {
+            [from, from.other()]
+                .iter()
+                .any(|&w| c.side(w).side == Side::Drawing)
+        };
+        if !self
+            .comparing_state(session)
+            .is_some_and(|c| c.pose && !drawn(c))
+        {
             return;
         }
         let Some(pose) = self.side_replica(session, from).map(Replica::pose_now) else {
@@ -1269,14 +1293,21 @@ impl Workbench {
     }
 
     /// The sides a change of `link` reaches: both while linked, else the
-    /// one the panels show. `None` outside a compare.
+    /// one the panels show; never the drawing, which only the camera
+    /// moves. `None` outside a compare.
     fn linked_sides(&self, session: SessionId, link: Link) -> Option<Vec<Which>> {
         let compare = self.comparing_state(session)?;
-        Some(if compare.linked(link) {
+        let sides = if compare.linked(link) {
             vec![Which::A, Which::B]
         } else {
             vec![compare.focus]
-        })
+        };
+        Some(
+            sides
+                .into_iter()
+                .filter(|&which| link == Link::Camera || compare.side(which).side != Side::Drawing)
+                .collect(),
+        )
     }
 
     /// Poses every side the pose reaches: the shown model, or both sides
