@@ -15,6 +15,8 @@ import type {
   CompareLayout,
   Comparing,
   ChangedRead,
+  FrameDraw,
+
   Link,
   Looping,
   ReviewAuthor,
@@ -88,6 +90,13 @@ interface Held {
   sound?: Uint8Array;
 }
 
+/** The brief's drawing, a picture only: one drawing pixel to a world unit, centred on the origin. */
+export interface RoomDrawing {
+  url: string;
+  width: number;
+  height: number;
+}
+
 /** A compare, with what only the page keeps of it. */
 interface Compare extends Comparing {
   /** The side the panels and a clip unlinked in time follow. */
@@ -98,8 +107,10 @@ interface Compare extends Comparing {
 
 export interface RoomPane {
   which: Which | undefined;
-  /** `undefined` while its version opens. */
+  /** `undefined` while its version opens, and for the drawing. */
   session: Session | undefined;
+  /** The drawing, on the side that shows it. */
+  drawing?: RoomDrawing;
 }
 
 export interface RoomState {
@@ -145,6 +156,17 @@ export interface RoomState {
   lookAtOption(comment: number, version: number): Promise<void>;
   pick(thread: ThreadId, version: number): Promise<void>;
   showAllChanges(all: boolean): void;
+  /** Opens or closes the round card's summary, changes and checks. */
+  showRoundDetail(open: boolean): void;
+  /** Opens or closes the checks under their line. */
+  showCheckDetails(open: boolean): void;
+  /**
+   * The round's rest pose beside the brief's drawing, side by side, at the
+   * drawing's own size, on the first place the rest check found to differ.
+   */
+  compareWithDrawing(): void;
+  /** The stage's height in CSS pixels, which the drawing is shown at its own size by. */
+  setStageHeight(height: number): void;
 
   setViewMode(mode: ViewMode): void;
   holdVersion(version: number): void;
@@ -233,6 +255,10 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
   const [allChanges, setAllChanges] = useState(false);
   const [checks, setChecks] = useState<{ version: number; run: CheckRun | null }>();
   const [liveEdits, setLiveEdits] = useState<number | null>(null);
+  const [detail, setDetail] = useState<[number, boolean]>();
+  const [checksOpen, setChecksOpen] = useState<number>();
+  const [drawing, setDrawing] = useState<RoomDrawing>();
+  const [stageHeight, setStageHeight] = useState(0);
   const [pending, setPending] = useState(0);
   const [connecting, setConnecting] = useState(false);
   const [cameraAsk, setCameraAsk] = useState<{ camera: Camera; n: number }>();
@@ -264,6 +290,8 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
     setCompare(undefined);
     setChanged(undefined);
     setChecks(undefined);
+    setDetail(undefined);
+    setChecksOpen(undefined);
     loaded.current.clear();
   }, [live]);
 
@@ -283,7 +311,7 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
   const wanted = useMemo(() => {
     const want = new Set<number>();
     if (manual) return want;
-    if (compare) for (const side of [compare.a, compare.b]) if (side !== "live") want.add(side.version);
+    if (compare) for (const side of [compare.a, compare.b]) if (typeof side === "object") want.add(side.version);
     if (!compare && shownVersion !== undefined) want.add(shownVersion);
     return want;
   }, [compare, shownVersion, manual]);
@@ -322,19 +350,20 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
   }, [opened, editor]);
 
   const sideSession = useCallback(
-    (side: Side): Session | undefined => (side === "live" ? live : opened.get(side.version)),
+    (side: Side): Session | undefined =>
+      side === "live" ? live : side === "drawing" ? undefined : opened.get(side.version),
     [live, opened],
   );
   const panes = useMemo<RoomPane[]>(() => {
     if (manual || !live) return [{ which: undefined, session: live }];
-    if (compare)
-      return [
-        { which: "A", session: sideSession(compare.a) },
-        { which: "B", session: sideSession(compare.b) },
-      ];
+    if (compare) {
+      const pane = (which: Which, side: Side): RoomPane =>
+        side === "drawing" && drawing ? { which, session: undefined, drawing } : { which, session: sideSession(side) };
+      return [pane("A", compare.a), pane("B", compare.b)];
+    }
     if (shownVersion !== undefined) return [{ which: undefined, session: opened.get(shownVersion) }];
     return [{ which: undefined, session: live }];
-  }, [manual, live, compare, shownVersion, opened, sideSession]);
+  }, [manual, live, compare, shownVersion, opened, sideSession, drawing]);
   const shown = compare
     ? panes[compare.focus === "A" ? 0 : 1]?.session
     : panes[0]?.session;
@@ -615,12 +644,14 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
     if (sameSide(a, b)) throw new Error("Choose two different versions to compare.");
     if (manual) throw new Error("Turn off Manual mode to compare versions.");
     for (const side of [a, b])
-      if (side !== "live" && !knownNow.current.versions.some((v) => v.version === side.version))
+      if (side === "drawing") {
+        if (!drawingNow.current) throw new Error("This character has no drawing to compare with.");
+      } else if (side !== "live" && !knownNow.current.versions.some((v) => v.version === side.version))
         throw new Error(`Version ${side.version} is not among this model's versions.`);
     setCompare((was) => {
       const focus: Which =
         (was === undefined && shownVersion === undefined && b === "live") ||
-        (shownVersion !== undefined && b !== "live" && b.version === shownVersion)
+        (shownVersion !== undefined && typeof b === "object" && b.version === shownVersion)
           ? "B"
           : "A";
       return {
@@ -689,7 +720,7 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
         } catch {
           // A history that no longer reaches back only loses the notes.
         }
-        if (current) setChanged({ from, to, summary: diff.summary, notes });
+        if (current) setChanged({ from, to, summary: diff.summary, plain: diff.plain ?? [], notes });
       } catch (cause) {
         if (current) setChanged({ from, to, error: cause instanceof Error ? cause.message : String(cause) });
       }
@@ -700,7 +731,7 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
   }, [live, pairKey, editor]);
 
   // The checks the agent kept beside the round's version.
-  const roundVersion = pair?.[1];
+  const roundVersion = show0.card?.version;
   useEffect(() => {
     if (!live || roundVersion === undefined) {
       setChecks(undefined);
@@ -719,6 +750,54 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
       current = false;
     };
   }, [live, roundVersion, versions]);
+
+  // The brief's drawing, from the character job; none when the host keeps no job.
+  useEffect(() => {
+    if (!live) {
+      setDrawing(undefined);
+      return;
+    }
+    let current = true;
+    let made: string | undefined;
+    void (async () => {
+      try {
+        const reply = await live.queryServerWith({ cmd: "character_job_file_get", key: "drawing" });
+        if (!reply.payload) throw new Error("no drawing");
+        const url = URL.createObjectURL(new Blob([reply.payload as BlobPart]));
+        made = url;
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        if (current) setDrawing({ url, width: image.naturalWidth, height: image.naturalHeight });
+        else URL.revokeObjectURL(url);
+      } catch {
+        if (made) URL.revokeObjectURL(made);
+        made = undefined;
+        if (current) setDrawing(undefined);
+      }
+    })();
+    return () => {
+      current = false;
+    };
+  }, [live, versions]);
+  // The drawing shown last stays until another replaces it.
+  const drawnUrl = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const was = drawnUrl.current;
+    drawnUrl.current = drawing?.url;
+    if (was && was !== drawing?.url) URL.revokeObjectURL(was);
+  }, [drawing]);
+  useEffect(
+    () => () => {
+      if (drawnUrl.current) URL.revokeObjectURL(drawnUrl.current);
+    },
+    [],
+  );
+  const drawingNow = useLatest(drawing);
+  // A compare showing the drawing goes back to Live once there is none.
+  useEffect(() => {
+    if (!drawing && compare && (compare.a === "drawing" || compare.b === "drawing")) setCompare(undefined);
+  }, [drawing, compare]);
 
   // Edits on Live since the newest version, for its label and the default compare.
   const newest = versions.versions[versions.versions.length - 1];
@@ -758,15 +837,24 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
   const names = useMemo(() => {
     const named: Record<string, string> = {};
     if (!live) return named;
+    const name = (node: string) => {
+      if (named[node]) return;
+      const info = live.nodeInfo(node);
+      if (info) named[node] = info.name;
+    };
     for (const thread of known.review.threads)
       for (const comment of thread.comments)
-        for (const node of comment.place?.spot?.parts ?? comment.place?.parts ?? []) {
-          if (named[node]) continue;
-          const info = live.nodeInfo(node);
-          if (info) named[node] = info.name;
-        }
+        for (const node of comment.place?.spot?.parts ?? comment.place?.parts ?? []) name(node);
+    const run = checks?.run;
+    if (run)
+      for (const problem of [
+        ...(run.rest?.problems ?? []),
+        ...run.seams.problems,
+        ...(run.motion?.problems ?? []),
+      ])
+        for (const node of problem.parts ?? []) name(node);
     return named;
-  }, [live, known.review, revision]);
+  }, [live, known.review, revision, checks]);
 
   const working = useMemo<RoomWorking>(
     () => ({
@@ -792,7 +880,7 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
         ? {
             a: compare.a,
             b: compare.b,
-            ready: [!!panes[0]?.session, !!panes[1]?.session],
+            ready: [!!(panes[0]?.session ?? panes[0]?.drawing), !!(panes[1]?.session ?? panes[1]?.drawing)],
             layout: compare.layout,
             flip: compare.flip,
             camera: compare.camera,
@@ -804,9 +892,12 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
       changed: changed ?? null,
       all_changes: allChanges,
       checks: checks?.run ?? null,
+      checks_open: checksOpen ?? null,
+      detail: detail ?? null,
+      drawing: drawing !== undefined,
       names,
     }),
-    [animations, held, at, settings, looking, review?.focused, manual, compare, shownVersion, panes, liveEdits, changed, allChanges, checks, names],
+    [animations, held, at, settings, looking, review?.focused, manual, compare, shownVersion, panes, liveEdits, changed, allChanges, checks, checksOpen, detail, drawing, names],
   );
   const show = useMemo(() => editor.room.show(known, working), [editor, known, working]);
   const showNow = useLatest(show);
@@ -1034,6 +1125,30 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
           });
         }),
       showAllChanges: setAllChanges,
+      showRoundDetail(open) {
+        const version = showNow.current.card?.version;
+        if (version !== undefined) setDetail([version, open]);
+      },
+      showCheckDetails(open) {
+        setChecksOpen(open ? showNow.current.card?.version : undefined);
+      },
+      compareWithDrawing: () =>
+        guard(() => {
+          const version = showNow.current.card?.version;
+          const rest: Side = version === undefined ? "live" : { version };
+          compareSidesNow(rest, "drawing", "side_by_side");
+          setCompare((was) => (was ? { ...was, focus: "A", flip: "A" } : was));
+          for (const session of holding.current) session.releaseClip();
+          holding.current = [];
+          setHeld(undefined);
+          for (const session of [live, ...targetsNow.current]) session.clearInputs();
+          const run = checks?.version === version ? (checks?.run ?? null) : null;
+          const center = editor.room.restCenter(run);
+          // One drawing pixel to a pixel of the screen.
+          const height = stageHeight > 0 ? stageHeight : 1024;
+          setCameraAsk((was) => ({ camera: { center, height }, n: (was?.n ?? 0) + 1 }));
+        }),
+      setStageHeight,
 
       setViewMode: (mode) =>
         guard(() => {
@@ -1043,7 +1158,7 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
           } else if (mode === "version") {
             if (shownVersion !== undefined && !compare) return;
             const fromCompare = compare
-              ? [compare.a, compare.b].find((side): side is { version: number } => side !== "live")?.version
+              ? [compare.a, compare.b].find((side): side is { version: number } => typeof side === "object")?.version
               : undefined;
             const version = fromCompare ?? knownNow.current.versions[knownNow.current.versions.length - 1]?.version;
             if (version === undefined) throw new Error("Save a version to hold it or compare it.");
@@ -1053,7 +1168,7 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
             const sides: [Side, Side] | null =
               shownVersion !== undefined
                 ? [{ version: shownVersion }, "live"]
-                : editor.room.compareDefault(knownNow.current.versions, liveEdits === 0);
+                : editor.room.compareDefault(knownNow.current, liveEdits === 0);
             if (!sides) throw new Error("Save a version to hold it or compare it.");
             compareSidesNow(sides[0], sides[1], "side_by_side");
           }
@@ -1094,7 +1209,7 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
       async attachFrames(session, viewport, captureHere) {
         const asks = editor.room.frames(knownNow.current, session.id, viewport);
         const problems: string[] = [];
-        for (const { ask, draws } of asks) {
+        for (const { ask, draws, problem } of asks) {
           try {
             const images: number[] = [];
             for (const draw of draws) {
@@ -1113,30 +1228,31 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
             });
           } catch (cause) {
             const why = cause instanceof Error ? cause.message : String(cause);
-            const when = ask.to === null ? `${ask.from.toFixed(2)} s` : `${ask.from.toFixed(2)}–${ask.to.toFixed(2)} s`;
-            problems.push(`The frames for your comment at ${when} could not be attached: ${why}`);
+            problems.push(`${problem}: ${why}`);
           }
         }
         if (problems.length) fail.current(new Error(problems.join(" ")));
       },
     };
     // The actions read the newest state through refs; these are what a render shows.
-  }, [live, show, instrument, panes, compare, shown, at, pending, connecting, cameraAsk, checks, looking, shownVersion, liveEdits, manual, reviewer, review, editor, capture]);
+  }, [live, show, instrument, panes, compare, shown, at, pending, connecting, cameraAsk, checks, looking, shownVersion, liveEdits, manual, reviewer, review, editor, capture, stageHeight]);
+
 
   return <RoomContext.Provider value={state}>{children}</RoomContext.Provider>;
 }
 
 /**
- * One frame or sheet a comment names, drawn by the host; an editor in this
- * tab draws none, so the view on show is captured in its place.
+ * One frame, sheet or nudge a comment names, drawn by the host; an editor
+ * in this tab draws none, so the view on show is captured in place of a
+ * frame. A nudge cannot be captured.
  */
 async function drawFrame(
   session: Session,
-  command: Extract<Parameters<Session["queryServerWith"]>[0], { cmd: "clip_render" }> | { cmd: "clip_render"; session?: number },
-  fallback: typeof command | null,
+  command: FrameDraw["command"],
+  fallback: FrameDraw["fallback"],
   capture: (() => Promise<Blob>) | undefined,
 ): Promise<Uint8Array> {
-  const ask = async (render: typeof command): Promise<Uint8Array> => {
+  const ask = async (render: FrameDraw["command"]): Promise<Uint8Array> => {
     const { session: _session, ...rest } = render as { session?: number } & Record<string, unknown>;
     const reply = await session.queryServerWith(rest as Parameters<Session["queryServerWith"]>[0]);
     if (!reply.payload) throw new Error("the host drew no picture");
@@ -1152,7 +1268,7 @@ async function drawFrame(
         // Neither drew; the capture below may still.
       }
     }
-    if (!capture) throw first;
+    if (!capture || command.cmd !== "clip_render") throw first;
     return new Uint8Array(await (await capture()).arrayBuffer());
   }
 }

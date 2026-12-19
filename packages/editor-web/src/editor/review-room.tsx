@@ -220,6 +220,9 @@ export function ReviewRoom({ live, title, agentConnect, onManual, onError, befor
               onVerdict={(clip, verdict) => void room.setVerdict(clip, verdict)}
               onMore={room.showAllChanges}
               onCheck={(index) => void room.showCheck(index)}
+              onCheckDetails={room.showCheckDetails}
+              onCompareWithDrawing={room.compareWithDrawing}
+              onDetail={room.showRoundDetail}
               onOption={(comment, version) => void room.lookAtOption(comment, version)}
               onPick={(thread, version) => void room.pick(thread, version)}
             />

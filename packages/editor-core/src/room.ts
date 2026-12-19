@@ -3,7 +3,7 @@
  * rounds, review clips and comments. The native Editor shows the same
  * answers. Everything here is worked out by the wasm module from what the
  * page passes in; the page reads the host and keeps the room's working
- * state. These types mirror `catchlight_editor_view::room`.
+ * state. These types mirror `catchlight_editor_room`.
  */
 
 import type {
@@ -11,6 +11,7 @@ import type {
   CheckLevel,
   CheckProblem,
   CheckRun,
+  ClipMoment,
   Command,
   EditHistoryEntry,
   NodeId,
@@ -25,7 +26,8 @@ import type {
 
 export type Which = "A" | "B";
 /** What one side of a compare shows. */
-export type Side = "live" | { version: number };
+/** A saved version, Live, or the brief's drawing, which is a picture only. */
+export type Side = "live" | "drawing" | { version: number };
 export type ViewMode = "live" | "version" | "compare";
 export type CompareLayout = "side_by_side" | "wipe" | "flip";
 export type Link = "camera" | "pose" | "time";
@@ -102,7 +104,10 @@ export interface Comparing {
 export interface ChangedRead {
   from: number;
   to: number;
+  /** The diff's lines for the agent, item by item. */
   summary?: string[];
+  /** The diff's lines for the person, in plain words. */
+  plain?: string[];
   notes?: Array<[ReviewAuthor | null, string]>;
   error?: string | null;
   reading?: boolean;
@@ -126,7 +131,13 @@ export interface RoomWorking {
   changed?: ChangedRead | null;
   all_changes?: boolean;
   checks?: CheckRun | null;
-  /** Part names, for the chips of comments with a spot. */
+  /** The round whose checks show under their line. */
+  checks_open?: number | null;
+  /** The round whose detail the person opened or closed, and which. */
+  detail?: [number, boolean] | null;
+  /** The character job has a drawing to compare with. */
+  drawing?: boolean;
+  /** Part names, for the chips of comments with a spot and the checks. */
   names?: Record<NodeId, string>;
 }
 
@@ -162,13 +173,32 @@ export interface WhatChanged {
 export interface CheckLine {
   index: number;
   level: CheckLevel;
+  /** In plain words. */
   text: string;
+  /** The agent's own line. */
+  detail: string;
+}
+
+export type CheckKind = "rest" | "seams" | "motion";
+
+export interface CheckGroup {
+  check: CheckKind;
+  level: CheckLevel;
+  line: string;
+  /** "Compare with the drawing", on a rest check that did not pass. */
+  compare: string | null;
+  problems: CheckLine[];
 }
 
 export interface RoundChecks {
   line: string;
+  /** The agent's own line. */
+  title: string;
   level: CheckLevel;
-  problems: CheckLine[];
+  failed: boolean;
+  open: boolean;
+  toggle: string;
+  groups: CheckGroup[];
 }
 
 export interface VerdictButton {
@@ -184,6 +214,9 @@ export interface RoundClip {
   title: string;
   length_text: string;
   verdict: Verdict | null;
+  from: "hand" | "threads" | "accepted" | null;
+  /** Why it shows that verdict. */
+  why: string | null;
   buttons: [VerdictButton, VerdictButton];
   playing: boolean;
   play: string;
@@ -218,6 +251,9 @@ export interface RoundCard {
   no_clips: string | null;
   questions: QuestionView[];
   checks: RoundChecks | null;
+  /** The summary, what changed and the checks show. */
+  detail: boolean;
+  detail_toggle: string;
 }
 
 export interface ClipItem {
@@ -335,6 +371,8 @@ export interface RoomShow {
   card: RoundCard | null;
   /** The version the round's changes count from, and the round's. */
   round_pair: [number, number] | null;
+  /** The round's changes item by item, as the agent reads them. */
+  raw_changes: { heading: string; lines: string[] } | null;
   timeline: Timeline;
   /** `null` in manual mode, which shows Live. */
   switch: { buttons: [ViewButton, ViewButton, ViewButton] } | null;
@@ -347,9 +385,9 @@ export interface FrameAsk {
   thread: ThreadId;
   comment: number;
   body: string;
-  clip: number;
-  from: number;
-  to: number | null;
+  /** `null` for a nudge made at the thread's pose. */
+  moment: ClipMoment | null;
+  nudged: boolean;
   revision: number;
   version: number | null;
   camera: Camera | null;
@@ -361,7 +399,7 @@ export interface FrameAsk {
 
 /** A picture to draw, and what to draw it with when the host refuses the first. */
 export interface FrameDraw {
-  command: Extract<Command, { cmd: "clip_render" }>;
+  command: Extract<Command, { cmd: "clip_render" | "review_nudge_render" }>;
   fallback: Extract<Command, { cmd: "clip_render" }> | null;
 }
 
@@ -402,7 +440,7 @@ export class RoomRules {
   }
 
   /** The frames Send draws for each unsent comment at a moment or span. */
-  frames(known: RoomKnown, session: SessionId, viewport: [number, number]): Array<{ ask: FrameAsk; draws: FrameDraw[] }> {
+  frames(known: RoomKnown, session: SessionId, viewport: [number, number]): Array<{ ask: FrameAsk; draws: FrameDraw[]; problem: string }> {
     return this.#ask({ want: "frames", known, session, viewport });
   }
 
@@ -424,8 +462,8 @@ export class RoomRules {
     return this.#ask({ want: "edits_since", entries, current, rev });
   }
 
-  compareDefault(versions: readonly VersionInfo[], unchanged: boolean): [Side, Side] | null {
-    return this.#ask({ want: "compare_default", versions, unchanged });
+  compareDefault(known: RoomKnown, unchanged: boolean): [Side, Side] | null {
+    return this.#ask({ want: "compare_default", known, unchanged });
   }
 
   /** The seconds playing loops over, for a clip ending at `end`. */
@@ -456,14 +494,21 @@ export class RoomRules {
     return this.#ask({ want: "check", run, index });
   }
 
+  /** Where comparing with the drawing looks first: the first place the rest check found to differ, else the drawing's middle. */
+  restCenter(run: CheckRun | null): [number, number] {
+    return this.#ask({ want: "rest_center", run });
+  }
+
   connect(title: string | undefined, taste: string | undefined): ConnectCard {
     return this.#ask({ want: "connect", title: title ?? null, taste: taste ?? null });
   }
 }
 
 export function sameSide(a: Side, b: Side): boolean {
-  return a === "live" ? b === "live" : b !== "live" && a.version === b.version;
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  return a.version === b.version;
 }
+
 
 export function sameClip(a: ClipRef | undefined, b: ClipRef | undefined): boolean {
   if (!a || !b) return false;

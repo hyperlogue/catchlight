@@ -5171,6 +5171,90 @@
     display: inline-flex;
     gap: 3px;
   }
+  .catchlight [data-catchlight-verdict-why] {
+    flex: 1 1 100%;
+    text-align: right;
+    color: var(--cl-text-dim);
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-round-card] [data-catchlight-link] {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--cl-text-secondary);
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+  }
+  .catchlight [data-catchlight-round-card] [data-catchlight-link]:hover {
+    color: var(--cl-text);
+  }
+  .catchlight [data-catchlight-round-checks] {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--cl-divider);
+  }
+  .catchlight [data-catchlight-round-checks-line] {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--cl-text-secondary);
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+  }
+  .catchlight [data-catchlight-round-checks-line] span {
+    flex: 1;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-round-checks-line] :is(small, svg) {
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-round-checks][data-failed] [data-catchlight-round-checks-line] :is(span, svg) {
+    color: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-compare-drawing] {
+    margin-left: 18px;
+  }
+  .catchlight [data-catchlight-check-group] {
+    padding-left: 18px;
+    font-size: 12px;
+    color: var(--cl-text-secondary);
+  }
+  .catchlight [data-catchlight-check-group] p {
+    margin: 4px 0 0;
+  }
+  .catchlight [data-catchlight-check-group][data-level="fail"] p,
+  .catchlight [data-catchlight-check-group] li[data-level="fail"] [data-catchlight-link] {
+    color: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-check-group] ul {
+    list-style: none;
+    margin: 2px 0;
+    padding-left: 8px;
+  }
+  .catchlight [data-catchlight-round-detail] {
+    margin-top: 4px;
+  }
+  .catchlight [data-catchlight-drawing-pane] {
+    overflow: hidden;
+  }
+  .catchlight [data-catchlight-drawing-pane] img {
+    position: absolute;
+    max-width: none;
+    pointer-events: none;
+    user-select: none;
+  }
+
   .catchlight :is([data-catchlight-verdicts] button, [data-catchlight-option], [data-catchlight-pick]) {
     height: 24px;
     padding: 0 8px;

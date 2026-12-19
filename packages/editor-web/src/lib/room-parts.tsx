@@ -69,7 +69,7 @@ export function RoundsStrip({
       if (!Number.isFinite(dragged)) return;
       e.preventDefault();
       const side: Side = { version: dragged };
-      if (onto === "live" || onto.version !== dragged) onCompare(side, onto);
+      if (typeof onto === "string" || onto.version !== dragged) onCompare(side, onto);
     },
   });
   return (
@@ -221,6 +221,9 @@ export function RoundCard({
   onVerdict,
   onMore,
   onCheck,
+  onCheckDetails,
+  onCompareWithDrawing,
+  onDetail,
   onOption,
   onPick,
 }: {
@@ -230,10 +233,15 @@ export function RoundCard({
   onVerdict: (clip: number, verdict: Verdict) => void;
   onMore: (all: boolean) => void;
   onCheck: (index: number) => void;
+  onCheckDetails: (open: boolean) => void;
+  onCompareWithDrawing: () => void;
+  onDetail: (open: boolean) => void;
   onOption: (comment: number, version: number) => void;
   onPick: (thread: number, version: number) => void;
 }) {
-  const changed = card.changed;
+  const changed = card.detail ? card.changed : null;
+  const checks = card.checks;
+  const compare = checks?.groups.find((group) => group.compare)?.compare;
   return (
     <section data-catchlight-round-card="" aria-label={card.heading}>
       <header>
@@ -241,7 +249,7 @@ export function RoundCard({
         <strong>{card.heading}</strong>
         <small>{card.by}</small>
       </header>
-      {card.summary && <p data-catchlight-round-summary="">{card.summary}</p>}
+      {card.detail && card.summary && <p data-catchlight-round-summary="">{card.summary}</p>}
       {changed && (
         <div data-catchlight-round-changed="">
           <h4>
@@ -265,22 +273,6 @@ export function RoundCard({
             <button type="button" data-catchlight-link="" onClick={() => onMore(changed.more!.all)}>
               {changed.more.label}
             </button>
-          )}
-        </div>
-      )}
-      {card.checks && (
-        <div data-catchlight-round-checks="" data-level={card.checks.level}>
-          <p>{card.checks.line}</p>
-          {card.checks.problems.length > 0 && (
-            <ul>
-              {card.checks.problems.map((problem) => (
-                <li key={problem.index} data-level={problem.level}>
-                  <button type="button" data-catchlight-link="" onClick={() => onCheck(problem.index)}>
-                    {problem.text}
-                  </button>
-                </li>
-              ))}
-            </ul>
           )}
         </div>
       )}
@@ -311,9 +303,52 @@ export function RoundCard({
                 </button>
               ))}
             </div>
+            {clip.why && <small data-catchlight-verdict-why="">{clip.why}</small>}
           </li>
         ))}
       </ol>
+      {checks && (
+        <div data-catchlight-round-checks="" data-failed={checks.failed ? "" : undefined} data-open={checks.open ? "" : undefined}>
+          <button
+            type="button"
+            data-catchlight-round-checks-line=""
+            aria-expanded={checks.open}
+            title={checks.title}
+            onClick={() => onCheckDetails(!checks.open)}
+          >
+            <Icon name="check" width="12" height="12" />
+            <span>{checks.line}</span>
+            <small>{checks.toggle}</small>
+          </button>
+          {compare && (
+            <button type="button" data-catchlight-link="" data-catchlight-compare-drawing="" onClick={onCompareWithDrawing}>
+              <Icon name="composite" width="12" height="12" />
+              {compare}
+            </button>
+          )}
+          {checks.open &&
+            checks.groups.map((group) => (
+              <div key={group.check} data-catchlight-check-group={group.check} data-level={group.level}>
+                <p>{group.line}</p>
+                {group.problems.length > 0 && (
+                  <ul>
+                    {group.problems.map((problem) => (
+                      <li key={problem.index} data-level={problem.level}>
+                        <button type="button" data-catchlight-link="" title={problem.detail} onClick={() => onCheck(problem.index)}>
+                          {problem.text}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))}
+        </div>
+      )}
+      <button type="button" data-catchlight-link="" data-catchlight-round-detail="" aria-expanded={card.detail} onClick={() => onDetail(!card.detail)}>
+        {card.detail_toggle}
+      </button>
+
       {card.questions.map((question) => (
         <div key={question.comment} data-catchlight-question="">
           <header>

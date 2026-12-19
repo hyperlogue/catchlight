@@ -43,6 +43,58 @@ function useSpots(): Array<[number, number]> {
   return spots;
 }
 
+/**
+ * The brief's drawing through the view's camera: one drawing pixel to a
+ * world unit, centred on the origin, as the rest check lays it over the
+ * world. A picture only; nothing poses or plays it.
+ */
+function DrawingPane({
+  pane,
+  view,
+  style,
+  label,
+}: {
+  pane: RoomPane;
+  view: ViewportCamera;
+  style: CSSProperties | undefined;
+  label: string | undefined;
+}) {
+  const room = useRoom();
+  const box = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<Size>({ width: 0, height: 0 });
+  useEffect(() => {
+    const node = box.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const drawing = pane.drawing!;
+  const [left, top] = screenAt(view.camera, size, [-drawing.width / 2, drawing.height / 2]);
+  const scale = size.height > 0 ? size.height / view.camera.height : 0;
+  return (
+    <div
+      ref={box}
+      data-catchlight-room-pane={pane.which ?? ""}
+      data-catchlight-drawing-pane=""
+      style={style}
+      onPointerDownCapture={() => pane.which && room?.focusSide(pane.which)}
+    >
+      {size.height > 0 && (
+        <img
+          src={drawing.url}
+          alt="The brief’s drawing"
+          draggable={false}
+          style={{ left, top, width: drawing.width * scale, height: drawing.height * scale }}
+        />
+      )}
+      {label && <span data-catchlight-pane-label="">{label}</span>}
+    </div>
+  );
+}
+
 function Pane({
   pane,
   view,
@@ -119,6 +171,19 @@ export function RoomStage({ canvas, onError, onCameras }: RoomStageProps) {
   const stage = useRef<HTMLDivElement>(null);
   const [wiping, setWiping] = useState(false);
 
+  // The stage's height, at which the drawing shows at its own size.
+  const setStageHeight = room?.setStageHeight;
+  useEffect(() => {
+    const node = stage.current;
+    if (!node || !setStageHeight) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setStageHeight(entry.contentRect.height);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [setStageHeight, room !== undefined]);
+
+
   // A clip's own camera, and a place's camera asked for, move every pane.
   const clipCamera = room?.clipCamera;
   useEffect(() => {
@@ -165,17 +230,27 @@ export function RoomStage({ canvas, onError, onCameras }: RoomStageProps) {
       data-layout={layout ?? "single"}
       data-panes={room.panes.length}
     >
-      {room.panes.map((pane, at) => (
-        <Pane
-          key={pane.which ?? "single"}
-          pane={pane}
-          view={views[at] ?? a}
-          style={styleOf(pane.which)}
-          label={labelOf(pane.which)}
-          canvas={at === 0 ? canvas : undefined}
-          onError={onError}
-        />
-      ))}
+      {room.panes.map((pane, at) =>
+        pane.drawing ? (
+          <DrawingPane
+            key={pane.which ?? "single"}
+            pane={pane}
+            view={views[at] ?? a}
+            style={styleOf(pane.which)}
+            label={labelOf(pane.which)}
+          />
+        ) : (
+          <Pane
+            key={pane.which ?? "single"}
+            pane={pane}
+            view={views[at] ?? a}
+            style={styleOf(pane.which)}
+            label={labelOf(pane.which)}
+            canvas={at === 0 ? canvas : undefined}
+            onError={onError}
+          />
+        ),
+      )}
       {layout === "wipe" && room.show.compare?.divider && (
         <i
           data-catchlight-wipe=""
