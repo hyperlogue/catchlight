@@ -175,6 +175,7 @@ impl CharacterJobs<'_> {
                         warnings: rigged.warnings,
                         carried: rigged.carried,
                         not_carried: rigged.not_carried,
+                        notes: rigged.notes,
                         saved: rigged.saved,
                     },
                     rev: rigged.rev,

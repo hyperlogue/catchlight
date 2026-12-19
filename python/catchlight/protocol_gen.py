@@ -7453,6 +7453,9 @@ class ResponseBodyCharacterJobRigged:
     # What was set by hand since the last rig that this one could not
     # carry, such as a mesh edit, for the author to do again.
     not_carried: list[str] = field(default_factory=list)
+    # What to know about the rig before working on it, such as how
+    # its arms are drawn.
+    notes: list[str] = field(default_factory=list)
     # The version the model was saved as first, when it held anything.
     saved: VersionInfo | None = None
 

@@ -376,6 +376,10 @@ pub enum ResponseBody {
         /// carry, such as a mesh edit, for the author to do again.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         not_carried: Vec<String>,
+        /// What to know about the rig before working on it, such as how
+        /// its arms are drawn.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
         /// The version the model was saved as first, when it held anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved: Option<VersionInfo>,

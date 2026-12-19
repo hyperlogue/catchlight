@@ -3535,6 +3535,11 @@ export type ResponseBody =
      */
     not_carried?: Array<string>,
     /**
+     * What to know about the rig before working on it, such as how
+     * its arms are drawn.
+     */
+    notes?: Array<string>,
+    /**
      * The version the model was saved as first, when it held anything.
      */
     saved?: VersionInfo | null,

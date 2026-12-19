@@ -861,6 +861,7 @@ pub fn describe(body: &ResponseBody) -> String {
             warnings,
             carried,
             not_carried,
+            notes,
             saved,
         } => {
             let mut out = format!("rigged {name}; `undo` takes it back\n");
@@ -882,6 +883,9 @@ pub fn describe(body: &ResponseBody) -> String {
             }
             for warning in warnings {
                 let _ = writeln!(out, "warning: {warning}");
+            }
+            for note in notes {
+                let _ = writeln!(out, "note: {note}");
             }
             out
         }

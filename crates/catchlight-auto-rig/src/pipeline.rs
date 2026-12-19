@@ -658,4 +658,83 @@ mod tests {
         // Without a mouth rig or brows, every emotion still sets the lids.
         assert_eq!(names, ["happy", "angry", "sad", "relaxed", "surprised"]);
     }
+
+    #[test]
+    fn a_build_marks_the_zones_without_the_long_hair_and_the_chest_above_the_waist() {
+        use catchlight_extension_humanoid::{Body, Humanoid};
+        let mut stack = character();
+        stack.layers.retain(|layer| !layer.name.contains("hair"));
+        let hair = |name: &str, place: [f64; 4]| {
+            let size = (place[3] as usize, place[2] as usize);
+            let image = crate::grid::Rgba8::new(size.0, size.1, [90, 60, 120, 255]);
+            crate::rig::layers::Layer::new(name, place, image)
+        };
+        // The back hair hangs past the waist; the front hair stays on the head.
+        stack
+            .layers
+            .insert(0, hair("back hair", [85.0, 20.0, 130.0, 310.0]));
+        stack
+            .layers
+            .push(hair("front hair", [100.0, 30.0, 100.0, 40.0]));
+        let stack = Stack::new(stack.world, stack.layers);
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let model = Character::from_stack(stack, reference, false)
+            .unwrap()
+            .build(&ExpressionArt::default())
+            .unwrap();
+
+        let humanoid = model.extension::<Humanoid>().unwrap();
+        let zone = |name: &str| -> Vec<String> {
+            humanoid
+                .zone(name)
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect()
+        };
+        assert!(
+            zone("head")
+                .iter()
+                .any(|id| id.starts_with("mg-front-hair"))
+        );
+        assert!(!zone("head").iter().any(|id| id.starts_with("mg-back-hair")));
+        assert!(zone("face").contains(&"mg-face".to_owned()));
+        assert!(!zone("face").iter().any(|id| id.contains("hair")));
+        assert_eq!(zone("full_body"), ["mg-body"]);
+        assert!(model.extension_warnings().is_empty());
+
+        let body = Body::at_rest(&model).unwrap();
+        let (head, face, full) = (
+            body.head.unwrap(),
+            body.face.unwrap(),
+            body.full_body.unwrap(),
+        );
+        let face_height = face.max.y - face.min.y;
+        assert!(
+            head.min.y > face.min.y - 0.6 * face_height,
+            "{head:?} {face:?}"
+        );
+        assert!(head.max.y >= face.max.y && full.min.y < head.min.y);
+        let (chest, waist) = (body.chest.unwrap(), body.waist.unwrap());
+        assert!(head.min.y > chest.y && chest.y > waist.y && waist.y > full.min.y);
+        assert!((chest.x - waist.x).abs() < 0.2 * face_height);
+        assert!(crate::notes(&model).is_empty());
+    }
+
+    #[test]
+    fn a_hand_without_its_arm_is_named_in_the_notes() {
+        let mut stack = portrait().stack;
+        let image = crate::grid::Rgba8::new(24, 16, [230, 190, 170, 255]);
+        let hand = crate::rig::layers::Layer::new("hand-l", [214.0, 250.0, 16.0, 24.0], image);
+        stack.layers.push(hand);
+        let stack = Stack::new(stack.world, stack.layers);
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let model = Character::from_stack(stack, reference, false)
+            .unwrap()
+            .build(&ExpressionArt::default())
+            .unwrap();
+        let notes = crate::notes(&model);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("`wrist_left_bend`"), "{notes:?}");
+    }
 }

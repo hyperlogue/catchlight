@@ -285,6 +285,8 @@ pub struct Rigged {
     /// What was set by hand since the last rig that this one could not
     /// carry, to do again.
     pub not_carried: Vec<String>,
+    /// What to know about the rig, from [`catchlight_auto_rig::notes`].
+    pub notes: Vec<String>,
     /// The version saved of the model it replaced, when that held anything.
     pub saved: Option<VersionInfo>,
     /// The session's revision with the model installed.
@@ -1591,6 +1593,7 @@ impl<'a> CharacterJobs<'a> {
             textures: part_textures(&model.model),
             made: None,
         };
+        let notes = catchlight_auto_rig::notes(&model.model);
         let installed = self.install(session, &model, rigging, hand)?;
         let (saved, carried) = installed.value;
         self.editor.notify(Event::CharacterJobChanged { session });
@@ -1599,6 +1602,7 @@ impl<'a> CharacterJobs<'a> {
             warnings,
             carried: carried.carried,
             not_carried: carried.not_carried,
+            notes,
             saved,
             rev: installed.rev,
         })
