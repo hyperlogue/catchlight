@@ -142,8 +142,9 @@ pub struct RoomLayout {
     pub tools: [RailButton; 2],
     /// Inspect is unfolded.
     pub inspect: bool,
-    /// Folds and unfolds Inspect, with its key.
+    /// Inspect's header's tooltip.
     pub inspect_title: &'static str,
+
     /// Inspect's Model and History tabs.
     pub inspect_tabs: Vec<crate::modes::workspace::TabButton<InspectTab>>,
     pub inspect_tab: InspectTab,
@@ -214,11 +215,8 @@ impl Room {
                 ),
             ],
             inspect: self.inspect,
-            inspect_title: if self.inspect {
-                "Fold Inspect (I)"
-            } else {
-                "Inspect the model's parts and history, read-only (I)"
-            },
+            inspect_title: "Read-only: the parts and the history. Comment on anything to ask \
+                            your agent for a change.",
             inspect_tabs: vec![
                 inspect_tab(InspectTab::Model, "Model"),
                 inspect_tab(InspectTab::History, "History"),

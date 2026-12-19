@@ -191,7 +191,6 @@ impl View {
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timed = crate::frames::timed("inspect");
-        let t = &TOKENS;
         let Some(view) = self.watch.get(&self.bench, cx) else {
             return div().into_any_element();
         };
@@ -215,15 +214,7 @@ impl Render for View {
             })
             .collect();
         let tree = column()
-            .child(
-                column()
-                    .gap(px(2.0))
-                    .px(px(10.0))
-                    .pt(px(10.0))
-                    .pb(px(6.0))
-                    .child(div().text_color(t.text).child(view.title))
-                    .child(Label::hint(view.hint).small(true)),
-            )
+            .pt(px(6.0))
             .children(view.empty.as_ref().map(empty_state))
             // The picked node's properties come first: the tree runs long.
             .children(
@@ -231,13 +222,8 @@ impl Render for View {
                     .as_ref()
                     .map(|properties| self.properties(properties, &acts)),
             )
-            .children(view.pick.map(|pick| {
-                div()
-                    .px(px(10.0))
-                    .pb(px(10.0))
-                    .child(Label::hint(pick).small(true))
-            }))
-            .child(column().gap(px(1.0)).px(px(4.0)).pb(px(8.0)).children(rows));
+            .child(
+column().gap(px(1.0)).px(px(4.0)).pb(px(8.0)).children(rows));
         ScrollArea::new("inspect-scroll")
             .size_full()
             .handle(self.scroll.clone())

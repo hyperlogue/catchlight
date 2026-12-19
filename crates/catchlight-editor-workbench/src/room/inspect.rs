@@ -75,14 +75,10 @@ pub struct InspectProperties {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectView {
-    pub title: &'static str,
-    pub hint: &'static str,
     pub rows: Vec<InspectRow>,
     pub empty: Option<EmptyState>,
     /// The selection's, when a node is selected.
     pub properties: Option<InspectProperties>,
-    /// Said under the tree while nothing is selected.
-    pub pick: Option<&'static str>,
     /// The selected row, wherever it was picked, which the tree scrolls
     /// to show.
     pub reveal: Option<usize>,
@@ -246,12 +242,7 @@ impl Replica {
         }
         let properties = self.selection().and_then(|node| properties(self, node));
         InspectView {
-            title: "Inspect",
-            hint: "Read-only. Comment on anything to ask your agent for a change.",
             empty: out.is_empty().then_some(NO_NODES),
-            pick: properties
-                .is_none()
-                .then_some("Pick a part here or in the view to see its properties."),
             reveal: out.iter().position(|row| row.selected),
             rows: out,
             properties,

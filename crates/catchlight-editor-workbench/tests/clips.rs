@@ -1625,7 +1625,11 @@ fn a_drag_on_a_paused_frame_leaves_a_box_spot_that_reaches_the_comment() {
     let composer = wb.review_panel(session).unwrap().composer.unwrap();
     let place = composer.place.unwrap();
     assert!(place.label.ends_with(" · box"), "{}", place.label);
-    assert!(matches!(composer.target, ReviewTarget::Node { .. }));
+    assert_eq!(
+        composer.target,
+        ReviewTarget::Model,
+        "a box is about a place, not the part at its middle"
+    );
     let shown = wb.shown(session).unwrap().scene().lock().spots().to_vec();
     assert_eq!(shown, drawn, "drawn after the drag as during it");
 
@@ -1636,6 +1640,11 @@ fn a_drag_on_a_paused_frame_leaves_a_box_spot_that_reaches_the_comment() {
         panic!()
     };
     let opened = review.threads.iter().find(|t| t.thread == thread).unwrap();
+    assert_eq!(
+        opened.target,
+        ReviewTarget::Model,
+        "the thread heads Whole model"
+    );
     let spot = opened.comments[0].place.clone().unwrap().spot.unwrap();
     let wb = &bench.workbench;
     let scene = wb.shown(session).unwrap().scene().clone();

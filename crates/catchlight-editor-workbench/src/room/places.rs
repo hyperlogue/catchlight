@@ -250,22 +250,20 @@ impl Workbench {
             let world = shown.world_at(spotting.from);
             places::spot_at(world.into(), shown.parts_at(world))
         };
-        let Some(front) = spot.parts.first().cloned() else {
-            if !spotting.moved {
-                self.follow_spots();
-                return self.select_shown(session, None);
-            }
-            let mut place = self.place_now(session)?;
-            place.spot = Some(spot);
-            let target = self.shown_target(session);
-            return self.open_placed(session, target, place);
-        };
         let mut place = self.place_now(session)?;
-        let boxed = spotting.moved;
+        if spotting.moved {
+            // A box is about a place rather than one part: the comment is on
+            // the whole model, its spot keeping the parts under it. The
+            // selection stays, whose outline would read as a second box.
+            place.spot = Some(spot);
+            return self.open_placed(session, ReviewTarget::Model, place);
+        }
+        let Some(front) = spot.parts.first().cloned() else {
+            self.follow_spots();
+            return self.select_shown(session, None);
+        };
         place.spot = Some(spot);
-        // A point picks its part; a box covers several, and the selection's
-        // outline would read as a second box.
-        if !boxed && let Some(shown) = self.shown_mut(session) {
+        if let Some(shown) = self.shown_mut(session) {
             shown.set_selection(Some(front.clone()));
         }
         self.open_placed(session, ReviewTarget::Node { node: front }, place)
