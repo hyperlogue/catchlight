@@ -922,7 +922,7 @@ fn status_bar(seen: &Seen) -> AnyElement {
             row()
                 .gap(px(16.0))
                 .children(seen.jobs.iter().map(|job| format!("{job}…")))
-                .child(
+                .children(save.as_ref().map(|save| {
                     row()
                         .gap(px(6.0))
                         .child(div().size(px(7.0)).rounded_full().bg(if save.dirty {
@@ -930,8 +930,8 @@ fn status_bar(seen: &Seen) -> AnyElement {
                         } else {
                             TOKENS.ok
                         }))
-                        .child(save.text.clone()),
-                ),
+                        .child(save.text.clone())
+                })),
         )
         .into_any_element()
 }

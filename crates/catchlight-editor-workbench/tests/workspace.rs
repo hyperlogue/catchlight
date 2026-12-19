@@ -335,7 +335,7 @@ fn viewing_a_version_holds_every_edit_but_review() {
             && !toolbar.undo.unwrap().enabled
             && !toolbar.redo.unwrap().enabled
     );
-    assert_eq!(wb.status_bar().save.text, VIEWING_STATE);
+    assert_eq!(wb.status_bar().save.unwrap().text, VIEWING_STATE);
     let modes = wb.replica(session).unwrap().mode_buttons();
     assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);
     assert!(wb.versions_view(session, 0).unwrap().banner.is_some());

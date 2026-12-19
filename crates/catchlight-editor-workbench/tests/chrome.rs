@@ -87,7 +87,9 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     let wb = &bench.workbench;
     let toolbar = wb.toolbar();
     assert!(toolbar.tabs.is_empty());
-    assert_eq!(wb.status_bar().save.text, "No model open");
+    let status = wb.status_bar();
+    assert_eq!(status.title, "No model open");
+    assert_eq!(status.save, None, "said once, on the left");
     assert!(!wb.menus().file[1][0].enabled && !toolbar.undo.unwrap().enabled);
     assert!(toolbar.versions.is_none() && toolbar.review.is_none());
     let file = wb.menus().file;
@@ -176,9 +178,9 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
     let tab = &toolbar.tabs[0];
     assert!(tab.current && tab.dirty);
     assert_eq!(tab.close_label, format!("Close {}", tab.title));
-    assert_eq!(wb.status_bar().save.text, "Not saved yet");
+    assert_eq!(wb.status_bar().save.unwrap().text, "Not saved yet");
     assert!(
-        wb.status_bar().save.dirty
+        wb.status_bar().save.unwrap().dirty
             && toolbar.undo.unwrap().enabled
             && !toolbar.redo.unwrap().enabled
     );
@@ -408,7 +410,10 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     let modes = canvas.modes.unwrap();
     assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);
     let toolbar = wb.toolbar();
-    assert_eq!(wb.status_bar().save.text, "Viewing a saved version");
+    assert_eq!(
+        wb.status_bar().save.unwrap().text,
+        "Viewing a saved version"
+    );
     assert!(!wb.menus().file[1][0].enabled && !toolbar.undo.unwrap().enabled);
     assert_eq!(toolbar.versions.unwrap().badge.as_deref(), Some("v1"));
     assert!(toolbar.review.is_some(), "review stays with the live model");

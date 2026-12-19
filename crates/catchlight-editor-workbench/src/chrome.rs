@@ -476,7 +476,9 @@ pub struct StatusBar {
     pub title: String,
     /// The selected part's name, after the title.
     pub selection: Option<String>,
-    pub save: SaveState,
+    /// Whether the model's edits are kept; `None` with no model open,
+    /// which the title says already.
+    pub save: Option<SaveState>,
 }
 
 /// The viewport's hint: a key, then what it and the wheel do.
@@ -1024,7 +1026,9 @@ impl Workbench {
         StatusBar {
             title,
             selection,
-            save: self.save_state(active),
+            save: active
+                .filter(|&s| self.tab(s).is_ok())
+                .map(|s| self.save_state(Some(s))),
         }
     }
 
