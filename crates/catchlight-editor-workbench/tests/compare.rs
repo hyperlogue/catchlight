@@ -404,6 +404,11 @@ fn a_flip_shows_one_side_and_turns_on_f_or_its_button() {
             .collect::<Vec<_>>(),
         ["A · v1"]
     );
+    assert_eq!(
+        view.labels[0].flip.as_deref(),
+        Some("Show B (F)"),
+        "the label is the viewport's flip button"
+    );
 
     assert!(
         wb.key_down(session, KeyEvent::plain(Key::Char('f')))
@@ -412,6 +417,7 @@ fn a_flip_shows_one_side_and_turns_on_f_or_its_button() {
     let view = wb.compare_view(session).unwrap();
     assert_eq!(view.flip.unwrap().shows, Which::B);
     assert_eq!(view.labels[0].text, "B · v2");
+    assert_eq!(view.labels[0].flip.as_deref(), Some("Show A (F)"));
     let panes = wb.viewport_panes();
     assert!(panes.panes[0].shows.is_empty() && !panes.panes[1].shows.is_empty());
     assert_eq!(
@@ -425,6 +431,14 @@ fn a_flip_shows_one_side_and_turns_on_f_or_its_button() {
     wb.set_compare_layout(session, CompareLayout::SideBySide)
         .unwrap();
     assert_eq!(wb.flip(session).unwrap_err().message, NOT_FLIPPING);
+    assert!(
+        wb.compare_view(session)
+            .unwrap()
+            .labels
+            .iter()
+            .all(|label| label.flip.is_none()),
+        "side by side, a label is a label"
+    );
     assert!(
         wb.key_down(session, KeyEvent::plain(Key::Char('f')))
             .unwrap(),

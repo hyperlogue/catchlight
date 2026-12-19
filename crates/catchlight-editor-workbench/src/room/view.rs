@@ -142,6 +142,9 @@ pub struct PaneLabel {
     pub right: f32,
     /// At the pane's right edge, as a wipe's B is.
     pub at_right: bool,
+    /// In a flip the label is a button that shows the other side; its
+    /// tooltip, as in "Show B (F)".
+    pub flip: Option<String>,
 }
 
 /// The line between the sides.
@@ -1041,6 +1044,8 @@ impl Workbench {
                     left,
                     right,
                     at_right: pane.at_right,
+                    flip: (compare.layout == CompareLayout::Flip)
+                        .then(|| format!("Show {} (F)", pane.which.other().letter())),
                 }
             })
             .collect();

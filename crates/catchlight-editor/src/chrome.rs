@@ -130,8 +130,8 @@ impl Shell {
             .min_h_0()
             .w_full()
             .child(surface);
-        if let Some(compare) = &seen.compare {
-            element = element.children(self.compare_chrome(compare, cx));
+        if let Some((compare, shown)) = seen.compare.as_ref().zip(seen.session.as_ref()) {
+            element = element.children(self.compare_chrome(compare, shown.session, cx));
         }
         element = element.children(self.chrome(seen, cx));
         if let Some(welcome) = &seen.canvas.welcome {

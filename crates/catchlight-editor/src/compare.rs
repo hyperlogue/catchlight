@@ -260,6 +260,7 @@ impl Shell {
     pub(crate) fn compare_chrome(
         &self,
         compare: &CompareView,
+        session: SessionId,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = &TOKENS;
@@ -301,7 +302,7 @@ impl Shell {
             }
         }
         for label in &compare.labels {
-            chrome.push(pane_label(label, width, cx));
+            chrome.push(pane_label(label, width, session, cx));
         }
         chrome
     }
@@ -340,14 +341,30 @@ fn radio(on: bool) -> Div {
 
 /// Which side a pane shows, inside its top corner; `width` is the
 /// viewport's, in logical pixels.
-fn pane_label(label: &PaneLabel, width: f32, cx: &mut Context<Shell>) -> AnyElement {
-    let tag = island(("pane-label", label.which as usize), cx)
+fn pane_label(
+    label: &PaneLabel,
+    width: f32,
+    session: SessionId,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let mut tag = island(("pane-label", label.which as usize), cx)
         .top(px(LABEL_TOP))
         .h(px(26.0))
         .px(px(8.0))
         .text_size(px(12.0))
         .text_color(TOKENS.text)
         .child(label.text.clone());
+    if let Some(title) = &label.flip {
+        tag = tag
+            .gap(px(6.0))
+            .child(Icon::History.sized(px(12.0)).text_color(TOKENS.text_dim))
+            .cursor_pointer()
+            .hover(|style| style.bg(TOKENS.row_hover))
+            .tooltip(tooltip(title.clone()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.act(cx, |workbench| workbench.flip(session).ok());
+            }));
+    }
     if label.at_right {
         tag.right(px(width - label.right + INSET))
     } else {
