@@ -55,7 +55,8 @@ impl Shell {
     }
 
     /// Nudge's tools, what is nudged, Reset, and the button that opens a
-    /// comment carrying the nudge.
+    /// comment carrying the nudge, in the viewport's top row. Narrowed, the
+    /// hint is cut short and then gone; the controls keep their width.
     pub(crate) fn nudge_bar(&self, bar: &NudgeBar, cx: &mut Context<Self>) -> AnyElement {
         let t = &TOKENS;
         let mut tools = row().flex_none().gap(px(2.0));
@@ -98,48 +99,53 @@ impl Shell {
                     ),
                 )
         });
-        row()
-            .w_full()
-            // As tall with the brush's size as without it.
-            .min_h(px(36.0))
-            .items_center()
+        crate::chrome::island("nudge-bar", cx)
+            .relative()
+            .min_w_0()
+            .h(px(32.0))
             .gap(px(8.0))
-            .px(px(8.0))
-            .py(px(4.0))
+            .px(px(4.0))
             .child(tools)
             .children(brush)
             .child(
-                div().flex_1().min_w_0().overflow_hidden().child(
-                    Label::new(bar.status.clone())
-                        .small(true)
-                        .color(if bar.nudged { t.text } else { t.text_dim }),
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.0))
+                    .text_color(if bar.nudged { t.text } else { t.text_dim })
+                    .child(bar.status.clone()),
+            )
+            .child(
+                div().flex_none().child(
+                    Button::new("nudge-reset", "Reset")
+                        .compact(true)
+                        .icon(Icon::Reset)
+                        .disabled(!bar.nudged)
+                        .tooltip("Drop the nudge")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.on_active(cx, |workbench, session| {
+                                workbench.reset_nudge(session).ok();
+                            });
+                        })),
                 ),
             )
             .child(
-                Button::new("nudge-reset", "Reset")
-                    .compact(true)
-                    .icon(Icon::Reset)
-                    .disabled(!bar.nudged)
-                    .tooltip("Drop the nudge")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.on_active(cx, |workbench, session| {
-                            workbench.reset_nudge(session).ok();
-                        });
-                    })),
-            )
-            .child(
-                Button::new("nudge-comment", "Comment with this nudge")
-                    .compact(true)
-                    .icon(Icon::Comment)
-                    .variant(ButtonVariant::Primary)
-                    .disabled(!bar.nudged)
-                    .tooltip(bar.comment_title)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.on_active(cx, |workbench, session| {
-                            // A refusal is said as a notice.
-                            workbench.comment_with_nudge(session).ok();
-                        });
-                    })),
+                div().flex_none().child(
+                    Button::new("nudge-comment", "Comment with this nudge")
+                        .compact(true)
+                        .icon(Icon::Comment)
+                        .variant(ButtonVariant::Primary)
+                        .disabled(!bar.nudged)
+                        .tooltip(bar.comment_title)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.on_active(cx, |workbench, session| {
+                                // A refusal is said as a notice.
+                                workbench.comment_with_nudge(session).ok();
+                            });
+                        })),
+                ),
             )
             .into_any_element()
     }

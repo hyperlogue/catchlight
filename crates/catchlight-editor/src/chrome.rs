@@ -151,7 +151,12 @@ impl Shell {
                 crate::versions::banner(banner, &self.bench, shown.session, takes_drops(cx))
             });
         let look = canvas.look.as_ref().map(|look| self.look_tools(look, cx));
-        let mut chrome = vec![self.top_bar(canvas, look, banner, cx)];
+        let nudge = seen
+            .session
+            .as_ref()
+            .and_then(|shown| shown.workspace.room.as_ref()?.nudge.as_ref())
+            .map(|bar| self.nudge_bar(bar, cx));
+        let mut chrome = vec![self.top_bar(canvas, look, [nudge, banner], cx)];
         let zoom = &canvas.zoom;
         let fit = zoom.fit.action;
         chrome.push(
@@ -225,12 +230,15 @@ impl Shell {
     /// scene label, the mode bar or a held version's banner centred and the
     /// canvas actions at the right. The label gives way to the middle, cut
     /// short; a viewport as narrow as theme.css's 500 px container drops it
-    /// and stacks the actions under the middle.
+    /// and stacks the actions under the middle. In the review room the row
+    /// is the look tools, which never move, a middle strip holding Nudge's
+    /// bar and the banner, which takes the room left and gives it up, and
+    /// the canvas actions.
     fn top_bar(
         &self,
         canvas: &CanvasChrome,
         look: Option<Stateful<Div>>,
-        banner: Option<AnyElement>,
+        middle: [Option<AnyElement>; 2],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let narrow = self
@@ -271,13 +279,31 @@ impl Shell {
             .right(px(INSET))
             .flex()
             .gap(px(8.0));
+        let [nudge, banner] = middle;
         if narrow {
             return bar
                 .flex_col()
                 .children(look.map(|look| row().child(look)))
                 .children(modes.map(|modes| row().justify_center().child(modes)))
-                .children(banner.map(|banner| row().justify_center().child(banner)))
+                .children(nudge.map(|nudge| row().min_w_0().child(nudge)))
+                .children(banner.map(|banner| row().min_w_0().justify_center().child(banner)))
                 .child(row().justify_end().child(actions))
+                .into_any_element();
+        }
+        if let Some(look) = look {
+            let strip = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.0))
+                .justify_center()
+                .children(nudge)
+                .children(banner);
+            return bar
+                .items_start()
+                .child(look)
+                .child(strip)
+                .child(actions)
                 .into_any_element();
         }
         let label = canvas.scene_label.as_ref().map(|label| {
@@ -298,7 +324,7 @@ impl Shell {
                 )
         });
         bar.items_start()
-            .child(row().flex_1().gap(px(8.0)).children(look).children(label))
+            .child(row().flex_1().gap(px(8.0)).children(label))
             .children(modes)
             .children(banner)
             .child(row().flex_1().min_w_0().justify_end().child(actions))

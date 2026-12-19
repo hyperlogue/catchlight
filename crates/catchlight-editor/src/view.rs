@@ -648,20 +648,6 @@ impl Shell {
                 }
             }
         }
-        let nudge = seen
-            .session
-            .as_ref()
-            .and_then(|shown| shown.workspace.room.as_ref()?.nudge.as_ref());
-        if let Some(nudge) = nudge {
-            let bar = div().when(first, |bar| bar.rounded_t(inner));
-            stage = stage.child(
-                bar.flex_none()
-                    .bg(TOKENS.mantle)
-                    .border_b_1()
-                    .border_color(TOKENS.border)
-                    .child(self.nudge_bar(nudge, cx)),
-            );
-        }
         stage = stage.child(self.viewport_area(seen, cx));
         let room = seen
             .session
