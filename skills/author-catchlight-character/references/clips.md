@@ -74,6 +74,25 @@ or hands: add those lanes yourself (`review clip get`, edit, `put
 Nix leaves tracking out and refuses video clips; then write the clip by
 hand from what you see in the video.
 
+## Nudges
+
+A nudge is "like this": the person dragged the art into the shape they
+want at that moment, or at the thread's pose, and `review show` lists the
+parts it moved. Draw it with `review nudge show <thread> --comment <id>
+--out nudge.png --offsets nudge` and open `nudge.png`: the frame it was
+made on, then the nudged one. Each `nudge/<part>.json` holds the part's
+offsets per vertex, in its own frame. Find the cause in the model, not in
+the offsets. A shape that belongs to the pose is a deform key: add the
+offsets, vertex by vertex, to what `deform get --param <p> --node <part>
+--cell <i>` prints for the cell nearest the moment's value, write the sum
+with `deform vertices … --file`, and ease the cells beside it. A part with
+`approximate_under` in `--json` sits under that mesh group, which warps it
+after the nudge: its offsets redraw the nudge exactly at that pose, but as
+distances they are approximate, so to move the whole region key the
+group's deform by eye against `nudge.png`. A shape wrong at every pose is
+a tuning or mesh change; art that cannot bend that far needs a new
+drawing.
+
 ## Clips of your own
 
 Write one when no library clip shows what a comment asked for or what you

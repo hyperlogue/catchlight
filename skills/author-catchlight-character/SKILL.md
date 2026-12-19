@@ -75,9 +75,9 @@ uv run scripts/rest_tiles.py --out tiles
 ```
 
 (`uv` fetches its Pillow and NumPy; without `uv`, install those and run
-it with `python`.) It copies the drawing, draws the rest pose on its canvas
-and cuts both into tiles: the drawing, the model and their difference at the drawing's
-size, most different first. Open every tile. Every line `check rest`
+it with `python`.) It copies the drawing, draws the rest pose on its
+canvas and cuts both into tiles: the drawing, the model and their
+difference at the drawing's size, most different first. Open every tile. Every line `check rest`
 prints is a place to look, warn or pass. Fix each difference in the job
 (building.md, "Fixing a layer"), all in one rig.
 
@@ -116,42 +116,36 @@ catchlight-editor-cli review status "Round 1 ready"
 
 Write for the person, in their terms: what you built and what it cost, the
 clips by number and what each shows, what the checks found and what you
-left and why, the weak spots you know, and what you need them to choose.
-To offer a choice of feel, save each option as a version and ask on one
-comment with the same clip for each: `review reply <thread> --option 4
---option 5 --clip 7 --from 0 --to 4 -m "Which sway?"`. Done when the
-round's comment is posted and your status says it is ready.
+left and why, and each fault you tried to fix and could not. A fault you
+can name and fix is fixed before you present.
+
+Ask about an amount (how far the hair swings, how strong an expression
+is) as options: save each amount as a version and reply on the round's
+thread, `review reply <thread> --option 4 --option 5 --clip 7 --from 0
+--to 4 -m "Which sway?"`. The person picks one in the round they are
+already in. Done when the round's comment is posted and your status says
+it is ready.
 
 ### 5. Read the comments
 
 When a notice arrives, run the `review fetch` it names, with
 `--attachments-dir`, and act only on exit 0. For every comment:
 
-- Draw what the person saw: the clip at the revision and version the
-  comment names, at its moment or over its span: `clip render --clip 7
-  --clip-revision 1 --version 1 --from 1.2 --to 1.8 --frames 6 --out
-  span.png`. Add `--focus head` for the face, and `--still` to see the
-  same frames without hair and cloth motion.
+- Draw what the person saw: the clip at the version the comment names,
+  at its moment or over its span: `clip render --clip 7 --version 1
+  --from 1.2 --to 1.8 --frames 6 --out span.png`. Add `--focus head` for
+  the face, and `--still` to see the same frames without hair and cloth
+  motion.
 - Open every image the comment carries, and every render you make.
 - A spot names the parts under it, front to back: start with the first.
 - A reference video the person gives ("move like this") becomes a clip
   through `review clip video` (clips.md).
 - A nudge is "like this": the person dragged the art into the shape they
-  want at that moment, or at the thread's pose, and `review show` lists the
-  parts it moved. Draw it with `review nudge show <thread> --comment <id>
-  --out nudge.png --offsets nudge` and open `nudge.png`: the frame it was
-  made on, then the nudged one. Each `nudge/<part>.json` holds the part's
-  offsets per vertex, in its own frame. Find the cause in the model, not in
-  the offsets. A shape that belongs to the pose is a deform key: add the
-  offsets, vertex by vertex, to what `deform get --param <p> --node <part>
-  --cell <i>` prints for the cell nearest the moment's value, write the sum
-  with `deform vertices … --file`, and ease the cells beside it. A part
-  with `approximate_under` in `--json` sits under that mesh group, which
-  warps it after the nudge: its offsets redraw the nudge exactly at that
-  pose, but as distances they are approximate, so to move the whole region
-  key the group's deform by eye against `nudge.png`. A shape wrong at every
-  pose is a tuning or mesh change; art that cannot bend that far needs a
-  new drawing.
+  want. Follow clips.md, "Nudges".
+- For a comment on the rest pose, crop the drawing at its spot first.
+  When the drawing already shows what the person asks you to remove,
+  change nothing: reply with the drawing's crop beside the model's
+  (`--attach`) and ask which they want.
 - Find the matching entry in [playbooks.md](references/playbooks.md).
 
 Done when each comment has a cause you can name in the model, or a
@@ -159,21 +153,27 @@ question you will ask.
 
 ### 6. Fix
 
-Change the job (layers, rig settings, rig tuning keys) and rig again
-whenever a layer needs fixing: the rig carries what was set by hand since
-the last rig onto the new one by name (tuning selections, control limits,
-zones, landmarks, expressions, visemes, textures given to parts) and its
-reply lists what it carried and what it could not, such as a mesh edit.
-Redo only what it lists as not carried. A tuning choice the new rig no
-longer offers becomes the nearest it does; say so if the person chose it.
-`--replace-hand-edits` starts clean. Give every edit a `--note`: the person
+Fix layers first, all of a round's in one rig, then tuning, then edits by
+hand. The rig's reply lists what it carried and what it did not. Keep each
+edit it does not carry (a node copy and its bindings, a hair response, a
+deform edit, a param default) as a command in `after-rig.sh`, and run that
+after every rig. A tuning choice the new rig no longer offers becomes the
+nearest it does; say so if the person chose it. `--replace-hand-edits`
+starts clean. Give every edit a `--note`: the person
 reads the notes as what changed.
 
-After each fix, render the commented moment again on the live model. After
-repainting anything on the face, also render the head sweep's extremes and
-the eyes clip's gaze, blink and half blink: face repaints broke something
-else in 6 of the 16 characters agents have built. Done when every commented
-moment renders right, and `check rest` and `check seams` fail nothing new.
+After each fix, draw the commented moment twice with the same flags, on
+the version the person saw (`--version <N>`) and on the live model, and
+open the pair, with the drawing's tile beside it for a comment on the rest
+pose. Your reply says only what the pair shows; a change you cannot see at
+the size the person watches is not a fix.
+
+The rest pose never gets worse: `check rest` lists no part that `check
+rest --version <N>` did not list for the last round, at no higher share. A fix that costs the rest pose is
+not ready: say so on the thread and ask.
+
+After a re-rig or a repaint on the face, draw step 3's close-ups again.
+Done when every pair shows its fix and rest is no worse.
 
 ### 7. Present the next round
 
@@ -186,8 +186,6 @@ catchlight-editor-cli review reply <thread> --version 2 --compare 1 --clip <repl
 
 Answer every thread you were given at the replay's moment or span: what
 changed, in the person's terms, or your question, or "not done, because…".
-`diff --from v1 --to v2` says what changed between the rounds, a re-rig as
-one line with the tuning it changed.
 Write new clips only for what changed beyond the comments. Never resolve a
 thread. Done when every thread you were given has your reply, pointing at
 the new version.
