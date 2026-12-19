@@ -315,8 +315,24 @@ fn areas(mesh: &EvaluatedMesh<'_>) -> Result<Vec<f64>> {
     Ok(mesh.triangles().map(area).collect())
 }
 
+struct SpringFold {
+    flipped: bool,
+    squeezed: bool,
+}
+
+/// Judges one triangle by its area with springs (`posed`) and without
+/// (`pose`), both over its rest area. The springs squeeze it when they leave
+/// it under [`HAIR_SQUEEZE`] of the area the pose leaves; a triangle the pose
+/// alone squeezes that far is not judged.
+fn spring_fold(posed: f64, pose: f64) -> Option<SpringFold> {
+    (pose >= HAIR_SQUEEZE).then_some(SpringFold {
+        flipped: posed <= 0.0,
+        squeezed: posed < HAIR_SQUEEZE * pose,
+    })
+}
+
 /// Counts the triangles motion responses fold, against the same clip played
-/// with responses off. A triangle the pose alone flips is skipped.
+/// with responses off.
 pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Result<FoldRows> {
     let mut rest = Puppet::new(model);
     rest.set_motion_responses_enabled(false);
@@ -346,19 +362,13 @@ pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Res
             let posed = areas(&posed.mesh(part)?)?;
             let pose_only = areas(&pose_only.mesh(part)?)?;
             for ((posed, pose), &base) in posed.into_iter().zip(pose_only).zip(base) {
-                let (posed, pose) = (posed / base, pose / base);
-                if base.abs() <= 1e-6 || pose <= 0.0 {
+                if base.abs() <= 1e-6 {
                     continue;
                 }
-                // Where the pose alone squeezes a triangle, only a further
-                // fivefold squeeze is the springs' doing.
-                let floor = if pose < HAIR_SQUEEZE {
-                    HAIR_SQUEEZE * pose
-                } else {
-                    HAIR_SQUEEZE
-                };
-                flipped += usize::from(posed <= 0.0);
-                squeezed += usize::from(posed < floor);
+                if let Some(fold) = spring_fold(posed / base, pose / base) {
+                    flipped += usize::from(fold.flipped);
+                    squeezed += usize::from(fold.squeezed);
+                }
             }
             row.flipped = row.flipped.max(flipped);
             row.squeezed = row.squeezed.max(squeezed);
@@ -502,23 +512,31 @@ mod tests {
         assert!(row.frames_flipped > 0);
     }
 
-    fn squeezed_by_turning(model: &mut Model) {
+    fn halved_by_turning(model: &mut Model) {
         let squeeze = deform("head_yaw", "mg-hair").unwrap();
         bend(model, &squeeze, &[0.0, 0.5, 1.0], |x, p| {
-            dvec2(0.0, if x == 1 { 0.0 } else { -0.85 * p.y })
+            dvec2(0.0, if x == 1 { 0.0 } else { -0.5 * p.y })
         })
         .unwrap();
     }
 
     #[test]
-    fn a_squeezed_pose_is_blamed_only_on_springs_that_fold_it() {
+    fn springs_are_judged_against_the_area_the_pose_leaves() {
+        let judged = |posed, pose| spring_fold(posed, pose).map(|f| (f.flipped, f.squeezed));
+        assert_eq!(judged(0.11, 0.5), Some((false, false)));
+        assert_eq!(judged(0.09, 0.5), Some((false, true)));
+        assert_eq!(judged(0.19, 1.0), Some((false, true)));
+        assert_eq!(judged(-0.1, 0.5), Some((true, true)));
+        assert_eq!(judged(-1.0, 0.19), None);
+        assert_eq!(judged(0.01, -0.5), None);
+
         let mut idle = hair(1.4, 0.0).unwrap();
-        squeezed_by_turning(&mut idle);
+        halved_by_turning(&mut idle);
         let fringe = hair_parts(&idle);
         assert_eq!(rows(&idle, &fringe, false), [Folds::default()]);
 
         let mut folding = hair(1.4, 0.3).unwrap();
-        squeezed_by_turning(&mut folding);
+        halved_by_turning(&mut folding);
         let row = rows(&folding, &fringe, false)[0];
         assert!(row.flipped > 0 && row.squeezed >= row.flipped, "{row:?}");
     }
