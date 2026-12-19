@@ -215,6 +215,10 @@ pub struct Group<'a> {
 }
 
 impl<'a> Group<'a> {
+    // A single triangle has one affine map, even when the parent bends.
+    // A rectangular cell has two and can kink at the diagonal.
+    pub const TRIANGLE: (usize, usize) = (0, 0);
+
     #[must_use]
     pub fn new(
         name: impl Into<String>,
@@ -354,6 +358,22 @@ pub fn place(group: &Group<'_>) -> Result<Placed> {
                 groups.push(placed);
                 reach
             }
+            Node::Part(part) if group.cells == Group::TRIANGLE => {
+                // The row can slide under several controls at once. Sum
+                // their ranges so no corner can ever leave its triangle.
+                let points = &part.mesh.verts;
+                let mut bounds = Rect::of(points);
+                for deform in &part.deforms {
+                    let offsets = deform.offsets(points).map(|offset| Some(Rect::of(&offset)));
+                    if let Some(range) = Rect::union_all(offsets) {
+                        bounds.x0 += range.x0;
+                        bounds.y0 += range.y0;
+                        bounds.x1 += range.x1;
+                        bounds.y1 += range.y1;
+                    }
+                }
+                bounds
+            }
             Node::Part(part) => envelope(&part.mesh.verts, &part.deforms),
             Node::Sensor(sensor) => sensor.envelope(),
         }));
@@ -363,6 +383,12 @@ pub fn place(group: &Group<'_>) -> Result<Placed> {
         .pad(PAD, PAD_LEAST);
     let (cols, rows) = group.cells;
     let (verts, tris) = match &group.guide_points {
+        None if group.cells == Group::TRIANGLE => {
+            let top = dvec2(frame.cx(), frame.y0 - frame.h());
+            let right = dvec2(frame.cx() + frame.w(), frame.y1);
+            let left = dvec2(frame.cx() - frame.w(), frame.y1);
+            (vec![top, right, left], vec![[0, 1, 2]])
+        }
         None => {
             let (verts, _, tris) = lattice(&frame, cols, rows, &group.guide_rows);
             (verts, tris)

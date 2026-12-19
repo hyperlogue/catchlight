@@ -341,7 +341,8 @@ impl Rig {
         let pivot = self.chin();
         let bend = self.neck_bend();
         let jaw = self.neck_jaw(pivot.y);
-        let (join, _) = self.neck_span(jaw, self.neck_join(pivot.y));
+        let (join, radius) = self.neck_span(jaw, self.neck_join(pivot.y));
+        let height = self.anchors.face.h();
         let degrees = self.tuning.roll_degrees;
         let socket = self.neck_socket(jaw);
         Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
@@ -356,7 +357,17 @@ impl Rig {
                     0.5 * share * (root - p.y)
                 };
                 let axis = dvec2(pivot.x, p.y) + arm * dvec2(-angle.sin(), 1.0 - angle.cos());
-                return axis + DVec2::from_angle(-angle * share) * (p.x - pivot.x);
+                let rise = (pivot.y - p.y) / height;
+                // Keep the outside of the bend from following the axis
+                // inwards under the ear. The inside is already opening.
+                let lateral = p.x - pivot.x;
+                let outer = (lateral * angle.signum()).clamp(0.0, radius);
+                let flare = 0.19
+                    * smoothstep((rise + 0.04) / 0.38)
+                    * smoothstep((0.46 - rise) / 0.20)
+                    * (v[0] / 30.0).abs();
+                let width = lateral + outer * flare * angle.signum();
+                return axis + DVec2::from_angle(-angle * share) * width;
             }
             let share = NECK_RESPONSE + (1.0 - NECK_RESPONSE) * socket(p);
             p.lerp(
@@ -467,6 +478,25 @@ impl Rig {
             + self.correction(Follow::Shell, p, yaw, pitch)
     }
 
+    // The forehead fit moves the seam between the traced skin and the
+    // ball of the skull. Sample that same surface under the hair roots.
+    fn scalp(&self) -> impl Fn(DVec2, f64, f64) -> DVec2 + '_ {
+        let a = &self.anchors;
+        let (top, brow) = fields::crown_rows(a);
+        let seam = self.track.as_ref().map_or(top, |track| {
+            top + track.forehead.offset(a, dvec2(a.cx, top)).y * self.tuning.head_track
+        });
+        move |p, yaw, pitch| {
+            let shell = self.shell(p, yaw, pitch);
+            if seam <= top || p.y >= brow {
+                return shell;
+            }
+            let ball = fields::ball(a, p, yaw, pitch, &self.tuning)
+                + self.correction(Follow::Ball, p, yaw, pitch);
+            shell.lerp(ball, fields::on_ball_between((seam, brow), p.y))
+        }
+    }
+
     fn turned_ear(&self, ear: &Rect, yaw: f64, pitch: f64) -> glam::DAffine2 {
         let (a, t) = (&self.anchors, &self.tuning);
         let mut frame = fields::ear_frame(a, ear, yaw, t, |p| {
@@ -553,8 +583,18 @@ impl Rig {
                             (1.0 - side * side, a.roll.to_canvas(cast[i]) - *p)
                         });
                         let [slide, lift] = drift(offset).to_array();
+                        // Widen the upper sides towards the mastoids as
+                        // the jaw turns away. Let the cast slide inside.
+                        // The far side is covered by the cheek. Leave room
+                        // there for the outside of a simultaneous roll.
+                        let far = smoothstep(yaw * side / 0.7);
+                        let flare = 0.24
+                            * smoothstep((rise - 0.04) / 0.32)
+                            * yaw.hypot(pitch).min(1.0)
+                            * (1.0 - far)
+                            - 0.18 * smoothstep((rise + 0.04) / 0.38) * far;
                         let throat = dvec2(
-                            (0.24 + 0.76 * front) * slide - 0.35 * radius * side * taper,
+                            (0.04 + 0.96 * front) * slide + radius * side * flare,
                             (0.16 + 0.84 * front) * lift,
                         );
                         // Blend to a single translation up inside the head.
@@ -1390,20 +1430,8 @@ impl<'a> Builder<'a> {
             self.fit_forehead(part);
             part.deforms.extend(carried.iter().cloned());
         }
-        // Keep the crown on the same ball above the shifted seam.
-        let (top, brow) = fields::crown_rows(self.a);
-        let seam = self.rig.track.as_ref().map_or(top, |track| {
-            top + track.forehead.offset(self.a, dvec2(self.a.cx, top)).y * self.tuning.head_track
-        });
-        let turned = self.turned(move |rig, p, yaw, pitch| {
-            let shell = rig.shell(p, yaw, pitch);
-            if seam <= top || p.y >= brow {
-                return shell;
-            }
-            let ball = fields::ball(&rig.anchors, p, yaw, pitch, &rig.tuning)
-                + rig.correction(Follow::Ball, p, yaw, pitch);
-            shell.lerp(ball, fields::on_ball_between((seam, brow), p.y))
-        });
+        let scalp = self.rig.scalp();
+        let turned = self.turned(move |_, p, yaw, pitch| scalp(p, yaw, pitch));
         // Fine enough that the jaw's line bends as smoothly as the field
         // moving it.
         Group::new("Face", [turned], (48, 48), nodes(members))
@@ -1457,6 +1485,8 @@ impl<'a> Builder<'a> {
         };
         let held =
             move |p: DVec2| gap.map_or(0.0, |(from, to)| smoothstep((p.y - from) / (to - from)));
+        let scalp = rig.scalp();
+        let fringe = move |p: DVec2| smoothstep((p.y - a.eye_y + 0.52 * a.ry) / (0.58 * a.ry));
         let follow = Deform::aligned(a.roll, turn_axes(), move |points, v| {
             let (yaw, pitch) = rig.angles(v);
             let far = a
@@ -1469,6 +1499,23 @@ impl<'a> Builder<'a> {
                 .map(|&p| {
                     let hair = fields::hair(a, p, yaw, pitch, front, &rig.tuning)
                         + rig.correction(Follow::Hair, p, yaw, pitch);
+                    // Share the crown with the head. A fringe passes in front
+                    // of the brows while the rear sheet falls behind the ears.
+                    let side = (p.x - a.cx).abs() / a.rx;
+                    let cap = smoothstep((1.28 - side) / 0.65)
+                        * smoothstep((p.y - a.face.y0 + 0.32 * a.ry) / (0.54 * a.ry));
+                    let hair = if front {
+                        let free = fringe(p);
+                        let brow = Feature::Brow;
+                        let over = fields::feature(a, brow, p, yaw, pitch, &rig.tuning)
+                            + rig.correction(Follow::Feature(brow), p, yaw, pitch);
+                        let across_brow = smoothstep((a.chin_y - p.y) / (0.65 * a.ry));
+                        let locks = hair.lerp(over, 0.85 * cap * across_brow);
+                        hair.lerp(scalp(p, yaw, pitch).lerp(locks, free), cap)
+                    } else {
+                        let down = smoothstep((a.eye_y + 0.57 * a.ry - p.y) / (1.12 * a.ry));
+                        hair.lerp(scalp(p, yaw, pitch), cap * down)
+                    };
                     if piece != HairPiece::Back {
                         let pin = held(a.roll.to_canvas(p));
                         return if pin > 0.0 {
@@ -1479,7 +1526,6 @@ impl<'a> Builder<'a> {
                     }
                     // A cropped lock behind the ear rides the cheek at its root.
                     // Keep some horizontal parallax as the nape comes into view.
-                    let side = (p.x - a.cx).abs() / a.rx;
                     let across = smoothstep((side - 0.3) / 0.4) * smoothstep((1.55 - side) / 0.45);
                     let down = smoothstep((p.y - a.eye_y) / a.ry + 0.7)
                         * smoothstep((a.chin_y - p.y) / a.ry + 0.4);
@@ -1492,7 +1538,9 @@ impl<'a> Builder<'a> {
                     let dx = (ear.x0 - p.x).max(p.x - ear.x1).max(0.0);
                     let dy = (ear.y0 - p.y).max(p.y - ear.y1).max(0.0);
                     let distance = (dx / a.rx).hypot(dy / a.ry);
-                    moved.lerp(frame.transform_point2(p), smoothstep(1.0 - distance / 0.55))
+                    // Spread the ear's retreat across the hidden cheek.
+                    // A narrow transition inverts the rear mesh on a nod.
+                    moved.lerp(frame.transform_point2(p), smoothstep(1.0 - distance / 0.75))
                 })
                 .collect()
         });
@@ -1508,13 +1556,12 @@ impl<'a> Builder<'a> {
         // A cheek lock has no painted connection to the fringe. A spring
         // running down from the crown swings it off the jaw in motion.
         let free = |deform: Deform<'a>| {
-            if gap.is_none() {
-                return deform;
-            }
             Deform::new(deform.axes, move |points, v| {
                 let mut moved = (deform.field)(points, v);
                 for (q, &p) in moved.iter_mut().zip(points) {
-                    *q = q.lerp(p, held(p));
+                    let down = (a.roll.to_aligned(p).y - a.eye_y) / a.ry;
+                    let free = smoothstep((down + 0.52) / 0.30) * (1.0 - held(p));
+                    *q = p.lerp(*q, free);
                 }
                 moved
             })
@@ -1706,9 +1753,11 @@ impl<'a> Builder<'a> {
             fields::head_placement(&rig.anchors, p, yaw, pitch, &rig.tuning)
                 + rig.seat(p, yaw, pitch)
         });
-        let head = Group::new("Head", [placed], (4, 5), children);
-
         let (a, tuning, chin) = (self.a, self.tuning, self.rig.chin());
+        let mut head = Group::new("Head", [placed], (4, 5), children);
+        if self.rig.track.is_none() {
+            head.guide_rows.push(chin.y);
+        }
         let pivot = self
             .rig
             .neck_bend()
@@ -1719,12 +1768,12 @@ impl<'a> Builder<'a> {
             let degrees = v[0] / 30.0 * tuning.roll_degrees;
             fields::head_roll(p, pivot, chin.y, reach, degrees, hold)
         });
-        Ok(Group::new(
-            "Head Roll",
-            [tilted],
-            (6, 10),
-            vec![head.into()],
-        ))
+        // No mesh cell above the jaw should interpolate the hanging
+        // hair's resistance to rotation into the face.
+        Ok(Group {
+            guide_rows: vec![chin.y],
+            ..Group::new("Head Roll", [tilted], (6, 10), vec![head.into()])
+        })
     }
 
     /// Give each sleeve and the torso a shared vertex at every stitch of the seam.
@@ -2170,6 +2219,102 @@ mod tests {
     }
 
     #[test]
+    fn speaking_slides_the_tooth_row_as_one_piece_even_when_turned() {
+        use crate::rigmeasure::geometry;
+
+        let mut layers = character().layers;
+        layers.push(solid("mouth-teeth", [138., 124., 24., 5.]));
+        let stack = Stack::new(portrait().world, layers);
+        let sheet = crate::mouthsheet::tests::atlas();
+        let guides = ExpressionGuides {
+            mouth: Some(crate::mouthsheet::read(&sheet).unwrap().mouth),
+            closed_eyes: None,
+        };
+        for guide in [None, Some(&guides)] {
+            let rig = Rig::new(&stack, guide).unwrap();
+            let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+            let teeth = NodeId::new("mouth-teeth").unwrap();
+            let controls = [
+                "head_yaw",
+                "head_pitch",
+                "head_roll",
+                "mouth_open",
+                "mouth_smile",
+                "mouth_width",
+                "mouth_funnel",
+                "mouth_press",
+                "teeth_upper_raise",
+                "speech_weight",
+            ]
+            .map(|name| ParamId::new(name).unwrap());
+            let pose = |values: [f64; 10]| {
+                let params = controls.iter().zip(values).collect::<Vec<_>>();
+                geometry(&model, &params, [&teeth])
+                    .unwrap()
+                    .remove(&teeth)
+                    .unwrap()
+            };
+            for [y, p, r] in [[0., 0., 0.], [-30., 30., -30.], [30., -25., 20.]] {
+                let open = pose([y, p, r, 0.77, 0., 0., 0., 0., 0., 0.]);
+                let round = pose([y, p, r, 0.77, 0., 0., 1.78, 0., 0., 0.]);
+                assert!(round[0].y > open[0].y + 0.5);
+                for moved in [
+                    round,
+                    pose([y, p, r, 0.3, 1., -1., 2., -0.6, 1., 1.]),
+                    pose([y, p, r, 0.5, -1., -0.7, 1.7, 1., 1., 1.]),
+                    pose([y, p, r, 0.5, -1., 1., 0.5, 0.5, -0.7, 0.4]),
+                ] {
+                    let slide = moved[0] - open[0];
+                    for (&a, &b) in open.iter().zip(&moved) {
+                        assert!(
+                            (b - a).distance(slide) < 0.001,
+                            "{y} {p} {r} {a} {b} {slide}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_hair_sheets_share_the_scalp_but_leave_the_fringe_free() {
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, hair_responses, mesh};
+
+        let mut stack = character();
+        let front = stack.position("front hair").unwrap();
+        stack.layers[front] = solid("front hair", [90., 20., 120., 90.]);
+        let rig = Rig::new(&stack, None).unwrap();
+        let mut model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        crate::rig::hair_sway::install(&mut model, 1., 1.).unwrap();
+        let parts = ["face", "front-hair", "back-hair"].map(|id| NodeId::new(id).unwrap());
+        let rest = geometry(&model, &[], &parts).unwrap();
+        let probes = [dvec2(0., 145.), dvec2(-20., 97.), dvec2(20., 97.)];
+        let tracks = parts
+            .each_ref()
+            .map(|id| bind(&rest[id], &mesh(&model, id).unwrap().tris, &probes));
+        let hair = hair_responses(&model);
+        let [yaw, pitch, roll] =
+            ["head_yaw", "head_pitch", "head_roll"].map(|name| ParamId::new(name).unwrap());
+        for sign in [-1., 1.] {
+            let mut pose = vec![(&yaw, sign * 30.), (&pitch, 30.), (&roll, -sign * 30.)];
+            let still = geometry(&model, &pose, &parts).unwrap();
+            pose.extend(hair.iter().map(|(_, id, _)| (id, 0.5)));
+            let swing = geometry(&model, &pose, &parts).unwrap();
+            let head = tracks[0].evaluate(&swing[&parts[0]])[0].unwrap();
+            for i in 1..3 {
+                let root = tracks[i].evaluate(&swing[&parts[i]])[0].unwrap();
+                assert!(head.distance(root) < 1., "{i} {head} {root}");
+            }
+            let before = tracks[1].evaluate(&still[&parts[1]]);
+            let after = tracks[1].evaluate(&swing[&parts[1]]);
+            for i in [1, 2] {
+                assert!(before[i].unwrap().distance(after[i].unwrap()) > 1.);
+            }
+        }
+    }
+
+    #[test]
     fn the_fringe_can_swing_without_lifting_isolated_sideburns_off_the_jaw() {
         use crate::rig::material::bind;
         use crate::rigmeasure::{geometry, mesh};
@@ -2182,7 +2327,7 @@ mod tests {
         });
         stack.layers[at] = Layer::new("front hair", [90., 20., 120., 120.], hair);
         let rig = Rig::new(&stack, None).unwrap();
-        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let mut model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
         let part = NodeId::new("front-hair").unwrap();
         let rest = geometry(&model, &[], [&part]).unwrap();
         let probes = [dvec2(-40., 72.), dvec2(40., 72.), dvec2(0., 120.)];
@@ -2196,8 +2341,28 @@ mod tests {
             let before = track.evaluate(&still[&part]);
             let after = track.evaluate(&swing[&part]);
             let drift = |i: usize| before[i].unwrap().distance(after[i].unwrap());
-            assert!(drift(0) < 1.0 && drift(1) < 1.0 && drift(2) > 2.0);
+            assert!(
+                drift(0) < 1.0 && drift(1) < 1.0 && drift(2) > 2.0,
+                "{:?}",
+                [0, 1, 2].map(drift)
+            );
         }
+
+        // The painted chain fit replaces the strand responses, but the
+        // cheek locks must stay planted even as the new springs settle.
+        crate::rig::hair_sway::install(&mut model, 1., 1.).unwrap();
+        let responses = crate::rigmeasure::hair_responses(&model);
+        let swing = responses
+            .iter()
+            .map(|(_, id, _)| (id, 0.5))
+            .collect::<Vec<_>>();
+        let moving = geometry(&model, &swing, [&part]).unwrap();
+        let moved = track.evaluate(&moving[&part]);
+        let drift = |i: usize| moved[i].unwrap().distance(probes[i]);
+        assert!(
+            drift(0) < 0.5 && drift(1) < 0.5 && drift(2) > 0.5,
+            "{moved:?}"
+        );
     }
 
     #[test]
@@ -2321,6 +2486,12 @@ mod tests {
                 assert!(d[3].length() < 1.0, "{axis:?} {degrees} {d:?}");
                 if axis == &yaw {
                     assert!(d[4].x.abs() < 2. && d[5].x.abs() < 2., "{degrees} {d:?}");
+                    // The visible side flares towards the ear. The other
+                    // side tucks in behind the cheek.
+                    for (upper, lower) in [(4, 0), (5, 2)] {
+                        let swing = (d[upper].x - d[lower].x) * degrees.signum();
+                        assert!(swing < -0.5, "{degrees} {d:?}");
+                    }
                     // The painted shadow can travel with the chin without
                     // crushing the narrow half of the throat.
                     for edge in [0, 2] {

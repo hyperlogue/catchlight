@@ -290,7 +290,40 @@ impl Hair {
         let mut inputs = [xy, z];
         let mut parents = [self.group.clone(), self.group.clone()];
         let points = &self.world[&self.group];
-        let shares = self.layout.shares(points).column(column);
+        let mut shares = self.layout.shares(points).column(column);
+        let scalp = Rect::of(&self.face);
+        // The front sheet's lift already excludes separate locks held
+        // against the cheek. Preserve those pins when replacing the
+        // original strands with chains fitted to the painted guides.
+        let sheet = model
+            .bindings()
+            .find(|b| lift(b) == Some((HairPiece::Front, &self.group)));
+        let pins = sheet.and_then(|b| b.values().deform_cells());
+        for (i, (share, p)) in shares.iter_mut().zip(points).enumerate() {
+            let down = (scalp.y1 - p.y) / scalp.h().max(1.0);
+            let held = down > 0.45
+                && pins.is_some_and(|cells| {
+                    cells.iter().all(|cell| {
+                        let [x, y] = cell.value.as_chunks::<2>().0[i];
+                        x.abs().max(y.abs()) < 1e-6
+                    })
+                });
+            *share *= if held {
+                0.0
+            } else {
+                smoothstep((down - 0.22) / 0.30)
+            };
+        }
+        // A lock swings across its centre line. Measure the tangent over
+        // a tuft's width to ignore steps in the painted silhouette.
+        let step = 0.08 * self.face_width;
+        let swing = points
+            .iter()
+            .map(|p| {
+                let dx = guide.x_at(p.y - step) - guide.x_at(p.y + step);
+                dvec2(1.0, (0.5 * dx / step).clamp(-0.5, 0.5)).normalize()
+            })
+            .collect::<Vec<_>>();
         let tangent = tangent(&mesh(model, &self.group)?.verts, points);
         let mut links = Vec::new();
         for link in 0..guide.links {
@@ -311,7 +344,10 @@ impl Hair {
             ];
             let depth = shares.iter().zip(&shape.depth);
             let offsets = [
-                bend.iter().map(|dx| *dx * tangent.x_axis).collect(),
+                bend.iter()
+                    .zip(&swing)
+                    .map(|(dx, axis)| tangent * (*dx * *axis))
+                    .collect(),
                 depth.map(|(s, depth)| tangent * (*s * *depth)).collect(),
             ];
             for axis in 0..2 {

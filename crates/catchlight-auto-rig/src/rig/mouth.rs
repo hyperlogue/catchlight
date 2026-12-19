@@ -137,12 +137,12 @@ pub fn funnel_width(side: f64, value: f64, gate: f64) -> f64 {
         * (1.0 - 0.42 * (value - 1.0).max(0.0) * gate)
 }
 
-// Mouth width can already select the round drawing. Only compress the
-// distance outside it, so a simultaneous funnel never pinches it twice.
+// A sharp change of scale at the round drawing's width kinks the
+// corners of an O. Ease into compression over the width of the pucker.
 pub(super) fn puckered_width(width: f64, round: f64, value: f64, gate: f64) -> f64 {
-    let outside = (width - round).max(0.0);
-    width
-        - outside * (1.0 - funnel_width(1.0, value, gate)) * (1.0 + 0.5 * round / width.max(round))
+    let outside = (width - 0.75 * round).max(0.0).powi(2);
+    let mix = outside / (outside + round.powi(2)).max(1e-12);
+    width * (1.0 - mix * (1.0 - funnel_width(1.0, value, gate)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -260,7 +260,7 @@ impl Mouth {
                 let shift = (target - width) * self.hole.span() * 0.5 * (p.x - centre).signum();
                 dvec2(
                     p.x + shift * near,
-                    p.y - strength * gate * 0.32 * side * off * near,
+                    p.y - strength * gate * 0.12 * side * off * near,
                 )
             };
             return points.iter().map(pucker).collect();
@@ -347,6 +347,27 @@ impl Mouth {
 
         let at = move |opening| interior.anchor(opening, 0.0, 0.0);
         let reference = at(1.0);
+        part.fades.push(appear(0.06));
+        // Teeth can recede under the lip, but their painted proportions
+        // must survive any combination of speech and expression controls.
+        if teeth {
+            part.deforms.push(self.shift(speech(), move |v| {
+                interior.anchor(v[1], v[0], 0.0) - reference
+            }));
+            if self.guide.is_some() {
+                part.deforms
+                    .push(self.shift(wide(), move |v| interior.anchor(v[1], 0.0, v[0]) - at(v[1])));
+            }
+            part.deforms.push(self.shift(self.funnel_axes(), move |v| {
+                -DVec2::Y * gap * 0.28 * smoothstep(v[0] / 2.0) * smoothstep(v[1] / 0.18)
+            }));
+            if painted {
+                let lift = move |v: &[f64]| dvec2(0.0, -v[0] * gap * 0.28);
+                part.deforms
+                    .push(self.shift([Axis::new(&TEETH, ENDS)], lift));
+            }
+            return;
+        }
         part.deforms.push(self.deform(speech(), move |points, v| {
             let (anchor, size) = (interior.anchor(v[1], v[0], 0.0), self.size(v[1]));
             let moved = points.iter().map(|&p| anchor + (p - reference) * size);
@@ -362,24 +383,17 @@ impl Mouth {
         part.deforms.push(self.shift(self.funnel_axes(), move |v| {
             self.funnel(&[at(v[1])], v[0], v[1])[0] - at(v[1])
         }));
-        if !teeth {
-            let axes = with_opening(&LOWER, &LOWER_KEYS);
-            part.deforms.push(self.shift(axes, move |v| {
-                self.lower_lip(&[at(v[1])], v[0], v[1])[0] - at(v[1])
-            }));
-        }
-        if teeth && painted {
-            let lift = move |v: &[f64]| dvec2(0.0, -v[0] * gap * 0.28);
-            part.deforms
-                .push(self.shift([Axis::new(&TEETH, ENDS)], lift));
-        } else if painted {
+        let axes = with_opening(&LOWER, &LOWER_KEYS);
+        part.deforms.push(self.shift(axes, move |v| {
+            self.lower_lip(&[at(v[1])], v[0], v[1])[0] - at(v[1])
+        }));
+        if painted {
             let axes = [Axis::new(&OPEN, [0.0, 1.0]), Axis::new(&TONGUE, ENDS)];
             part.deforms.push(self.shift(axes, move |v| {
                 let reach = if v[1] < 0.0 { 0.8 } else { 0.2 };
                 dvec2(0.0, -gap * reach * v[0] * v[1])
             }));
         }
-        part.fades.push(appear(0.06));
     }
 
     fn size(&self, opening: f64) -> f64 {
@@ -687,6 +701,7 @@ impl Mouth {
         let highest = members.iter().map(|p| p.layer.rank).max().unwrap_or(0);
         let sticks_out = members.iter().any(|p| p.layer.tag == TONGUE_FRONT);
         let (mut lips, mut interiors, mut front) = (Vec::new(), Vec::new(), None);
+        let mut teeth = Vec::new();
         for mut part in members {
             let above = match &*part.layer.name {
                 "mouth-teeth" => Some(0.1),
@@ -700,7 +715,11 @@ impl Mouth {
             match &*part.layer.tag {
                 "mouth-teeth" | "mouth-tongue" => {
                     self.rig_interior(&mut part);
-                    interiors.push(part.into());
+                    if part.layer.tag == "mouth-teeth" {
+                        teeth.push(part.into());
+                    } else {
+                        interiors.push(part.into());
+                    }
                 }
                 TONGUE_FRONT => {
                     self.tongue_tip(&mut part);
@@ -713,7 +732,12 @@ impl Mouth {
             }
         }
         lips.extend(front);
-        self.group(&columns, lips, interiors)
+        let speech = self.group(&columns, lips, interiors);
+        if teeth.is_empty() {
+            return speech;
+        }
+        let row = Group::new("Tooth Row", [], Group::TRIANGLE, teeth);
+        Group::new("Mouth Parts", [], (1, 1), vec![speech.into(), row.into()])
     }
 
     fn group<'a>(

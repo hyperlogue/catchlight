@@ -311,6 +311,10 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
     }
     let limit = quantile_f32(&light.select(&clean), 0.75);
     clean.zip_apply(&light, |clean, &light| *clean &= light <= limit);
+    // The rim is sampled from the same painting as the incisors. Remove
+    // tooth paint including the antialiased boundary, so only the rigid
+    // row can expose it as the lips change shape.
+    let has_teeth = teeth.any();
     let rim = |lower: bool| {
         let texel = 1.5 / line.run.x;
         let mut rim = source.clone();
@@ -331,7 +335,12 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
                 return 0.0;
             }
             let depth = if inside[(y, x)] { 1.0 } else { -1.0 } * distance[(y, x)];
-            let inner = 1.0 - smoothstep(0.5 + (depth - art.line_width) / (2.0 * feather));
+            let line = if has_teeth && !below {
+                -0.5 * feather
+            } else {
+                art.line_width
+            };
+            let inner = 1.0 - smoothstep(0.5 + (depth - line) / (2.0 * feather));
             inner * (1.0 - smoothstep((-depth - feather) / ((SKIRT - 1.0) * feather)))
         });
         rim
@@ -341,7 +350,7 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
         cavity: fill(&rgb, &clean, w as f64 * 0.025, |_, _| 1.0),
         rim: rim(false),
         rim_lower: rim(true),
-        teeth: if teeth.any() {
+        teeth: if has_teeth {
             teeth_paint(&rgb, &teeth)
         } else {
             blank()
@@ -752,7 +761,7 @@ mod tests {
                 ("mouth-cavity", [227_484.1, 97493.2, 97493.2, 828_692.0]),
                 ("mouth-tongue", [127_910.7, 65748.5, 65748.5, 152_417.0]),
                 ("mouth-teeth", [122_645.9, 122_438.0, 122_438.0, 123_521.0]),
-                ("mouth-rim", [20649.2, 12136.8, 12033.0, 59067.0]),
+                ("mouth-rim", [6232.6, 3134.8, 3087.8, 20147.0]),
                 ("mouth-rim-lower", [11541.8, 6285.7, 6180.5, 27509.0]),
                 ("mouth-lower", lower),
                 (
@@ -762,6 +771,17 @@ mod tests {
                 ("mouth-upper", upper),
             ];
             assert_eq!(names(&drawn), wanted.map(|(name, _)| name));
+            // The white row in this drawing should disappear completely
+            // when the rig hides the teeth behind the upper lip.
+            let white = |name| {
+                let layer = drawn.get(name).unwrap();
+                layer
+                    .image
+                    .data()
+                    .iter()
+                    .any(|&[r, g, b, a]| r.min(g).min(b) > 235 && a > 12)
+            };
+            assert!(white("mouth-teeth") && !white("mouth-rim"));
             for (layer, (name, ink)) in drawn.layers.iter().zip(wanted) {
                 let (shape, place) = match name {
                     "mouth-tongue-front" => ((51, 70), [1.618743, 48.844214, 13.967213, 10.171339]),
