@@ -150,7 +150,8 @@ impl Shell {
             .map(|(banner, shown)| {
                 crate::versions::banner(banner, &self.bench, shown.session, takes_drops(cx))
             });
-        let mut chrome = vec![self.top_bar(canvas, banner, cx)];
+        let look = canvas.look.as_ref().map(|look| self.look_tools(look, cx));
+        let mut chrome = vec![self.top_bar(canvas, look, banner, cx)];
         let zoom = &canvas.zoom;
         let fit = zoom.fit.action;
         chrome.push(
@@ -170,9 +171,7 @@ impl Shell {
                 .child(self.icon_button("fit", &zoom.fit, cx))
                 .into_any_element(),
         );
-        if let Some(look) = &canvas.look {
-            chrome.push(self.look_tools(look, cx));
-        }
+
         if let Some([select, hand]) = &canvas.tools {
             chrome.push(
                 island("tools", cx)
@@ -230,6 +229,7 @@ impl Shell {
     fn top_bar(
         &self,
         canvas: &CanvasChrome,
+        look: Option<Stateful<Div>>,
         banner: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -274,6 +274,7 @@ impl Shell {
         if narrow {
             return bar
                 .flex_col()
+                .children(look.map(|look| row().child(look)))
                 .children(modes.map(|modes| row().justify_center().child(modes)))
                 .children(banner.map(|banner| row().justify_center().child(banner)))
                 .child(row().justify_end().child(actions))
@@ -297,7 +298,7 @@ impl Shell {
                 )
         });
         bar.items_start()
-            .child(row().flex_1().min_w_0().children(label))
+            .child(row().flex_1().gap(px(8.0)).children(look).children(label))
             .children(modes)
             .children(banner)
             .child(row().flex_1().min_w_0().justify_end().child(actions))

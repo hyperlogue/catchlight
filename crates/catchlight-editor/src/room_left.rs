@@ -8,11 +8,11 @@ use catchlight_editor_workbench::room::{InspectTab, Instrument, RoomLayout};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use catchlight_ui::{Edge, Icon, IconButton, Split, TOKENS, column, row, tooltip};
 
-use crate::chrome::{INSET, island};
+use crate::chrome::island;
 use crate::controls;
 use crate::panels::Slot;
 use crate::shell::Shell;
@@ -255,10 +255,10 @@ impl Shell {
     }
 
     /// Look and Nudge at the viewport's top-left corner.
-    pub(crate) fn look_tools(&self, tools: &[Control; 2], cx: &mut Context<Self>) -> AnyElement {
-        let mut bar = island("look-tools", cx)
-            .top(px(INSET + 2.0))
-            .left(px(INSET + 2.0));
+    /// The look tools' island, which the viewport's top bar places at its
+    /// left so the held-version banner beside it never covers it.
+    pub(crate) fn look_tools(&self, tools: &[Control; 2], cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut bar = island("look-tools", cx).relative().flex_none();
         for (index, control) in tools.iter().enumerate() {
             let shortcut = control
                 .shortcut
@@ -268,6 +268,6 @@ impl Shell {
                     .tooltip(format!("{}{shortcut}", control.label)),
             );
         }
-        bar.into_any_element()
+        bar
     }
 }
