@@ -920,7 +920,10 @@ fn the_pose_filter_finds_rows_in_every_group_and_hides_empty_groups() {
     assert!(pose.no_match.is_none());
     let kinds: Vec<PoseKind> = pose.sections.iter().map(|s| s.kind).collect();
     assert!(kinds.contains(&PoseKind::Controls), "head_yaw and its kin");
-    assert!(kinds.contains(&PoseKind::All), "folded All is searched too");
+    assert!(
+        !kinds.contains(&PoseKind::All),
+        "All's head params are the controls above, listed once"
+    );
     for section in &pose.sections {
         assert!(section.open && !section.folds && !section.rows.is_empty());
         assert!(

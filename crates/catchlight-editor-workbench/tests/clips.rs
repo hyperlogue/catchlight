@@ -1701,7 +1701,8 @@ fn a_press_leaves_a_point_a_small_wobble_too_and_esc_drops_a_drag() {
     assert_eq!(spots[0][0], spots[0][1], "within 4 px it is a point");
     wb.compose(session, None).unwrap();
 
-    // Esc drops a box being dragged: nothing opens and nothing is drawn.
+    // Esc drops a box being dragged: nothing opens and only the point left
+    // before, still on its frame, is drawn.
     wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
     wb.pointer_move(session, PointerEvent::primary(at + Vec2::new(50.0, 50.0)))
         .unwrap();
@@ -1715,7 +1716,7 @@ fn a_press_leaves_a_point_a_small_wobble_too_and_esc_drops_a_drag() {
     wb.pointer_up(session, PointerEvent::primary(at + Vec2::new(50.0, 50.0)))
         .unwrap();
     assert!(wb.review_panel(session).unwrap().composer.is_none());
-    assert!(wb.shown(session).unwrap().scene().lock().spots().is_empty());
+    assert_eq!(wb.shown(session).unwrap().scene().lock().spots(), spots);
 
     // Space-drag still pans.
     let space =
