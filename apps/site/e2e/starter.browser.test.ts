@@ -43,7 +43,7 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
     await page.getByRole("heading", { name: "Bring a character to life." }).waitFor();
     expect(models).toHaveLength(0);
     expect(await wasmFiles()).toEqual([]);
-    await page.getByRole("link", { name: /Open the editor/ }).click();
+    await page.getByRole("link", { name: /Watch the session/ }).click();
     const current = page.locator("[data-catchlight-session][data-current]");
     await current.waitFor();
     expect(await current.textContent()).toContain("Sample");

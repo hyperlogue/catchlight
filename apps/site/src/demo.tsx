@@ -106,6 +106,7 @@ function Replayed({ editor, replay }: { editor: Editor; replay: Replay }) {
         key={generation}
         editor={editor}
         agentConnect={NO_AGENT}
+        onOpenStarter={() => openStarter(editor, example)}
         banner={<ReplayBar replay={replay} />}
       />
     </div>
