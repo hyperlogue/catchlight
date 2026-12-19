@@ -135,7 +135,8 @@ pub enum JobCmd {
         /// Draw each layer before and after to this PNG and change nothing.
         #[arg(long, value_name = "PATH", conflicts_with = "rig")]
         preview: Option<PathBuf>,
-        /// Rig after repainting, as `rig` does.
+        /// Rig after repainting, then check the rest pose, as `give --rig`
+        /// does.
         #[arg(long)]
         rig: bool,
     },
@@ -405,7 +406,10 @@ pub fn rig_and_check_rest(
         session,
         replace_hand_edits: false,
     };
-    let reply = stream.call(Request::new(1, command), Map::new())?;
+    let timed = timing::begin(cli, stream, session, "rig");
+    let reply = stream.call(Request::new(1, command), Map::new());
+    timed.end(stream, matches!(reply, Ok(Reply::Ok { .. })))?;
+    let reply = reply?;
     print_reply(cli, &reply);
     if matches!(reply, Reply::Err { .. }) {
         return Ok(1);
@@ -655,6 +659,14 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
     if !files.is_empty() {
         siblings.insert("files".into(), files.into());
     }
+    let was = match action {
+        JobCmd::Repaint {
+            rig: true,
+            preview: None,
+            ..
+        } => rest_check(stream, session()?).ok(),
+        _ => None,
+    };
     let timed = match action {
         JobCmd::Rig { .. } => Some(timing::begin(cli, stream, session()?, "rig")),
         _ => None,
@@ -695,15 +707,12 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
     }
     match action {
         JobCmd::Run { wait: true, .. } => wait(cli, session()?, stream),
-        JobCmd::Repaint { rig: true, .. } => {
-            let rig = Command::CharacterJobRig {
-                session: session()?,
-                replace_hand_edits: false,
-            };
-            let reply = stream.call(Request::new(1, rig), Map::new())?;
-            print_reply(cli, &reply);
-            Ok(i32::from(matches!(reply, Reply::Err { .. })))
-        }
+        JobCmd::Repaint {
+            keys,
+            rig: true,
+            preview: None,
+            ..
+        } => rig_and_check_rest(cli, stream, session()?, keys, was.as_ref()),
         _ => Ok(0),
     }
 }
@@ -1199,8 +1208,9 @@ mod tests {
                     replace_hand_edits: false,
                     ..
                 } => "rig",
-                _ => "other",
+                _ => "",
             })
+            .filter(|c| !c.is_empty())
             .collect();
         assert_eq!(order, ["rest", "give", "give", "rig", "rest"]);
         let keys: Vec<&str> = seen
@@ -1218,6 +1228,48 @@ mod tests {
             ["layers/torso", "layers/back hair"],
             "split at the first ="
         );
+    }
+
+    #[test]
+    fn repaint_with_rig_rigs_then_checks_the_rest_pose() {
+        let (code, seen) = fake::run(
+            &[
+                "cli",
+                "--session",
+                "7",
+                "character-job",
+                "repaint",
+                "layers/eyelash-l",
+                "--rig",
+            ],
+            |command| match command {
+                Command::CheckRest { .. } => rest(1.0, Vec::new()),
+                Command::CharacterJobRepaint { .. } => {
+                    ResponseBody::CharacterJobRepainted { layers: Vec::new() }
+                }
+                Command::CharacterJobRig { .. } => ResponseBody::CharacterJobRigged {
+                    name: "c3".to_owned(),
+                    warnings: Vec::new(),
+                    kept: Vec::new(),
+                    not_kept: Vec::new(),
+                    notes: Vec::new(),
+                    saved: None,
+                },
+                _ => ResponseBody::Empty,
+            },
+        );
+        assert_eq!(code, 0);
+        let order: Vec<&str> = seen
+            .iter()
+            .map(|c| match c {
+                Command::CheckRest { .. } => "rest",
+                Command::CharacterJobRepaint { preview: false, .. } => "repaint",
+                Command::CharacterJobRig { .. } => "rig",
+                _ => "",
+            })
+            .filter(|c| !c.is_empty())
+            .collect();
+        assert_eq!(order, ["rest", "repaint", "rig", "rest"]);
     }
 
     #[test]
