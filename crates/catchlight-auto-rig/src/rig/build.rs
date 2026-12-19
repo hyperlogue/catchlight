@@ -1583,7 +1583,11 @@ impl<'a> Builder<'a> {
                 let mut turn = follow.clone();
                 let mut resolution = cells;
                 if let Some(map) = rig.hair_depth.get(&layer.name) {
-                    let step = |length: f64| (length / a.rx * 15.).ceil().clamp(12., 144.) as usize;
+                    let step = |length: f64| {
+                        (length / a.rx * super::hair_depth::Guide::CELLS_PER_RADIUS)
+                            .ceil()
+                            .clamp(12., 144.) as usize
+                    };
                     resolution = (step(layer.place[2]), step(layer.place[3]));
                     let follow = follow.clone();
                     turn = Deform::new(turn_axes(), move |points, v| {

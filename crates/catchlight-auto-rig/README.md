@@ -39,9 +39,10 @@ or call `Character::with_hair_depth` for each guided layer. Use one grayscale
 RGBA PNG per layer, named after the layer with spaces replaced by hyphens
 (for example, `front-hair.png`). Match the original texture's pixel dimensions
 and placement. Black projects behind the head, 128 follows the head's centre
-and white projects in front. Alpha controls how much to trust the guide.
-Leave the rest transparent. The rig eases each patch into the surrounding hair
-so the mesh stays connected.
+and white projects in front. Intermediate grays vary the depth continuously,
+so a lock can curve toward the viewer. Alpha controls how much to trust the
+guide. Leave the rest transparent. The rig smooths details smaller than a
+mesh cell and eases each patch into the surrounding hair.
 
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with

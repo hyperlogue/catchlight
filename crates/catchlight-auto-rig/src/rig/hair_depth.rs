@@ -14,13 +14,20 @@ pub struct Guide {
 }
 
 impl Guide {
+    pub const CELLS_PER_RADIUS: f64 = 15.;
+
     pub fn new(layer: &Layer, rgba: &Rgba8, radius: f64) -> Self {
         let [x, y, w, h] = layer.place;
         let cells = |span: f64| (span / radius * 32.).ceil().clamp(1., 512.) as usize;
         let (rows, cols) = (cells(h).min(rgba.h()), cells(w).min(rgba.w()));
         let scale = dvec2(cols as f64 / w, rows as f64 / h);
         let mut sums = Grid::new(rows, cols, [0.; 3]);
+        let (mut light, mut dark) = (u8::MIN, u8::MAX);
         for (j, i, &[grey, _, _, alpha]) in rgba.cells() {
+            if alpha > 0 {
+                light = light.max(grey);
+                dark = dark.min(grey);
+            }
             let a = f64::from(alpha) / 255.;
             let z = (f64::from(grey) - 128.) / if grey < 128 { 128. } else { 127. };
             let cell = &mut sums[(j * rows / rgba.h(), i * cols / rgba.w())];
@@ -28,13 +35,19 @@ impl Guide {
             cell[1] += z * a;
             cell[2] += 1.;
         }
-        let sigma = 0.20 * radius * scale;
-        let smooth = |channel| {
-            let values = sums.map(|v| v[channel] / v[2]);
-            filter::gaussian_axes(&values, sigma.y.min(16.), sigma.x.min(16.))
+        let smooth = |width: f64| {
+            let sigma = width * radius * scale;
+            let channel = |k: usize| {
+                let values = sums.map(|v| v[k] / v[2]);
+                filter::gaussian_axes(&values, sigma.y.min(16.), sigma.x.min(16.))
+            };
+            (channel(0), channel(1))
         };
-        let alpha = smooth(0);
-        let depth = smooth(1);
+        // Confidence needs a broad join to the inferred surface. Inside
+        // the guide a one-cell footprint removes sub-mesh noise without
+        // flattening depth ramps along individual locks.
+        let (alpha, depth) = smooth(0.20);
+        let relief = (light > dark).then(|| smooth(1. / Self::CELLS_PER_RADIUS));
         // A fully painted patch can be narrower than the transition into
         // the rest of a sheet. Carry its plane through the edge of the
         // patch and ease the displacement out in the surrounding mesh.
@@ -45,7 +58,13 @@ impl Guide {
             .then(|| sample::distance_scaled(&outside, (1. / scale.y, 1. / scale.x)));
         let field = Grid::from_fn(rows, cols, |j, i| {
             let a = alpha[(j, i)];
-            let z = depth[(j, i)] / a.max(1e-9);
+            let broad = depth[(j, i)] / a.max(1e-9);
+            let z = relief.as_ref().map_or(broad, |(support, value)| {
+                // Outside the paint, the narrow estimate loses support first.
+                let near = support[(j, i)];
+                let local = value[(j, i)] / near.max(1e-9);
+                broad + (local - broad) * smoothstep(near / a.max(1e-9))
+            });
             let plateau = edge
                 .as_ref()
                 .map_or(0., |d| smoothstep((0.47 - d[(j, i)] / radius) / 0.4));

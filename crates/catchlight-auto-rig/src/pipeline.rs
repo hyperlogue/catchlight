@@ -456,6 +456,66 @@ mod tests {
     }
 
     #[test]
+    fn one_painted_lock_follows_its_grey_ramp_through_a_turn() {
+        use crate::grid::Rgba8;
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+        use catchlight_core::NodeId;
+        use glam::dvec2;
+
+        let stack = character();
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let base = Character::from_stack(stack, reference, false).unwrap();
+        // One continuous ridge. The lower half repeats the same profile
+        // with a pixel-scale checkerboard that should not move the mesh.
+        let ramp = Rgba8::from_fn(160, 130, |y, x| {
+            let offset = x as f64 + 0.5 - 65.;
+            let grey = (192. + 16. * (std::f64::consts::TAU * offset / 32.).cos()).round() as u8;
+            let grey = if y < 80 {
+                grey
+            } else if (x + y).is_multiple_of(2) {
+                grey + 24
+            } else {
+                grey - 24
+            };
+            [grey, grey, grey, 255]
+        });
+        let model = base
+            .with_hair_depth("back-hair", &pil::encode_png(&ramp).unwrap())
+            .unwrap()
+            .build(&ExpressionArt::default())
+            .unwrap();
+        let parts = [NodeId::new("back-hair").unwrap()];
+        let id = &parts[0];
+        let yaw = ParamId::new("head_yaw").unwrap();
+        let rest = geometry(&model, &[], &parts).unwrap();
+        let points: Vec<_> = [145., 75.]
+            .into_iter()
+            .flat_map(|y| [-16., -8., 0., 8., 16.].map(move |x| dvec2(x, y)))
+            .collect();
+        let track = bind(&rest[id], &mesh(&model, id).unwrap().tris, &points);
+        for sign in [-1., 1.] {
+            let pose = [(&yaw, sign * 30.)];
+            let moved = geometry(&model, &pose, &parts).unwrap();
+            let travel: Vec<_> = track
+                .evaluate(&moved[id])
+                .into_iter()
+                .zip(&points)
+                .map(|(p, q)| sign * (p.unwrap().x - q.x))
+                .collect();
+            for row in travel.as_chunks::<5>().0 {
+                for (low, mid) in [(0, 1), (4, 3)] {
+                    assert!(row[mid] > row[low] + 1.5, "{travel:?}");
+                    assert!(row[2] > row[mid] + 1.5, "{travel:?}");
+                }
+            }
+            for i in 0..5 {
+                assert!((travel[i] - travel[i + 5]).abs() < 0.3, "{travel:?}");
+            }
+        }
+    }
+
+    #[test]
     fn an_exact_guide_keeps_its_calibration_even_if_a_later_guide_fails() {
         use crate::rig::head_fit::tests::{rest, views};
         let mut character = portrait();
