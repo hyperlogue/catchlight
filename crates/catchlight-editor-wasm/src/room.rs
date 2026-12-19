@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use catchlight_editor_protocol::{
-    Camera, CheckProblem, CheckRun, EditHistoryEntry, NodeId, Review, ReviewAuthor, ReviewClipInfo, SessionId, ThreadId,
-    VersionInfo,
+    Camera, CheckProblem, CheckRun, EditHistoryEntry, NodeId, Review, ReviewAuthor, ReviewClipInfo,
+    SessionId, ThreadId, VersionInfo,
 };
 use catchlight_editor_server::MAX_COMMENT_IMAGES;
 use catchlight_editor_view::room::changes::{self, Changed, WhatChanged};
@@ -353,7 +353,8 @@ pub fn room(request: &str) -> Result<String, String> {
         Ask::Pick { version } => serde_json::to_value(round::pick_body(version)),
         Ask::InOrder { one, other } => serde_json::to_value(view::in_order(one, other)),
         Ask::Check { run, index } => {
-            let problem = checks::problem(&run, index).ok_or("The checks found no such problem.")?;
+            let problem =
+                checks::problem(&run, index).ok_or("The checks found no such problem.")?;
             serde_json::to_value(CheckShown {
                 problem,
                 clip: checks::clip_of(problem),
