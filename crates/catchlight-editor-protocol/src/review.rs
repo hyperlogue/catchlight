@@ -853,7 +853,8 @@ pub struct PreviewOptions {
     /// expressions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub visemes: Vec<LiveInput>,
-    /// Draw only these parts; masks still clip them.
+    /// Draw only these parts; masks still clip them. Without `camera` or
+    /// `focus`, the frame fits what they draw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<Vec<NodeId>>,
     /// Opaque white when absent, or transparent with `keep`.

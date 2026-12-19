@@ -1257,9 +1257,11 @@ impl Editor {
             let model = Model::from_clm_bytes(&captured.value.1)?;
             let options = &crate::beside::reframe(&model, options, None)?;
             let still = crate::still::Still::new(&model, options)?;
+            let mut puppet = Puppet::new(&model);
+            puppet.set_motion_responses_enabled(false);
             *payload = Some(Payload {
                 content_type: "image/png",
-                bytes: self.render_model(session, &model, options)?,
+                bytes: self.render_still(session, &model, &mut puppet, &still)?,
             });
             return Ok(Captured::at(
                 ResponseBody::Preview {
@@ -1269,6 +1271,7 @@ impl Editor {
                         camera: None,
                         panels: Vec::new(),
                         differs: None,
+                        outside: crate::still::kept_outside(&model, &puppet, options),
                     },
                 },
                 captured.rev.unwrap_or_default(),
@@ -1282,12 +1285,12 @@ impl Editor {
             let puppet = s.take_preview_puppet()?;
             (s.model.clone(), puppet, s.rev)
         };
-        let rendered = crate::beside::reframe(&model, options, None)
-            .and_then(|options| crate::still::Still::new(&model, &options))
-            .and_then(|still| {
-                let png = self.render_still(session, &model, &mut puppet, &still)?;
-                Ok((png, still))
-            });
+        let rendered = crate::beside::reframe(&model, options, None).and_then(|options| {
+            let still = crate::still::Still::new(&model, &options)?;
+            let png = self.render_still(session, &model, &mut puppet, &still)?;
+            let outside = crate::still::kept_outside(&model, &puppet, &options);
+            Ok((png, still, outside))
+        });
 
         if let Ok(mut s) = self.enter(session, &handle)
             && s.rev == rev
@@ -1296,7 +1299,7 @@ impl Editor {
             s.puppet = Some(puppet);
             s.pending_preview_pose = None;
         }
-        let (png, still) = rendered?;
+        let (png, still, outside) = rendered?;
         *payload = Some(Payload {
             content_type: "image/png",
             bytes: png,
@@ -1309,6 +1312,7 @@ impl Editor {
                     camera: None,
                     panels: Vec::new(),
                     differs: None,
+                    outside,
                 },
             },
             rev,

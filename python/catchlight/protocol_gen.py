@@ -1757,7 +1757,8 @@ class Preview:
     # Weights, 0..1, of the model's visemes, which apply over the
     # expressions.
     visemes: list[LiveInput] = field(default_factory=list)
-    # Draw only these parts; masks still clip them.
+    # Draw only these parts; masks still clip them. Without `camera` or
+    # `focus`, the frame fits what they draw.
     keep: list[NodeId] | None = None
     # Opaque white when absent, or transparent with `keep`.
     background: PreviewBackground | None = None
@@ -7025,7 +7026,8 @@ class PreviewOptions:
     # Weights, 0..1, of the model's visemes, which apply over the
     # expressions.
     visemes: list[LiveInput] = field(default_factory=list)
-    # Draw only these parts; masks still clip them.
+    # Draw only these parts; masks still clip them. Without `camera` or
+    # `focus`, the frame fits what they draw.
     keep: list[NodeId] | None = None
     # Opaque white when absent, or transparent with `keep`.
     background: PreviewBackground | None = None
@@ -9075,6 +9077,8 @@ class PreviewInfo:
     panels: list[PreviewPanel] = field(default_factory=list)
     # With `beside`, how much of the framed area differs.
     differs: PreviewDiffers | None = None
+    # The names in `keep` nothing of which lies in the camera's frame.
+    outside: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)

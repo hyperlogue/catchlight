@@ -264,6 +264,7 @@ pub struct RenderArgs {
     /// Draw only these parts, over transparency unless `--background` says
     /// otherwise. A group or other node stands for every part under it, and
     /// a zone's name (`head`, `full_body`, your own) for the parts it marks.
+    /// Without `--camera` or `--focus` the frame fits what they draw.
     #[arg(
         long,
         value_delimiter = ',',

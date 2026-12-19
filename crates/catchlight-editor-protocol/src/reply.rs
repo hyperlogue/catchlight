@@ -982,6 +982,9 @@ pub struct PreviewInfo {
     /// With `beside`, how much of the framed area differs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub differs: Option<PreviewDiffers>,
+    /// The names in `keep` nothing of which lies in the camera's frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside: Vec<String>,
 }
 
 /// What a repaint did to one layer.

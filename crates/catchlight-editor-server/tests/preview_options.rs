@@ -138,6 +138,14 @@ fn whole(options: Value) -> Value {
 }
 
 fn preview(editor: &Editor, session: SessionId, options: Value) -> image::RgbaImage {
+    previewed(editor, session, options).0
+}
+
+fn previewed(
+    editor: &Editor,
+    session: SessionId,
+    options: Value,
+) -> (image::RgbaImage, PreviewInfo) {
     let mut command = options;
     command["cmd"] = "preview_render".into();
     command["session"] = session.0.into();
@@ -159,7 +167,7 @@ fn preview(editor: &Editor, session: SessionId, options: Value) -> image::RgbaIm
         [image.width(), image.height()],
         [preview.width, preview.height]
     );
-    image
+    (image, preview)
 }
 
 fn refused(editor: &Editor, session: SessionId, options: Value) -> (ErrorCode, String) {
@@ -236,6 +244,26 @@ fn keep_draws_only_the_parts_named_over_transparency() {
         whole(json!({"keep": ["right"], "background": {"srgb": [1.0, 1.0, 1.0], "alpha": 1.0}})),
     );
     assert!(near(on_white.get_pixel(64, 64), WHITE));
+}
+
+#[test]
+fn a_kept_part_outside_the_camera_is_named_and_without_one_is_framed() {
+    let (editor, s) = session();
+    let on_left = json!({"keep": ["right"], "camera": {"center": [-64.0, 0.0], "height": 64.0}});
+    let (away, info) = previewed(&editor, s, whole(on_left));
+    assert!(away.pixels().all(|p| p[3] == 0), "drawn, and empty");
+    assert_eq!(info.outside, ["right"]);
+
+    let (both, info) = previewed(&editor, s, whole(json!({"keep": ["left", "right"]})));
+    assert!(info.outside.is_empty(), "each lies in the frame");
+    assert!(near(both.get_pixel(64, 64), RED));
+
+    let mut fitted = whole(json!({"keep": ["right"]}));
+    fitted.as_object_mut().unwrap().remove("camera");
+    let (fitted, info) = previewed(&editor, s, fitted);
+    assert!(info.outside.is_empty());
+    assert!(near(fitted.get_pixel(128, 64), BLUE), "framed on the part");
+    assert_eq!(fitted.get_pixel(2, 64)[3], 0, "with room round it");
 }
 
 #[test]

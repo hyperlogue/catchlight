@@ -196,6 +196,12 @@ pub fn describe(info: &PreviewInfo, out: &str) -> String {
             camera.center[0], camera.center[1], camera.height
         );
     }
+    for part in &info.outside {
+        let _ = writeln!(
+            text,
+            "nothing of {part} is in this frame; without --camera the frame fits it"
+        );
+    }
     text
 }
 

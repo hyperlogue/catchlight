@@ -611,7 +611,8 @@ export type Command =
      */
     visemes?: Array<LiveInput>,
     /**
-     * Draw only these parts; masks still clip them.
+     * Draw only these parts; masks still clip them. Without `camera` or
+     * `focus`, the frame fits what they draw.
      */
     keep?: Array<NodeId> | null,
     /**
@@ -3344,7 +3345,8 @@ export type PreviewOptions = {
    */
   visemes?: Array<LiveInput>,
   /**
-   * Draw only these parts; masks still clip them.
+   * Draw only these parts; masks still clip them. Without `camera` or
+   * `focus`, the frame fits what they draw.
    */
   keep?: Array<NodeId> | null,
   /**
@@ -4312,6 +4314,10 @@ export type PreviewInfo = {
    * With `beside`, how much of the framed area differs.
    */
   differs?: PreviewDiffers | null,
+  /**
+   * The names in `keep` nothing of which lies in the camera's frame.
+   */
+  outside?: Array<string>,
 };
 
 /**

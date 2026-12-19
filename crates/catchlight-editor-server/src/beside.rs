@@ -30,8 +30,9 @@ fn bad(why: impl Into<String>) -> EditorError {
 }
 
 /// `options` with its camera and size settled: `focus` framed on the zone
-/// in the pose asked for, else `fallback` where no camera is named, and
-/// the size multiplied by `scale`.
+/// in the pose asked for, else `fallback` where no camera is named, else
+/// what the kept parts draw in the pose, and the size multiplied by
+/// `scale`.
 pub fn reframe(
     model: &Model,
     options: &PreviewOptions,
@@ -61,7 +62,19 @@ pub fn reframe(
             })?;
         out.camera = Some(crate::clip_render::framing_of(bounds, size));
     } else if options.camera.is_none() {
-        out.camera = fallback;
+        out.camera = match (fallback, &options.keep) {
+            (Some(camera), _) => Some(camera),
+            (None, Some(keep)) => {
+                let parts = crate::still::kept_parts(model, keep)?;
+                let still = Still::new(model, options)?;
+                let mut puppet = Puppet::new(model);
+                puppet.set_motion_responses_enabled(false);
+                still.pose(model, &mut puppet);
+                crate::still::parts_bounds(model, &puppet, &parts)
+                    .map(|bounds| crate::clip_render::framing_of(bounds, size))
+            }
+            (None, None) => None,
+        };
     }
     if let Some(scale) = options.scale {
         if !(scale.is_finite() && scale > 0.0) {
@@ -455,6 +468,7 @@ impl Editor {
                 differing_pixels: compared.shifted,
                 differs,
             }),
+            outside: Vec::new(),
         };
         Ok((picture, info))
     }
@@ -525,6 +539,7 @@ impl Editor {
             camera: Some(camera),
             panels,
             differs: None,
+            outside: Vec::new(),
         };
         Ok((out, info))
     }

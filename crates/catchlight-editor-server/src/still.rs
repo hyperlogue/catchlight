@@ -219,6 +219,53 @@ impl Editor {
     }
 }
 
+/// The box round what each of `parts` draws, posed as `puppet` is; `None`
+/// when none draws.
+pub fn parts_bounds(
+    model: &Model,
+    puppet: &Puppet,
+    parts: &[catchlight_core::NodeId],
+) -> Option<catchlight_core::geometry::Bounds2> {
+    catchlight_player::part_points(model, puppet, 1)
+        .into_iter()
+        .filter(|points| {
+            puppet
+                .node_id(catchlight_core::NodeIdx(points.slot))
+                .is_some_and(|id| parts.contains(id))
+        })
+        .map(|points| catchlight_core::geometry::Bounds2 {
+            min: points.min,
+            max: points.max,
+        })
+        .reduce(|a, b| catchlight_core::geometry::Bounds2 {
+            min: a.min.min(b.min),
+            max: a.max.max(b.max),
+        })
+}
+
+/// The names in `options.keep` nothing of which lies in the frame
+/// `options` asks for, `model` posed as `puppet` is.
+pub fn kept_outside(model: &Model, puppet: &Puppet, options: &PreviewOptions) -> Vec<String> {
+    let (Some(keep), Some(camera)) = (&options.keep, options.camera) else {
+        return Vec::new();
+    };
+    let [width, height] = options.size.unwrap_or([512, 512]);
+    let half = glam::Vec2::new(
+        camera.height / 2.0 * width as f32 / height.max(1) as f32,
+        camera.height / 2.0,
+    );
+    let centre = glam::Vec2::from_array(camera.center);
+    let (min, max) = (centre - half, centre + half);
+    keep.iter()
+        .filter(|named| {
+            let parts = kept_parts(model, std::slice::from_ref(named)).unwrap_or_default();
+            parts_bounds(model, puppet, &parts)
+                .is_some_and(|b| b.max.cmplt(min).any() || b.min.cmpgt(max).any())
+        })
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The parts `keep` names: a part itself, any other node every part under
 /// it, and a humanoid zone's name the parts it marks, as `humanoid list`
 /// shows them.
