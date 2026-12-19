@@ -65,10 +65,14 @@ neck is dropped.
 `joints` maps names such as `elbow-l` to `[x, y]` in drawing pixels. For each
 side, `shoulder`, `elbow`, `wrist`, `hip`, `knee` and `ankle` rotate the
 corresponding segment and its children. Missing pivots are estimated from the
-painted pieces. The normalized controls are `shoulder_left_swing`,
-`elbow_left_bend`, `wrist_left_bend`, `leg_left_swing`, `knee_left_bend` and
-`ankle_left_bend`, with matching right controls. Omit absent parts and their
-joints. Reserve garment tags such as `topwear` for the `tag` field.
+painted pieces. They drive the standard humanoid controls
+`shoulder_left_swing`, `elbow_left_bend`, `wrist_left_bend`, `leg_left_swing`,
+`knee_left_bend` and `ankle_left_bend`, with matching right controls. A `hand-l`
+with no upper arm or forearm that runs from the shoulder, as a See-through
+`handwear` layer does, is cut into the three pieces. Omit absent parts and
+their joints. Reserve garment tags such as `topwear` for the `tag` field. The
+built model marks the humanoid `head`, `face` and `full_body` zones and the
+`chest` and `waist` landmarks.
 
 Supply individual transparent PNGs at a shared pixel scale through the manifest
 or `guides_with_pictures`. For example, `"mouths": {"open": "open.png",

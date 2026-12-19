@@ -195,8 +195,10 @@ layer's earlier version current and rig: `character-job select
 
 ## 13. "Her arm doesn't move" (both See-through runs)
 
-The layers painted the sleeves into the top garment, so only the hands are
-pieces of their own. Give the job layers with the arm cut into upper arm,
+The rig cuts an arm painted whole on its hand's layer, as See-through
+paints it, into upper arm, forearm and hand. When the rig's reply still
+notes that an arm is only a hand, its sleeve is painted into the top
+garment. Give the job layers with the arm cut into upper arm,
 forearm and hand on each side, with the joints, then rig again:
 
 ```sh

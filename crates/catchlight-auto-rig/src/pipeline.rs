@@ -81,6 +81,7 @@ impl Character {
                 layer.name
             )));
         }
+        let stack = crate::rig::whole_arm::split(stack);
         let anchors = frame::measure(&stack)?;
         Ok(Self {
             picture,

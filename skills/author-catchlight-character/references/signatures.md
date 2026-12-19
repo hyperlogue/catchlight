@@ -115,8 +115,7 @@ clips on the version before (`clip render --version`).
 ## 13. The arms do not move
 
 The shoulder and elbow moments look like rest, while the wrist moment
-swings a whole sleeve from the shoulder. The layers painted the sleeves
-into the top garment, as a See-through export does. Left, a shoulder swing;
-right, a wrist bend:
+swings a whole sleeve from the shoulder: the arm is one piece, which the
+rig's reply notes. Left, a shoulder swing; right, a wrist bend:
 
 ![a shoulder swing that does nothing, a wrist bend that swings the sleeve](../pictures/arms-in-the-top.webp)

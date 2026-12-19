@@ -49,9 +49,11 @@ and `upper-arm`, `forearm`, `hand`, `thigh`, `shin`, `foot` with `-l` and
 `knee-l`, `ankle-l` and the right ones as [x, y]. Keep `front hair`, `back
 hair`, `fringe`, `ponytail`, `side-hair-l` and `side-hair-r` apart. The
 [auto-rig README](../../../crates/catchlight-auto-rig/README.md) has the
-full format. A See-through export paints the sleeves into `topwear`, so its
-arms cannot swing or bend: give a layer folder with the arm pieces cut
-apart instead (signatures.md, "The arms do not move").
+full format. A See-through export paints each arm whole, sleeve to
+fingertips, on its `handwear` layer; the rig cuts it into upper arm,
+forearm and hand itself. When the rig's reply has a note that an arm is
+only a hand, give a layer folder with the arm pieces cut apart
+(signatures.md, "The arms do not move").
 
 ## Fixing a layer
 
