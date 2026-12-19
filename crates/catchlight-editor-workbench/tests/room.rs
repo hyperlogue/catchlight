@@ -22,7 +22,7 @@ use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::chrome::{Control, WindowAction};
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::room::connect::{DoorAddress, SKILL, SKILL_INSTALL};
-use catchlight_editor_workbench::room::pose::{PoseInput, PoseKind};
+use catchlight_editor_workbench::room::pose::{PoseInput, PoseKind, PoseView};
 
 use catchlight_editor_workbench::room::{Instrument, LookTool, MANUAL_ONLY, WindowMemory};
 use catchlight_editor_workbench::workspace::{DockPanel, SidePanel};
@@ -894,6 +894,45 @@ fn the_pose_filter_finds_rows_in_every_group_and_hides_empty_groups() {
     let pose = wb.pose_view(session).unwrap();
     assert_eq!(pose.sections.len(), 4);
     assert!(!pose.sections[3].open, "All folds again");
+}
+
+#[test]
+fn a_pose_search_lists_a_control_once_not_again_under_all() {
+    let (mut bench, session, _dir) = lan_room();
+    let wb = &mut bench.workbench;
+    wb.choose_instrument(Instrument::Pose);
+    let labels = |pose: &PoseView, kind: PoseKind| -> Vec<String> {
+        pose.sections
+            .iter()
+            .find(|s| s.kind == kind)
+            .map_or_else(Vec::new, |s| {
+                s.rows.iter().map(|r| r.label.clone()).collect()
+            })
+    };
+    wb.replica_mut(session).unwrap().set_pose_all(true);
+    let everything = wb.pose_view(session).unwrap();
+    let controls = labels(&everything, PoseKind::Controls);
+    let all = labels(&everything, PoseKind::All);
+    let shared: Vec<&String> = controls.iter().filter(|c| all.contains(c)).collect();
+    assert!(!shared.is_empty(), "Lan has params named as her controls");
+
+    wb.set_pose_search(session, "head");
+    let found = wb.pose_view(session).unwrap();
+    let controls = labels(&found, PoseKind::Controls);
+    assert!(!controls.is_empty());
+    let all = labels(&found, PoseKind::All);
+    assert!(
+        all.iter().all(|param| !controls.contains(param)),
+        "listed under Controls, not again under All: {all:?}"
+    );
+
+    wb.set_pose_search(session, "");
+    let unfiltered = wb.pose_view(session).unwrap();
+    assert_eq!(
+        labels(&unfiltered, PoseKind::All),
+        labels(&everything, PoseKind::All),
+        "without a search All is unchanged"
+    );
 }
 
 #[test]

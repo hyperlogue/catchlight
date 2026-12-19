@@ -1,8 +1,9 @@
 //! The Pose instrument: posing by hand for a quick look. The standard
 //! controls, the expressions and the visemes come first; every raw param
 //! a person poses waits under "All", without the params motion responses
-//! write, which follow motion. A search filters every section. Posing
-//! changes the pose and the live inputs, never the model.
+//! write, which follow motion. A search filters every section, and lists
+//! a name under "All" only when Controls does not. Posing changes the
+//! pose and the live inputs, never the model.
 
 use catchlight_editor_protocol::{
     Command, ExpressionGroup, ParamId, ResponseBody, SessionId, StandardControlInfo,
@@ -248,12 +249,17 @@ impl Replica {
                 .filter(|row| !searching || matches(&row.label, search))
                 .collect()
         };
-        let (controls, expressions, visemes, params) = (
+        let (controls, expressions, visemes, mut params) = (
             kept(controls(self)),
             kept(expressions),
             kept(visemes),
             kept(params),
         );
+        if searching {
+            // A control and the param it drives often share a name; found
+            // once, under Controls.
+            params.retain(|param| !controls.iter().any(|c| c.label == param.label));
+        }
         let section = |kind, title, rows: Vec<PoseRow>, empty| {
             let open = open(kind);
             PoseSection {
