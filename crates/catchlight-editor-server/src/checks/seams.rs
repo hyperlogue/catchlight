@@ -17,8 +17,10 @@ use std::collections::HashMap;
 
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{CheckLevel, CheckProblemKind, CheckedRun, SeamsCheck};
-use catchlight_player::{Coverage, NO_PART, Raster, drawn_bounds};
+use catchlight_extension_animations::Clip;
+use catchlight_player::{Coverage, NO_PART, PartPoints, Raster, drawn_bounds};
 
+use super::play::{Run, play};
 use super::{Finding, MAX_PROBLEMS, Played, Subject, Tuning, centre_of, ordered, owner_at, worst};
 
 /// Pixels across the character's height a frame is drawn at.
@@ -251,20 +253,32 @@ impl<'a> Looking<'a> {
         }
     }
 
-    /// Frames of `played` apart that seams are looked for in.
-    pub fn step(&self, played: &Played) -> u32 {
-        match played.timestep() {
-            timestep if timestep > 0.0 => {
-                (1.0 / (timestep * self.subject.tuning.seam_rate)).floor() as u32
-            }
-            _ => 1,
+    /// Which of the `own` frames of `clip` seams are looked for in.
+    pub fn picking(&self, clip: &Clip, own: u32) -> Picking {
+        let tuning = &self.subject.tuning;
+        let step = if clip.timestep > 0.0 {
+            ((1.0 / (clip.timestep * tuning.seam_rate)).floor() as u32).max(1)
+        } else {
+            1
+        };
+        let mut keys: Vec<u32> = clip
+            .lanes
+            .iter()
+            .flat_map(|lane| {
+                lane.keyframes()
+                    .iter()
+                    .map(|key| key.frame.min(own.max(1) - 1))
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        Picking {
+            step,
+            own,
+            keys,
+            moved: tuning.seam_moved * self.unit,
+            last: None,
         }
-    }
-
-    /// Whether frame `frame` of a run of `own` frames of its own is looked
-    /// at: every `step`th and the last.
-    pub const fn wanted(frame: u32, own: u32, step: u32) -> bool {
-        frame < own && (frame.is_multiple_of(step) || frame + 1 == own)
     }
 
     /// What one posed frame shows.
@@ -292,22 +306,89 @@ impl<'a> Looking<'a> {
     }
 }
 
+/// Which frames of one clip seams are looked for in: at most `seam_rate`
+/// a second, and of those only where a part moved `seam_moved` since the
+/// last frame looked at, as a seam shows at much the same size a pixel
+/// either way; always the clip's first and last frames and its keyframes,
+/// where it holds an extreme.
+pub struct Picking {
+    step: u32,
+    own: u32,
+    /// Sorted.
+    keys: Vec<u32>,
+    /// World units.
+    moved: f32,
+    /// Where the parts were in the last frame looked at.
+    last: Option<Vec<PartPoints>>,
+}
+
+impl Picking {
+    fn ends(&self, frame: u32) -> bool {
+        frame == 0 || frame + 1 == self.own || self.keys.binary_search(&frame).is_ok()
+    }
+
+    /// Whether `frame` may be looked at, whatever moved.
+    pub fn candidate(&self, frame: u32) -> bool {
+        frame < self.own && (frame.is_multiple_of(self.step) || self.ends(frame))
+    }
+
+    /// Whether to look at candidate `frame`, whose parts are at `points`.
+    pub fn take(&mut self, frame: u32, points: &[PartPoints]) -> bool {
+        let take = self.ends(frame)
+            || self
+                .last
+                .as_deref()
+                .is_none_or(|last| moved(last, points) >= self.moved);
+        if take {
+            self.last = Some(points.to_vec());
+        }
+        take
+    }
+}
+
+/// The farthest any followed point moved between `from` and `to`; without
+/// end where a part came or went.
+fn moved(from: &[PartPoints], to: &[PartPoints]) -> f32 {
+    if from.len() != to.len() {
+        return f32::INFINITY;
+    }
+    from.iter()
+        .zip(to)
+        .map(|(a, b)| {
+            if a.slot != b.slot || a.points.len() != b.points.len() {
+                return f32::INFINITY;
+            }
+            a.points
+                .iter()
+                .zip(&b.points)
+                .map(|(p, q)| p.distance(*q))
+                .fold(0.0, f32::max)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// What each looked-at frame of one run showed, by frame.
 pub type Seen = Vec<(u32, Vec<Found>)>;
 
-/// Seams over every frame of `runs`, against where `reference` had paint.
+/// Seams over the frames of `runs` picked, against where `reference` had
+/// paint.
 pub fn check(
     subject: &Subject,
     runs: &mut [Played],
     reference: &Reference,
 ) -> (SeamsCheck, Vec<Finding>) {
     let looking = Looking::new(subject, reference);
-    let seen: Vec<Seen> = runs
+    let playing = runs
         .iter_mut()
-        .map(|played| {
-            let step = looking.step(played);
-            played.every(&subject.model, step, |_, puppet| looking.found(puppet))
+        .map(|played| Run {
+            played,
+            look: true,
+            follow: false,
         })
+        .collect();
+    let seen = play(subject, Some(&looking), playing)
+        .into_iter()
+        .map(|shown| shown.seen)
         .collect();
     judge(&looking, runs, seen)
 }
@@ -998,5 +1079,32 @@ mod tests {
         let out = outside(&solid, raster);
         let held: Vec<usize> = (0..solid.len()).filter(|&i| !solid[i] && !out[i]).collect();
         assert_eq!(held, [7, 11, 12, 13, 17]);
+    }
+
+    #[test]
+    fn frames_held_still_are_skipped_but_not_the_ends_or_keys() {
+        let at = |x: f32| {
+            let point = Vec2::new(x, 0.0);
+            vec![PartPoints {
+                slot: 0,
+                points: vec![point],
+                min: point,
+                max: point,
+            }]
+        };
+        let mut picking = Picking {
+            step: 2,
+            own: 9,
+            keys: vec![5],
+            moved: 1.0,
+            last: None,
+        };
+        let looked: Vec<u32> = (0..12)
+            .filter(|&frame| {
+                let x = if frame < 6 { 0.0 } else { frame as f32 };
+                picking.candidate(frame) && picking.take(frame, &at(x))
+            })
+            .collect();
+        assert_eq!(looked, [0, 5, 6, 8]);
     }
 }

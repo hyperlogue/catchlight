@@ -64,6 +64,9 @@ tuning! {
     /// Frames a second of a clip that seams are looked for in: one open
     /// for a single frame at 60 a second goes unseen.
     seam_rate: 30.0,
+    /// Of those, a frame is looked at only where some part moved this far
+    /// since the last one looked at.
+    seam_moved: 1.0,
 
     /// A change of direction this sharp in a frame shakes, for this many
     /// frames in a row; shaking this far fails.

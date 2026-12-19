@@ -4,6 +4,7 @@
 //! pose and review sheets use the renderer.
 
 mod motion;
+mod play;
 mod poses;
 mod rest;
 mod seams;
@@ -13,7 +14,6 @@ mod tests;
 mod tuning;
 
 use std::collections::HashSet;
-use std::sync::{Mutex, mpsc};
 
 use catchlight_core::{Model, ModelNodeKind, NodeId, NodeIdx, Puppet, Vec2};
 use catchlight_editor_protocol::*;
@@ -152,13 +152,6 @@ impl Played {
         }
     }
 
-    pub const fn len(&self) -> u32 {
-        match self {
-            Self::Clip { seek, .. } => seek.clip().length,
-            Self::Poses(poses) => poses.len() as u32,
-        }
-    }
-
     /// The frames the clip itself has, before any held on.
     pub fn own_len(&self) -> u32 {
         match self {
@@ -200,81 +193,6 @@ impl Played {
                 puppet
             }
         }
-    }
-
-    /// `each` of every frame, in order, worked out on every core while this
-    /// thread plays the frames.
-    pub fn each<T: Send>(
-        &mut self,
-        model: &Model,
-        each: impl Fn(u32, &Puppet) -> T + Sync,
-    ) -> Vec<T> {
-        self.every(model, 1, each)
-            .into_iter()
-            .map(|(_, done)| done)
-            .collect()
-    }
-
-    /// `each` of every `step`th frame and the last, by frame. Every frame is
-    /// still played, as motion responses need.
-    pub fn every<T: Send>(
-        &mut self,
-        model: &Model,
-        step: u32,
-        each: impl Fn(u32, &Puppet) -> T + Sync,
-    ) -> Vec<(u32, T)> {
-        let step = step.max(1);
-        let threads = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .clamp(1, 16);
-        let count = self.len();
-        let (send, receive) = mpsc::sync_channel::<(u32, Puppet)>(threads);
-        let receive = Mutex::new(receive);
-        let mut out: Vec<(u32, T)> = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut done = Vec::new();
-                        loop {
-                            let next = lock(&receive).recv();
-                            let Ok((frame, puppet)) = next else {
-                                break;
-                            };
-                            done.push((frame, each(frame, &puppet)));
-                        }
-                        done
-                    })
-                })
-                .collect();
-            let base = Puppet::new(model);
-            for frame in 0..count {
-                let wanted = frame % step == 0 || frame + 1 == count;
-                let puppet = match self {
-                    Self::Clip { seek, .. } => {
-                        let puppet = seek.seek(model, frame);
-                        if !wanted {
-                            continue;
-                        }
-                        puppet.clone()
-                    }
-                    Self::Poses(poses) => {
-                        let mut puppet = base.clone();
-                        poses[frame as usize].pose(model, &mut puppet);
-                        puppet
-                    }
-                };
-                if send.send((frame, puppet)).is_err() {
-                    break;
-                }
-            }
-            drop(send);
-            workers
-                .into_iter()
-                .flat_map(|worker| worker.join().unwrap_or_default())
-                .collect()
-        });
-        out.sort_unstable_by_key(|(frame, _)| *frame);
-        out
     }
 }
 
@@ -391,29 +309,40 @@ fn together(
     motion_runs: &mut [Played],
 ) -> (SeamsCheck, Vec<Finding>, Option<MotionCheck>, Vec<Finding>) {
     let looking = seams::Looking::new(subject, reference);
-    let mut seen: Vec<seams::Seen> = Vec::with_capacity(seam_runs.len());
-    let mut followed = Vec::with_capacity(motion_runs.len());
+    let looked = seam_runs.len();
+    let mut clips = motion_runs.iter_mut();
+    let mut playing = Vec::with_capacity(looked + clips.len());
     for (at, played) in seam_runs.iter_mut().enumerate() {
-        let step = looking.step(played);
-        let shared = at.checked_sub(1).and_then(|clip| motion_runs.get_mut(clip));
-        let Some(clip) = shared else {
-            seen.push(played.every(&subject.model, step, |_, puppet| looking.found(puppet)));
-            continue;
-        };
-        let own = clip.own_len();
-        let frames = clip.each(&subject.model, |frame, puppet| {
-            let looked = seams::Looking::wanted(frame, own, step).then(|| looking.found(puppet));
-            (looked, motion::points(subject, puppet))
+        // A clip's seams are looked for as its motion is followed.
+        playing.push(match at.checked_sub(1).and_then(|_| clips.next()) {
+            Some(clip) => play::Run {
+                played: clip,
+                look: true,
+                follow: true,
+            },
+            None => play::Run {
+                played,
+                look: true,
+                follow: false,
+            },
         });
-        let (looked, points): (Vec<_>, Vec<_>) = frames.into_iter().unzip();
-        seen.push(
-            looked
-                .into_iter()
-                .enumerate()
-                .filter_map(|(frame, found)| Some((frame as u32, found?)))
-                .collect(),
-        );
-        followed.push(points);
+    }
+    playing.extend(clips.map(|played| play::Run {
+        played,
+        look: false,
+        follow: true,
+    }));
+    let follows: Vec<bool> = playing.iter().map(|run| run.follow).collect();
+    let shown = play::play(subject, Some(&looking), playing);
+    let mut seen = Vec::with_capacity(looked);
+    let mut followed = Vec::new();
+    for ((at, run), follow) in shown.into_iter().enumerate().zip(follows) {
+        if at < looked {
+            seen.push(run.seen);
+        }
+        if follow {
+            followed.push(run.followed);
+        }
     }
     let (seams, seam_findings) = seams::judge(&looking, seam_runs, seen);
     if motion_runs.is_empty() {

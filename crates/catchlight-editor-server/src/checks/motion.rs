@@ -11,6 +11,7 @@ use catchlight_core::Vec2;
 use catchlight_editor_protocol::{CheckLevel, CheckProblemKind, CheckedRun, MotionCheck};
 use catchlight_player::{PartPoints, part_points};
 
+use super::play::{Run, play};
 use super::{Finding, MAX_PROBLEMS, Played, Subject, ordered, worst};
 
 /// Frames on the 60 Hz clock a clip is held at its end for: long enough
@@ -26,9 +27,17 @@ struct Track {
 }
 
 pub fn check(subject: &Subject, runs: &mut [Played]) -> (MotionCheck, Vec<Finding>) {
-    let followed = runs
+    let playing = runs
         .iter_mut()
-        .map(|played| played.each(&subject.model, |_, puppet| points(subject, puppet)))
+        .map(|played| Run {
+            played,
+            look: false,
+            follow: true,
+        })
+        .collect();
+    let followed = play(subject, None, playing)
+        .into_iter()
+        .map(|shown| shown.followed)
         .collect();
     judge(subject, runs, followed)
 }
