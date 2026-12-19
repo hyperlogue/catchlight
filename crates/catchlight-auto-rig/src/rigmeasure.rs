@@ -239,26 +239,45 @@ pub fn play(
     clip: &Clip,
     mut observe: impl FnMut(usize, &Puppet) -> Result<()>,
 ) -> Result<()> {
+    play_beside(model, clip, [Puppet::new(model)], |index, [puppet]| {
+        observe(index, puppet)
+    })
+}
+
+/// Steps every puppet through `clip` in lockstep. A param the first puppet's
+/// responses drive is left alone in all of them.
+fn play_beside<const N: usize>(
+    model: &Model,
+    clip: &Clip,
+    mut puppets: [Puppet; N],
+    mut observe: impl FnMut(usize, &[Puppet; N]) -> Result<()>,
+) -> Result<()> {
     let step = (1.0 / HAIR_BURST_HZ) as f32;
-    let mut puppet = Puppet::new(model);
-    puppet.apply_pose(&Pose::new());
-    for (param, keys) in &clip.lanes {
-        puppet.set_param_value(param, keys[0]);
+    for puppet in &mut puppets {
+        puppet.apply_pose(&Pose::new());
+        for (param, keys) in &clip.lanes {
+            puppet.set_param_value(param, keys[0]);
+        }
+        puppet.tick(model, 0.0);
     }
-    puppet.tick(model, 0.0);
     let mut time = 0.0_f32;
     for index in 0..clip.length {
         if index > 0 {
             time += step;
             let frame = (time / step).min((clip.length - 1) as f32);
             for (param, keys) in &clip.lanes {
-                if !puppet.is_driven(param) {
-                    puppet.set_param_value(param, sample(keys, frame));
+                if !puppets[0].is_driven(param) {
+                    let value = sample(keys, frame);
+                    for puppet in &mut puppets {
+                        puppet.set_param_value(param, value);
+                    }
                 }
             }
-            puppet.tick(model, step);
+            for puppet in &mut puppets {
+                puppet.tick(model, step);
+            }
         }
-        observe(index, &puppet)?;
+        observe(index, &puppets)?;
     }
     Ok(())
 }
@@ -296,6 +315,8 @@ fn areas(mesh: &EvaluatedMesh<'_>) -> Result<Vec<f64>> {
     Ok(mesh.triangles().map(area).collect())
 }
 
+/// Counts the triangles motion responses fold, against the same clip played
+/// with responses off. A triangle the pose alone flips is skipped.
 pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Result<FoldRows> {
     let mut rest = Puppet::new(model);
     rest.set_motion_responses_enabled(false);
@@ -311,19 +332,33 @@ pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Res
     } else {
         hair_burst(model)
     };
-    play(model, &clip, |index, puppet| {
+    let mut pose_only = Puppet::new(model);
+    pose_only.set_motion_responses_enabled(false);
+    let puppets = [Puppet::new(model), pose_only];
+    play_beside(model, &clip, puppets, |index, [springs, pose_only]| {
         if !index.is_multiple_of(HAIR_BURST_EVERY) {
             return Ok(());
         }
-        let geometry = EvaluatedGeometry::new(model, puppet)?;
+        let posed = EvaluatedGeometry::new(model, springs)?;
+        let pose_only = EvaluatedGeometry::new(model, pose_only)?;
         for ((part, base), row) in parts.iter().zip(&base).zip(&mut rows) {
             let (mut flipped, mut squeezed) = (0, 0);
-            for (posed, base) in areas(&geometry.mesh(part)?)?.into_iter().zip(base) {
-                if base.abs() > 1e-6 {
-                    let ratio = posed / base;
-                    flipped += usize::from(ratio <= 0.0);
-                    squeezed += usize::from(ratio < HAIR_SQUEEZE);
+            let posed = areas(&posed.mesh(part)?)?;
+            let pose_only = areas(&pose_only.mesh(part)?)?;
+            for ((posed, pose), &base) in posed.into_iter().zip(pose_only).zip(base) {
+                let (posed, pose) = (posed / base, pose / base);
+                if base.abs() <= 1e-6 || pose <= 0.0 {
+                    continue;
                 }
+                // Where the pose alone squeezes a triangle, only a further
+                // fivefold squeeze is the springs' doing.
+                let floor = if pose < HAIR_SQUEEZE {
+                    HAIR_SQUEEZE * pose
+                } else {
+                    HAIR_SQUEEZE
+                };
+                flipped += usize::from(posed <= 0.0);
+                squeezed += usize::from(posed < floor);
             }
             row.flipped = row.flipped.max(flipped);
             row.squeezed = row.squeezed.max(squeezed);
@@ -433,26 +468,59 @@ mod tests {
         assert!(trace[1].iter().any(|&value| value > 0.0));
     }
 
+    fn rows(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Vec<Folds> {
+        hair_folds(model, parts, release)
+            .unwrap()
+            .into_values()
+            .collect()
+    }
+
     #[test]
-    fn folds_are_counted_in_the_clip_that_makes_them() {
+    fn a_fold_the_pose_makes_alone_is_not_counted() {
         let mut model = head().unwrap();
-        let face = BTreeSet::from([node("face").unwrap()]);
-        let flat = [Folds::default()];
-        for release in [false, true] {
-            let rows = hair_folds(&model, &face, release).unwrap();
-            assert_eq!(rows.into_values().collect::<Vec<_>>(), flat);
-        }
+        let face_id = node("face").unwrap();
+        let face = BTreeSet::from([face_id.clone()]);
         let lean = deform("body_pitch", "face").unwrap();
         bend(&mut model, &lean, &[0.0, 0.5, 1.0], |x, p| {
             dvec2(-12.0 * (x as f64 - 1.0) * p.x, 0.0)
         })
         .unwrap();
-        let burst = hair_folds(&model, &face, false).unwrap();
-        assert_eq!(burst.into_values().collect::<Vec<_>>(), flat);
-        let release = hair_folds(&model, &face, true).unwrap();
-        let row = release.into_values().next().unwrap();
+        let pitch = param("body_pitch").unwrap();
+        let leaned = geometry(&model, &[(&pitch, 2.0)], [&face_id]).unwrap();
+        assert!(leaned[&face_id][1].x < leaned[&face_id][0].x);
+        for release in [false, true] {
+            assert_eq!(rows(&model, &face, release), [Folds::default()]);
+        }
+    }
+
+    #[test]
+    fn a_fold_a_spring_makes_on_a_clean_pose_is_counted() {
+        let model = hair(1.4, 0.3).unwrap();
+        let fringe = hair_parts(&model);
+        let row = rows(&model, &fringe, false)[0];
         assert_eq!((row.flipped, row.squeezed), (72, 72));
         assert!(row.frames_flipped > 0);
+    }
+
+    fn squeezed_by_turning(model: &mut Model) {
+        let squeeze = deform("head_yaw", "mg-hair").unwrap();
+        bend(model, &squeeze, &[0.0, 0.5, 1.0], |x, p| {
+            dvec2(0.0, if x == 1 { 0.0 } else { -0.85 * p.y })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_squeezed_pose_is_blamed_only_on_springs_that_fold_it() {
+        let mut idle = hair(1.4, 0.0).unwrap();
+        squeezed_by_turning(&mut idle);
+        let fringe = hair_parts(&idle);
+        assert_eq!(rows(&idle, &fringe, false), [Folds::default()]);
+
+        let mut folding = hair(1.4, 0.3).unwrap();
+        squeezed_by_turning(&mut folding);
+        let row = rows(&folding, &fringe, false)[0];
+        assert!(row.flipped > 0 && row.squeezed >= row.flipped, "{row:?}");
     }
 
     #[test]
