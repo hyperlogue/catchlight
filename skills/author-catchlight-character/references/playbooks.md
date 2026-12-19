@@ -119,25 +119,32 @@ others.
 
 Brows under an opaque fringe leave angry and sad to the lids; brows over
 it read as bars painted on the hair. Keep the brows where the drawing puts
-them. When the drawing shows them through the fringe, or the person asks for
-brows that show, draw a copy of each over the fringe while it moves.
+them. When the drawing shows them through the fringe, or the person asks
+for brows that show, draw a copy of each over the fringe while it moves.
 Otherwise offer it as an option, one version with and one without. Keep
-the copy in `after-rig.sh` (SKILL.md step 6), since a rig drops it:
+the copy in `after-rig.sh` (SKILL.md step 6), since a rig drops it.
+
+The copy draws the brow's own paint, so its strength is the opacity `A`
+it is keyed to: start at 0.85 under dark hair, 0.5 under light hair, and
+lower it until the copy is no darker than the brow the drawing shows
+through the fringe. A `--tint` below 1 darkens it into a bar.
 
 ```sh
+A=0.85                                                      # 0.5 under light hair
 N=$(catchlight-editor-cli node duplicate eyebrow-l | awk '{print $2}')
-catchlight-editor-cli node set $N --z-order 0.5 --tint 0.6,0.55,0.55   # above every hair part's z in `node tree`; darker
-catchlight-editor-cli mask delete $N --index 0                         # the copy keeps the brow's face mask
+catchlight-editor-cli node set $N --z-order 0.5             # above every hair part's z in `node tree`
+catchlight-editor-cli mask delete $N --index 0              # the copy keeps the brow's face mask
 catchlight-editor-cli binding add --param brow_left_inner_height --node $N --target opacity --keys '[[0,0.5,1]]'
-catchlight-editor-cli binding key --param brow_left_inner_height --node $N --target opacity --cell 0,0 --value 0.85
+catchlight-editor-cli binding key --param brow_left_inner_height --node $N --target opacity --cell 0,0 --value $A
 catchlight-editor-cli binding key --param brow_left_inner_height --node $N --target opacity --cell 1,0 --value 0
-catchlight-editor-cli binding key --param brow_left_inner_height --node $N --target opacity --cell 2,0 --value 0.85
+catchlight-editor-cli binding key --param brow_left_inner_height --node $N --target opacity --cell 2,0 --value $A
 ```
 
 Then the same for `eyebrow-r` with `brow_right_inner_height`. For more
 brow travel everywhere, `character-job set --tune brow_scale=1.5` before
-the next rig. Check: angry and sad in a `--focus face` close-up, and the
-rest face unchanged.
+the next rig. Check: angry and sad in a `--focus face` close-up beside the
+drawing's face, the copy no darker than the drawing's brows, and the rest
+face unchanged.
 
 ## 5. Hair is stiff, or noodly
 

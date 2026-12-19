@@ -162,9 +162,10 @@ open the pair, with the drawing's tile beside it for a comment on the rest
 pose. Your reply says only what the pair shows; a change you cannot see at
 the size the person watches is not a fix.
 
-The rest pose never gets worse: `check rest` lists no part that `check
-rest --version <N>` did not list for the last round, at no higher share. A fix that costs the rest pose is
-not ready: say so on the thread and ask.
+The rest pose never gets worse: compare `check rest` with `check rest
+--version <N>` for the last round; no new part listed, and no part at a
+higher share. A fix that costs the rest pose is not ready: say so on the
+thread and ask.
 
 After a re-rig or a repaint on the face, draw step 3's close-ups again.
 Done when every pair shows its fix and rest is no worse.
