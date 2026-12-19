@@ -134,7 +134,7 @@ if (flags.includes('--verify')) {
       console.log(`Verified @catchlight/${product.package} on ${here}: ${shown.trim()}`);
     }
     const guide = execFileSync(resolve(dir, 'node_modules/.bin/catchlight-editor-cli'), ['guide'], { encoding: 'utf8' });
-    if (!guide.includes('catchlight-editor-cli session list')) throw new Error('The client carries no guide');
+    if (!guide.includes('catchlight-editor-cli guide author')) throw new Error('The client carries no guide');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
