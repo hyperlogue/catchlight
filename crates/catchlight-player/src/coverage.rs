@@ -11,7 +11,7 @@ use catchlight_core::components::Mask;
 use catchlight_core::texture::EncodedTexture;
 use catchlight_core::{MaskMode, Model, NodeIdx, NodeKind, PartData, Puppet, Vec2};
 
-use crate::hit::{Plane, blended, edge, lowers, owns, raises};
+use crate::hit::{Plane, blended, cross, lowers, raises};
 use crate::readout::{drawables, posed};
 
 /// [`Coverage::owner`] where no part reaches half alpha on its own.
@@ -224,7 +224,7 @@ impl Coverage {
             paint,
             drawn: &drawn,
             masks: Vec::new(),
-            lists: Vec::new(),
+            reach: Vec::new(),
             world: Vec::new(),
             source: Vec::new(),
         };
@@ -313,9 +313,9 @@ struct Painter<'a> {
     drawn: &'a [(Option<u32>, f32, NodeIdx)],
     /// The mask lists of the composites being drawn into, outermost first.
     masks: Vec<&'a [Mask]>,
-    /// Each mask list met so far, by where it lies, and where it lets
-    /// paint through over the whole frame.
-    lists: Vec<((usize, usize), Vec<bool>)>,
+    /// By node slot, where each mask source met so far reaches its
+    /// threshold this frame: worked out once, however many lists name it.
+    reach: Vec<Option<Option<Reach>>>,
     world: Vec<Vec2>,
     source: Vec<Vec2>,
 }
@@ -432,74 +432,74 @@ impl<'a> Painter<'a> {
         }
         let (cols, rows) = bounds;
         let width = cols.1 - cols.0 + 1;
-        let mut pass = vec![true; width * (rows.1 - rows.0 + 1)];
+        let size = width * (rows.1 - rows.0 + 1);
+        let mut pass = vec![true; size];
+        let mut list_pass = vec![false; size];
         for list in lists {
-            let whole = self.list_pass(list, raster);
-            for row in rows.0..=rows.1 {
-                let from = row * raster.width + cols.0;
-                let line = &whole[from..from + width];
-                let at = (row - rows.0) * width;
-                for (pass, open) in pass[at..at + width].iter_mut().zip(line) {
-                    *pass &= *open;
+            // Sources replace: a mask writes pass, a dodge writes block,
+            // and with dodges alone everything passes to begin with.
+            let open = !list.iter().any(|mask| mask.mode == MaskMode::Mask);
+            list_pass.fill(open);
+            for mask in list {
+                let value = mask.mode == MaskMode::Mask;
+                let sources: Vec<NodeIdx> = match self.puppet.get(mask.source).map(|n| &n.kind) {
+                    Some(NodeKind::Part(_)) => vec![mask.source],
+                    Some(NodeKind::Composite(composite))
+                        if composite.opacity > composite.mask_threshold =>
+                    {
+                        self.puppet.tree().descendants(mask.source).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                for source in sources {
+                    let Some(reach) = self.reach(source, raster) else {
+                        continue;
+                    };
+                    let (c0, c1) = (cols.0.max(reach.cols.0), cols.1.min(reach.cols.1));
+                    let (r0, r1) = (rows.0.max(reach.rows.0), rows.1.min(reach.rows.1));
+                    if c0 > c1 || r0 > r1 {
+                        continue;
+                    }
+                    let across = reach.cols.1 - reach.cols.0 + 1;
+                    for row in r0..=r1 {
+                        let from = (row - reach.rows.0) * across + (c0 - reach.cols.0);
+                        let line = &reach.on[from..from + (c1 - c0 + 1)];
+                        let at = (row - rows.0) * width + (c0 - cols.0);
+                        for (here, on) in list_pass[at..at + line.len()].iter_mut().zip(line) {
+                            if *on {
+                                *here = value;
+                            }
+                        }
+                    }
                 }
+            }
+            for (pass, open) in pass.iter_mut().zip(&list_pass) {
+                *pass &= *open;
             }
         }
         Some(pass)
     }
 
-    /// Where mask list `list` lets paint through, over the whole frame:
-    /// worked out once a frame, however many parts it masks.
-    fn list_pass(&mut self, list: &'a [Mask], raster: Raster) -> &[bool] {
-        let key = (list.as_ptr() as usize, list.len());
-        let at = match self.lists.iter().position(|(k, _)| *k == key) {
-            Some(at) => at,
-            None => {
-                // Sources replace: a mask writes pass, a dodge writes block,
-                // and with dodges alone everything passes to begin with.
-                let open = !list.iter().any(|mask| mask.mode == MaskMode::Mask);
-                let mut whole = vec![open; raster.len()];
-                for mask in list {
-                    let value = mask.mode == MaskMode::Mask;
-                    let sources: Vec<NodeIdx> = match self.puppet.get(mask.source).map(|n| &n.kind)
-                    {
-                        Some(NodeKind::Part(_)) => vec![mask.source],
-                        Some(NodeKind::Composite(composite))
-                            if composite.opacity > composite.mask_threshold =>
-                        {
-                            self.puppet.tree().descendants(mask.source).collect()
-                        }
-                        _ => Vec::new(),
-                    };
-                    for source in sources {
-                        let Some(NodeKind::Part(source_part)) =
-                            self.puppet.get(source).map(|n| &n.kind)
-                        else {
-                            continue;
-                        };
-                        self.mask_source(source, source_part, raster, |col, row| {
-                            whole[row * raster.width + col] = value;
-                        });
-                    }
-                }
-                self.lists.push((key, whole));
-                self.lists.len() - 1
-            }
-        };
-        &self.lists[at].1
+    /// Where mask source `idx` reaches its threshold this frame; `None`
+    /// where it is no part or reaches nothing.
+    fn reach(&mut self, idx: NodeIdx, raster: Raster) -> Option<&Reach> {
+        let slot = idx.0 as usize;
+        if self.reach.len() <= slot {
+            self.reach.resize_with(slot + 1, || None);
+        }
+        if self.reach[slot].is_none() {
+            let reached = match self.puppet.get(idx).map(|n| &n.kind) {
+                Some(NodeKind::Part(part)) => self.mask_source(idx, part, raster),
+                _ => None,
+            };
+            self.reach[slot] = Some(reached);
+        }
+        self.reach[slot].as_ref().and_then(Option::as_ref)
     }
 
-    /// Calls `mark` with each pixel where mask source `idx` reaches its
-    /// mask threshold.
-    fn mask_source(
-        &mut self,
-        idx: NodeIdx,
-        part: &PartData,
-        raster: Raster,
-        mut mark: impl FnMut(usize, usize),
-    ) {
-        let Some(plane) = self.paint.plane(part) else {
-            return;
-        };
+    /// Where mask source `idx`, part `part`, reaches its mask threshold.
+    fn mask_source(&mut self, idx: NodeIdx, part: &PartData, raster: Raster) -> Option<Reach> {
+        let plane = self.paint.plane(part)?;
         self.source.clear();
         self.source
             .extend(posed(part, self.puppet.transforms().get(idx)).map(|world| {
@@ -508,6 +508,9 @@ impl<'a> Painter<'a> {
                     (raster.corner.y - world.y) * raster.scale,
                 )
             }));
+        let (cols, rows) = pixel_bounds(&self.source, raster)?;
+        let across = cols.1 - cols.0 + 1;
+        let mut on = vec![false; across * (rows.1 - rows.0 + 1)];
         let mesh = &part.mesh;
         let uv = |i: usize| mesh.uvs.get(i).copied().unwrap_or(Vec2::ZERO);
         let threshold = part.mask_threshold;
@@ -529,11 +532,20 @@ impl<'a> Painter<'a> {
                 let sum = weights[0] + weights[1] + weights[2];
                 let at = (ua * weights[0] + ub * weights[1] + uc * weights[2]) / sum;
                 if plane.sample(at) > threshold {
-                    mark(col, row);
+                    on[(row - rows.0) * across + (col - cols.0)] = true;
                 }
             });
         }
+        Some(Reach { cols, rows, on })
     }
+}
+
+/// Where one mask source reaches its threshold: its pixel columns and rows,
+/// inclusive, and row by row whether it does at each.
+struct Reach {
+    cols: (usize, usize),
+    rows: (usize, usize),
+    on: Vec<bool>,
 }
 
 /// The pixel columns and rows, inclusive, that `points`, in pixels, can
@@ -558,7 +570,7 @@ fn pixel_bounds(points: &[Vec2], raster: Raster) -> Option<((usize, usize), (usi
 /// pixel on it.
 fn cover(corners: &Corners, raster: Raster, mut fragment: impl FnMut(usize, usize, [f32; 3])) {
     let [a, b, c] = corners.at;
-    let area = crate::hit::cross(b - a, c - a);
+    let area = cross(b - a, c - a);
     if area.abs() <= f32::EPSILON || !area.is_finite() {
         return;
     }
@@ -570,18 +582,95 @@ fn cover(corners: &Corners, raster: Raster, mut fragment: impl FnMut(usize, usiz
     let Some((row0, row1)) = Raster::span(min.y, max.y, raster.height) else {
         return;
     };
+    let edges = [
+        Edge::new(b, c, turn),
+        Edge::new(c, a, turn),
+        Edge::new(a, b, turn),
+    ];
     for row in row0..=row1 {
-        for col in col0..=col1 {
-            let at = Vec2::new(col as f32 + 0.5, row as f32 + 0.5);
-            let wa = edge(b, c, at) * turn;
-            let wb = edge(c, a, at) * turn;
-            let wc = edge(a, b, at) * turn;
-            if owns(wa, (c - b) * turn) && owns(wb, (a - c) * turn) && owns(wc, (b - a) * turn) {
-                fragment(col, row, [wa, wb, wc]);
+        let y = row as f32 + 0.5;
+        let (mut lo, mut hi) = (col0 as f32, col1 as f32);
+        for edge in &edges {
+            edge.narrow(y, &mut lo, &mut hi);
+        }
+        if lo > hi {
+            continue;
+        }
+        for col in lo as usize..=hi as usize {
+            let at = Vec2::new(col as f32 + 0.5, y);
+            let weights = [
+                edges[0].weight(at),
+                edges[1].weight(at),
+                edges[2].weight(at),
+            ];
+            if edges[0].owns(weights[0]) && edges[1].owns(weights[1]) && edges[2].owns(weights[2]) {
+                fragment(col, row, weights);
             }
         }
     }
 }
+
+/// One edge of a triangle set up once for all its pixels. Its weights are
+/// [`crate::hit::edge`]'s, bit for bit, times the triangle's turn.
+struct Edge {
+    /// The lesser end and the way to the other, as `edge` orders them.
+    from: Vec2,
+    along: Vec2,
+    /// The turn, and -1 more where the ends swapped.
+    sign: f32,
+    /// Whether a pixel exactly on the edge is this triangle's.
+    tie: bool,
+}
+
+impl Edge {
+    fn new(from: Vec2, to: Vec2, turn: f32) -> Self {
+        let wound = (to - from) * turn;
+        let tie = wound.y > 0.0 || (wound.y == 0.0 && wound.x < 0.0);
+        if (from.x, from.y) <= (to.x, to.y) {
+            Self {
+                from,
+                along: to - from,
+                sign: turn,
+                tie,
+            }
+        } else {
+            Self {
+                from: to,
+                along: from - to,
+                sign: -turn,
+                tie,
+            }
+        }
+    }
+
+    fn weight(&self, at: Vec2) -> f32 {
+        cross(self.along, at - self.from) * self.sign
+    }
+
+    fn owns(&self, weight: f32) -> bool {
+        weight > 0.0 || (weight == 0.0 && self.tie)
+    }
+
+    /// Narrows the columns `lo..=hi` of the row at pixel height `y` to
+    /// those the edge can own, a margin wider than rounding reaches. An edge
+    /// rising less than a pixel is left to the per-pixel test.
+    fn narrow(&self, y: f32, lo: &mut f32, hi: &mut f32) {
+        if self.along.y.abs() < 1.0 {
+            return;
+        }
+        // Where the weight crosses zero, as a column index.
+        let x = self.from.x + self.along.x * (y - self.from.y) / self.along.y - 0.5;
+        if -self.sign * self.along.y > 0.0 {
+            *lo = lo.max((x - MARGIN).floor());
+        } else {
+            *hi = hi.min((x + MARGIN).ceil());
+        }
+    }
+}
+
+/// Pixels past where an edge's weight is worked out to cross zero that a
+/// row is still tested over.
+const MARGIN: f32 = 2.0;
 
 #[cfg(test)]
 mod tests {

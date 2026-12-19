@@ -290,6 +290,23 @@ const NEAR: usize = 8;
 /// the edges between are interpolated, so a few levels lose little.
 const BITS: usize = 4;
 const LEVELS: u32 = (1 << BITS) - 1;
+/// Each packed level's alpha.
+const LEVEL: [f32; 1 << BITS] = {
+    let mut level = [0.0; 1 << BITS];
+    let mut at = 0;
+    while at < level.len() {
+        level[at] = at as f32 / LEVELS as f32;
+        at += 1;
+    }
+    level
+};
+
+/// `x.floor()` for the texel coordinates a sample takes, without the libm
+/// call a target lacking SSE4.1 makes of it.
+fn floor(x: f32) -> f32 {
+    let whole = x as i64 as f32;
+    if whole > x { whole - 1.0 } else { whole }
+}
 
 /// One texture's alpha, packed `BITS` to a texel. An image with no alpha
 /// channel holds no bytes.
@@ -340,9 +357,14 @@ impl Plane {
         if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
             return 0.0;
         }
-        let bit = (y as usize * self.width as usize + x as usize) * BITS;
+        self.packed(y as usize * self.width as usize + x as usize)
+    }
+
+    /// Alpha of the texel at `index`, row by row, which lies in the plane.
+    fn packed(&self, index: usize) -> f32 {
+        let bit = index * BITS;
         let byte = self.alpha.get(bit / 8).copied().unwrap_or(0);
-        f32::from((byte >> (bit % 8)) & LEVELS as u8) / LEVELS as f32
+        LEVEL[usize::from((byte >> (bit % 8)) & LEVELS as u8)]
     }
 
     /// Alpha, 0..=1, at `uv`: bilinear, and transparent past the edge, as the
@@ -357,11 +379,30 @@ impl Plane {
             let inside = |at: f32, size: f32| (at + 1.0).min(size - at).clamp(0.0, 1.0);
             return inside(x, width) * inside(y, height);
         }
-        let (x0, y0) = (x.floor(), y.floor());
+        let (x0, y0) = (floor(x), floor(y));
         let (fx, fy) = (x - x0, y - y0);
         let (x0, y0) = (x0 as i64, y0 as i64);
-        let top = self.texel(x0, y0) * (1.0 - fx) + self.texel(x0 + 1, y0) * fx;
-        let bottom = self.texel(x0, y0 + 1) * (1.0 - fx) + self.texel(x0 + 1, y0 + 1) * fx;
+        let inside =
+            x0 >= 0 && y0 >= 0 && x0 + 1 < i64::from(self.width) && y0 + 1 < i64::from(self.height);
+        let [t00, t10, t01, t11] = if inside {
+            let at = y0 as usize * self.width as usize + x0 as usize;
+            let below = at + self.width as usize;
+            [
+                self.packed(at),
+                self.packed(at + 1),
+                self.packed(below),
+                self.packed(below + 1),
+            ]
+        } else {
+            [
+                self.texel(x0, y0),
+                self.texel(x0 + 1, y0),
+                self.texel(x0, y0 + 1),
+                self.texel(x0 + 1, y0 + 1),
+            ]
+        };
+        let top = t00 * (1.0 - fx) + t10 * fx;
+        let bottom = t01 * (1.0 - fx) + t11 * fx;
         top * (1.0 - fy) + bottom * fy
     }
 }
