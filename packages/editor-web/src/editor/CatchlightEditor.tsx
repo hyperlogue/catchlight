@@ -103,6 +103,12 @@ export interface CatchlightEditorProps {
    * review room, where the person watches what an agent made and comments.
    */
   manual?: boolean;
+  /**
+   * Shown across the review room under its top bar, inside the room's
+   * providers, so it can use [`useRoom`] and [`useReview`]: the site's demo
+   * puts the transport of its recorded session here.
+   */
+  banner?: ReactNode;
 }
 
 /** The Model tab lists them all. */
@@ -120,6 +126,7 @@ export function CatchlightEditor({
   agentConnect,
   reviewer,
   manual,
+  banner,
 }: CatchlightEditorProps) {
   return (
     <div className={className ? `catchlight ${className}` : "catchlight"}>
@@ -129,6 +136,7 @@ export function CatchlightEditor({
           {...(agentConnect ? { agentConnect } : {})}
           {...(reviewer ? { reviewer } : {})}
           manual={manual ?? false}
+          banner={banner}
         />
       </EditorProvider>
     </div>
@@ -139,7 +147,8 @@ function Shell({
   agentConnect,
   reviewer,
   manual: startManual,
-}: Pick<CatchlightEditorProps, "onOpenStarter" | "agentConnect" | "reviewer"> & { manual: boolean }) {
+  banner,
+}: Pick<CatchlightEditorProps, "onOpenStarter" | "agentConnect" | "reviewer" | "banner"> & { manual: boolean }) {
   const editor = useEditor();
   const [manual, setManual] = useState(startManual);
   const beforeSend = useRef<((session: Session) => Promise<void>) | undefined>(undefined);
@@ -344,6 +353,7 @@ function Shell({
             onManual={setManual}
             onError={failed}
             beforeSend={beforeSend}
+            banner={banner}
             tabs={
               <nav data-catchlight-model-tabs="" aria-label="Open models">
                 <SessionList.Root current={session.id} onSelect={choose} onClose={requestClose} />

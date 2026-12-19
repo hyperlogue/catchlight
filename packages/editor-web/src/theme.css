@@ -4617,8 +4617,8 @@
   .catchlight [data-catchlight-room] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--cl-properties-width);
-    grid-template-rows: var(--cl-toolbar-height) minmax(0, 1fr);
-    grid-template-areas: "bar bar" "main rail";
+    grid-template-rows: var(--cl-toolbar-height) auto minmax(0, 1fr);
+    grid-template-areas: "bar bar" "banner banner" "main rail";
     gap: 0 var(--cl-gutter);
     padding: 0 var(--cl-gutter) var(--cl-gutter);
     height: 100%;
@@ -4632,6 +4632,11 @@
     gap: 12px;
     padding: 0 6px;
     min-width: 0;
+  }
+  .catchlight [data-catchlight-room-banner] {
+    grid-area: banner;
+    min-width: 0;
+    padding-bottom: var(--cl-gutter);
   }
   .catchlight [data-catchlight-room-bar] [data-catchlight-model-tabs] {
     display: flex;
@@ -5346,14 +5351,52 @@
   @media (max-width: 1000px) {
     .catchlight [data-catchlight-room] {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: var(--cl-toolbar-height) minmax(0, 1fr) minmax(0, 40%);
-      grid-template-areas: "bar" "main" "rail";
+      grid-template-rows: var(--cl-toolbar-height) auto minmax(0, 1fr) minmax(0, 40%);
+      grid-template-areas: "bar" "banner" "main" "rail";
     }
     .catchlight [data-catchlight-room-clip] {
       grid-template-columns: minmax(0, 1fr);
     }
     .catchlight [data-catchlight-clip-list] {
       display: none;
+    }
+  }
+  /* A phone scrolls the room: the character first, the review under it. */
+  @media (max-width: 600px) {
+    .catchlight [data-catchlight-room] {
+      grid-template-rows: auto auto auto auto;
+      align-content: start;
+      overflow-y: auto;
+    }
+    .catchlight [data-catchlight-room-bar] {
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      padding: 8px;
+    }
+    .catchlight [data-catchlight-room-bar] [data-catchlight-model-tabs] {
+      max-width: 45%;
+    }
+    .catchlight [data-catchlight-room-bar] [data-catchlight-rounds] {
+      order: 1;
+      flex-basis: 100%;
+    }
+    .catchlight [data-catchlight-room-banner] {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      padding: 4px 0;
+      background: var(--cl-crust);
+    }
+    .catchlight [data-catchlight-room-main] {
+      height: 72svh;
+      min-height: 420px;
+    }
+    .catchlight [data-catchlight-room-dock] {
+      height: 200px;
+    }
+    .catchlight [data-catchlight-room-rail] {
+      height: 75svh;
+      margin-top: 8px;
     }
   }
 }

@@ -203,8 +203,10 @@ export function RoomStage({ canvas, onError, onCameras }: RoomStageProps) {
     a.setCamera(ask.camera);
     b.setCamera(ask.camera);
   }, [ask?.n]);
+  // A side that opens fits its view once; the clip's camera, or a camera
+  // kept over the drawing's own size, goes back over that fit.
   const kept =
-    ask?.keep && compare && (compare.a === "drawing" || compare.b === "drawing") ? ask.camera : undefined;
+    ask?.keep && compare && (compare.a === "drawing" || compare.b === "drawing") ? ask.camera : clipCamera;
   const refit = kept
     ? () => {
         a.setCamera(kept);

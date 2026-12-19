@@ -40,6 +40,8 @@ export interface ReviewRoomProps {
   beforeSend: RefObject<((session: Session) => Promise<void>) | undefined>;
   /** The open models, to switch between and close. */
   tabs?: ReactNode;
+  /** Across the room under its top bar. */
+  banner?: ReactNode;
 }
 
 function useBrief(live: Session): BriefInfo | undefined {
@@ -61,7 +63,7 @@ function useBrief(live: Session): BriefInfo | undefined {
   return brief;
 }
 
-export function ReviewRoom({ live, title, agentConnect, onManual, onError, beforeSend, tabs }: ReviewRoomProps) {
+export function ReviewRoom({ live, title, agentConnect, onManual, onError, beforeSend, tabs, banner }: ReviewRoomProps) {
   const editor = useEditor();
   const room = useRoom();
   const review = useReview();
@@ -126,6 +128,7 @@ export function ReviewRoom({ live, title, agentConnect, onManual, onError, befor
         <ReviewStatus />
         <ManualSwitch on={false} onChange={onManual} />
       </header>
+      {banner && <div data-catchlight-room-banner="">{banner}</div>}
       <main data-catchlight-room-main="">
         <div data-catchlight-room-viewbar="">
           {show.switch && <ViewSwitch buttons={show.switch.buttons} onMode={room.setViewMode} />}
