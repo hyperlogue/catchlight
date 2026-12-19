@@ -102,13 +102,19 @@ impl Shell {
         crate::chrome::island("nudge-bar", cx)
             .relative()
             .min_w_0()
-            .h(px(32.0))
+            .flex_wrap()
+            .min_h(px(32.0))
             .gap(px(8.0))
             .px(px(4.0))
             .child(tools)
             .children(brush)
+            // A zero basis lets the hint give way to nothing rather than push
+            // the buttons onto a second line; they wrap only when they alone
+            // do not fit.
             .child(
                 div()
+                    .flex_1()
+                    .flex_basis(px(0.0))
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
