@@ -1948,7 +1948,6 @@ fn the_brief_takes_a_layer_folder_as_the_host_does() {
         .unwrap();
     assert!(drop.text.contains("layers.json"), "{}", drop.text);
     panel.wb().set_brief_art(vec![folder]).unwrap();
-    panel.wb().set_brief_budget("0");
     assert_eq!(panel.wb().submit_brief().unwrap(), None, "asks where first");
     panel.place("akari-stack");
     let session = panel.bench.workbench.active().unwrap_or_else(|| {
