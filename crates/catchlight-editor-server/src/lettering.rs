@@ -207,6 +207,7 @@ fn ink(out: &mut RgbaImage, x: u32, y: u32, scale: u32, text: &str) {
 
 /// Writes `text` on a dark plate just large enough for it, its top-left
 /// corner at (`x`, `y`), clipped to `out`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn plate(out: &mut RgbaImage, x: u32, y: u32, scale: u32, text: &str) {
     let (width, height) = (width_of(text, scale), 10 * scale);
     fill(out, x, y, width, height);
