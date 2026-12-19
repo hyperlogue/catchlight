@@ -32,7 +32,7 @@ macro_rules! skill {
 }
 
 /// In the order the index lists them; `scripts` follows them.
-const TOPICS: [Topic; 6] = [
+const TOPICS: [Topic; 5] = [
     Topic {
         name: "author",
         goal: "Author or change a character, round by round",
@@ -53,15 +53,9 @@ const TOPICS: [Topic; 6] = [
     },
     Topic {
         name: "playbooks",
-        goal: "Fix the feedback people give most",
+        goal: "Find a fault in a clip and fix the feedback people give most",
         path: "references/playbooks.md",
         text: skill!("references/playbooks.md"),
-    },
-    Topic {
-        name: "signatures",
-        goal: "See what the common failures look like",
-        path: "references/signatures.md",
-        text: skill!("references/signatures.md"),
     },
     Topic {
         name: "tools",
@@ -71,7 +65,7 @@ const TOPICS: [Topic; 6] = [
     },
 ];
 
-const SCRIPTS: [Script; 2] = [
+const SCRIPTS: [Script; 3] = [
     Script {
         path: "scripts/from_drawing.py",
         text: skill!("scripts/from_drawing.py"),
@@ -79,6 +73,10 @@ const SCRIPTS: [Script; 2] = [
     Script {
         path: "scripts/ming_layers.py",
         text: skill!("scripts/ming_layers.py"),
+    },
+    Script {
+        path: "scripts/rest_tiles.py",
+        text: skill!("scripts/rest_tiles.py"),
     },
 ];
 
@@ -313,16 +311,12 @@ mod tests {
             "{author}"
         );
         assert!(!author.contains("](references/"), "{author}");
-        let signatures = render(find("signatures").unwrap());
+        let playbooks = render(find("playbooks").unwrap());
         assert!(
-            signatures.contains("playbooks.md (`catchlight-editor-cli guide playbooks`)"),
-            "{signatures}"
+            playbooks.contains("(Picture: check all --sheet: a cut-off piece boxed at its frame)"),
+            "{playbooks}"
         );
-        assert!(
-            signatures.contains("(Picture: check all --sheet: a cut-off piece boxed at its frame)"),
-            "{signatures}"
-        );
-        assert!(!signatures.contains("pictures/"), "{signatures}");
+        assert!(!playbooks.contains("pictures/"), "{playbooks}");
         let building = render(find("building").unwrap());
         assert!(
             building.contains("[Ming-Image](https://github.com/"),

@@ -30,15 +30,14 @@ its mapping reaches; what the model lacks is left out.
 | `motion` | quick steps, each left to settle | hair and clothes lag, swing and settle without jitter |
 | `idle` | the model's `idle` animation, or breathing, blinking and glancing | alive without drifting |
 
-signatures.md says which moment of which clip shows each common failure.
+playbooks.md says which moment of which clip shows each common fault.
 
 ## The use clip and talk clips
 
-`review clip use --for <use>` writes a template of the use the brief's
-words suggest: `streaming` (head and shoulders, 20 s), `game` (full body,
-12 s) or `video` (waist up, 20 s), talking, idling, glancing, with an expression or two. Make it fit the
-brief: `review clip get <id> > use.json`, edit it, `review clip put
-use.json --clip <id>`. With `--sound line.wav` it talks to that line and
+`review clip use` writes one general template of the character in use,
+waist up for 20 s: talking, idling, glancing, with an expression or two.
+Make it fit the brief: `review clip get <id> > use.json`, edit it, `review
+clip put use.json --clip <id>`. With `--sound line.wav` it talks to that line and
 takes its length.
 
 `review clip talk --sound line.wav --text "<what it says>"` writes a clip
@@ -74,6 +73,25 @@ or hands: add those lanes yourself (`review clip get`, edit, `put
 Nix leaves tracking out and refuses video clips; then write the clip by
 hand from what you see in the video.
 
+## Nudges
+
+A nudge is "like this": the person dragged the art into the shape they
+want at that moment, or at the thread's pose, and `review show` lists the
+parts it moved. Draw it with `review nudge show <thread> --comment <id>
+--out nudge.png --offsets nudge` and open `nudge.png`: the frame it was
+made on, then the nudged one. Each `nudge/<part>.json` holds the part's
+offsets per vertex, in its own frame. Find the cause in the model, not in
+the offsets. A shape that belongs to the pose is a deform key: add the
+offsets, vertex by vertex, to what `deform get --param <p> --node <part>
+--cell <i>` prints for the cell nearest the moment's value, write the sum
+with `deform vertices … --file`, and ease the cells beside it. A part with
+`approximate_under` in `--json` sits under that mesh group, which warps it
+after the nudge: its offsets redraw the nudge exactly at that pose, but as
+distances they are approximate, so to move the whole region key the
+group's deform by eye against `nudge.png`. A shape wrong at every pose is
+a tuning or mesh change; art that cannot bend that far needs a new
+drawing.
+
 ## Clips of your own
 
 Write one when no library clip shows what a comment asked for or what you
@@ -81,24 +99,7 @@ changed: a wave, a nod while talking, a tight span around one moment. Start
 from a library clip's JSON (`review clip get <id>`) and cut it down. The
 shape is `title`, `timestep` (seconds a frame, 1/60), `length` in frames,
 `lanes` and an optional `note` and `camera` (keys of `frame`, `center`,
-`height` in world units, straight between keys):
-
-```json
-{
-  "title": "Wave hello",
-  "timestep": 0.016666668,
-  "length": 180,
-  "note": "Left arm up, three waves at the elbow. Watch the sleeve at the elbow.",
-  "lanes": [
-    {"control": "shoulder_left_swing", "interpolation": "Cubic",
-     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": -0.9}, {"frame": 150, "value": -0.9}, {"frame": 179, "value": 0}]},
-    {"control": "elbow_left_bend", "interpolation": "Cubic",
-     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": -0.6}, {"frame": 60, "value": -1}, {"frame": 90, "value": -0.6}, {"frame": 179, "value": 0}]},
-    {"expression": "happy", "interpolation": "Linear",
-     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": 0.8}, {"frame": 179, "value": 0.8}]}
-  ]
-}
-```
+`height` in world units, straight between keys).
 
 ```sh
 catchlight-editor-cli review clip put wave.json --key wave-1
@@ -139,12 +140,12 @@ catchlight-editor-cli clip render --clip 7 --clip-revision 1 --version 1 --at 1.
 ```
 
 `--version` draws a saved version (the live model without it),
-`--clip-revision` the revision a comment was made on, `--focus head` or
-`full_body` frames a marked zone, `--still` holds hair and cloth still, and
-`--camera-center`/`--camera-height` replace the camera. A clip that moves
-only the face is framed on the `head` zone by itself. Cells are 768 pixels
-by default, and a sheet's rows are full. Each cell's line names its
-camera, which turns a pixel into a world point.
+`--clip-revision` the revision a comment was made on, `--focus head`,
+`face` or `full_body` frames a zone the rig marks, `--still` holds hair
+and cloth still, and `--camera-center`/`--camera-height` replace the
+camera. A clip that moves only the face is framed on the `head` zone by
+itself. Cells are 768 pixels by default, and a sheet's rows are full. Each
+cell's line names its camera, which turns a pixel into a world point.
 
 ## Checks
 
@@ -158,12 +159,7 @@ name: fix it first. A warning may be one they never notice: look at it in
 
 ## Placing your own comments
 
-Any comment can name a place in a clip: a moment `--clip <id> --at <t>`, a
-span `--from <t> --to <t>`, a spot in world units (`--spot x,y`, `--box
-x0,y0,x1,y1`) or as a pixel of the PNG the last `clip render` of that
-clip wrote (`--pixel x,y`, `--pixel-box x0,y0,x1,y1`: frame or whole sheet,
-the CLI keeps each render's cameras), and `--part <node>` for what it is
-about. A reply with `--version N --compare M` lets the person's Show play
-the clip on both versions side by side; `--option N` (repeated) makes the
+A reply with `--version N --compare M` lets the person's Show play the
+clip on both versions side by side; `--option N` (repeated) makes the
 comment a question, and the person's pick comes back as a reply pointing
 at one version.

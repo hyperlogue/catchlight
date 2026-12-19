@@ -48,9 +48,11 @@ and `upper-arm`, `forearm`, `hand`, `thigh`, `shin`, `foot` with `-l` and
 `knee-l`, `ankle-l` and the right ones as [x, y]. Keep `front hair`, `back
 hair`, `fringe`, `ponytail`, `side-hair-l` and `side-hair-r` apart. The
 [auto-rig README](../../../crates/catchlight-auto-rig/README.md) has the
-full format. A See-through export paints the sleeves into `topwear`, so its
-arms cannot swing or bend: give a layer folder with the arm pieces cut
-apart instead (signatures.md, "The arms do not move").
+full format. A See-through export paints each arm whole, sleeve to
+fingertips, on its `handwear` layer; the rig cuts it into upper arm,
+forearm and hand itself. When the rig's reply has a note that an arm is
+only a hand, give a layer folder with the arm pieces cut apart
+(playbooks.md, "The arms do not move").
 
 ## Fixing a layer
 
@@ -94,22 +96,23 @@ uses: `brow_scale`, `gaze_x`, `gaze_y`, `turn_degrees`, `nod_degrees`,
 `roll_degrees`, `body_turn_degrees`, `body_roll_degrees` and
 `headwear_follow`.
 
-## Rig and mark the zones
+## Rig
 
 ```sh
 catchlight-editor-cli character-job rig --note "first rig from the brief's layers"
 catchlight-editor-cli humanoid list
-catchlight-editor-cli humanoid mark-zone head mg-face mg-ear-l mg-ear-r
-catchlight-editor-cli humanoid mark-zone full_body mg-body
 ```
 
 A rig takes about half a minute and is one undoable edit, made after
 saving the model as an automatic version when that is needed (`version
-list --all` shows those). The zones frame
-the face and body clips and `clip render --focus`; the Ids are the
-auto-rig's groups (`node tree`). `mg-head` holds the hair too, so long hair
-would widen every close-up. The shoulder, elbow, wrist, knee and ankle
-controls warn as nonstandard; that is expected.
+list --all` shows those). It maps every
+standard control the art allows, the shoulder, elbow, wrist, knee and
+ankle ones included, and marks the `head`, `face` and `full_body` zones
+and the `chest` and `waist` landmarks that frame the clips and `clip
+render --focus`. The head zone leaves out hair that hangs below the chin.
+Read the rig's notes: one names the arm copies, `upper-arm-l` behind the
+body, `upper-arm-l-front` in front of it and `upper-arm-l-reach`, which
+fades in as the arm reaches in; `preview --keep <id>` shows one alone.
 
 ## Outside the Editor
 
