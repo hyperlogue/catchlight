@@ -403,12 +403,7 @@ impl Shell {
     /// review tab, and its send button sends what waits.
     fn review_status(&self, review: &ReviewStatus, cx: &mut Context<Self>) -> Div {
         let working = review.phase == AgentPhase::Working;
-        let dot = match review.phase {
-            AgentPhase::Absent => TOKENS.text_dim,
-            AgentPhase::Away => TOKENS.warn,
-            AgentPhase::Listening => TOKENS.ok,
-            AgentPhase::Working => TOKENS.agent,
-        };
+        let dot = controls::agent_dot(review.phase.dot());
         let agent = row()
             .id("review")
             .h(px(28.0))

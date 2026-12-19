@@ -11,7 +11,7 @@ use catchlight_editor_protocol::{CONNECTION_ENV, Command, Reply, ResponseBody};
 
 use crate::Workbench;
 use crate::host::{by_person, timed};
-use crate::panels::review::AgentPhase;
+use crate::panels::review::{AgentDot, AgentPhase};
 
 /// The skill that carries the same text as the CLI's guide.
 pub const SKILL: &str = "author-catchlight-character";
@@ -337,6 +337,8 @@ pub struct ConnectCard {
     /// Said while no agent is connected: none ever was, or those that
     /// were stopped listening.
     pub not_connected: String,
+    /// The dot beside the status line, as the agent chip's.
+    pub dot: AgentDot,
     pub cli: CliStep,
     /// Step 2: what to paste into the agent.
     pub prompt: CopyBlock,
@@ -554,6 +556,7 @@ impl Workbench {
                  {third}. It edits the character while you watch, and answers your comments."
             ),
             connected,
+            dot: phase.dot(),
             not_connected,
             cli,
             prompt: CopyBlock {

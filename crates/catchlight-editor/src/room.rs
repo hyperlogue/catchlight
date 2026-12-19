@@ -178,22 +178,21 @@ impl Shell {
                         )
                 }))
         };
-        let connected =
-            row()
-                .gap(px(6.0))
-                .items_center()
-                .child(div().flex_none().size(px(7.0)).rounded_full().bg(
-                    if card.connected.is_some() {
-                        t.ok
-                    } else {
-                        t.text_dim
-                    },
-                ))
-                .child(Label::new(
-                    card.connected
-                        .clone()
-                        .unwrap_or_else(|| card.not_connected.clone()),
-                ));
+        let connected = row()
+            .gap(px(6.0))
+            .items_center()
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(7.0))
+                    .rounded_full()
+                    .bg(crate::controls::agent_dot(card.dot)),
+            )
+            .child(Label::new(
+                card.connected
+                    .clone()
+                    .unwrap_or_else(|| card.not_connected.clone()),
+            ));
         let close = card.close;
         let modal = Modal::new("connect-card", card.title)
             .wide(true)

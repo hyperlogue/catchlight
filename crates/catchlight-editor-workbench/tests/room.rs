@@ -621,6 +621,54 @@ fn an_attending_agent_shows_its_name_and_what_it_is_doing() {
 }
 
 #[test]
+fn an_agents_state_has_one_dot_on_the_chip_the_panel_and_the_card() {
+    use catchlight_editor_workbench::panels::review::{AgentDot, AgentPhase};
+    let (mut bench, session) = room();
+    let claude = catchlight_editor_protocol::ReviewIdentity {
+        id: "claude:1".into(),
+        name: "Claude".into(),
+    };
+    let dots = |wb: &mut Workbench| {
+        wb.window_action(WindowAction::ConnectAgent).unwrap();
+        let card = wb.connect_card().unwrap().dot;
+        let line = wb.review_panel(session).unwrap().agent.phase.dot();
+        (wb.review_status(session).phase.dot(), line, card)
+    };
+    assert_eq!(
+        dots(&mut bench.workbench),
+        (AgentDot::Grey, AgentDot::Grey, AgentDot::Grey)
+    );
+
+    // Heard from but not listening: away.
+    common::body(bench.agent(Command::ReviewStatus {
+        session,
+        agent: claude.clone(),
+        activity: Some("Round 3 ready".into()),
+    }));
+    bench.workbench.pump();
+    assert_eq!(
+        bench.workbench.review_status(session).phase,
+        AgentPhase::Away
+    );
+    assert_eq!(
+        dots(&mut bench.workbench),
+        (AgentDot::Amber, AgentDot::Amber, AgentDot::Amber),
+        "away is amber on the card too"
+    );
+
+    common::body(bench.agent(Command::ReviewPoll {
+        session,
+        agent: claude,
+    }));
+    bench.workbench.pump();
+    assert_eq!(
+        dots(&mut bench.workbench),
+        (AgentDot::Green, AgentDot::Green, AgentDot::Green)
+    );
+    assert_eq!(AgentPhase::Working.dot(), AgentDot::Accent);
+}
+
+#[test]
 fn the_accepted_version_is_kept_ticked_and_exported() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mika.clp");

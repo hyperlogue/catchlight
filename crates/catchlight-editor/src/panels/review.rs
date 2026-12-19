@@ -13,7 +13,7 @@ use catchlight_editor_workbench::panels::review::markup::{
     MarkupFrame, MarkupView, Polyline,
 };
 use catchlight_editor_workbench::panels::review::{
-    AgentPhase, Attachment, AttachmentStrip, CommentRow, ComposerView, DraftAt, EDIT_CANCEL,
+    Attachment, AttachmentStrip, CommentRow, ComposerView, DraftAt, EDIT_CANCEL,
     EDIT_SAVE, ImageCell, ImageState, ReviewPanel, ThreadCard, picture,
 };
 use catchlight_editor_workbench::panels::brief::BriefLine;
@@ -36,7 +36,7 @@ use catchlight_ui::{
 
 use crate::bench::Bench;
 use super::official::id;
-use crate::controls::icon;
+use crate::controls::{agent_dot, icon};
 
 /// Where a picture the panel shows comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,12 +116,7 @@ impl View {
     fn header(&self, panel: &ReviewPanel, cx: &mut Context<Self>) -> Div {
         let t = &TOKENS;
         let agent = &panel.agent;
-        let dot = match agent.phase {
-            AgentPhase::Absent => t.text_dim,
-            AgentPhase::Away => t.warn,
-            AgentPhase::Listening => t.ok,
-            AgentPhase::Working => t.agent,
-        };
+        let dot = agent_dot(agent.phase.dot());
         let session = self.session;
         let send = &panel.send;
         column()

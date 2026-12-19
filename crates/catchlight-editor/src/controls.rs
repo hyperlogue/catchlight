@@ -1,8 +1,9 @@
 //! The workbench's [`Control`]s as buttons, and what pressing one does.
 
 use catchlight_editor_workbench::chrome::{Control, Ran, WindowAction};
-use catchlight_ui::gpui::{Context, ElementId, Window};
-use catchlight_ui::{Button, Icon, IconButton};
+use catchlight_editor_workbench::panels::review::AgentDot;
+use catchlight_ui::gpui::{Context, ElementId, Rgba, Window};
+use catchlight_ui::{Button, Icon, IconButton, TOKENS};
 
 use crate::shell::Shell;
 
@@ -90,5 +91,16 @@ fn tooltip(control: &Control) -> String {
     match control.shortcut {
         Some(shortcut) if !shortcut.command => format!("{} ({})", control.label, shortcut.key),
         _ => control.label.to_owned(),
+    }
+}
+
+/// The colour of an agent's dot, the same on the chip, the panel and the
+/// connect card.
+pub const fn agent_dot(dot: AgentDot) -> Rgba {
+    match dot {
+        AgentDot::Grey => TOKENS.text_dim,
+        AgentDot::Green => TOKENS.ok,
+        AgentDot::Accent => TOKENS.accent,
+        AgentDot::Amber => TOKENS.warn,
     }
 }

@@ -47,6 +47,18 @@ impl AgentPhase {
         }
     }
 
+    /// The dot beside the agent wherever its state shows: the top bar's
+    /// chip, the panel's agent line and the connect card.
+    #[must_use]
+    pub const fn dot(self) -> AgentDot {
+        match self {
+            Self::Absent => AgentDot::Grey,
+            Self::Away => AgentDot::Amber,
+            Self::Listening => AgentDot::Green,
+            Self::Working => AgentDot::Accent,
+        }
+    }
+
     const fn text(self) -> &'static str {
         match self {
             Self::Absent => "No agent connected",
@@ -55,6 +67,16 @@ impl AgentPhase {
             Self::Working => "Agent working",
         }
     }
+}
+
+/// The colour of the dot an agent's state takes: no agent grey,
+/// listening green, working the accent, away amber.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentDot {
+    Grey,
+    Green,
+    Accent,
+    Amber,
 }
 
 /// Who is attending, in a few words: one agent by name, several by count.
