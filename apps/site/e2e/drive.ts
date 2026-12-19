@@ -285,10 +285,11 @@ const canvasFrame = async (
 try {
   page.setDefaultTimeout(90000);
   if (!server && tier !== "none") {
+    // Reported by `step`; the pass goes on, so a failed replay hides no later result.
     await step("the editor demo replays a recorded session to its last beat", () =>
       replayDemo(page, site, async (name) => {
         await page.screenshot({ path: `${shots}/${tag}-replay-${name}.png` });
-      }));
+      })).catch(() => undefined);
   }
   if (!server && tier !== "none") {
     await step("the café renders both models and focuses on the counter", () =>

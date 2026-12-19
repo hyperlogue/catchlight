@@ -191,7 +191,13 @@ function useFocus(replay: Replay, state: ReplayState): void {
         const listed = show.timeline.list.groups.some((group) =>
           group.clips.some((item) => "review" in item.clip && item.clip.review === clip),
         );
-        return listed ? () => now.playRoundClip(clip) : undefined;
+        // Looped, so the clip still plays on the character through the beats that follow.
+        return listed
+          ? async () => {
+              await now.playRoundClip(clip);
+              now.setLoop("whole");
+            }
+          : undefined;
       }
       if (focus.kind === "option") {
         const comment = ids.id("comment", focus.comment);
