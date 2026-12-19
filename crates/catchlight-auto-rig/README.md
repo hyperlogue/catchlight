@@ -66,10 +66,10 @@ left or right:
 
 | | Pieces |
 |---|---|
-| Required | `face`, `neck`, `torso`, `mouth`, `eyewhite-*`, `irides-*`, `eyelash-*` |
+| Required | `face`, and for each eye shown `eyewhite-*`, `irides-*` and `eyelash-*` |
 | Hair | `front hair` or `front-hair`, `back hair` or `back-hair`, `fringe`, `ponytail`, `side-hair-*`, `side hair`, `hair` |
-| Face | `eyebrow-*`, `nose`, `ears-*`, `eyelash-bottom-*`, `eyelid-crease-*`, `eye-gloss-*`, `blush-*`, `blush-deep-*` |
-| Body | `pelvis`, each arm and each leg |
+| Face | `mouth`, `eyebrow-*`, `nose`, `ears-*`, `eyelash-bottom-*`, `eyelid-crease-*`, `eye-gloss-*`, `blush-*`, `blush-deep-*` |
+| Body | `neck`, `torso`, `pelvis`, each arm and each leg |
 | Worn or held | `headwear`, `eyewear`, `earwear`, `neckwear`, `collar-back`, `tail`, `wings`, `objects` |
 | Shading | `neck-shadow` or `face-shadow`, `hair-shadow`, `eyelash-shadow-*`, `bottomwear-shadow`, `front-hair-gloss`, `side-hair-gloss`, `back-hair-gloss`, `hair-gloss`, and a garment's tag with `-cast-shadow` |
 | Finer cuts | `head`, `eye-aperture-*`, `eye-close-*`, `eyelid-top-*`, `eyelid-bottom-*`, `eyelid-bottom2-*`, `mouth-cavity`, `mouth-rim`, `mouth-teeth`, `mouth-tongue`, `mouth-upper`, `mouth-lower`, `mouth-under-shadow`, `mouth-contact-stroke` |
@@ -88,6 +88,9 @@ bends only slightly. Mark the `joints` of a limb drawn bent.
 
 One eye may be hidden, as by an eyepatch: leave out its `eyewhite-*`,
 `irides-*` and `eyelash-*` together. The other eye still blinks and looks.
+Paint the white only where the open eye shows it, and the lash in one piece:
+the rig makes the `eye-aperture-*` the lids close, and cuts off the lower lash
+and the lid crease.
 
 A missing required piece, an unknown name or paint given twice, such as
 `arm-l` beside `forearm-l`, is refused. `Character::notes` says what the

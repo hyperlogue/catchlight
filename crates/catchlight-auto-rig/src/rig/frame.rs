@@ -467,6 +467,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sleeve_is_no_torso() {
+        let mut stack = portrait();
+        stack.layers.retain(|layer| layer.name != "torso");
+        let mut sleeve = layer("upper-arm-r", [70.0, 180.0, 20.0, 50.0]);
+        sleeve.tag = "topwear".into();
+        stack.layers.push(sleeve);
+        assert_eq!(measure(&stack).unwrap().torso, None);
+    }
+
+    #[test]
     fn a_stack_without_a_face_is_refused() {
         let stack = Stack::new(dvec2(10.0, 10.0), vec![layer("nose", [0.0, 0.0, 4.0, 4.0])]);
         assert!(measure(&stack).is_err());

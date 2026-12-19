@@ -4,6 +4,7 @@ pub mod clm;
 mod drawn_mouth;
 mod error;
 pub mod expressions;
+mod eye_pieces;
 mod eyesheet;
 pub mod face_landmarks;
 mod facepaint;

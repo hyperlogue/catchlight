@@ -30,8 +30,8 @@ const PIECES: [(&str, &str); 17] = [
     ("neck-shadow", "face-shadow"),
 ];
 
-const REQUIRED: [&str; 4] = ["face", "neck", "torso", "mouth"];
-/// What each eye needs. One eye may be hidden, and then has none of these.
+/// What each eye needs, beside the face that every rig needs. One eye may be
+/// hidden, and then has none of these.
 const EYE: [&str; 3] = ["eyewhite", "irides", "eyelash"];
 
 /// `pattern` for each side it has.
@@ -104,9 +104,7 @@ fn closest<'a>(name: &str, labels: impl Iterator<Item = &'a str>) -> Option<&'a 
 
 fn given(layers: &[Layer], label: &str) -> bool {
     layers.iter().any(|l| {
-        l.name == label
-            || (label != "torso" && l.tag == label)
-            || (label == "mouth" && l.tag.starts_with("mouth-"))
+        l.name == label || l.tag == label || (label == "mouth" && l.tag.starts_with("mouth-"))
     })
 }
 
@@ -163,9 +161,7 @@ pub fn check(layers: &[Layer]) -> Result<()> {
             .filter(|side| hidden.len() == SIDES.len() || !hidden.contains(side))
             .map(move |side| format!("{piece}-{side}"))
     });
-    let missing: Vec<String> = REQUIRED
-        .into_iter()
-        .map(str::to_owned)
+    let missing: Vec<String> = std::iter::once("face".to_owned())
         .chain(eyes)
         .filter(|label| !given(layers, label))
         .collect();
@@ -184,11 +180,22 @@ pub fn check(layers: &[Layer]) -> Result<()> {
 #[must_use]
 pub fn notes(layers: &[Layer]) -> Vec<String> {
     let piece = |name: &str| layers.iter().find(|l| l.name == name);
-    let mut missing: Vec<String> = sides("eyebrow-*")
+    let body = [
+        ("mouth", "opens and shapes the mouth"),
+        ("neck", "joins the head to the body"),
+        ("torso", "carries the chest and shoulders"),
+    ];
+    let mut missing: Vec<String> = body
         .into_iter()
-        .filter(|brow| piece(brow).is_none())
-        .map(|brow| format!("`{brow}` moves the brow"))
+        .filter(|(label, _)| !given(layers, label))
+        .map(|(label, role)| format!("`{label}` {role}"))
         .collect();
+    let brows = sides("eyebrow-*").into_iter();
+    missing.extend(
+        brows
+            .filter(|brow| piece(brow).is_none())
+            .map(|brow| format!("`{brow}` moves the brow")),
+    );
     let mut cut = Vec::new();
     for limb in &LIMBS {
         for side in SIDES {
@@ -241,7 +248,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// `layers` with each required part they lack, empty.
+    /// `layers` with each part of a plain head and body they lack, empty.
     pub fn complete(mut layers: Vec<Layer>) -> Vec<Layer> {
         for name in WHOLE {
             if !layers.iter().any(|l| l.name == name) {
@@ -266,11 +273,17 @@ pub(crate) mod tests {
     ];
 
     #[test]
-    fn the_required_parts_alone_are_enough_and_all_that_miss_are_named() {
-        check(&layers(&WHOLE)).unwrap();
-        let error = check(&layers(&WHOLE[2..8])).unwrap_err().to_string();
+    fn a_face_and_its_eyes_are_enough_and_all_that_miss_are_named() {
+        let head = [&["face"], &WHOLE[4..]].concat();
+        check(&layers(&head)).unwrap();
+        let note = &notes(&layers(&head))[0];
+        for part in ["`mouth` opens", "`neck` joins", "`torso` carries"] {
+            assert!(note.contains(part), "{note}");
+        }
+        assert!(!notes(&layers(&WHOLE))[0].contains("`torso`"));
+        let error = check(&layers(&WHOLE[3..8])).unwrap_err().to_string();
         assert!(
-            error.contains("missing neck, torso, eyelash-l, eyelash-r"),
+            error.contains("missing face, eyelash-l, eyelash-r"),
             "{error}"
         );
     }

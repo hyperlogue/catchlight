@@ -16,7 +16,7 @@ use crate::ops::pil;
 use crate::repair::neck_shadow_split;
 use crate::rig::layers::{Layer, Stack};
 use crate::rig::whole_limb;
-use crate::{Character, ExpressionPictures, MouthName, Result, RigError, parts};
+use crate::{Character, ExpressionPictures, MouthName, Result, RigError, eye_pieces, parts};
 
 #[derive(Deserialize)]
 struct Layout {
@@ -179,6 +179,7 @@ impl Character {
             cast.masks.push("neck".to_owned());
         }
         join_segments(&mut layers, &mut originals);
+        eye_pieces::separate(&mut layers);
         split_cast(&mut layers, &mut originals, &picture);
         let clothing = layers
             .iter()
@@ -269,7 +270,7 @@ fn split_cast(layers: &mut Vec<Layer>, originals: &mut BTreeMap<String, Layer>, 
     layers.insert(at + 1, layer);
 }
 
-fn plain(layer: &Layer) -> bool {
+pub fn plain(layer: &Layer) -> bool {
     layer.opacity == 1.0 && layer.masks.is_empty() && layer.blend == Blend::Normal
 }
 

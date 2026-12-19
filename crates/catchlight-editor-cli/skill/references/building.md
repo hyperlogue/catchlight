@@ -46,10 +46,12 @@ A layer folder, as `catchlight-editor rig` reads it, is `layers.json` with
 pixels, beside `drawing.png` and the PNGs. With `-l` and `-r` for each
 side:
 
-- Required: `face`, `neck`, `torso`, `mouth`, `eyewhite`, `irides` and
-  `eyelash`. The rig refuses a folder without them, or with a name it does
-  not know. Give an eye hidden under an eyepatch or hair none of its three,
-  and the patch as `eyewear`.
+- Required: `face`, and `eyewhite`, `irides` and `eyelash` for each eye
+  shown, at least one. The rig refuses a folder without them, or with a name
+  it does not know. Give an eye hidden under an eyepatch or hair none of its
+  three, and the patch as `eyewear`.
+- `mouth`, `neck` and `torso` where the drawing has them. Without a `mouth`
+  the character cannot speak.
 - Each arm is one piece (`arm`), two (`arm`, `hand`) or three (`upper-arm`,
   `forearm`, `hand`), as the person likes; each leg is `leg`, `leg` and
   `foot`, or `thigh`, `shin` and `foot`. The rig cuts a whole limb at its

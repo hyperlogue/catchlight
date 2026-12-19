@@ -40,6 +40,7 @@ mod silhouette_refine;
 mod skin_tone;
 mod unclaimed_adopt;
 
+pub use lid_crease::lid_crease;
 pub use neck_shadow_split::neck_shadow_split;
 
 use crate::lashsplit::eyelash_split;
@@ -56,7 +57,7 @@ const BEFORE_BLUSH: &[Repair] = &[
     iris_shape::iris_shape,
     iris_gloss::iris_gloss,
     eyelash_split,
-    lid_crease::lid_crease,
+    lid_crease,
     face_clean::face_clean,
     feature_underpaint::feature_underpaint,
 ];

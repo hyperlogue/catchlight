@@ -316,14 +316,14 @@ impl Stack {
 
     #[must_use]
     pub fn position(&self, tag: &str) -> Option<usize> {
-        // A collar and both sleeves can precede the torso in paint order.
-        if tag == "topwear"
-            && let Some(at) = self
-                .layers
-                .iter()
-                .position(|l| l.tag == tag && l.name == "torso")
-        {
-            return Some(at);
+        // A collar and both sleeves can precede the torso in paint order,
+        // and a sleeve never stands in for a torso that is not there.
+        if tag == "topwear" {
+            let find = |fits: fn(&Layer) -> bool| {
+                let mut layers = self.layers.iter();
+                layers.position(|l| l.tag == tag && fits(l))
+            };
+            return find(|l| l.name == "torso").or_else(|| find(|l| l.arm_side().is_none()));
         }
         self.layers.iter().position(|layer| layer.tag == tag)
     }
