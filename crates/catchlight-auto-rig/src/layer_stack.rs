@@ -479,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hair_layer_turns_at_the_depth_its_map_gives() {
+    fn hair_and_headwear_turn_at_the_depth_their_map_gives() {
         let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let mut textures = BTreeMap::new();
         let mut layers = Vec::new();
@@ -499,11 +499,10 @@ mod tests {
         }
         let wrong = Rgba8::new(30, 30, [0, 0, 0, 255]);
         textures.insert("wrong".into(), pil::encode_png(&wrong).unwrap());
-        let hair = node("front-hair").unwrap();
-        let turned = |depth: Option<&str>| -> Result<f64> {
+        let turned = |name: &str, depth: Option<&str>| -> Result<f64> {
+            let hair = node(&name.replace(' ', "-")).unwrap();
             let mut layers = layers.clone();
-            layers
-                .push(json!({"name":"front hair","file":"lock","place":place,"hair_depth":depth}));
+            layers.push(json!({"name":name,"file":"lock","place":place,"hair_depth":depth}));
             let layout = json!({"world":[300,400],"layers":layers}).to_string();
             let model = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)?
                 .build(&ExpressionArt::default())?;
@@ -513,14 +512,18 @@ mod tests {
             let moved = rest[&hair].iter().zip(&pose[&hair]);
             Ok(moved.map(|(p, q)| q.x - p.x).sum::<f64>() / rest[&hair].len() as f64)
         };
-        let [plain, far, near] = [None, Some("far"), Some("near")].map(|key| turned(key).unwrap());
-        assert!(
-            far < -5. && near > 5. && plain > far,
-            "{far} {plain} {near}"
-        );
-        let missing = turned(Some("absent")).unwrap_err().to_string();
+        for name in ["front hair", "headwear"] {
+            let [plain, far, near] =
+                [None, Some("far"), Some("near")].map(|key| turned(name, key).unwrap());
+            assert!(
+                far < -5. && near > 5. && plain > far,
+                "{name} {far} {plain} {near}"
+            );
+        }
+        let missing = turned("front hair", Some("absent")).unwrap_err();
+        let missing = missing.to_string();
         assert!(missing.contains("absent"), "{missing}");
-        let stretched = turned(Some("wrong")).unwrap_err().to_string();
+        let stretched = turned("front hair", Some("wrong")).unwrap_err().to_string();
         assert!(stretched.contains("proportions"), "{stretched}");
     }
 

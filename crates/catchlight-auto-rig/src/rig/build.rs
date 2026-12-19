@@ -1577,38 +1577,8 @@ impl<'a> Builder<'a> {
         let (mut children, mut turns) = if guided {
             // Members can share a spring chain, but two overlapping pieces
             // may sit at different depths at the same canvas coordinate.
-            let mut children = Vec::new();
-            for member in members {
-                let layer = member.layer;
-                let mut turn = follow.clone();
-                let mut resolution = cells;
-                if let Some(map) = rig.hair_depth.get(&layer.name) {
-                    let step = |length: f64| {
-                        (length / a.rx * super::hair_depth::Guide::CELLS_PER_RADIUS)
-                            .ceil()
-                            .clamp(12., 144.) as usize
-                    };
-                    resolution = (step(layer.place[2]), step(layer.place[3]));
-                    let follow = follow.clone();
-                    turn = Deform::new(turn_axes(), move |points, v| {
-                        let (yaw, pitch) = rig.angles(v);
-                        let pole = dvec2(a.cx, a.eye_y);
-                        let shift = rig.hair_surface(yaw, pitch)(pole);
-                        let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
-                        map.project(points, (follow.field)(points, v), front, resolution.0)
-                    });
-                }
-                children.push(
-                    Group::new(
-                        format!("{} Depth", layer.name),
-                        [turn],
-                        resolution,
-                        vec![member.into()],
-                    )
-                    .into(),
-                );
-            }
-            (children, Vec::new())
+            let by_depth = |member| self.by_depth(member, follow.clone(), cells).into();
+            (members.into_iter().map(by_depth).collect(), Vec::new())
         } else {
             (nodes(members), vec![follow])
         };
@@ -1641,6 +1611,36 @@ impl<'a> Builder<'a> {
         let name = format!("{name} Follow");
         turns.push(lift);
         Some(Group::new(name, turns, cells, children))
+    }
+
+    /// Turns one layer by its depth map, and by `follow` where the map
+    /// leaves it open.
+    fn by_depth(&self, member: Part<'a>, follow: Deform<'a>, cells: (usize, usize)) -> Group<'a> {
+        let (rig, a) = (self.rig, self.a);
+        let layer = member.layer;
+        let mut turn = follow.clone();
+        let mut resolution = cells;
+        if let Some(map) = rig.hair_depth.get(&layer.name) {
+            let step = |length: f64| {
+                (length / a.rx * super::hair_depth::Guide::CELLS_PER_RADIUS)
+                    .ceil()
+                    .clamp(12., 144.) as usize
+            };
+            resolution = (step(layer.place[2]), step(layer.place[3]));
+            turn = Deform::new(turn_axes(), move |points, v| {
+                let (yaw, pitch) = rig.angles(v);
+                let pole = dvec2(a.cx, a.eye_y);
+                let shift = rig.hair_surface(yaw, pitch)(pole);
+                let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
+                map.project(points, (follow.field)(points, v), front, resolution.0)
+            });
+        }
+        Group::new(
+            format!("{} Depth", layer.name),
+            [turn],
+            resolution,
+            vec![member.into()],
+        )
     }
 
     fn strands(
@@ -1803,14 +1803,22 @@ impl<'a> Builder<'a> {
         children.push(face.into());
         children.extend(self.ears().into_iter().map(Node::from));
         children.extend(features.into_iter().map(Node::from));
-        let headwear = nodes(self.take(Detail::Hair, &["headwear"]));
+        let headwear = self.take(Detail::Hair, &["headwear"]);
         if !headwear.is_empty() {
             let turned = self.turned(|rig, p, yaw, pitch| {
                 let (a, t) = (&rig.anchors, &rig.tuning);
                 let hair = fields::hair(a, p, yaw, pitch, true, t);
                 hair + (fields::face(a, p, yaw, pitch, t) - hair) * t.headwear_follow
             });
-            children.push(Group::new("Headwear", [turned], (8, 10), headwear).into());
+            let mapped = |part: &Part| self.rig.hair_depth.contains_key(&part.layer.name);
+            let group = if headwear.iter().any(mapped) {
+                let by_depth = |part| self.by_depth(part, turned.clone(), (8, 10)).into();
+                let layers = headwear.into_iter().map(by_depth).collect();
+                Group::new("Headwear", Vec::new(), (8, 10), layers)
+            } else {
+                Group::new("Headwear", [turned], (8, 10), nodes(headwear))
+            };
+            children.push(group.into());
         }
         let placed = self.turned(|rig, p, yaw, pitch| {
             fields::head_placement(&rig.anchors, p, yaw, pitch, &rig.tuning)

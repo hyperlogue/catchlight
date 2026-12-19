@@ -112,7 +112,8 @@ impl Character {
         self
     }
 
-    /// Place a depth PNG of any resolution over an individual hair layer.
+    /// Place a depth PNG of any resolution over an individual hair or
+    /// headwear layer.
     /// Black is behind the skull, mid-grey is at its centre, white is in
     /// front. The alpha channel is confidence in this override.
     pub fn with_hair_depth(mut self, name: &str, png: &[u8]) -> Result<Self> {
@@ -124,7 +125,7 @@ impl Character {
             .layers
             .iter()
             .find(|l| {
-                HairPiece::of(l).is_some()
+                (HairPiece::of(l).is_some() || l.tag == "headwear")
                     && l.tag != "hair-shadow"
                     && (l.name == name || l.name.replace(' ', "-") == name)
             })

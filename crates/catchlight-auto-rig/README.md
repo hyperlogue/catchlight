@@ -35,14 +35,15 @@ The example accepts repeated `--tune name=value` options. For `--head-graph`
 set `CATCHLIGHT_HRNETV2` to a local copy of the face landmark weights.
 
 The rig infers hair depth from the outline of each layer. To give it the
-depth instead, set `hair_depth` on a hair layer in `layers.json` to the key
-of a grayscale RGBA PNG, or call `Character::with_hair_depth`. The map covers
-the layer's `place` and may have any resolution. Black projects behind the
-head, 128 follows the head's centre and white projects in front. Intermediate
-grays vary the depth continuously, so a lock can curve toward the viewer.
-Alpha controls how much to trust the map. Leave the rest transparent. The rig
-smooths details smaller than a mesh cell and eases each patch into the
-surrounding hair. A layer without a map keeps its inferred depth.
+depth instead, set `hair_depth` on a hair or headwear layer in `layers.json`
+to the key of a grayscale RGBA PNG, or call `Character::with_hair_depth`.
+The map covers the layer's `place` and may have any resolution. Black
+projects behind the head, 128 follows the head's centre and white projects
+in front. Intermediate grays vary the depth continuously, so a lock can
+curve toward the viewer. Alpha controls how much to trust the map. Leave the
+rest transparent. The rig smooths details smaller than a mesh cell and eases
+each patch into the surrounding hair. A layer without a map keeps its
+inferred depth.
 
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with
