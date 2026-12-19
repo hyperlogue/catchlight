@@ -172,6 +172,7 @@ from .protocol_gen import (
     TextureAlpha,
     TextureEncoding,
     VersionAccept,
+    VersionSupersede,
     VersionGet,
     VersionInfo,
     VersionList,
@@ -295,6 +296,10 @@ from .protocol_gen import (
     ReviewClipInfo,
     ReviewClipList,
     ReviewClipMake,
+    ReviewClipMove,
+    ProgressGet,
+    ResponseBodyProgress,
+    TaskProgress,
     ReviewClipPut,
     ReviewClipRemove,
     ReviewClipSoundGet,
@@ -1751,12 +1756,14 @@ class Client:
         note: str | None = None,
         key: str | None = None,
         clip: int | None = None,
+        no_sound: bool = False,
         agent: ReviewIdentity | None = AGENT,
     ) -> ResponseBodyReviewClipPut:
         """Writes a review clip, or replaces `clip` whole. `timestep` is
         seconds per frame and `length` frames. `sound` is a WAV file, a path
         or its bytes, played with lip sync. `version` is the saved version it
-        was written for. Repeating the call with the same `key` changes
+        was written for. Replacing `clip` without `sound` keeps its sound
+        unless `no_sound`. Repeating the call with the same `key` changes
         nothing and answers the clip again."""
         command = ReviewClipPut(
             session=session,
@@ -1770,6 +1777,7 @@ class Client:
             version=version,
             note=note,
             key=key,
+            no_sound=no_sound,
         )
         attachments = None if sound is None else {"sound": _bytes_of(sound)}
         body, _ = self.send_with(command, attachments)
@@ -1813,6 +1821,16 @@ class Client:
         if not isinstance(body, ResponseBodyReviewClipsMade):
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"review_clip_make answered {body!r}")
         return body
+
+    def review_clip_move(
+        self, session: SessionId, clips: Sequence[int], version: int,
+    ) -> ResponseBodyReviewClipsMade:
+        """Moves clips not yet presented to `version`, in place: a standard
+        clip is remade from its model, any other keeps its keys."""
+        return self._expect(
+            ReviewClipMove(session=session, clips=list(clips), version=version),
+            ResponseBodyReviewClipsMade,
+        )
 
     def review_clip(
         self, session: SessionId, clip: int, *, revision: int | None = None,
@@ -2221,6 +2239,15 @@ class Client:
         if not isinstance(body, ResponseBodyVersions):
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"version_accept answered {body!r}")
         return body.accepted
+
+    def version_supersede(self, session: SessionId, version: int) -> VersionInfo:
+        """Marks a version never presented as saved on the editor's own, out
+        of the person's list; refused once a clip or comment names it."""
+        return _version(self.send(VersionSupersede(session=session, version=version)))
+
+    def progress(self, session: SessionId) -> TaskProgress | None:
+        """The stages of the rig or check run on the session now, or last."""
+        return self._expect(ProgressGet(session=session), ResponseBodyProgress).task
 
     # -- checks
 
