@@ -75,7 +75,7 @@ fn the_web_editors_plain_keys_all_land_in_the_workbench() {
     let save = wording
         .help
         .iter()
-        .find(|row| row.label == "Save version")
+        .find(|row| row.label == "New version")
         .unwrap();
     assert_eq!(save.keys[0].text(true), "⌥ ⌘ S");
     for (action, shortcut) in SHORTCUTS {
@@ -163,7 +163,7 @@ fn every_shortcut_is_written_once_and_every_control_draws_from_it() {
     let keys: HashSet<Shortcut> = SHORTCUTS.iter().map(|(_, keys)| *keys).collect();
     assert_eq!(keys.len(), SHORTCUTS.len(), "no two actions share keys");
     assert_eq!(
-        shortcut(WindowAction::SaveVersion).unwrap().text(false),
+        shortcut(WindowAction::NewVersion).unwrap().text(false),
         "Alt Ctrl S"
     );
 
@@ -180,7 +180,7 @@ fn every_shortcut_is_written_once_and_every_control_draws_from_it() {
         .into_iter()
         .chain(toolbar.undo)
         .chain(toolbar.redo)
-        .chain([toolbar.save, canvas.grid, canvas.focus])
+        .chain([canvas.grid, canvas.focus])
         .chain(canvas.tools.unwrap())
         .chain([canvas.zoom.zoom_in, canvas.zoom.zoom_out, canvas.zoom.fit]);
     for control in controls {

@@ -1,7 +1,7 @@
 //! What the version list, its trigger and the banner over a version on show
 //! say.
 
-use catchlight_editor_protocol::{Kept, ReviewAuthor, SessionId};
+use catchlight_editor_protocol::{Kept, ReviewAuthor, SessionId, VersionInfo};
 
 use super::LABEL_MAX;
 use crate::panels::review::{KeptNote, is_viewer};
@@ -10,14 +10,16 @@ use crate::workbench::Workbench;
 /// The button naming what the viewport shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
-    /// What it reads: "v3 · label", "v3", or "Current".
+    /// What it reads: "v3 · label", "v3", or "Live".
     pub text: String,
     /// A saved version is on show.
     pub showing: bool,
     /// "v3" while a version is on show.
     pub badge: Option<String>,
-    /// The version's label, or "Current" for the live model.
+    /// The version's label, or "Live" for the live model.
     pub label: Option<String>,
+    /// The version on show is the accepted one: a tick follows the text.
+    pub accepted: bool,
     /// As in "Version: v3 · before the fix".
     pub aria: String,
     pub title: &'static str,
@@ -26,35 +28,47 @@ pub struct Trigger {
 /// The live model's row atop the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrentRow {
-    pub badge: &'static str,
     pub label: &'static str,
     pub detail: &'static str,
+    /// The live model shows alone: no version is held and nothing is
+    /// compared.
     pub selected: bool,
 }
 
+/// A saved version as two lines: its badge, title and accepted mark, then
+/// who saved it and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionRow {
     pub version: u64,
     /// "v3".
     pub badge: String,
     /// Its label, or "Version 3".
-    pub label: String,
-    /// "v3 · label", or "v3".
-    pub name: String,
+    pub title: String,
     /// An agent saved it: a spark shows before its author.
     pub agent: bool,
     /// "You", the author's name, or "Reviewer".
     pub author: String,
     /// As in "5 min ago"; `None` when the editor had no clock.
     pub time: Option<String>,
-    /// What an agent said the version holds.
-    pub summary: Option<String>,
     pub selected: bool,
-    /// The person accepted it.
+    /// The person accepted it: a tick and "accepted" follow its title.
     pub accepted: bool,
+    /// The host saved it on its own and nothing points at it: listed
+    /// dimmed, only once the person asks for those.
+    pub automatic: bool,
 }
 
-/// The field that saves the next version, and the button that opens it.
+/// The quiet row after the list that shows or hides the automatic
+/// versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomaticToggle {
+    /// "Show 3 automatic versions", or "Hide automatic versions".
+    pub label: String,
+    pub shown: bool,
+}
+
+/// The field that saves Live as the next version, and the button that
+/// opens it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveForm {
     pub open_label: &'static str,
@@ -79,11 +93,8 @@ pub struct Banner {
     pub restore_enabled: bool,
     /// Marks it accepted, or clears the mark when it is.
     pub accept: AcceptButton,
+    /// "Back to Live".
     pub back: &'static str,
-    /// Opens the choices [`Workbench::compare_choices`] lists.
-    pub compare_with: &'static str,
-    /// The status bar's save state while viewing.
-    pub save_state: &'static str,
 }
 
 /// The banner's accept toggle.
@@ -99,8 +110,13 @@ pub struct AcceptButton {
 pub struct VersionsView {
     pub trigger: Trigger,
     pub current: CurrentRow,
-    /// Newest first.
+    /// Newest first. The versions the host saved on its own that nothing
+    /// points at are left out, as the round card and Compare leave them
+    /// out ([`catchlight_editor_room::rounds::automatic`]), until the
+    /// person asks for them.
     pub rows: Vec<VersionRow>,
+    /// While there are automatic versions.
+    pub automatic: Option<AutomaticToggle>,
     pub empty: Option<&'static str>,
     pub save: SaveForm,
     pub kept: Option<KeptNote>,
@@ -177,40 +193,51 @@ impl Workbench {
         let list = self.versions_of(session);
         let shown = state.viewing.as_ref().map(|v| &v.version);
         let current = shown.map(|v| v.version);
+        let comparing = self.comparing(session).is_some();
         let reviewer = self.reviewer();
+        let rounds: Vec<u64> = self
+            .round_versions(session)
+            .iter()
+            .map(|v| v.version)
+            .collect();
+        let hidden = list.versions.len() - rounds.len();
+        let listed: Vec<&VersionInfo> = list
+            .versions
+            .iter()
+            .filter(|v| state.show_automatic || rounds.contains(&v.version))
+            .collect();
+        let accepted = shown.is_some_and(|v| list.accepted == Some(v.version));
         Some(VersionsView {
             trigger: Trigger {
-                text: shown.map_or_else(|| "Current".to_owned(), version_name),
+                text: shown.map_or_else(|| "Live".to_owned(), version_name),
                 showing: shown.is_some(),
                 badge: shown.map(|v| format!("v{}", v.version)),
                 label: match shown {
                     Some(v) => v.label.clone(),
-                    None => Some("Current".to_owned()),
+                    None => Some("Live".to_owned()),
                 },
                 aria: format!(
                     "Version: {}",
-                    shown.map_or_else(|| "Current".to_owned(), version_name)
+                    shown.map_or_else(|| "Live".to_owned(), version_name)
                 ),
-                title: "Saved versions",
+                accepted,
+                title: "Show Live or hold a saved version",
             },
             current: CurrentRow {
-                badge: "Now",
-                label: "Current",
-                detail: "What you are editing",
-                selected: current.is_none(),
+                label: "Live",
+                detail: "The model as it is now",
+                selected: current.is_none() && !comparing,
             },
-            rows: list
-                .versions
+            rows: listed
                 .iter()
                 .rev()
                 .map(|v| VersionRow {
                     version: v.version,
                     badge: format!("v{}", v.version),
-                    label: v
+                    title: v
                         .label
                         .clone()
                         .unwrap_or_else(|| format!("Version {}", v.version)),
-                    name: version_name(v),
                     agent: matches!(v.author, ReviewAuthor::Agent { .. }),
                     author: match &v.author {
                         ReviewAuthor::Agent { name, .. } => name.clone(),
@@ -220,14 +247,24 @@ impl Workbench {
                         }
                     },
                     time: (v.time > 0).then(|| relative_time(v.time, now)),
-                    summary: v.summary.clone(),
                     selected: current == Some(v.version),
                     accepted: list.accepted == Some(v.version),
+                    automatic: !rounds.contains(&v.version),
                 })
                 .collect(),
+            automatic: (hidden > 0).then(|| AutomaticToggle {
+                label: if state.show_automatic {
+                    "Hide automatic versions".to_owned()
+                } else if hidden == 1 {
+                    "Show 1 automatic version".to_owned()
+                } else {
+                    format!("Show {hidden} automatic versions")
+                },
+                shown: state.show_automatic,
+            }),
             empty: list.versions.is_empty().then_some("No saved versions yet."),
             save: SaveForm {
-                open_label: "Save version…",
+                open_label: "New version…",
                 placeholder: "Label (optional)",
                 aria: "Version label",
                 label_max: LABEL_MAX,
@@ -260,10 +297,19 @@ impl Workbench {
                         title: "Mark this version as the one: Export writes it from then on",
                     }
                 },
-                back: "Back to current",
-                compare_with: "Compare with…",
-                save_state: super::VIEWING_STATE,
+                back: "Back to Live",
             }),
         })
+    }
+}
+
+impl Workbench {
+    /// Lists the automatic versions in the versions menu too, dimmed, or
+    /// leaves them out again.
+    pub fn show_automatic_versions(&mut self, session: SessionId, shown: bool) {
+        if let Some(replica) = self.replica_mut(session) {
+            replica.panels.versions.show_automatic = shown;
+            self.changes.bump();
+        }
     }
 }

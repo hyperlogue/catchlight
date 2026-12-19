@@ -19,6 +19,12 @@ pub struct Remembered {
     /// The review room's left panel's width, in logical pixels, once the
     /// person dragged it.
     pub left_panel: Option<u32>,
+    /// The review room's right panel's width, in logical pixels, once the
+    /// person dragged it.
+    pub right_panel: Option<u32>,
+    /// The Brief at the head of the right panel was unfolded; it starts
+    /// folded.
+    pub brief_open: bool,
 }
 
 impl Default for Remembered {
@@ -27,6 +33,8 @@ impl Default for Remembered {
             manual_mode: false,
             notify_rounds: true,
             left_panel: None,
+            right_panel: None,
+            brief_open: false,
         }
     }
 }
@@ -71,13 +79,18 @@ impl WindowMemory {
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(default)
         };
+        let width = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|width| u32::try_from(width).ok())
+        };
         Remembered {
             manual_mode: flag("manual_mode", false),
             notify_rounds: flag("notify_rounds", true),
-            left_panel: value
-                .get("left_panel")
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|width| u32::try_from(width).ok()),
+            left_panel: width("left_panel"),
+            right_panel: width("right_panel"),
+            brief_open: flag("brief_open", false),
         }
     }
 
@@ -87,6 +100,8 @@ impl WindowMemory {
             "manual_mode": remembered.manual_mode,
             "notify_rounds": remembered.notify_rounds,
             "left_panel": remembered.left_panel,
+            "right_panel": remembered.right_panel,
+            "brief_open": remembered.brief_open,
         });
         let bytes = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
         keep(&self.dir, FILE, &bytes)

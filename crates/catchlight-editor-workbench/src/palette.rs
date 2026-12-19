@@ -255,8 +255,8 @@ impl Workbench {
                 open,
             ),
             command(
-                WindowAction::SaveVersion,
-                "Save version…",
+                WindowAction::NewVersion,
+                "New version…",
                 "Keep the model as it is now, to come back to",
                 "history",
                 workspace.as_ref().is_some_and(|w| w.save_version),
@@ -266,7 +266,7 @@ impl Workbench {
             commands.extend([
                 command(
                     WindowAction::BackToCurrent,
-                    "Back to current",
+                    "Back to Live",
                     "Stop viewing the saved version",
                     "history",
                     true,

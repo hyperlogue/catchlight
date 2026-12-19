@@ -791,11 +791,12 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     let chips: Vec<u64> = panel
         .bench
         .workbench
-        .rounds_strip(id)
+        .versions_view(id, 0)
         .unwrap()
-        .chips
+        .rows
         .iter()
-        .map(|c| c.version)
+        .rev()
+        .map(|r| r.version)
         .collect();
     assert!(
         !chips.contains(&versions[0].version),

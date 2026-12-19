@@ -17,7 +17,7 @@ use crate::panels::structure::{editable, movable_selection};
 use crate::panels::versions::Trigger;
 use crate::panels::versions::VIEWING_STATE;
 use crate::prompts::{Answer, Prompt, PromptKind};
-use crate::room::rounds::RoundsStrip;
+use crate::room::view::CompareButton;
 use crate::room::{LookTool, ManualSwitch};
 use crate::tools::Tool;
 use crate::{Mode, Refusal, Replica, Workbench};
@@ -123,8 +123,8 @@ pub enum WindowAction {
     FocusMode,
     /// The guarded [`Workbench::close`] of the active tab.
     CloseTab,
-    /// Opens the versions menu's save field.
-    SaveVersion,
+    /// Opens the versions menu's field that saves Live as a new version.
+    NewVersion,
     /// The guarded [`Workbench::set_mode`].
     SetMode(Mode),
     /// [`Replica::reset_pose`].
@@ -166,7 +166,7 @@ pub const SHORTCUTS: [(WindowAction, Shortcut); 23] = [
     (WindowAction::OpenModel, Shortcut::command("O")),
     (WindowAction::Save, Shortcut::command("S")),
     (WindowAction::SaveAs, Shortcut::command("S").shift()),
-    (WindowAction::SaveVersion, Shortcut::command("S").alt()),
+    (WindowAction::NewVersion, Shortcut::command("S").alt()),
     (WindowAction::CloseTab, Shortcut::command("W")),
     (WindowAction::Undo, Shortcut::command("Z")),
     (WindowAction::Redo, Shortcut::command("Z").shift()),
@@ -278,7 +278,7 @@ fn help_rows() -> Vec<HelpRow> {
             )
         },
         row(files, "Save model", &[WindowAction::Save]),
-        row(files, "Save version", &[WindowAction::SaveVersion]),
+        row(files, "New version", &[WindowAction::NewVersion]),
         row(files, "Save as", &[WindowAction::SaveAs]),
         row(files, "Open model", &[WindowAction::OpenModel]),
         row(files, "Close tab", &[WindowAction::CloseTab]),
@@ -336,8 +336,8 @@ impl Workbench {
 pub enum Ran {
     Done,
     /// The window asks for a file or shows its own view first: a model to
-    /// open, where to save a copy, artwork to import, or the save field of
-    /// the versions menu.
+    /// open, where to save a copy, artwork to import, or the new version
+    /// field of the versions menu.
     Window,
 }
 
@@ -439,7 +439,7 @@ pub struct ModelTab {
     pub close_label: String,
 }
 
-/// The line beside the save button.
+/// Whether the model's edits are kept, in the status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveState {
     pub text: String,
@@ -456,17 +456,16 @@ pub struct Toolbar {
     /// for undo ([`Workbench::go_back`]).
     pub undo: Option<Control>,
     pub redo: Option<Control>,
-    /// Every saved version and the live session, to hold the view on one.
-    pub rounds: Option<RoundsStrip>,
-    /// The saved-versions menu's trigger; the list is
-    /// [`Workbench::versions_view`]. Only for a live model.
+    /// The versions menu's trigger, where Live or a saved version is
+    /// chosen; the list is [`Workbench::versions_view`]. Only for a live
+    /// model.
     pub versions: Option<Trigger>,
-    pub manual: ManualSwitch,
+    /// Opens Compare's menu ([`Workbench::compare_button`]).
+    pub compare: Option<CompareButton>,
     /// The agent's state and the send button; opening it is
     /// [`WindowAction::ShowReview`].
     pub review: Option<ReviewStatus>,
-    pub save_state: SaveState,
-    pub save: Control,
+    pub manual: ManualSwitch,
     /// Only for a `.clm` model shown read-only.
     pub edit_copy: Option<Control>,
 }
@@ -475,8 +474,9 @@ pub struct Toolbar {
 pub struct StatusBar {
     /// The model's title, or "No model open".
     pub title: String,
-    /// "selected" and the node's last path segment, or "Nothing selected".
-    pub selection: String,
+    /// The selected part's name, after the title.
+    pub selection: Option<String>,
+    pub save: SaveState,
 }
 
 /// The viewport's hint: a key, then what it and the wheel do.
@@ -651,7 +651,7 @@ impl Workbench {
             .is_some_and(|r| !r.viewing_version())
     }
 
-    /// The line beside the save button for a session, or none open.
+    /// Whether a session's edits are kept, or that none is open.
     #[must_use]
     pub fn save_state(&self, session: Option<SessionId>) -> SaveState {
         let state = |text: &str, dirty| SaveState {
@@ -733,16 +733,13 @@ impl Workbench {
             new_model: Control::new(WindowAction::NewModel, "New model", "plus"),
             undo: manual.then_some(undo),
             redo: manual.then_some(redo),
-            rounds: active.and_then(|s| self.rounds_strip(s)),
-            manual: self.manual_switch(),
             versions: active
                 .filter(|&s| self.workspace(s).is_some_and(|w| w.versions))
                 .and_then(|s| self.versions_view(s, 0))
                 .map(|view| view.trigger),
+            compare: active.and_then(|s| self.compare_button(s)),
             review: active.map(|s| self.review_status(s)),
-            save_state: self.save_state(active),
-            save: Control::new(WindowAction::Save, "Save model", "save")
-                .enabled(self.can_save(active)),
+            manual: self.manual_switch(),
             edit_copy: self
                 .copies_to_edit(active)
                 .then(|| Control::new(WindowAction::EditCopy, "Edit a copy", "duplicate")),
@@ -873,7 +870,7 @@ impl Workbench {
         saving.extend([
             Control::new(WindowAction::EditCopy, "Edit a copy", "duplicate")
                 .enabled(self.copies_to_edit(active)),
-            Control::new(WindowAction::SaveVersion, "Save version…", "history")
+            Control::new(WindowAction::NewVersion, "New version…", "history")
                 .enabled(workspace.as_ref().is_some_and(|w| w.save_version)),
             export,
         ]);
@@ -1013,16 +1010,21 @@ impl Workbench {
         let title = active
             .and_then(|s| self.tab(s).ok())
             .map_or_else(|| "No model open".to_owned(), |tab| tab.title.clone());
-        let selected = active
-            .and_then(|s| self.shown(s))
-            .and_then(Replica::selection)
-            .map(ToString::to_string);
+        let shown = active.and_then(|s| self.shown(s));
+        let selection = shown.and_then(|replica| {
+            let node = replica.selection()?;
+            Some(replica.node_info(node).map_or_else(
+                || {
+                    let id = node.to_string();
+                    id.rsplit('/').next().unwrap_or(&id).to_owned()
+                },
+                |info| info.name,
+            ))
+        });
         StatusBar {
             title,
-            selection: selected.map_or_else(
-                || "Nothing selected".to_owned(),
-                |node| format!("selected {}", node.rsplit('/').next().unwrap_or(&node)),
-            ),
+            selection,
+            save: self.save_state(active),
         }
     }
 
@@ -1330,7 +1332,7 @@ impl Workbench {
             | WindowAction::SaveAs
             | WindowAction::ExportModel
             | WindowAction::ImportArtwork
-            | WindowAction::SaveVersion
+            | WindowAction::NewVersion
             | WindowAction::ExportLive => Ok(Ran::Window),
             WindowAction::NewModel => self.new_tab().map(|()| Ran::Done),
             // Outside manual mode a character starts from its brief, which

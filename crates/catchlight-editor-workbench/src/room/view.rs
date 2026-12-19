@@ -1,9 +1,10 @@
-//! The view switch over the viewport. Live, the default, shows the model as
-//! the agent edits it. Version holds one saved version still and read-only,
-//! so edits landing never move what the person looks at. Compare shows two
-//! sides, each a saved version or Live: side by side, as a wipe with a
-//! divider, or as a flip between them, with the camera, the pose and a
-//! clip's time linked across both.
+//! What the viewport shows. Live, the default, shows the model as the agent
+//! edits it. A held version stays still and read-only, so edits landing
+//! never move what the person looks at; the versions menu chooses between
+//! the two. Compare, from its own button, shows two sides, each a saved
+//! version, Live or the drawing: side by side, as a wipe with a divider, or
+//! as a flip between them, with the camera, the pose and a clip's time
+//! linked across both.
 
 use std::cell::RefCell;
 
@@ -21,8 +22,11 @@ use crate::workbench::{Refusal, Workbench};
 use catchlight_editor_room::view::{self as shared, in_order};
 pub use catchlight_editor_room::view::{
     CompareLayout, FlipButton, LayoutButton, Link, LinkToggle, MANUAL_SHOWS_LIVE, NO_VERSIONS,
-    NOT_FLIPPING, SAME_SIDES, Side, SideChoice, SideView, ViewButton, ViewMode, ViewSwitch, Which,
+    NOT_FLIPPING, SAME_SIDES, Side, SideChoice, SideView, ViewMode, Which,
 };
+
+/// What Compare's menu ends a compare with.
+pub const STOP_COMPARING: &str = "Stop comparing";
 
 /// Logical pixels between side-by-side panes.
 pub const GAP: f32 = 2.0;
@@ -150,7 +154,8 @@ pub struct Divider {
     pub title: &'static str,
 }
 
-/// Everything a compare draws over the viewport.
+/// Everything a compare shows: its menu under the top bar's Compare
+/// button, and what it draws over the viewport.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompareView {
     pub layout: CompareLayout,
@@ -160,6 +165,51 @@ pub struct CompareView {
     pub labels: Vec<PaneLabel>,
     pub divider: Option<Divider>,
     pub flip: Option<FlipButton>,
+}
+
+/// The top bar's Compare button, which opens Compare's menu
+/// ([`Workbench::compare_menu`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareButton {
+    /// "Compare", or while one shows, its sides: "Compare · v1 | v5".
+    pub label: String,
+    pub title: &'static str,
+    /// A compare shows.
+    pub active: bool,
+    /// There is a round to compare, or a compare already shows.
+    pub enabled: bool,
+}
+
+/// One side's row in Compare's menu: what it shows, and the list it
+/// opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareSideRow {
+    pub which: Which,
+    /// As in "v5", "Live · v7 + 2 edits" or "Drawing".
+    pub label: String,
+    pub title: String,
+    /// Live, then every listed version newest first; B also offers the
+    /// drawing when the character job has one.
+    pub choices: Vec<SideChoice>,
+}
+
+/// Compare's menu under the top bar's button: the two sides, the layout,
+/// what is linked, and swapping or stopping. While no compare shows it
+/// holds the sides one would start with, and choosing a side, a layout or
+/// a swap starts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareMenu {
+    /// A compare shows.
+    pub on: bool,
+    pub sides: [CompareSideRow; 2],
+    pub layouts: [LayoutButton; 3],
+    /// Taken only while a compare shows.
+    pub links: [LinkToggle; 3],
+    pub swap: &'static str,
+    /// The drawing stays B, so a compare with it does not swap.
+    pub can_swap: bool,
+    /// [`STOP_COMPARING`], while a compare shows.
+    pub stop: Option<&'static str>,
 }
 
 /// Where A and B sit in a viewport of `size` physical pixels: each side's
@@ -192,6 +242,15 @@ fn lay_out(
             let shows = |which| if flip == which { full } else { hidden };
             [(full, shows(Which::A)), (full, shows(Which::B))]
         }
+    }
+}
+
+/// "v5", "Live" or "Drawing", for the Compare button.
+fn short_side(side: Side) -> String {
+    match side {
+        Side::Version(version) => format!("v{version}"),
+        Side::Live => "Live".to_owned(),
+        Side::Drawing => "Drawing".to_owned(),
     }
 }
 
@@ -352,17 +411,159 @@ impl Workbench {
             .map(|viewing| &mut *viewing.replica)
     }
 
-    /// Live, Version and Compare, for the review room; `None` in manual
+    /// The top bar's Compare button, for the review room; `None` in manual
     /// mode, which edits the live model, and for a tab that keeps no
-    /// versions.
+    /// versions. Pressed with no compare showing, it starts the default
+    /// one ([`Self::open_compare`]).
     #[must_use]
-    pub fn view_switch(&self, session: SessionId) -> Option<ViewSwitch> {
+    pub fn compare_button(&self, session: SessionId) -> Option<CompareButton> {
         if self.room.manual || self.replica(session)?.read_only() {
             return None;
         }
-        let mode = self.view_mode(session)?;
-        let versions = !self.versions_of(session).versions.is_empty();
-        Some(shared::switch(mode, versions))
+        let comparing = self.comparing(session);
+        let active = comparing.is_some();
+        let enabled = active || self.compare_default(session).is_some();
+        Some(CompareButton {
+            label: comparing.map_or_else(
+                || "Compare".to_owned(),
+                |(a, b)| format!("Compare · {} | {}", short_side(a), short_side(b)),
+            ),
+            title: if enabled {
+                "Two versions, one against Live, or the drawing: side by side, as a wipe or a \
+                 flip"
+            } else {
+                NO_VERSIONS
+            },
+            active,
+            enabled,
+        })
+    }
+
+    /// Starts a compare with the sides Compare's menu offers first: the
+    /// held version against Live, else [`Self::compare_default`]. A
+    /// compare showing already stays as it is.
+    pub fn open_compare(&mut self, session: SessionId) -> Result<(), Refusal> {
+        self.set_view_mode(session, ViewMode::Compare)
+    }
+
+    /// The sides a compare shows, else those it would start with.
+    fn planned_sides(&self, session: SessionId) -> Option<(Side, Side)> {
+        if let Some(sides) = self.comparing(session) {
+            return Some(sides);
+        }
+        match self.viewing(session) {
+            Some(held) => Some((Side::Version(held.version.version), Side::Live)),
+            None => self.compare_default(session),
+        }
+    }
+
+    /// Compare's menu for the tab; `None` where there is no Compare
+    /// button, or nothing to compare yet.
+    #[must_use]
+    pub fn compare_menu(&self, session: SessionId) -> Option<CompareMenu> {
+        self.compare_button(session)?;
+        let (a, b) = self.planned_sides(session)?;
+        let state = self.comparing_state(session);
+        let comparing = match state {
+            Some(c) => shared::Comparing {
+                a: c.a.side,
+                b: c.b.side,
+                ready: [c.a.ready(), c.b.ready()],
+                layout: c.layout,
+                flip: c.flip,
+                camera: c.camera,
+                pose: c.pose,
+                time: c.time,
+            },
+            None => shared::Comparing::new(a, b, CompareLayout::default()),
+        };
+        let list = self.versions_of(session);
+        let review = self.review_of(session);
+        let clips = self.review_clips(session);
+        let bar = shared::compare_bar(
+            &self.room_facts(&list, &review, &clips),
+            &comparing,
+            self.live_edits(session),
+            self.has_drawing(session),
+        );
+        let [side_a, side_b] = bar.sides;
+        let row = |side: SideView, drawing: bool| CompareSideRow {
+            which: side.which,
+            label: side.label,
+            title: side.title,
+            choices: side
+                .choices
+                .into_iter()
+                .filter(|choice| drawing || choice.side != Side::Drawing)
+                .collect(),
+        };
+        let on = state.is_some();
+        Some(CompareMenu {
+            on,
+            sides: [row(side_a, false), row(side_b, true)],
+            layouts: bar.layouts,
+            links: bar.links,
+            swap: "Swap sides",
+            can_swap: a != Side::Drawing && b != Side::Drawing,
+            stop: on.then_some(STOP_COMPARING),
+        })
+    }
+
+    /// Shows `side` on `which` from Compare's menu, starting the compare
+    /// when none shows. Choosing the other side's swaps the two.
+    pub fn choose_compare_side(
+        &mut self,
+        session: SessionId,
+        which: Which,
+        side: Side,
+    ) -> Result<(), Refusal> {
+        if self.comparing(session).is_some() {
+            return self.set_compare_side(session, which, side);
+        }
+        let (a, b) = self
+            .planned_sides(session)
+            .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, NO_VERSIONS))?;
+        let (a, b) = match which {
+            Which::A if side == b => (side, a),
+            Which::A => (side, b),
+            Which::B if side == a => (b, side),
+            Which::B => (a, side),
+        };
+        self.compare(session, a, b, CompareLayout::default())
+    }
+
+    /// Lays the compare out as `layout` from Compare's menu, starting it
+    /// when none shows.
+    pub fn choose_compare_layout(
+        &mut self,
+        session: SessionId,
+        layout: CompareLayout,
+    ) -> Result<(), Refusal> {
+        if self.comparing(session).is_some() {
+            return self.set_compare_layout(session, layout);
+        }
+        let (a, b) = self
+            .planned_sides(session)
+            .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, NO_VERSIONS))?;
+        self.compare(session, a, b, layout)
+    }
+
+    /// Puts A's side on B and B's on A, starting the compare swapped when
+    /// none shows. The drawing stays B.
+    pub fn swap_compare_sides(&mut self, session: SessionId) -> Result<(), Refusal> {
+        let (a, b) = self
+            .planned_sides(session)
+            .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, NO_VERSIONS))?;
+        if a == Side::Drawing || b == Side::Drawing {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "The drawing stays on the B side.",
+            ));
+        }
+        if self.comparing(session).is_some() {
+            return self.set_compare_side(session, Which::A, b);
+        }
+        self.compare(session, b, a, CompareLayout::default())
     }
 
     /// Shows the tab as `mode` says. Version holds the version a compare
@@ -790,7 +991,7 @@ impl Workbench {
         edits
     }
 
-    /// The compare bar, the pane labels, the divider and the flip button.
+    /// Compare's menu, the pane labels, the divider and the flip button.
     #[must_use]
     pub fn compare_view(&self, session: SessionId) -> Option<CompareView> {
         let compare = self.comparing_state(session)?;

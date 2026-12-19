@@ -336,11 +336,6 @@ impl View {
         let can_submit = composer.attachments.can_submit(&field.value(cx));
         column()
             .gap(px(8.0))
-            .p(px(10.0))
-            .rounded(TOKENS.radius)
-            .border_1()
-            .border_color(TOKENS.border)
-            .bg(TOKENS.mantle)
             .child(targets)
             .children(
                 composer
@@ -480,44 +475,64 @@ impl View {
         )
     }
 
-    /// The newest round an agent presented: its summary, what changed,
-    /// each clip with its verdict, and the questions with their options.
-    /// The character's brief: its words and art, with the way to change it
-    /// and to read how it was made.
-    fn brief(&self, line: &BriefLine, cx: &mut Context<Self>) -> Div {
+    /// The character's brief as a section that folds to one line: its
+    /// words and art, with the way to change it and to read how it was
+    /// made.
+    fn brief(&self, line: &BriefLine, folded: bool, cx: &mut Context<Self>) -> Div {
         let t = &TOKENS;
         let session = self.session;
+        let header = row()
+            .id("review-brief-fold")
+            .gap(px(6.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.act(cx, |workbench| workbench.fold_brief(!folded));
+            }))
+            .child(
+                if folded { Icon::Chevron } else { Icon::Down }
+                    .sized(px(12.0))
+                    .text_color(t.text_dim),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text_secondary)
+                    .child("Brief"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.0))
+                    .text_color(t.text_secondary)
+                    .when(folded, |words| words.child(line.words.clone())),
+            )
+            .when(!folded, |header| {
+                header.child(
+                    Button::new("review-brief-edit", line.edit)
+                        .compact(true)
+                        .variant(ButtonVariant::Text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.act(cx, |workbench| workbench.open_brief(session));
+                        })),
+                )
+            });
+        if folded {
+            return section().child(header);
+        }
         let mut facts = row().gap(px(6.0)).flex_wrap();
         if let Some(art) = &line.art {
             facts = facts.child(Label::new(art.clone()).small(true).color(t.text_secondary));
         }
-        column()
+        section()
             .gap(px(4.0))
-            .p(px(10.0))
-            .rounded(t.radius_large)
-            .border_1()
-            .border_color(t.border)
-            .bg(t.bg)
-            .child(
-                row()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_secondary)
-                            .child("Brief"),
-                    )
-                    .child(
-                        Button::new("review-brief-edit", line.edit)
-                            .compact(true)
-                            .variant(ButtonVariant::Text)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.act(cx, |workbench| workbench.open_brief(session));
-                            })),
-                    ),
-            )
+            .child(header)
             .child(Label::new(line.words.clone()))
             .child(facts)
             .children(line.how.map(|how| {
@@ -532,6 +547,8 @@ impl View {
             }))
     }
 
+    /// The newest round an agent presented: its summary, what changed,
+    /// each clip with its verdict, and the questions with their options.
     fn round(&self, card: &RoundCard, cx: &mut Context<Self>) -> Div {
         let t = &TOKENS;
         let session = self.session;
@@ -720,7 +737,7 @@ impl View {
                     })),
             );
             questions = questions.child(
-                column()
+                agent_words()
                     .gap(px(4.0))
                     .child(
                         row()
@@ -743,13 +760,8 @@ impl View {
                     .child(options),
             );
         }
-        column()
+        section()
             .gap(px(8.0))
-            .p(px(10.0))
-            .rounded(t.radius)
-            .border_1()
-            .border_color(alpha(t.agent, 0.5))
-            .bg(t.agent_soft)
             .child(
                 row()
                     .gap(px(6.0))
@@ -766,7 +778,7 @@ impl View {
             )
             .when(card.detail, |c| {
                 c.children(card.summary.clone().map(|summary| {
-                    div()
+                    agent_words()
                         .text_size(px(12.5))
                         .text_color(t.text_secondary)
                         .child(summary)
@@ -787,9 +799,7 @@ impl View {
                         })),
                 )
             })
-            .when(!card.questions.is_empty(), |c| {
-                c.child(div().h(px(1.0)).bg(t.divider)).child(questions)
-            })
+            .when(!card.questions.is_empty(), |c| c.child(questions))
     }
 
     /// The composer closes once the comment is in, and its field with it.
@@ -903,7 +913,12 @@ impl View {
                     })),
             );
         }
-        column()
+        let words = if comment.agent {
+            agent_words()
+        } else {
+            column()
+        };
+        words
             .gap(px(4.0))
             .child(head)
             .children(place)
@@ -1113,21 +1128,28 @@ impl View {
                 }))
                 .into_any_element(),
         };
-        let border = if card.focused {
-            t.accent
+        // The selected thread is marked by a bar at its left edge; the
+        // panel draws no box round a thread.
+        let bar = if card.focused {
+            Some(t.accent)
         } else if card.working {
-            t.agent
+            Some(t.agent)
         } else {
-            t.border
+            None
         };
-        column()
+        section()
             .id(id(key))
+            .relative()
             .gap(px(8.0))
-            .p(px(10.0))
-            .rounded(t.radius)
-            .border_1()
-            .border_color(border)
-            .bg(if card.working { t.agent_soft } else { t.surface })
+            .children(bar.map(|color| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(2.0))
+                    .bg(color)
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.act(cx, |workbench| drop(workbench.focus_thread(session, Some(thread))));
             }))
@@ -1401,16 +1423,10 @@ impl Render for View {
         let (panel, markup) = (&shown.0, shown.1.clone());
         let mut seen = HashSet::new();
         let mut load = Vec::new();
-        let mut body = column()
-            .gap(px(10.0))
-            .p(px(10.0))
-            .child(self.header(panel, cx))
-            .children(panel.brief.as_ref().map(|line| self.brief(line, cx)))
-            .children(panel.round.as_ref().map(|card| self.round(card, cx)))
-            .child(self.tabs(panel, cx));
+        let mut conversation = section().gap(px(8.0)).child(self.tabs(panel, cx));
         if let Some(new) = &panel.new_comment {
             let target: ReviewTarget = new.target.clone();
-            body = body.child(
+            conversation = conversation.child(
                 Button::new("review-new", new.text.clone())
                     .icon(Icon::Comment)
                     .full_width(true)
@@ -1436,11 +1452,21 @@ impl Render for View {
             self.editing = None;
         }
         if let Some(composer) = &panel.composer {
-            body = body.child(self.composer(composer, &mut seen, window, cx));
+            conversation = conversation.child(self.composer(composer, &mut seen, window, cx));
         }
         if let Some(empty) = panel.empty {
-            body = body.child(div().py(px(12.0)).child(Label::hint(empty)));
+            conversation = conversation.child(div().py(px(6.0)).child(Label::hint(empty)));
         }
+        let mut body = column()
+            .child(section().border_t_0().child(self.header(panel, cx)))
+            .children(
+                panel
+                    .brief
+                    .as_ref()
+                    .map(|line| self.brief(line, panel.brief_folded, cx)),
+            )
+            .children(panel.round.as_ref().map(|card| self.round(card, cx)))
+            .child(conversation);
         for card in &panel.threads {
             body = body.child(self.thread(card, &mut seen, &mut load, window, cx));
         }
@@ -1481,4 +1507,24 @@ fn read(workbench: &Workbench, session: SessionId) -> Option<Shown> {
         .replica(session)
         .and_then(catchlight_editor_workbench::Replica::markup);
     Some((workbench.review_panel(session)?, markup))
+}
+
+/// One of the panel's sections, a full-width rule above it: the panel is
+/// one card, so nothing inside it is boxed.
+fn section() -> Div {
+    column()
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .border_t_1()
+        .border_color(TOKENS.divider)
+}
+
+/// The agent's words, on a gentle tint of its colour; the person's words
+/// sit plain.
+fn agent_words() -> Div {
+    column()
+        .p(px(8.0))
+        .rounded(px(6.0))
+        .bg(alpha(TOKENS.agent, 0.10))
 }

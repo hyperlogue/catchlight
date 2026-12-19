@@ -26,8 +26,8 @@ use crate::room::view::{Side, Which};
 use crate::workbench::{Refusal, Workbench};
 
 pub use view::{
-    AcceptButton, Banner, CurrentRow, SaveForm, Trigger, VersionRow, VersionsView, relative_time,
-    version_name,
+    AcceptButton, AutomaticToggle, Banner, CurrentRow, SaveForm, Trigger, VersionRow, VersionsView,
+    relative_time, version_name,
 };
 
 /// The longest label the save field takes, from the web's `maxLength`.
@@ -85,6 +85,8 @@ pub struct State {
     /// same session, letting a superseded request close the current viewer.
     opening: HashMap<u64, JobId>,
     pub(crate) pending_hold: Option<u64>,
+    /// The versions menu lists the automatic versions too.
+    pub(crate) show_automatic: bool,
     /// The checks kept beside a version, as last read, and which version.
     pub(crate) checks: RefCell<Option<(u64, Option<Arc<CheckRun>>)>>,
     /// The problem a round card's checks are showing.

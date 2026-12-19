@@ -317,7 +317,7 @@ fn viewing_a_version_holds_every_edit_but_review() {
     let live = workspace(&bench.workbench, session);
     assert!(!live.viewing && !live.side_inert);
     assert!(live.versions && live.save_version);
-    assert!(bench.workbench.toolbar().save.enabled);
+    assert!(bench.workbench.menus().file[1][0].enabled);
 
     bench.workbench.open_version(session, 1).unwrap();
     bench.settle();
@@ -331,9 +331,11 @@ fn viewing_a_version_holds_every_edit_but_review() {
     assert!(!viewing.save_version);
     let toolbar = wb.toolbar();
     assert!(
-        !toolbar.save.enabled && !toolbar.undo.unwrap().enabled && !toolbar.redo.unwrap().enabled
+        !wb.menus().file[1][0].enabled
+            && !toolbar.undo.unwrap().enabled
+            && !toolbar.redo.unwrap().enabled
     );
-    assert_eq!(toolbar.save_state.text, VIEWING_STATE);
+    assert_eq!(wb.status_bar().save.text, VIEWING_STATE);
     let modes = wb.replica(session).unwrap().mode_buttons();
     assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);
     assert!(wb.versions_view(session, 0).unwrap().banner.is_some());
@@ -369,7 +371,7 @@ fn viewing_a_version_holds_every_edit_but_review() {
     wb.back_to_current(session).unwrap();
     let back = workspace(wb, session);
     assert!(!back.viewing && back.save_version);
-    assert!(wb.toolbar().save.enabled);
+    assert!(wb.menus().file[1][0].enabled);
     assert!(wb.replica(session).unwrap().mode_buttons()[2].enabled);
     wb.commit_node_name(session, panel, "Renamed").unwrap();
 }

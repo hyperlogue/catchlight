@@ -269,16 +269,17 @@ fn versions_the_host_saved_on_its_own_are_no_rounds() {
 
     let wb = &bench.workbench;
     let chips: Vec<u64> = wb
-        .rounds_strip(session)
+        .versions_view(session, 0)
         .unwrap()
-        .chips
+        .rows
         .iter()
-        .map(|c| c.version)
+        .rev()
+        .map(|r| r.version)
         .collect();
     assert_eq!(
         chips,
         [v1, v2, v4],
-        "no chip for the version saved before a re-rig"
+        "the versions menu leaves out the version saved before a re-rig"
     );
     let card = wb.round_card(session).unwrap();
     assert_eq!(card.version, v4);
@@ -309,11 +310,12 @@ fn versions_the_host_saved_on_its_own_are_no_rounds() {
     bench.workbench.pump();
     let chips: Vec<u64> = bench
         .workbench
-        .rounds_strip(session)
+        .versions_view(session, 0)
         .unwrap()
-        .chips
+        .rows
         .iter()
-        .map(|c| c.version)
+        .rev()
+        .map(|r| r.version)
         .collect();
     assert_eq!(chips, [v1, v2, before_rerig, v4]);
 }

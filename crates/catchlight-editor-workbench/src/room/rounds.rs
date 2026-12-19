@@ -1,46 +1,22 @@
-//! The rounds strip: every saved version in order, marked by who saved it,
-//! the accepted one ticked, and the live session last. Clicking a version
-//! holds the view on it read-only; dragging one onto another, or onto
-//! Live, compares the two. "Go back to vN" restores a version, and stands
-//! in for undo outside manual mode so the person never undoes half of an
-//! agent's round. Export writes the accepted version when there is one.
+//! Rounds: the versions an agent presented, with the one the person
+//! accepted. "Go back to vN" restores a version, and stands in for undo
+//! outside manual mode so the person never undoes half of an agent's
+//! round. Export writes the accepted version when there is one.
 
 use std::path::Path;
 
 use catchlight_editor_protocol::{Command, ErrorCode, Reply, ResponseBody, SessionId, VersionInfo};
-use catchlight_editor_room::rounds;
 
 use crate::jobs::{JobId, JobKind};
 use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
 
-pub use catchlight_editor_room::rounds::{
-    LiveChip, NO_VERSION, RoundChip, RoundsStrip, SavedBy, go_back_label,
-};
+pub use catchlight_editor_room::rounds::{NO_VERSION, go_back_label};
 
 impl Workbench {
-    /// The strip for the tab; `None` for a tab whose model keeps no
-    /// versions, such as a `.clm` shown read-only.
-    #[must_use]
-    pub fn rounds_strip(&self, session: SessionId) -> Option<RoundsStrip> {
-        let replica = self.replica(session)?;
-        if replica.read_only() {
-            return None;
-        }
-        let list = self.versions_of(session);
-        let review = self.review_of(session);
-        let clips = self.review_clips(session);
-        let shown = self.viewing(session).map(|v| v.version.version);
-        Some(rounds::strip(
-            &self.room_facts(&list, &review, &clips),
-            shown,
-            self.comparing(session),
-        ))
-    }
-
     /// The versions shown as rounds, oldest first: every saved version but
-    /// those the host saved on its own ([`rounds::automatic`]).
+    /// those the host saved on its own ([`catchlight_editor_room::rounds::automatic`]).
     pub(crate) fn round_versions(&self, session: SessionId) -> Vec<VersionInfo> {
         let list = self.versions_of(session);
         let review = self.review_of(session);

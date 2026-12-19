@@ -130,20 +130,22 @@ fn add(wb: &mut Workbench, session: SessionId, name: &str) -> NodeId {
 fn an_empty_list_offers_to_save_the_first() {
     let (bench, session) = bench();
     let shown = view(&bench.workbench, session);
-    assert_eq!(shown.trigger.label.as_deref(), Some("Current"));
-    assert_eq!(shown.trigger.aria, "Version: Current");
+    assert_eq!(shown.trigger.label.as_deref(), Some("Live"));
+    assert_eq!(shown.trigger.aria, "Version: Live");
     assert!(shown.trigger.badge.is_none());
     assert_eq!(
         (shown.trigger.text.as_str(), shown.trigger.showing),
-        ("Current", false)
+        ("Live", false)
     );
     assert!(shown.current.selected);
     assert_eq!(
-        (shown.current.badge, shown.current.detail),
-        ("Now", "What you are editing")
+        (shown.current.label, shown.current.detail),
+        ("Live", "The model as it is now")
     );
     assert_eq!(shown.empty, Some("No saved versions yet."));
+    assert!(shown.automatic.is_none());
     assert!(shown.save.enabled);
+    assert_eq!(shown.save.open_label, "New version…");
     assert_eq!(shown.save.label_max, LABEL_MAX);
     assert_eq!(
         shown.kept.unwrap().text,
@@ -171,11 +173,10 @@ fn a_version_is_saved_listed_shown_and_restored() {
     assert!(!shown.busy && shown.empty.is_none());
     let rows = &shown.rows;
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].label.len(), LABEL_MAX, "cut to the field's length");
+    assert_eq!(rows[0].title.len(), LABEL_MAX, "cut to the field's length");
     let first = &rows[1];
     assert_eq!(first.badge, "v1");
-    assert_eq!(first.name, "v1 · before the arm");
-    assert!(first.summary.is_none());
+    assert_eq!(first.title, "before the arm");
     assert_eq!(first.author, "You");
     assert!(!first.agent && !first.selected);
 
@@ -231,7 +232,7 @@ fn showing_another_version_replaces_the_first_and_back_closes_it() {
     save(&mut bench, session, "");
     add(&mut bench.workbench, session, "Arm");
     save(&mut bench, session, "");
-    assert_eq!(view(&bench.workbench, session).rows[1].label, "Version 1");
+    assert_eq!(view(&bench.workbench, session).rows[1].title, "Version 1");
 
     bench.workbench.open_version(session, 1).unwrap();
     bench.settle();
@@ -366,7 +367,66 @@ fn a_version_an_agent_saves_appears_with_its_name() {
     assert_eq!(shown.rows.len(), 1);
     assert!(shown.rows[0].agent);
     assert_eq!(shown.rows[0].author, "Fixer");
-    assert_eq!(shown.rows[0].summary.as_deref(), Some("the arm bends"));
+    assert_eq!(shown.rows[0].title, "fixed", "its summary is not shown");
+}
+
+#[test]
+fn automatic_versions_wait_behind_a_quiet_row() {
+    let (mut bench, session) = bench();
+    let save = |bench: &mut Bench, label: &str| {
+        body(bench.agent(Command::VersionSave {
+            session,
+            label: Some(label.into()),
+            summary: None,
+            author: ReviewAuthor::Agent {
+                id: "agent-1".into(),
+                name: "claude".into(),
+            },
+            key: None,
+        }));
+    };
+    save(&mut bench, "Round 1");
+    save(
+        &mut bench,
+        catchlight_editor_server::character_job::BEFORE_RERIG,
+    );
+    save(&mut bench, "Round 2");
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    let shown = view(wb, session);
+    assert_eq!(
+        shown.rows.iter().map(|r| r.version).collect::<Vec<_>>(),
+        [3, 1],
+        "left out of the list"
+    );
+    let toggle = shown.automatic.unwrap();
+    assert_eq!(
+        (toggle.label.as_str(), toggle.shown),
+        ("Show 1 automatic version", false)
+    );
+
+    wb.show_automatic_versions(session, true);
+    let shown = view(wb, session);
+    assert_eq!(
+        shown
+            .rows
+            .iter()
+            .map(|r| (r.version, r.automatic))
+            .collect::<Vec<_>>(),
+        [(3, false), (2, true), (1, false)],
+        "in place, marked to dim"
+    );
+    assert_eq!(shown.automatic.unwrap().label, "Hide automatic versions");
+
+    // Accepting one points at it: it lists as any round.
+    wb.show_automatic_versions(session, false);
+    wb.accept_version(session, Some(2)).unwrap();
+    let shown = view(wb, session);
+    assert_eq!(
+        shown.rows.iter().map(|r| r.version).collect::<Vec<_>>(),
+        [3, 2, 1]
+    );
+    assert!(shown.rows[1].accepted && shown.automatic.is_none());
 }
 
 #[test]

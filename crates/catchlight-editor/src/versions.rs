@@ -1,19 +1,20 @@
-//! The saved versions: the toolbar's trigger and its list, the field that
-//! saves the next one, and the banner over a version on show.
+//! The versions menu: the top bar's trigger naming what the viewport
+//! shows, the list that chooses Live or a saved version, the field that
+//! saves a new one, and the banner over a held version.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::panels::versions::{Banner, VersionRow, VersionsView};
-use catchlight_editor_workbench::room::view::SideChoice;
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, App, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, DropdownMenu, Icon, Label, ListRow, Popover, TOKENS, Tag, TextField,
-    TextFieldState, column, row,
+    Button, ButtonVariant, Icon, Label, ListRow, Popover, TOKENS, Tag, TextField, TextFieldState,
+    column, row, tooltip,
 };
 
 use crate::bench::Bench;
@@ -48,7 +49,8 @@ impl Menu {
             watch: Watch::always(|workbench| {
                 let session = workbench.active()?;
                 Some((session, workbench.versions_view(session, now_ms())?))
-            }),
+            })
+            .observe(&bench, cx),
             bench,
             open: false,
             saving: false,
@@ -57,9 +59,9 @@ impl Menu {
     }
 
     /// Opens the list with the save field focused, as
-    /// [`WindowAction::SaveVersion`] asks.
+    /// [`WindowAction::NewVersion`] asks.
     ///
-    /// [`WindowAction::SaveVersion`]: catchlight_editor_workbench::chrome::WindowAction::SaveVersion
+    /// [`WindowAction::NewVersion`]: catchlight_editor_workbench::chrome::WindowAction::NewVersion
     pub fn ask_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let enabled = self.data(cx).is_some_and(|(_, view)| view.save.enabled);
         if !enabled {
@@ -122,39 +124,51 @@ impl Menu {
     fn row(&self, session: SessionId, version: &VersionRow, cx: &mut Context<Self>) -> AnyElement {
         let t = &TOKENS;
         let (number, selected) = (version.version, version.selected);
-        let mut detail = row().gap(px(6.0)).child(
-            row()
-                .gap(px(3.0))
-                .when(version.agent, |author| {
-                    author.child(Icon::Spark.sized(px(11.0)).text_color(t.agent))
-                })
-                .child(
-                    Label::new(version.author.clone())
-                        .small(true)
-                        .color(t.text_dim),
-                ),
-        );
-        if let Some(time) = &version.time {
-            detail = detail.child(Label::new(time.clone()).small(true).color(t.text_dim));
+        let mut title = row()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(Tag::new(version.badge.clone()).active(selected))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(t.text)
+                    .child(version.title.clone()),
+            );
+        if version.accepted {
+            title = title.child(
+                row()
+                    .flex_none()
+                    .gap(px(3.0))
+                    .child(Icon::Check.sized(px(12.0)).text_color(t.ok))
+                    .child(Label::new("accepted").small(true).color(t.ok)),
+            );
         }
+        let who = match &version.time {
+            Some(time) => format!("{} · {time}", version.author),
+            None => version.author.clone(),
+        };
+        let detail = row()
+            .gap(px(4.0))
+            .pl(px(2.0))
+            .when(version.agent, |line| {
+                line.child(Icon::Spark.sized(px(11.0)).text_color(t.agent))
+            })
+            .child(Label::new(who).small(true).color(t.text_dim));
         ListRow::new(id(format!("version {number}")))
             .selected(selected)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pick(session, Some(number), selected, cx);
             }))
-            .child(Tag::new(version.badge.clone()).active(selected))
             .child(
                 column()
                     .min_w_0()
-                    .gap(px(1.0))
-                    .child(Label::new(version.label.clone()))
-                    .child(detail)
-                    .children(
-                        version
-                            .summary
-                            .clone()
-                            .map(|summary| Label::new(summary).small(true).color(t.text_secondary)),
-                    ),
+                    .gap(px(2.0))
+                    .when(version.automatic, |rows| rows.opacity(0.55))
+                    .child(title)
+                    .child(detail),
             )
             .into_any_element()
     }
@@ -163,15 +177,14 @@ impl Menu {
         let current = &view.current;
         let selected = current.selected;
         let mut list = column().gap(px(2.0)).child(
-            ListRow::new("version current")
+            ListRow::new("version live")
                 .selected(selected)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick(session, None, selected, cx);
                 }))
-                .child(Tag::new(current.badge).active(selected))
                 .child(
                     column()
-                        .gap(px(1.0))
+                        .gap(px(2.0))
                         .child(Label::new(current.label))
                         .child(
                             Label::new(current.detail)
@@ -182,6 +195,23 @@ impl Menu {
         );
         for version in &view.rows {
             list = list.child(self.row(session, version, cx));
+        }
+        if let Some(toggle) = &view.automatic {
+            let shown = toggle.shown;
+            list = list.child(
+                div().px(px(4.0)).child(
+                    Button::new("versions automatic", toggle.label.clone())
+                        .compact(true)
+                        .variant(ButtonVariant::Text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.bench.update(cx, |bench, cx| {
+                                bench.act(cx, |workbench| {
+                                    workbench.show_automatic_versions(session, !shown);
+                                });
+                            });
+                        })),
+                ),
+            );
         }
         if let Some(empty) = view.empty {
             list = list.child(div().px(px(8.0)).py(px(6.0)).child(Label::hint(empty)));
@@ -246,10 +276,36 @@ impl Render for Menu {
         };
         let trigger = &view.trigger;
         let open = self.open;
-        let button = Button::new("versions", trigger.text.clone())
-            .icon(Icon::History)
-            .selected(trigger.showing)
-            .tooltip(trigger.title)
+        let t = &TOKENS;
+        let button = row()
+            .id("versions")
+            .h(px(28.0))
+            .px(px(8.0))
+            .gap(px(6.0))
+            .rounded(t.radius)
+            .border_1()
+            .border_color(if trigger.showing { t.accent } else { t.border })
+            .bg(if trigger.showing {
+                t.accent_soft
+            } else {
+                t.well
+            })
+            .cursor_pointer()
+            .hover(|style| style.bg(TOKENS.row_hover))
+            .tooltip(tooltip(trigger.title))
+            .child(Icon::History.sized(px(14.0)).text_color(t.text_secondary))
+            .child(
+                div()
+                    .max_w(px(200.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(trigger.text.clone()),
+            )
+            .when(trigger.accepted, |button| {
+                button.child(Icon::Check.sized(px(12.0)).text_color(t.ok))
+            })
+            .child(Icon::Down.sized(px(12.0)).text_color(t.text_dim))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if open {
                     this.close(cx);
@@ -259,6 +315,7 @@ impl Render for Menu {
                 }
             }));
         let mut popover = Popover::new("versions-popover", open)
+            .width(px(320.0))
             .trigger(button)
             .when(self.saving, |popover| {
                 popover.initial_focus(&self.label.focus_handle(cx))
@@ -271,36 +328,24 @@ impl Render for Menu {
     }
 }
 
-/// The bar over the viewport while a saved version is on show: its name,
-/// read-only, then back to the live model and restore.
+/// The bar atop the viewport while a saved version is held: its name,
+/// read-only, then back to Live, accept and go back to it.
 pub fn banner(
     banner: &Banner,
-    choices: &[SideChoice],
     bench: &Entity<Bench>,
     session: SessionId,
     dropped: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let t = &TOKENS;
     let (back, restore, accept) = (bench.clone(), bench.clone(), bench.clone());
-    let mut compare =
-        DropdownMenu::new("version compare", banner.compare_with).disabled(choices.is_empty());
-    for choice in choices {
-        let (bench, other) = (bench.clone(), choice.side);
-        compare = compare.item(
-            crate::compare::choice_item(choice).on_click(move |_, _, cx| {
-                bench.update(cx, |bench, cx| {
-                    bench.act(cx, |workbench| drop(workbench.compare_with(session, other)));
-                });
-            }),
-        );
-    }
     let (version, accepted) = (banner.version, banner.accept.accepted);
     row()
         .id("version-banner")
+        .flex_none()
         .gap(px(8.0))
-        .h(px(36.0))
+        .h(px(32.0))
         .pl(px(10.0))
-        .pr(px(4.0))
+        .pr(px(3.0))
         .bg(t.surface)
         .border_1()
         .border_color(t.accent)
@@ -309,6 +354,7 @@ pub fn banner(
         .child(Icon::History.sized(px(14.0)).text_color(t.accent))
         .child(
             row()
+                .whitespace_nowrap()
                 .child(div().text_color(t.text).child(banner.name.clone()))
                 .child(div().text_color(t.text_dim).child(banner.note)),
         )
@@ -321,7 +367,6 @@ pub fn banner(
                     });
                 }),
         )
-        .child(compare)
         .child(
             Button::new("version accept", banner.accept.label.clone())
                 .compact(true)

@@ -11,7 +11,7 @@ use catchlight_editor_workbench::panels::brief::{BriefView, HowView};
 use catchlight_editor_workbench::panels::character_job::{JobChip, JobPanelView};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
-use catchlight_editor_workbench::room::view::{CompareView, SideChoice, ViewSwitch};
+use catchlight_editor_workbench::room::view::{CompareMenu, CompareView};
 use catchlight_editor_workbench::room::{ConnectCard, Instrument, RoomLayout, SettingsView};
 use catchlight_editor_workbench::workspace::{
     DockPanel, DockTab, LeftTab, NoModel, TabButton, Workspace,
@@ -57,11 +57,9 @@ pub struct Seen {
     pub(crate) how: Option<HowView>,
     /// The active tab's banner over the stage.
     pub(crate) banner: Option<Banner>,
-    /// What the banner's "Compare with…" offers.
-    pub(crate) compare_choices: Vec<SideChoice>,
-    /// Live, Version and Compare, in the review room.
-    pub(crate) view_switch: Option<ViewSwitch>,
     pub(crate) compare: Option<CompareView>,
+    /// What the top bar's Compare button opens.
+    pub(crate) compare_menu: Option<CompareMenu>,
     pub(crate) prompt: Option<(Prompt, PromptWording)>,
     pub(crate) notice: Option<Notice>,
     pub(crate) palette: Option<Palette>,
@@ -99,9 +97,6 @@ impl Seen {
             .and_then(|session| workbench.versions_view(session, 0))
             .and_then(|view| view.banner);
         let active = workbench.active();
-        let compare_choices = active
-            .filter(|_| banner.is_some())
-            .map_or_else(Vec::new, |session| workbench.compare_choices(session));
         let prompt = workbench.prompts().next().map(|prompt| {
             let wording = workbench.prompt_wording(prompt);
             (prompt.clone(), wording)
@@ -110,9 +105,8 @@ impl Seen {
             toolbar: workbench.toolbar(),
             menus: workbench.menus(),
             banner,
-            compare_choices,
-            view_switch: active.and_then(|session| workbench.view_switch(session)),
             compare: active.and_then(|session| workbench.compare_view(session)),
+            compare_menu: active.and_then(|session| workbench.compare_menu(session)),
             prompt,
             notice: workbench.notices().last().cloned(),
             palette: workbench.palette(query),
@@ -338,18 +332,20 @@ impl Shell {
         if toolbar.versions.is_some() {
             status = status.child(self.versions.clone());
         }
+        if let (Some(compare), Some(session)) = (&toolbar.compare, self.active(cx)) {
+            let flip = seen.compare.as_ref().and_then(|c| c.flip.as_ref());
+            status = status.child(self.compare_button(
+                compare,
+                seen.compare_menu.as_ref(),
+                flip,
+                session,
+                cx,
+            ));
+        }
         if let Some(review) = &toolbar.review {
             status = status.child(self.review_status(review, cx));
         }
         status = status.child(self.manual_switch(&toolbar.manual, cx));
-        let save_state = &toolbar.save_state;
-        status = status
-            .child(div().size(px(7.0)).rounded_full().bg(if save_state.dirty {
-                TOKENS.warn
-            } else {
-                TOKENS.ok
-            }))
-            .child(Label::hint(save_state.text.clone()));
         row()
             .flex_none()
             .h(px(44.0))
@@ -363,13 +359,17 @@ impl Shell {
                     .child("catchlight"),
             )
             .child(menus::menu_bar(&seen.menus))
-            .child(div().flex_shrink_1().min_w(px(140.0)).child(tabs))
-            .children(
-                toolbar
-                    .rounds
-                    .as_ref()
-                    .map(|rounds| self.rounds_strip(rounds, cx)),
+            // Sets the menus apart from the model tabs: 12 px clear of
+            // each, less the row's own gap.
+            .child(
+                div()
+                    .flex_none()
+                    .mx(px(2.0))
+                    .w(px(1.0))
+                    .h(px(20.0))
+                    .bg(TOKENS.border_strong),
             )
+            .child(div().flex_shrink_1().min_w(px(140.0)).child(tabs))
             .child(
                 row()
                     .flex_none()
@@ -395,10 +395,6 @@ impl Shell {
                     .edit_copy
                     .as_ref()
                     .map(|control| self.button("edit-copy", control, cx)),
-            )
-            .child(
-                self.button("save", &toolbar.save, cx)
-                    .variant(ButtonVariant::Primary),
             )
             .into_any_element()
     }
@@ -593,12 +589,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let right = self.right_panel(seen, window, cx);
-        let rest = Split::new("right-split", Edge::Right, self.layout.right)
-            .limits(px(256.0), px(460.0))
-            .default_size(px(304.0))
+        let width = self
+            .bench
+            .read(cx)
+            .workbench()
+            .right_panel_width()
+            .map_or(ROOM_SIDE, |width| px(width as f32));
+        let rest = Split::new("room-right-split", Edge::Right, width)
+            .limits(px(280.0), px(560.0))
+            .default_size(ROOM_SIDE)
             .gap(TOKENS.gutter)
             .on_resize(cx.listener(|this, size: &Pixels, _, cx| {
-                this.layout.right = *size;
+                let width = f32::from(*size).round() as u32;
+                this.act(cx, |workbench| workbench.remember_right_panel(width));
                 cx.notify();
             }))
             .pane(right)
@@ -885,8 +888,17 @@ impl Shell {
     }
 }
 
+/// The review room's side panel width until the person drags it.
+const ROOM_SIDE: Pixels = px(380.0);
+
+/// The model and its selection at the left; what runs, and whether the
+/// edits are kept, at the right.
 fn status_bar(seen: &Seen) -> AnyElement {
-    let StatusBar { title, selection } = &seen.status;
+    let StatusBar {
+        title,
+        selection,
+        save,
+    } = &seen.status;
     row()
         .flex_none()
         .h(px(24.0))
@@ -897,15 +909,29 @@ fn status_bar(seen: &Seen) -> AnyElement {
         .text_color(TOKENS.text_dim)
         .child(
             row()
-                .gap(px(16.0))
+                .gap(px(6.0))
                 .min_w_0()
                 .child(div().text_color(TOKENS.text_secondary).child(title.clone()))
-                .child(selection.clone()),
+                .children(
+                    selection
+                        .iter()
+                        .flat_map(|name| [SharedString::from("·"), name.clone().into()]),
+                ),
         )
         .child(
             row()
                 .gap(px(16.0))
-                .children(seen.jobs.iter().map(|job| format!("{job}…"))),
+                .children(seen.jobs.iter().map(|job| format!("{job}…")))
+                .child(
+                    row()
+                        .gap(px(6.0))
+                        .child(div().size(px(7.0)).rounded_full().bg(if save.dirty {
+                            TOKENS.warn
+                        } else {
+                            TOKENS.ok
+                        }))
+                        .child(save.text.clone()),
+                ),
         )
         .into_any_element()
 }

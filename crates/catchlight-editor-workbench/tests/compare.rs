@@ -1,6 +1,6 @@
-//! The view switch over the viewport: Live by default, a version held
-//! still, and Compare's two sides with their layouts, links, labels and the
-//! ways the rounds strip starts one.
+//! What the viewport shows: Live by default, a version held still, and
+//! Compare's two sides with their layouts, links, labels and the top bar's
+//! Compare button and menu that start and change one.
 
 #![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 
@@ -14,7 +14,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_workbench::room::pose::PoseInput;
 use catchlight_editor_workbench::room::view::{
-    CompareLayout, Link, NOT_FLIPPING, SAME_SIDES, Side, ViewMode, Which,
+    CompareLayout, Link, NOT_FLIPPING, SAME_SIDES, STOP_COMPARING, Side, ViewMode, Which,
 };
 use catchlight_editor_workbench::{
     Button, JobKind, Key, KeyEvent, Modifiers, PixelRect, PointerEvent, Replica, WheelEvent,
@@ -141,16 +141,13 @@ fn posed(wb: &Workbench, session: SessionId, which: Which, param: &ParamId) -> O
 }
 
 #[test]
-fn the_view_switch_starts_live_and_holds_or_compares_on_request() {
+fn the_view_starts_live_and_holds_or_compares_on_request() {
     let (mut bench, session, _) = rounds();
     let wb = &mut bench.workbench;
     assert_eq!(wb.view_mode(session), Some(ViewMode::Live));
-    let switch = wb.view_switch(session).unwrap();
-    assert_eq!(
-        switch.buttons.iter().map(|b| b.label).collect::<Vec<_>>(),
-        ["Live", "Version", "Compare"]
-    );
-    assert!(switch.buttons[0].active && switch.buttons.iter().all(|b| b.enabled));
+    let button = wb.toolbar().compare.unwrap();
+    assert_eq!(button.label, "Compare");
+    assert!(button.enabled && !button.active);
 
     wb.set_view_mode(session, ViewMode::Version).unwrap();
     bench.settle();
@@ -172,7 +169,9 @@ fn the_view_switch_starts_live_and_holds_or_compares_on_request() {
         held,
         "no second open"
     );
-    assert!(wb.view_switch(session).unwrap().buttons[2].active);
+    let button = wb.toolbar().compare.unwrap();
+    assert!(button.active);
+    assert_eq!(button.label, "Compare · v2 | Live");
 
     // Version from a compare holds its version.
     wb.set_view_mode(session, ViewMode::Version).unwrap();
@@ -184,13 +183,77 @@ fn the_view_switch_starts_live_and_holds_or_compares_on_request() {
     assert!(wb.viewing(session).is_none());
 
     wb.set_manual_mode(true).unwrap();
-    assert!(wb.view_switch(session).is_none(), "manual mode edits Live");
+    assert!(
+        wb.compare_button(session).is_none(),
+        "manual mode edits Live"
+    );
     wb.set_manual_mode(false).unwrap();
 
     let empty = wb.new_session().unwrap();
-    let switch = wb.view_switch(empty).unwrap();
-    assert!(!switch.buttons[1].enabled && !switch.buttons[2].enabled);
+    let button = wb.compare_button(empty).unwrap();
+    assert!(!button.enabled && wb.compare_menu(empty).is_none());
     assert!(wb.set_view_mode(empty, ViewMode::Compare).is_err());
+}
+
+#[test]
+fn compare_s_menu_offers_the_default_sides_and_starts_from_any_choice() {
+    let (mut bench, session, _) = rounds();
+    let wb = &mut bench.workbench;
+    let menu = wb.compare_menu(session).unwrap();
+    assert!(!menu.on && menu.stop.is_none());
+    assert_eq!(
+        menu.sides.each_ref().map(|s| s.label.as_str()),
+        ["v2", "Live · v2 + 1 edit"],
+        "the sides a compare would start with"
+    );
+    assert_eq!(
+        menu.sides[0]
+            .choices
+            .iter()
+            .map(|c| c.side)
+            .collect::<Vec<_>>(),
+        [Side::Live, V2, V1]
+    );
+    assert!(menu.layouts[0].active && menu.can_swap);
+    assert!(
+        wb.comparing(session).is_none(),
+        "opening the menu starts none"
+    );
+
+    // Choosing a side while off starts the compare with it.
+    wb.choose_compare_side(session, Which::A, V1).unwrap();
+    assert_eq!(wb.comparing(session), Some((V1, Side::Live)));
+    let menu = wb.compare_menu(session).unwrap();
+    assert!(menu.on);
+    assert_eq!(menu.stop, Some(STOP_COMPARING));
+    assert!(
+        menu.sides[0]
+            .choices
+            .iter()
+            .any(|c| c.side == V1 && c.selected)
+    );
+
+    wb.choose_compare_layout(session, CompareLayout::Wipe)
+        .unwrap();
+    assert!(wb.compare_menu(session).unwrap().layouts[1].active);
+    wb.swap_compare_sides(session).unwrap();
+    assert_eq!(wb.comparing(session), Some((Side::Live, V1)));
+    wb.set_link(session, Link::Pose, false).unwrap();
+    assert!(!wb.compare_menu(session).unwrap().links[1].on);
+
+    wb.back_to_current(session).unwrap();
+    assert!(wb.comparing(session).is_none());
+    // A layout or a swap chosen while off starts the compare too.
+    wb.choose_compare_layout(session, CompareLayout::Flip)
+        .unwrap();
+    assert_eq!(wb.comparing(session), Some((V2, Side::Live)));
+    assert_eq!(
+        wb.compare_view(session).unwrap().layout,
+        CompareLayout::Flip
+    );
+    wb.back_to_current(session).unwrap();
+    wb.swap_compare_sides(session).unwrap();
+    assert_eq!(wb.comparing(session), Some((Side::Live, V2)));
 }
 
 #[test]
@@ -510,24 +573,20 @@ fn a_clip_plays_on_both_sides_at_one_time_while_linked() {
 }
 
 #[test]
-fn the_rounds_strip_and_the_banner_start_a_compare() {
+fn a_held_version_compares_from_the_menu_against_live() {
     let (mut bench, session, _) = rounds();
     let wb = &mut bench.workbench;
     wb.compare_from_strip(session, V2, V1).unwrap();
     assert_eq!(wb.comparing(session), Some((V1, V2)), "older first");
-    let strip = wb.rounds_strip(session).unwrap();
-    assert_eq!(
-        strip.chips.iter().map(|c| c.side).collect::<Vec<_>>(),
-        [Some(Which::A), Some(Which::B)]
+    let menu = wb.versions_view(session, 0).unwrap();
+    assert!(
+        !menu.current.selected && menu.rows.iter().all(|r| !r.selected),
+        "nothing alone is on show"
     );
-    assert_eq!(strip.live.side, None);
-    assert!(!strip.live.selected);
 
     wb.compare_from_strip(session, Side::Live, V1).unwrap();
     assert_eq!(wb.comparing(session), Some((V1, Side::Live)));
-    assert_eq!(wb.rounds_strip(session).unwrap().live.side, Some(Which::B));
 
-    // A held version's banner offers the rest.
     wb.hold(session, 2).unwrap();
     assert_eq!(
         wb.jobs()
@@ -540,13 +599,17 @@ fn the_rounds_strip_and_the_banner_start_a_compare() {
     bench.settle();
     let wb = &mut bench.workbench;
     let banner = wb.versions_view(session, 0).unwrap().banner.unwrap();
-    assert_eq!(banner.compare_with, "Compare with…");
-    let choices: Vec<Side> = wb.compare_choices(session).iter().map(|c| c.side).collect();
-    assert_eq!(choices, [Side::Live, V1]);
+    assert_eq!(banner.back, "Back to Live");
+    let menu = wb.compare_menu(session).unwrap();
+    assert_eq!(
+        menu.sides.each_ref().map(|s| s.label.as_str()),
+        ["v2", "Live · v2 + 1 edit"],
+        "the held version against Live"
+    );
     let held = wb.viewing(session).unwrap().session;
-    wb.compare_with(session, V1).unwrap();
-    assert_eq!(wb.comparing(session), Some((V1, V2)));
-    assert_eq!(wb.side_replica(session, Which::B).unwrap().session(), held);
+    wb.choose_compare_side(session, Which::B, V1).unwrap();
+    assert_eq!(wb.comparing(session), Some((V2, V1)));
+    assert_eq!(wb.side_replica(session, Which::A).unwrap().session(), held);
     assert!(wb.viewing(session).is_none());
 }
 
@@ -671,6 +734,26 @@ fn compare_shows_the_brief_s_drawing_beside_the_rest_pose() {
     bench.settle();
     let wb = &mut bench.workbench;
     assert_eq!(wb.comparing(session), Some((V1, Side::Drawing)));
+    assert_eq!(
+        wb.toolbar().compare.unwrap().label,
+        "Compare · v1 | Drawing"
+    );
+    let menu = wb.compare_menu(session).unwrap();
+    assert!(
+        menu.sides[1]
+            .choices
+            .iter()
+            .any(|c| c.side == Side::Drawing)
+    );
+    assert!(
+        menu.sides[0]
+            .choices
+            .iter()
+            .all(|c| c.side != Side::Drawing),
+        "the drawing is only ever B"
+    );
+    assert!(!menu.can_swap);
+    assert!(wb.swap_compare_sides(session).is_err());
     let view = wb.compare_view(session).unwrap();
     assert_eq!(view.layout, CompareLayout::SideBySide);
     assert_eq!(view.sides[1].label, "Drawing");

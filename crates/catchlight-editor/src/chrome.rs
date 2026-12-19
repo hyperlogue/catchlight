@@ -1,6 +1,6 @@
-//! The viewport, its input, and the chrome over it: the mode bar or the
-//! view switch, the tool bar, the zoom cluster, the scene label, the hint
-//! and a compare's chrome.
+//! The viewport, its input, and the chrome over it: the mode bar or a held
+//! version's banner, the tool bar, the zoom cluster, the scene label, the
+//! hint and a compare's pane labels.
 //!
 //! Everything gpui draws over the viewport is an opaque rectangle: on X11
 //! without a compositing manager anything else shows as its bounding
@@ -130,32 +130,10 @@ impl Shell {
             .min_h_0()
             .w_full()
             .child(surface);
-        if let (Some(compare), Some(shown)) = (&seen.compare, &seen.session) {
-            element = element.children(self.compare_chrome(compare, shown.session, cx));
+        if let Some(compare) = &seen.compare {
+            element = element.children(self.compare_chrome(compare, cx));
         }
         element = element.children(self.chrome(seen, cx));
-        if let Some(shown) = &seen.session {
-            let session = shown.session;
-            if let Some(banner) = &seen.banner {
-                // Under the mode bar, centred, as the web's banner atop the
-                // stage.
-                element = element.child(
-                    row()
-                        .absolute()
-                        .top(px(INSET + 44.0))
-                        .left_0()
-                        .right_0()
-                        .justify_center()
-                        .child(crate::versions::banner(
-                            banner,
-                            &seen.compare_choices,
-                            &self.bench,
-                            session,
-                            takes_drops(cx),
-                        )),
-                );
-            }
-        }
         if let Some(welcome) = &seen.canvas.welcome {
             element = element.child(self.welcome(welcome, cx));
         }
@@ -164,12 +142,15 @@ impl Shell {
 
     fn chrome(&self, seen: &Seen, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let canvas = &seen.canvas;
-        let switch = seen
-            .view_switch
+        // Atop the stage, centred, as the web's banner.
+        let banner = seen
+            .banner
             .as_ref()
             .zip(seen.session.as_ref())
-            .map(|(switch, shown)| self.view_switch(switch, shown.session, cx));
-        let mut chrome = vec![self.top_bar(canvas, switch, cx)];
+            .map(|(banner, shown)| {
+                crate::versions::banner(banner, &self.bench, shown.session, takes_drops(cx))
+            });
+        let mut chrome = vec![self.top_bar(canvas, banner, cx)];
         let zoom = &canvas.zoom;
         let fit = zoom.fit.action;
         chrome.push(
@@ -242,14 +223,14 @@ impl Shell {
     }
 
     /// The row atop the viewport, laid out as the web's canvas toolbar: the
-    /// scene label, the mode bar centred and the canvas actions at the
-    /// right. The label gives way to the mode bar, cut short; a viewport
-    /// as narrow as theme.css's 500 px container drops it and stacks the
-    /// actions under the mode bar.
+    /// scene label, the mode bar or a held version's banner centred and the
+    /// canvas actions at the right. The label gives way to the middle, cut
+    /// short; a viewport as narrow as theme.css's 500 px container drops it
+    /// and stacks the actions under the middle.
     fn top_bar(
         &self,
         canvas: &CanvasChrome,
-        switch: Option<AnyElement>,
+        banner: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let narrow = self
@@ -294,7 +275,7 @@ impl Shell {
             return bar
                 .flex_col()
                 .children(modes.map(|modes| row().justify_center().child(modes)))
-                .children(switch.map(|switch| row().justify_center().child(switch)))
+                .children(banner.map(|banner| row().justify_center().child(banner)))
                 .child(row().justify_end().child(actions))
                 .into_any_element();
         }
@@ -318,7 +299,7 @@ impl Shell {
         bar.items_start()
             .child(row().flex_1().min_w_0().children(label))
             .children(modes)
-            .children(switch)
+            .children(banner)
             .child(row().flex_1().min_w_0().justify_end().child(actions))
             .into_any_element()
     }

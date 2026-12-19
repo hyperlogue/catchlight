@@ -108,6 +108,10 @@ pub struct Shell {
     pub(crate) layout: Layout,
     pub(crate) panels: Panels,
     pub(crate) versions: Entity<crate::versions::Menu>,
+    /// Compare's menu under the top bar's button is open.
+    pub(crate) compare_open: bool,
+    /// The side whose choices Compare's menu has unfolded.
+    pub(crate) compare_side_open: Option<catchlight_editor_workbench::room::view::Which>,
     pub(crate) characters: crate::characters::Characters,
     pub(crate) brief_fields: crate::brief::BriefFields,
     /// What the person has typed into the command palette while it is open.
@@ -254,6 +258,8 @@ impl Shell {
             layout: Layout::default(),
             panels,
             versions,
+            compare_open: false,
+            compare_side_open: None,
             characters: crate::characters::Characters::default(),
             brief_fields: crate::brief::BriefFields::default(),
             palette_query: SharedString::default(),

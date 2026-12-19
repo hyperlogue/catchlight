@@ -39,7 +39,7 @@ impl Shell {
             WindowAction::SaveAs => self.save_as(cx),
             WindowAction::ExportModel => self.export_model(cx, false),
             WindowAction::ExportLive => self.export_model(cx, true),
-            WindowAction::SaveVersion => {
+            WindowAction::NewVersion => {
                 self.versions
                     .update(cx, |versions, cx| versions.ask_save(window, cx));
             }

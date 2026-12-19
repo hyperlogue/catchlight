@@ -114,13 +114,19 @@ pub(crate) struct Room {
     /// What the connect card found installed as it last opened.
     pub found: Option<connect::Found>,
     pub nudge: nudge::NudgeChoices,
+    /// The person unfolded the Brief at the head of the right panel.
+    pub brief_open: bool,
+    /// The right panel's width the person chose, in logical pixels.
+    pub right_panel: Option<u32>,
 }
 
-/// The Manual mode switch in the top bar.
+/// The Manual mode button in the top bar: an icon alone, lit while on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManualSwitch {
+    /// What the button is, for its tooltip and for assistive technology.
     pub label: &'static str,
     pub on: bool,
+    /// The tooltip: the state, then what pressing it does.
     pub title: &'static str,
 }
 
@@ -272,10 +278,9 @@ impl Workbench {
             label: "Manual mode",
             on: self.room.manual,
             title: if self.room.manual {
-                "Edits you make by hand are drafted as comments for your agent. Turn off to \
-                 review only."
+                "Manual mode: edit by hand · on"
             } else {
-                "Turn on to edit the model by hand. Your agent hears what you changed."
+                "Manual mode: edit by hand · off"
             },
         }
     }
@@ -289,6 +294,8 @@ impl Workbench {
         self.room.memory = memory;
         self.room.quiet = !remembered.notify_rounds;
         self.room.left_panel = remembered.left_panel;
+        self.room.brief_open = remembered.brief_open;
+        self.room.right_panel = remembered.right_panel;
         if remembered.manual_mode != self.room.manual {
             // Remembered, so nothing is left in an editing mode to refuse.
             self.switch_manual(remembered.manual_mode, false).ok();
@@ -301,12 +308,47 @@ impl Workbench {
             manual_mode: self.room.manual,
             notify_rounds: !self.room.quiet,
             left_panel: self.room.left_panel,
+            brief_open: self.room.brief_open,
+            right_panel: self.room.right_panel,
         };
         if let Some(memory) = &self.room.memory
             && let Err(error) = memory.write(remembered)
         {
             tracing::warn!(%error, "the window's state could not be remembered");
         }
+    }
+
+    /// Folds or unfolds the Brief at the head of the side panel, remembering
+    /// it for every model and the next run.
+    pub fn fold_brief(&mut self, folded: bool) {
+        if self.room.brief_open != folded {
+            return;
+        }
+        self.room.brief_open = !folded;
+        self.remember_window();
+        self.changes.bump();
+    }
+
+    /// The Brief shows one line; it starts so.
+    #[must_use]
+    pub const fn brief_folded(&self) -> bool {
+        !self.room.brief_open
+    }
+
+    /// The side panel's width the person last dragged it to, in logical
+    /// pixels, as remembered; `None` until they do.
+    #[must_use]
+    pub const fn right_panel_width(&self) -> Option<u32> {
+        self.room.right_panel
+    }
+
+    /// Remembers the side panel's width, in logical pixels.
+    pub fn remember_right_panel(&mut self, width: u32) {
+        if self.room.right_panel == Some(width) {
+            return;
+        }
+        self.room.right_panel = Some(width);
+        self.remember_window();
     }
 
     /// Turns manual mode on or off, remembering it. Off, every tab goes

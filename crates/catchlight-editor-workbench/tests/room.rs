@@ -23,7 +23,7 @@ use catchlight_editor_workbench::chrome::{Control, WindowAction};
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::room::connect::{DoorAddress, SKILL, SKILL_INSTALL};
 use catchlight_editor_workbench::room::pose::{PoseInput, PoseKind};
-use catchlight_editor_workbench::room::rounds::SavedBy;
+
 use catchlight_editor_workbench::room::{Instrument, LookTool, MANUAL_ONLY, WindowMemory};
 use catchlight_editor_workbench::workspace::{DockPanel, SidePanel};
 use catchlight_editor_workbench::{Key, KeyEvent, Mode, Modifiers, PointerEvent, Workbench};
@@ -202,7 +202,9 @@ fn manual_mode_brings_the_authoring_chrome_back_and_takes_it_away() {
     assert!(workspace.side_tabs.iter().any(|t| t.label == "Properties"));
     let toolbar = wb.toolbar();
     assert!(toolbar.undo.is_some() && toolbar.redo.is_some());
-    assert!(toolbar.rounds.is_some(), "the review room stays beside");
+    assert!(toolbar.versions.is_some(), "the versions menu stays");
+    assert!(toolbar.compare.is_none(), "manual edits go to Live");
+    assert_eq!(toolbar.manual.title, "Manual mode: edit by hand · on");
     assert!(wb.canvas_chrome().modes.is_some());
     let menus = wb.menus();
     assert!(actions(&menus.file).contains(&WindowAction::ImportArtwork));
@@ -494,24 +496,24 @@ fn going_back_to_a_version_restores_it_and_stands_in_for_undo() {
     let wb = &mut bench.workbench;
     wb.send(add_group(session, top, "Scarf")).unwrap();
 
-    let strip = wb.rounds_strip(session).unwrap();
+    let menu = wb.versions_view(session, 0).unwrap();
     assert_eq!(
-        strip
-            .chips
+        menu.rows
             .iter()
-            .map(|c| c.label.as_str())
+            .map(|r| r.badge.as_str())
             .collect::<Vec<_>>(),
-        ["v1", "v2"]
+        ["v2", "v1"],
+        "newest first"
     );
-    assert!(strip.chips.iter().all(|c| c.by == SavedBy::Person));
-    assert!(strip.live.selected && strip.chips.iter().all(|c| !c.selected));
+    assert!(menu.rows.iter().all(|r| !r.agent));
+    assert!(menu.current.selected && menu.rows.iter().all(|r| !r.selected));
 
     // Holding the view on a version is read-only and changes nothing.
     wb.open_version(session, 1).unwrap();
     bench.settle();
     let wb = &mut bench.workbench;
-    let strip = wb.rounds_strip(session).unwrap();
-    assert!(strip.chips[0].selected && !strip.live.selected);
+    let menu = wb.versions_view(session, 0).unwrap();
+    assert!(menu.rows[1].selected && !menu.current.selected);
     let banner = wb.versions_view(session, 0).unwrap().banner.unwrap();
     assert_eq!(banner.restore, "Go back to v1");
     assert_eq!(banner.accept.label, "Accept v1");
@@ -641,8 +643,8 @@ fn the_accepted_version_is_kept_ticked_and_exported() {
     let wb = &mut bench.workbench;
     wb.accept_version(session, Some(1)).unwrap();
     assert_eq!(wb.accepted_version(session), Some(1));
-    let strip = wb.rounds_strip(session).unwrap();
-    assert!(strip.chips[0].accepted && !strip.chips[1].accepted);
+    let menu = wb.versions_view(session, 0).unwrap();
+    assert!(menu.rows[1].accepted && !menu.rows[0].accepted);
     let file = wb.menus().file[1].clone();
     assert_eq!(file[2].label, "Export v1 (accepted)…");
     assert_eq!(file[3].action, WindowAction::ExportLive);
@@ -658,7 +660,7 @@ fn the_accepted_version_is_kept_ticked_and_exported() {
         Some(1),
         "kept with the project"
     );
-    assert!(wb.rounds_strip(session).unwrap().chips[0].accepted);
+    assert!(wb.versions_view(session, 0).unwrap().rows[1].accepted);
 
     let out = dir.path().join("out.clm");
     wb.export_clm(session, &out).unwrap();
@@ -910,4 +912,29 @@ fn the_left_panels_width_is_remembered() {
     next.workbench
         .set_window_memory(Some(WindowMemory::in_dir(dir.path())));
     assert_eq!(next.workbench.left_panel_width(), Some(312));
+}
+
+#[test]
+fn the_brief_starts_folded_and_the_window_remembers_it_and_the_right_panel() {
+    let (mut bench, session) = room();
+    let memory = tempfile::tempdir().unwrap();
+    let wb = &mut bench.workbench;
+    wb.set_window_memory(Some(WindowMemory::in_dir(memory.path())));
+    assert!(wb.brief_folded(), "folded to one line at first");
+    assert!(wb.review_panel(session).unwrap().brief_folded);
+    assert_eq!(wb.right_panel_width(), None);
+
+    wb.fold_brief(false);
+    wb.remember_right_panel(412);
+    assert!(!wb.review_panel(session).unwrap().brief_folded);
+    let remembered = WindowMemory::in_dir(memory.path()).read();
+    assert!(remembered.brief_open);
+    assert_eq!(remembered.right_panel, Some(412));
+
+    let (host, storage) = gated();
+    let mut next = Bench::over(host, storage);
+    next.workbench
+        .set_window_memory(Some(WindowMemory::in_dir(memory.path())));
+    assert!(!next.workbench.brief_folded(), "open again on the next run");
+    assert_eq!(next.workbench.right_panel_width(), Some(412));
 }

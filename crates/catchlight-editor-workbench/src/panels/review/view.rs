@@ -422,6 +422,8 @@ pub struct ThreadCard {
 pub struct ReviewPanel {
     /// The character's brief, at the head of the panel.
     pub brief: Option<crate::panels::brief::BriefLine>,
+    /// The Brief shows its heading alone ([`Workbench::fold_brief`]).
+    pub brief_folded: bool,
     /// The newest round an agent presented, atop the conversation, outside
     /// manual mode.
     pub round: Option<RoundCard>,
@@ -726,6 +728,7 @@ impl Workbench {
         };
         Some(ReviewPanel {
             brief: self.brief_line(session),
+            brief_folded: self.brief_folded(),
             round: if self.manual_mode() {
                 None
             } else {

@@ -87,8 +87,8 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     let wb = &bench.workbench;
     let toolbar = wb.toolbar();
     assert!(toolbar.tabs.is_empty());
-    assert_eq!(toolbar.save_state.text, "No model open");
-    assert!(!toolbar.save.enabled && !toolbar.undo.unwrap().enabled);
+    assert_eq!(wb.status_bar().save.text, "No model open");
+    assert!(!wb.menus().file[1][0].enabled && !toolbar.undo.unwrap().enabled);
     assert!(toolbar.versions.is_none() && toolbar.review.is_none());
     let file = wb.menus().file;
     assert!(
@@ -119,7 +119,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     );
     let status = wb.status_bar();
     assert_eq!(status.title, "No model open");
-    assert_eq!(status.selection, "Nothing selected");
+    assert_eq!(status.selection, None);
     let canvas = wb.canvas_chrome();
     assert!(canvas.hint.is_none() && canvas.modes.is_none());
     let welcome = canvas.welcome.clone().unwrap();
@@ -154,7 +154,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
             (WindowAction::SaveAs, false),
             (WindowAction::ExportModel, false),
             (WindowAction::EditCopy, false),
-            (WindowAction::SaveVersion, false),
+            (WindowAction::NewVersion, false),
             (WindowAction::ExportPreview, false),
             (WindowAction::CloseTab, false),
         ]
@@ -176,9 +176,11 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
     let tab = &toolbar.tabs[0];
     assert!(tab.current && tab.dirty);
     assert_eq!(tab.close_label, format!("Close {}", tab.title));
-    assert_eq!(toolbar.save_state.text, "Not saved yet");
+    assert_eq!(wb.status_bar().save.text, "Not saved yet");
     assert!(
-        toolbar.save_state.dirty && toolbar.undo.unwrap().enabled && !toolbar.redo.unwrap().enabled
+        wb.status_bar().save.dirty
+            && toolbar.undo.unwrap().enabled
+            && !toolbar.redo.unwrap().enabled
     );
     assert_eq!(toolbar.redo.unwrap().shortcut.unwrap().text(true), "⇧ ⌘ Z");
     assert_eq!(
@@ -191,9 +193,8 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
         wb.canvas_chrome().scene_label.unwrap(),
         format!("SCENE / {title}")
     );
-    wb.select(session, Some(body.clone())).unwrap();
-    let last = body.to_string().rsplit('/').next().unwrap().to_owned();
-    assert_eq!(wb.status_bar().selection, format!("selected {last}"));
+    wb.select(session, Some(body)).unwrap();
+    assert_eq!(wb.status_bar().selection.as_deref(), Some("Body"));
     let canvas = wb.canvas_chrome();
     assert_eq!(canvas.scene_label.unwrap(), "SCENE / Body");
     assert_eq!(canvas.hint.unwrap().key, "Space");
@@ -379,10 +380,10 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert!(replica.fit_view());
     replica.zoom_in();
     wb.select(session, Some(panel)).unwrap();
-    assert!(wb.status_bar().selection.starts_with("selected "));
+    assert!(wb.status_bar().selection.is_some());
     assert_ne!(wb.canvas_chrome().zoom.readout, "100%");
     let toolbar = wb.toolbar();
-    assert_eq!(toolbar.versions.unwrap().label.as_deref(), Some("Current"));
+    assert_eq!(toolbar.versions.unwrap().label.as_deref(), Some("Live"));
     assert_eq!(toolbar.review.unwrap().label, "Connect an agent");
     let file = wb.menus().file;
     assert_eq!(file[0][5].action, WindowAction::ImportArtwork);
@@ -396,7 +397,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     let wb = &bench.workbench;
     let shown = wb.shown(session).unwrap();
     assert_ne!(shown.session(), session);
-    assert_eq!(wb.status_bar().selection, "Nothing selected");
+    assert_eq!(wb.status_bar().selection, None);
     let canvas = wb.canvas_chrome();
     assert_eq!(canvas.zoom.readout, "100%");
     assert_eq!(
@@ -407,8 +408,8 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     let modes = canvas.modes.unwrap();
     assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);
     let toolbar = wb.toolbar();
-    assert_eq!(toolbar.save_state.text, "Viewing a saved version");
-    assert!(!toolbar.save.enabled && !toolbar.undo.unwrap().enabled);
+    assert_eq!(wb.status_bar().save.text, "Viewing a saved version");
+    assert!(!wb.menus().file[1][0].enabled && !toolbar.undo.unwrap().enabled);
     assert_eq!(toolbar.versions.unwrap().badge.as_deref(), Some("v1"));
     assert!(toolbar.review.is_some(), "review stays with the live model");
     let menus = wb.menus();
@@ -484,7 +485,7 @@ fn the_menu_bar_carries_file_edit_and_view_whole() {
             "Save as…",
             "Export model…",
             "Edit a copy",
-            "Save version…",
+            "New version…",
             "Export preview…"
         ]
     );
