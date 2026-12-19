@@ -46,8 +46,8 @@ pub type CharacterJobId = SessionId;
 /// How often a run's times move.
 const TICK: Duration = Duration::from_secs(1);
 
-const NOT_A_SOURCE: &str =
-    "Choose a drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers.";
+const NOT_A_SOURCE: &str = "Choose a drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers with \
+     info.json or layers.json.";
 
 /// Why Generate waits while the job is read again or checked.
 const CHECKING: &str = "Checking what can be generated…";
@@ -1052,7 +1052,9 @@ pub(crate) fn source_name(paths: &[PathBuf]) -> String {
     if let Some(dir) = paths.iter().find(|p| p.is_dir()) {
         return file_name(dir);
     }
-    let info = paths.iter().find(|p| file_name(p) == "info.json");
+    let info = paths
+        .iter()
+        .find(|p| file_name(p) == "info.json" || file_name(p) == "layers.json");
     if let Some(folder) = info.and_then(|info| info.parent()) {
         return file_name(folder);
     }

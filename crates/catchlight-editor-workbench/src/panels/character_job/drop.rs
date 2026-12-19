@@ -16,7 +16,8 @@ use crate::workbench::{Refusal, Workbench};
 
 pub const NO_MODEL_FOR_ARTWORK: &str = "Create a model first, then drop your artwork here.";
 pub const NOT_OPENED: &str = "Catchlight opens a .clp project, a .clm model, a drawing (PNG, JPG \
-                              or WebP), a See-through PSD or a folder of layers.";
+                              or WebP), a See-through PSD or a folder of layers with info.json or \
+                              layers.json.";
 
 /// The image formats a drawing may be in.
 pub const DRAWING_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
@@ -41,7 +42,8 @@ pub fn opens_model(paths: &[PathBuf]) -> Option<&Path> {
 pub fn opens_layers(paths: &[PathBuf]) -> bool {
     paths.iter().any(|p| {
         has_extension(p, "psd")
-            || p.file_name().is_some_and(|name| name == "info.json")
+            || p.file_name()
+                .is_some_and(|name| name == "info.json" || name == "layers.json")
             || p.is_dir()
     })
 }

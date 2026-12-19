@@ -869,7 +869,7 @@ fn files_dropped_with_no_dialog_open_go_where_they_belong() {
         [(
             NoticeLevel::Error,
             "Catchlight opens a .clp project, a .clm model, a drawing (PNG, JPG or WebP), a \
-             See-through PSD or a folder of layers."
+             See-through PSD or a folder of layers with info.json or layers.json."
                 .to_owned()
         )]
     );
@@ -1872,4 +1872,58 @@ fn a_units_prompt_is_edited_kept_with_the_job_and_reset() {
     assert_eq!((reset.label, reset.edited), ("Prompt", false));
     let kept = panel.job(id);
     assert_eq!(kept.prompt(Unit::Body), Unit::Body.default_prompt());
+}
+
+#[test]
+fn the_brief_takes_a_layer_folder_as_the_host_does() {
+    let mut panel = Panel::new();
+    let export = export(panel.dir.path(), "akari", [70, 30, 30]);
+    let info = std::fs::read(export.join("info.json")).unwrap();
+    let images = std::fs::read_dir(&export)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "png"))
+        .map(|path| {
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            (name, std::fs::read(path).unwrap())
+        })
+        .collect();
+    let folder = panel.dir.path().join("akari-stack");
+    catchlight_editor_server::split::SeeThrough {
+        export: catchlight_editor_server::split::Export::Optimized { info, images },
+        drawing: Some(png(&image::RgbaImage::from_pixel(
+            300,
+            260,
+            image::Rgba([200, 200, 200, 255]),
+        ))),
+        head: None,
+    }
+    .write_stack(&folder)
+    .unwrap();
+    assert!(folder.join("layers.json").exists());
+
+    panel.wb().set_manual_mode(false).unwrap();
+    panel.wb().open_new_brief();
+    let drop = panel
+        .bench
+        .workbench
+        .brief_view()
+        .unwrap()
+        .art
+        .drop
+        .unwrap();
+    assert!(drop.text.contains("layers.json"), "{}", drop.text);
+    panel.wb().set_brief_art(vec![folder]).unwrap();
+    panel.wb().set_brief_budget("0");
+    assert_eq!(panel.wb().submit_brief().unwrap(), None, "asks where first");
+    panel.place("akari-stack");
+    let session = panel.bench.workbench.active().unwrap_or_else(|| {
+        panic!(
+            "{:?}",
+            panel.bench.workbench.brief_view().and_then(|v| v.error)
+        )
+    });
+    let sets = panel.job(session).layer_sets();
+    assert_eq!(sets.len(), 1, "the folder's layers are the job's");
+    assert_eq!(sets[0].size, (300, 260));
 }

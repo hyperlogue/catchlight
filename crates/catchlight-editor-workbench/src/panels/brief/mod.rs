@@ -25,8 +25,8 @@ use crate::workbench::{Refusal, Workbench};
 
 pub use how::{HowRow, HowUnit, HowView};
 
-pub const NOT_ART: &str =
-    "A brief's art is one drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers.";
+pub const NOT_ART: &str = "A brief's art is one drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers \
+     with info.json or layers.json.";
 pub const NO_ART: &str = "Drop a drawing or layers first.";
 pub const NO_BUDGET: &str = "Set a budget. At 0 your agent asks you before any paid image request.";
 pub const NOT_A_BUDGET: &str = "A budget is a whole number of paid image requests, 0 or more.";
@@ -48,7 +48,7 @@ impl NewBrief {
         Command::BriefSet {
             session,
             art: Some(match target {
-                Target::Layers => format!("{LAYERS}/"),
+                Target::Layers => LAYERS.to_owned(),
                 Target::File(key) => key.clone(),
             }),
             art_version: None,
@@ -360,8 +360,8 @@ impl BriefPanel {
                 kind: target.map(kind),
                 drop: Some(DropZone {
                     title: "Drop a drawing or layers here",
-                    text: "One drawing (PNG, JPG or WebP), a See-through PSD or a folder of \
-                           layers.",
+                    text: "One drawing (PNG, JPG or WebP), a See-through PSD, or a folder \
+                           of layers with See-through's info.json or a layers.json.",
                     choose: [
                         ChooseArt {
                             label: "Choose a drawing…",
@@ -370,7 +370,7 @@ impl BriefPanel {
                         },
                         ChooseArt {
                             label: "Choose layers…",
-                            dialog: "Choose a folder of See-through layers",
+                            dialog: "Choose a folder of layers",
                             want: Want::Folder,
                         },
                     ],

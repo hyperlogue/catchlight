@@ -107,7 +107,7 @@ pub fn save_name(key: &str) -> String {
 pub fn accepts(key: &str) -> &'static str {
     match key {
         DRAWING => "PNG, JPG or WebP: one character, standing, whole body, on a plain background",
-        LAYERS => "A colour PSD, or a folder of PNGs with info.json",
+        LAYERS => "A colour PSD, or a folder of PNGs with info.json or layers.json",
         LAYER_INFO => "See-through's info.json, on the layers' canvas",
         HEAD => "See-through's head.png",
         MOUTH_SHEET | CLOSED_EYES | HEAD_GRAPH => "PNG, JPG or WebP",

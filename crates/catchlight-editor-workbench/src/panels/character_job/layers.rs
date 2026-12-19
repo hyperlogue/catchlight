@@ -1,4 +1,5 @@
-//! Reading the files of a See-through export the person chose or dropped.
+//! Reading the files of a See-through export or a layer folder the person
+//! chose or dropped.
 //!
 //! Which file is which attachment is `catchlight-auto-rig`'s to say; this
 //! names each file as a browser's folder picker does, by its path from the
@@ -12,7 +13,7 @@ use catchlight_editor_protocol::ExpressionArtKind;
 /// What the layers and the pictures found beside them hold, in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layers {
-    /// Each attachment's name and bytes: `psd`, or `info` and
+    /// Each attachment's name and bytes: `psd`, or `info` or `layers` and
     /// `texture:<layer>`, then `drawing` and `head`.
     pub artwork: Vec<(String, Arc<[u8]>)>,
 }
@@ -49,8 +50,8 @@ fn file_name(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-/// Reads the See-through export among `paths`: files, or folders holding
-/// one. Runs on a job.
+/// Reads the See-through export or `layers.json` layer folder among
+/// `paths`, sorted as the host sorts a folder it is given. Runs on a job.
 pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
     let mut files = Vec::new();
     for path in paths {
@@ -61,7 +62,8 @@ pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
         }
     }
     let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
-    let found = catchlight_editor_server::split::attachments(&names).map_err(|e| e.to_string())?;
+    let found =
+        catchlight_editor_server::split::folder_attachments(&names).map_err(|e| e.to_string())?;
     let mut layers = Layers {
         artwork: Vec::new(),
     };
