@@ -115,11 +115,12 @@ set` writes the model's animation from the same lanes, under a `name`.
 
 `review clip replay --commented` puts each clip the person commented on in
 an open thread again for the newest version; `replay <id>...` names clips,
-and `--all` puts every clip of the round before again. The person sees the
-old and the new side by side, and their comments keep naming the old one.
-Each replay's camera is framed again on what it framed, so a re-rig that
-moved or rescaled the character keeps the shot. `review clip put --clip`
-on a replay keeps it a replay.
+and `--all` puts every earlier clip again, each from its latest replay.
+The person sees the old and the new side by side, and their comments keep
+naming the old one. Each replay's camera is framed again on what it
+framed, so a re-rig that moved or rescaled the character keeps the shot.
+`review clip put --clip` on a replay keeps it a replay, and on any clip
+keeps its sound unless `--no-sound`.
 
 Replay `--all` after a re-rig, after a repaint of anything on the face, and
 before you present a round that changed more than the comments asked: the

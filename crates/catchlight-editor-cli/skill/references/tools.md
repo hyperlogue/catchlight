@@ -2,8 +2,12 @@
 
 The person works in the Catchlight Editor; you drive the same session with
 `catchlight-editor-cli`, and each edit appears in their window as it
-lands. `catchlight-editor-cli help <command>` gives every flag, and
-`--json` any reply as the protocol sends it.
+lands. `catchlight-editor-cli help <command>` gives every flag. `--json`
+prints any reply as the protocol sends it, its result under `body`, and
+`--get <path>` prints one field of that: `node duplicate hat --get
+body.node` prints the copy's Id alone. A long command, `character-job rig`
+or `check all`, first says how long the last one took on this model, then
+each stage as it begins.
 
 ## Connect
 
@@ -79,6 +83,26 @@ catchlight-editor-cli tuning preview update.json --out tuned.png
 catchlight-editor-cli tuning update update.json
 ```
 
+## Rounds
+
+```sh
+catchlight-editor-cli round prepare -l "Round 2" -m "<one line>" [--sound line.wav] [--sheets r2]
+catchlight-editor-cli round present -m "<message>" [--reply 4="<text>" ...]
+catchlight-editor-cli round show                # the round, its clips, checks and threads waiting
+```
+
+`prepare` saves the version and writes its clips: in round 1 the standard
+clips and the use clip; later a replay of every clip of the round last
+presented, sound kept. It runs `check all` on them, kept for the person's
+round card, and with `--sheets` draws each clip's sheet at its moments.
+Run again before presenting, it moves the round's clips to a new version
+and takes the old one out of the person's list. `present` posts the
+round's comment on the model, each reply at the replay of the moment its
+thread names, beside the version the person saw, and your status. Both
+print every step; repeating `present` writes nothing new. Where a clip Id
+is taken, a name means the newest round's clip: `--clip head`, `--clip
+use`.
+
 ## Versions, accept and export
 
 ```sh
@@ -122,13 +146,17 @@ offsets as a one-off, and reply at the same moment.
 ## Replies and your own threads
 
 ```sh
-catchlight-editor-cli review reply <thread> --version 2 --compare 1 --clip 9 --at 1.4 --key r2-4 -m "It settles in two swings now."
-catchlight-editor-cli review reply <thread> --save-version "Round 2" --key r2-5 -m "Shortened the fringe."
+catchlight-editor-cli review reply <thread> --key r2-4 -m "It settles in two swings now."
+catchlight-editor-cli review reply <thread> --version 2 --compare 1 --clip head --at 1.4 -m "Turned less."
 catchlight-editor-cli review reply <thread> --option 4 --option 5 --clip 7 --from 0 --to 4 -m "Which sway?"
 ```
+
+A reply with no version, place or option points as `round present
+--reply` does.
 
 Repeat a failed reply or open with the same `--key`: it writes nothing
 twice. `review list`, `review show <thread>`, `review claim` and `review
 release` handle threads among several agents; `review open --node <id>`
 (or `--model`, with a place) asks something of your own. To review for
-the person when they ask, write as them with `--human` and `review send`.
+the person when they ask, write as them with `--human` and `review send`;
+`review watch --human` waits for the author's next round or reply.

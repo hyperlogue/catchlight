@@ -76,37 +76,32 @@ different first. Open every tile. Every line `check rest` prints is a
 place to look, warn or pass. Fix each difference in the job (building.md,
 "Fixing a layer"), all in one rig.
 
-**Motion, in close-up.** Save a draft (`version save -l draft`) and run
-`review clip standard`, which prints each clip's moments. Draw them four
-to a sheet on the live model (`clip render --clip <id> --times a,b,c,d
---size 512x512`), with `--focus face` for the eyes, visemes and
-expressions clips, `--focus head` for the head sweep, and each lagging
-moment of `motion` with and without `--still`. Open every sheet beside
-[playbooks.md](references/playbooks.md) and apply the fix for each fault
-it names.
-
-Then remove the draft's clips (`review clip remove <id>`) and save the
-round, with its clips as [clips.md](references/clips.md) describes:
+**Motion, in close-up.** Prepare the round: it saves a version, writes
+the standard clips and the use clip ([clips.md](references/clips.md)),
+checks them and draws each clip's sheet at its moments into `r1/`:
 
 ```sh
-catchlight-editor-cli version save -l "Round 1" -m "<one line>" --key round-1
-catchlight-editor-cli review clip standard
-catchlight-editor-cli review clip use --sound line.wav
-catchlight-editor-cli check all --version <N> --sheet checks.png
+catchlight-editor-cli round prepare -l "Round 1" -m "<one line>" --sound line.wav --sheets r1
 ```
 
+Open every sheet beside [playbooks.md](references/playbooks.md) and apply
+the fix for each fault it names. For a closer look, draw four moments at
+512 (`clip render --clip eyes --times a,b,c,d --size 512x512`), `--focus
+face` for the eyes, visemes and expressions clips, `--focus head` for
+`head`, and each lagging moment of `motion` with and without `--still`.
+After fixing, prepare again: the new version takes the round's clips.
 `line.wav` is a line the character might say in its use; clips.md says
-how to make one. Done when you have opened every tile and every close-up
-of the model as it now stands, each fault you saw is fixed or written down
-with what you tried, and `check all` shows no fail.
+how to make one. Done when you have opened every tile and every sheet of
+the round as last prepared, each fault you saw is fixed or written down
+with what you tried, and its checks show no fail.
 
 ### 4. Present
 
-Present the round as one comment on the model that points at its version:
+Present the round: one comment on the model, pointing at its version,
+and your status saying it is ready.
 
 ```sh
-catchlight-editor-cli review open --model --version 1 --key round-1 -m "<message>"
-catchlight-editor-cli review status "Round 1 ready"
+catchlight-editor-cli round present -m "<message>"
 ```
 
 Write for the person, in their terms: what you built and what it cost, the
@@ -176,17 +171,19 @@ Done when every pair shows its fix and rest is no worse.
 ### 7. Present the next round
 
 ```sh
-catchlight-editor-cli version save -l "Round 2" -m "<one line>" --key round-2
-catchlight-editor-cli review clip replay --commented    # --all after a re-rig or a face repaint
-catchlight-editor-cli check all --version 2
-catchlight-editor-cli review reply <thread> --version 2 --compare 1 --clip <replay> --at <t> --key r2-<thread> -m "<what changed>"
+catchlight-editor-cli round prepare -l "Round 2" -m "<one line>" --sheets r2
+catchlight-editor-cli round present -m "<what changed>" --reply 4="<what changed>" --reply 5="<…>"
 ```
 
-Answer every thread you were given at the replay's moment or span: what
-changed, in the person's terms, or your question, or "not done, because…".
-Write new clips only for what changed beyond the comments. Never resolve a
-thread. Done when every thread you were given has your reply, pointing at
-the new version.
+`prepare` replays every clip of the round before on the new version,
+sound kept, and checks them; open the sheets of the clips commented on,
+and all of them after a re-rig or a face repaint. Each `--reply` points at
+the replay of the clip and moment its thread commented on, beside the
+version the person saw. Answer every thread you were given: what changed,
+in the person's terms, or your question, or "not done, because…"; `round
+show` lists those still waiting. Write new clips only for what changed
+beyond the comments. Never resolve a thread. Done when every thread you
+were given has your reply, pointing at the new version.
 
 ### 8. Stop when the person accepts
 
