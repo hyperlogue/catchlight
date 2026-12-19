@@ -335,6 +335,8 @@ fn sheet(
         focus: None,
         still: false,
         labels: true,
+        beside: None,
+        keep: None,
     };
     let reply = client.send_with(command, "out", Value::String(absolute(&out)?))?;
     if let ResponseBody::ClipRender { render } = ok(reply)? {
