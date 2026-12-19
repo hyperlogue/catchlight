@@ -249,6 +249,58 @@ fn a_session_given_a_place_is_saved_there_as_it_is_edited() {
     assert_eq!(in_file(&dir.path().join("p.clp")), [["a", "b"]]);
 }
 
+/// The paths the file holds for each model, as kept beside it.
+fn kept_names(path: &Path) -> Vec<String> {
+    let file = ClpFile::open_read_only(path).unwrap();
+    let (_, contents) = Project::open(&file).unwrap();
+    contents
+        .models
+        .values()
+        .flat_map(|held| held.files.names().map(str::to_owned).collect::<Vec<_>>())
+        .collect()
+}
+
+#[test]
+fn an_agent_s_edits_and_versions_reach_the_file_with_no_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    let ed = editor(dir.path());
+    let s = new_session(&ed, "t");
+    ok(save(&ed, s, Some("p.clp")));
+    let agent = EditStamp {
+        author: Some(ReviewAuthor::Agent {
+            id: "claude:1".into(),
+            name: "claude".into(),
+        }),
+        note: Some("add a cape".into()),
+    };
+    let root = match ok(send(&ed, Command::NodeTree { session: s })) {
+        ResponseBody::Tree { root } => root.id,
+        other => panic!("{other:?}"),
+    };
+    ok(ed.handle(
+        Request::new(
+            1,
+            Command::NodeAdd {
+                session: s,
+                parent: root,
+                kind: NodeKindArg::Group,
+                name: Some("cape".into()),
+                node: None,
+            },
+        )
+        .stamped(agent),
+    ));
+    let version = save_version(&ed, s, "round 1");
+
+    // Nobody saves or closes: the session stays open, holding the file.
+    until("the agent's edit and version are in the file", || {
+        in_file(&path) == [["cape"]]
+            && kept_names(&path).contains(&format!("versions/{}.json", version.version))
+    });
+    assert!(!info(&ed, s).dirty);
+}
+
 #[test]
 fn closing_saves_and_lets_go_of_the_file() {
     let dir = tempfile::tempdir().unwrap();
