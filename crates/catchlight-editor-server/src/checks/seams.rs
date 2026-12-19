@@ -504,36 +504,21 @@ impl Merged {
 
 /// Labels `on`'s pixels by 8-connected piece; the sizes by label.
 fn label(on: &[bool], raster: Raster) -> (Vec<u32>, Vec<u32>) {
-    let (w, h) = (raster.width, raster.height);
+    let runs = Runs::of(on, raster, true);
     let mut piece = vec![NONE; on.len()];
+    // Numbered as a fill in reading order would number them: by the first
+    // pixel of each.
+    let mut ids = vec![NONE; runs.spans.len()];
     let mut sizes = Vec::new();
-    let mut stack = Vec::new();
-    for start in 0..on.len() {
-        if !on[start] || piece[start] != NONE {
-            continue;
+    for (at, &(row, from, to)) in runs.spans.iter().enumerate() {
+        let root = runs.root(at);
+        if ids[root] == NONE {
+            ids[root] = sizes.len() as u32;
+            sizes.push(0);
         }
-        let id = sizes.len() as u32;
-        let mut size = 0u32;
-        piece[start] = id;
-        stack.push(start);
-        while let Some(at) = stack.pop() {
-            size += 1;
-            let (x, y) = ((at % w) as isize, (at / w) as isize);
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let (nx, ny) = (x + dx, y + dy);
-                    if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
-                        continue;
-                    }
-                    let next = ny as usize * w + nx as usize;
-                    if on[next] && piece[next] == NONE {
-                        piece[next] = id;
-                        stack.push(next);
-                    }
-                }
-            }
-        }
-        sizes.push(size);
+        let id = ids[root];
+        sizes[id as usize] += (to - from) as u32;
+        piece[row * raster.width + from..row * raster.width + to].fill(id);
     }
     (piece, sizes)
 }
@@ -541,31 +526,90 @@ fn label(on: &[bool], raster: Raster) -> (Vec<u32>, Vec<u32>) {
 /// Background the frame's edge reaches, 4-connected.
 fn outside(solid: &[bool], raster: Raster) -> Vec<bool> {
     let (w, h) = (raster.width, raster.height);
-    let mut out = vec![false; solid.len()];
-    let mut stack: Vec<usize> = (0..w)
-        .flat_map(|x| [x, (h - 1) * w + x])
-        .chain((0..h).flat_map(|y| [y * w, y * w + w - 1]))
-        .filter(|&i| !solid[i])
-        .collect();
-    for &i in &stack {
-        out[i] = true;
+    let background: Vec<bool> = solid.iter().map(|&s| !s).collect();
+    let runs = Runs::of(&background, raster, false);
+    let mut reached = vec![false; runs.spans.len()];
+    for (at, &(row, from, to)) in runs.spans.iter().enumerate() {
+        if row == 0 || row + 1 == h || from == 0 || to == w {
+            reached[runs.root(at)] = true;
+        }
     }
-    while let Some(at) = stack.pop() {
-        let (x, y) = (at % w, at / w);
-        let near = [
-            (x > 0).then(|| at - 1),
-            (x + 1 < w).then(|| at + 1),
-            (y > 0).then(|| at - w),
-            (y + 1 < h).then(|| at + w),
-        ];
-        for next in near.into_iter().flatten() {
-            if !solid[next] && !out[next] {
-                out[next] = true;
-                stack.push(next);
-            }
+    let mut out = vec![false; solid.len()];
+    for (at, &(row, from, to)) in runs.spans.iter().enumerate() {
+        if reached[runs.root(at)] {
+            out[row * w + from..row * w + to].fill(true);
         }
     }
     out
+}
+
+/// The runs of `on` row by row, and which touch: across a corner too
+/// where `corners`.
+struct Runs {
+    /// Row, first column and the column past the last, in reading order.
+    spans: Vec<(usize, usize, usize)>,
+    /// Each run's parent towards the root of its piece, rooted at its
+    /// first run.
+    parent: Vec<std::cell::Cell<usize>>,
+}
+
+impl Runs {
+    fn of(on: &[bool], raster: Raster, corners: bool) -> Self {
+        let (w, h) = (raster.width, raster.height);
+        let mut spans = Vec::new();
+        let mut parent: Vec<std::cell::Cell<usize>> = Vec::new();
+        // The runs of the row above, by index.
+        let mut above = 0..0;
+        for row in 0..h {
+            let line = &on[row * w..row * w + w];
+            let first = spans.len();
+            let mut col = 0;
+            while col < w {
+                if !line[col] {
+                    col += 1;
+                    continue;
+                }
+                let from = col;
+                while col < w && line[col] {
+                    col += 1;
+                }
+                let at = spans.len();
+                spans.push((row, from, col));
+                parent.push(std::cell::Cell::new(at));
+                let reach = usize::from(corners);
+                for up in above.clone() {
+                    let (_, a, b) = spans[up];
+                    if a < col + reach && from < b + reach {
+                        union(&parent, up, at);
+                    }
+                }
+            }
+            above = first..spans.len();
+        }
+        Self { spans, parent }
+    }
+
+    fn root(&self, at: usize) -> usize {
+        find_root(&self.parent, at)
+    }
+}
+
+fn find_root(parent: &[std::cell::Cell<usize>], mut at: usize) -> usize {
+    while parent[at].get() != at {
+        let up = parent[parent[at].get()].get();
+        parent[at].set(up);
+        at = up;
+    }
+    at
+}
+
+/// Joins the pieces of runs `a` and `b`, rooted at the earlier.
+fn union(parent: &[std::cell::Cell<usize>], a: usize, b: usize) {
+    let (a, b) = (find_root(parent, a), find_root(parent, b));
+    if a != b {
+        let (first, last) = (a.min(b), a.max(b));
+        parent[last].set(first);
+    }
 }
 
 /// The shortest straight run of background through a pixel with paint at
@@ -589,7 +633,6 @@ fn crossings(solid: &[bool], raster: Raster, reach: f32) -> Vec<Crossing> {
         };
         solid.len()
     ];
-    let mut run: Vec<usize> = Vec::new();
     let diagonal = std::f32::consts::SQRT_2;
     for (dx, dy, step) in [
         (1isize, 0isize, 1.0f32),
@@ -609,32 +652,36 @@ fn crossings(solid: &[bool], raster: Raster, reach: f32) -> Vec<Crossing> {
                     .collect()
             }
         };
+        let stride = dy * w + dx;
         for (mut x, mut y) in starts {
             let mut last: Option<usize> = None;
-            run.clear();
+            // The background run since the last solid pixel, by count.
+            let mut run = 0usize;
             while x >= 0 && y >= 0 && x < w && y < h {
                 let at = (y * w + x) as usize;
                 if solid[at] {
+                    let len = run as f32 * step;
                     if let Some(from) = last
-                        && !run.is_empty()
+                        && run > 0
+                        && len <= reach
                     {
-                        let len = run.len() as f32 * step;
-                        if len <= reach {
-                            for &p in &run {
-                                if len < best[p].len {
-                                    best[p] = Crossing {
-                                        len,
-                                        a: from as u32,
-                                        b: at as u32,
-                                    };
-                                }
+                        let mut p = from as isize;
+                        for _ in 0..run {
+                            p += stride;
+                            let p = p as usize;
+                            if len < best[p].len {
+                                best[p] = Crossing {
+                                    len,
+                                    a: from as u32,
+                                    b: at as u32,
+                                };
                             }
                         }
                     }
-                    run.clear();
+                    run = 0;
                     last = Some(at);
                 } else {
-                    run.push(at);
+                    run += 1;
                 }
                 x += dx;
                 y += dy;
@@ -917,5 +964,39 @@ mod tests {
         let (piece, sizes) = label(&solid, raster);
         assert_eq!(sizes, [19]);
         assert_eq!(piece[9], 0);
+    }
+
+    fn grid(rows: &[&str]) -> (Vec<bool>, Raster) {
+        let size = Vec2::new(rows[0].len() as f32, rows.len() as f32);
+        let on = rows
+            .iter()
+            .flat_map(|row| row.chars().map(|c| c == '#'))
+            .collect();
+        (on, Raster::over(Vec2::ZERO, size, 1.0))
+    }
+
+    #[test]
+    fn paint_joins_across_corners_and_background_does_not() {
+        #[rustfmt::skip]
+        let (on, raster) = grid(&[
+            "#..#",
+            ".#.#",
+            "....",
+            "##..",
+        ]);
+        let (piece, sizes) = label(&on, raster);
+        assert_eq!(sizes, [2, 2, 2], "numbered by first pixel");
+        assert_eq!((piece[0], piece[5], piece[3], piece[12]), (0, 0, 1, 2));
+        #[rustfmt::skip]
+        let (solid, raster) = grid(&[
+            "..#..",
+            ".#.#.",
+            "#...#",
+            ".#.#.",
+            "..#..",
+        ]);
+        let out = outside(&solid, raster);
+        let held: Vec<usize> = (0..solid.len()).filter(|&i| !solid[i] && !out[i]).collect();
+        assert_eq!(held, [7, 11, 12, 13, 17]);
     }
 }
