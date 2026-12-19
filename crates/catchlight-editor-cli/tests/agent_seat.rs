@@ -555,7 +555,7 @@ fn a_persons_nudge_is_kept_shown_and_drawn_beside_its_frame() {
     assert_eq!(kept, offsets, "what `deform vertices --file` reads");
 
     let reply = s.json(&["review", "nudge", "show", "1", "--out", "again.png"]);
-    assert_eq!(reply["render"]["cell"], json!([512, 512]));
+    assert_eq!(reply["render"]["cell"], json!([768, 768]));
     assert_eq!(reply["render"]["comment"], json!(1));
 
     s.ok(&["review", "open", "--model", "--human", "-m", "no nudge"]);
