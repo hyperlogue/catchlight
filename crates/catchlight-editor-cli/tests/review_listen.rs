@@ -195,7 +195,22 @@ fn each_send_is_announced_once_in_the_listening_session() {
     two_more_polls(&dir.0);
     assert_eq!(notices(&dir.0).len(), 2, "taking them announces nothing");
 
-    ok(&dir.0, &["review", "unlisten"]);
+    // Without `--session`, as every other command, on the one remembered.
+    let remembered = |args: &[&str]| {
+        let out = agent(&dir.0, env!("CARGO_BIN_EXE_catchlight-editor-cli"))
+            .args(["--socket", "e.sock"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    remembered(&["session", "use", "1"]);
+    let stopped = remembered(&["review", "unlisten"]);
+    assert!(
+        stopped.contains("stopped listening on session 1"),
+        "{stopped}"
+    );
     wait_for("the worker to exit", || {
         ok(&dir.0, &["review", "worker", "status"]).contains("review worker: not running")
     });

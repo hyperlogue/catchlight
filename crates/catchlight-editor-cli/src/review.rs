@@ -248,8 +248,13 @@ enum ReviewCmd {
     },
     /// Say in one line what you are doing, such as "Fitting hair sway, 3 of
     /// 5". The person sees it beside your name until you stop listening.
-    /// Without a line, clear it.
-    Status { line: Option<String> },
+    /// Without a line, print the one shown now.
+    Status {
+        line: Option<String>,
+        /// Take the line away.
+        #[arg(long, conflicts_with = "line")]
+        clear: bool,
+    },
     /// The person's nudges: the shape they dragged the art into at a
     /// moment, to build properly as a deform key, a tuning change or a new
     /// drawing.
@@ -801,7 +806,7 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
         #[cfg(unix)]
         ReviewCmd::Listen => remote(args, subscribe),
         #[cfg(unix)]
-        ReviewCmd::Unlisten => Route::local(move |cli| {
+        ReviewCmd::Unlisten => Route::typed(move |cli, _, _| {
             let editor = match (&cli.socket, &cli.server) {
                 (Some(socket), _) => {
                     Some(transport::Endpoint::Socket(std::path::absolute(socket)?))
@@ -1040,7 +1045,37 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
                 action,
             )
         }),
-        ReviewCmd::Status { line } => remote(args, move |review, _| {
+        ReviewCmd::Status {
+            line: None,
+            clear: false,
+        } => remote(args, |review, _| {
+            let reply = review.client.send(Command::ReviewGet {
+                session: review.session,
+            })?;
+            let Reply::Ok {
+                body: ResponseBody::Review { review: got },
+                ..
+            } = &reply
+            else {
+                print_reply(review.cli, &reply);
+                return Ok(1);
+            };
+            let activity = got
+                .agents
+                .iter()
+                .find(|agent| agent.id == review.who.id)
+                .and_then(|agent| agent.activity.as_deref());
+            if review.cli.json {
+                println!("{}", serde_json::json!({ "activity": activity }));
+            } else {
+                match activity {
+                    Some(line) => println!("now: {line}"),
+                    None => println!("(no status line; `review status \"…\"` sets one)"),
+                }
+            }
+            Ok(0)
+        }),
+        ReviewCmd::Status { line, .. } => remote(args, move |review, _| {
             let command = Command::ReviewStatus {
                 session: review.session,
                 agent: review.who.clone(),
@@ -2388,13 +2423,26 @@ mod tests {
         assert!(parse(&["reply", "1", "-m", "x", "--box", "0,0,1"]).is_err());
         assert!(matches!(
             parse(&["status", "Fitting hair sway"]),
-            Ok(Cmd::Review(ReviewArgs { action: ReviewCmd::Status { line: Some(line) }, .. }))
+            Ok(Cmd::Review(ReviewArgs { action: ReviewCmd::Status { line: Some(line), clear: false }, .. }))
                 if line == "Fitting hair sway"
         ));
         assert!(matches!(
             parse(&["status"]),
             Ok(Cmd::Review(ReviewArgs {
-                action: ReviewCmd::Status { line: None },
+                action: ReviewCmd::Status {
+                    line: None,
+                    clear: false
+                },
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse(&["status", "--clear"]),
+            Ok(Cmd::Review(ReviewArgs {
+                action: ReviewCmd::Status {
+                    line: None,
+                    clear: true
+                },
                 ..
             }))
         ));

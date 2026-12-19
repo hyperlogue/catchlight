@@ -404,6 +404,22 @@ fn the_design_preferences_are_read_and_added_to_outside_any_project() {
     assert_eq!(s.json(&["preferences", "get"])["text"], "bold eyes");
 }
 
+#[test]
+fn a_status_line_is_set_read_back_and_cleared() {
+    let s = serve("status-line", false);
+    assert!(s.ok(&["review", "status"]).contains("no status line"));
+    s.ok(&["review", "status", "Fitting hair sway, 3 of 5"]);
+    assert_eq!(
+        s.ok(&["review", "status"]),
+        "now: Fitting hair sway, 3 of 5\n"
+    );
+    let read: Value = serde_json::from_str(&s.ok(&["--json", "review", "status"])).unwrap();
+    assert_eq!(read["activity"], "Fitting hair sway, 3 of 5");
+    s.ok(&["review", "status", "--clear"]);
+    assert!(s.ok(&["review", "status"]).contains("no status line"));
+    s.refused(&["review", "status", "x", "--clear"]);
+}
+
 /// The preferences reach an agent's context only when it asks for them.
 #[test]
 fn only_preferences_get_prints_the_design_preferences() {
