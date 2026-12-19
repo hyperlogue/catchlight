@@ -294,6 +294,8 @@ impl Character {
         };
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
+        crate::standard::mark_body(&mut model, crate::standard::Waypoints::of(&rig))?;
+        crate::standard::name_arm_copies(&mut model)?;
         Ok(model)
     }
 }

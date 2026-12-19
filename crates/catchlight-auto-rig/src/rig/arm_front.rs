@@ -49,6 +49,18 @@ pub fn copies(piece: &str) -> [String; 2] {
     [format!("{piece}{FRONT}"), format!("{piece}{REACH}")]
 }
 
+/// The node names of a split piece and its two copies, which say where
+/// each is drawn: the piece's hidden part, its visible part and the copy of
+/// its hidden part.
+#[must_use]
+pub fn labels(piece: &str) -> [String; 3] {
+    [
+        format!("{piece}: behind the body, hidden at rest"),
+        format!("{piece}{FRONT}: in front of the body, shown at rest"),
+        format!("{piece}{REACH}: in front, fades in as the arm reaches in"),
+    ]
+}
+
 /// Whether `name` is the copy of a hidden part that fades in on a reach.
 #[must_use]
 pub fn reaches(name: &str) -> bool {

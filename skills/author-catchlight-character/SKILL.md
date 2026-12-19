@@ -53,7 +53,7 @@ as [building.md](references/building.md) says. With a model already
 rigged, read it first: `status`, `humanoid list`, `expression list`,
 `tuning get` and `review list`. Done when the model is rigged, `humanoid
 list` maps the head, eye, brow, mouth, body and arm controls the art
-allows, and the `head` and `full_body` zones are marked.
+allows, and it lists the `head`, `face` and `full_body` zones.
 
 ### 3. Check
 

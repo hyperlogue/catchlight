@@ -93,20 +93,21 @@ uses: `brow_scale`, `gaze_x`, `gaze_y`, `turn_degrees`, `nod_degrees`,
 `roll_degrees`, `body_turn_degrees`, `body_roll_degrees` and
 `headwear_follow`.
 
-## Rig and mark the zones
+## Rig
 
 ```sh
 catchlight-editor-cli character-job rig --note "first rig from the brief's layers"
 catchlight-editor-cli humanoid list
-catchlight-editor-cli humanoid mark-zone head mg-face mg-ear-l mg-ear-r
-catchlight-editor-cli humanoid mark-zone full_body mg-body
 ```
 
-A rig takes about half a minute and is one undoable edit. The zones frame
-the face and body clips and `clip render --focus`; the Ids are the
-auto-rig's groups (`node tree`). `mg-head` holds the hair too, so long hair
-would widen every close-up. The shoulder, elbow, wrist, knee and ankle
-controls warn as nonstandard; that is expected.
+A rig takes about half a minute and is one undoable edit. It maps every
+standard control the art allows, the shoulder, elbow, wrist, knee and
+ankle ones included, and marks the `head`, `face` and `full_body` zones
+and the `chest` and `waist` landmarks that frame the clips and `clip
+render --focus`. The head zone leaves out hair that hangs below the chin.
+Read the rig's notes: one names the arm copies, `upper-arm-l` behind the
+body, `upper-arm-l-front` in front of it and `upper-arm-l-reach`, which
+fades in as the arm reaches in; `preview --keep <id>` shows one alone.
 
 ## Outside the Editor
 

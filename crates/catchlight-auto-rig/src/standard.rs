@@ -14,14 +14,20 @@
 
 use std::collections::BTreeSet;
 
-use catchlight_core::{Model, ParamId};
+use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
+use catchlight_core::{Model, ModelNodeKind, Name, NodeId, ParamId, Puppet, Vec2};
 use catchlight_extension_expressions::{
     Expressions, Group, Setting, Target, authoring as expressions, standard_emotions,
 };
-use catchlight_extension_humanoid::authoring::{self as humanoid, ControlNames};
-use catchlight_extension_humanoid::{CONTROLS, Humanoid};
+use catchlight_extension_humanoid::authoring::{self as humanoid, ControlNames, MarkKeys};
+use catchlight_extension_humanoid::{CONTROLS, Humanoid, Landmark, Zone};
+use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
+use crate::rig::arm_front;
+use crate::rig::build::Rig;
+use crate::rig::layers::HairPiece;
+use crate::rig::tree::to_world;
 
 fn authoring(error: impl std::fmt::Display) -> RigError {
     RigError::Expression(error.to_string())
@@ -96,4 +102,170 @@ pub fn move_to_controls(model: &mut Model) -> Result<()> {
         .map_err(authoring)?;
     }
     Ok(())
+}
+
+/// Names each split arm piece and its copies by where they are drawn, so
+/// a reader of the tree can tell them apart; their ids stay the layers'.
+pub fn name_arm_copies(model: &mut Model) -> Result<()> {
+    for (_, piece) in crate::rig::limbs::arm_pieces() {
+        let [front, reach] = arm_front::copies(&piece);
+        let ids: Vec<NodeId> = [piece.as_str(), &front, &reach]
+            .into_iter()
+            .filter_map(|id| NodeId::new(id).ok())
+            .filter(|id| model.node(id).is_some())
+            .collect();
+        if ids.len() < 3 {
+            continue;
+        }
+        for (id, label) in ids.iter().zip(arm_front::labels(&piece)) {
+            model
+                .update_node(id, |node| node.name = Name::truncated(label))
+                .map_err(authoring)?;
+        }
+    }
+    Ok(())
+}
+
+/// Where the rig measured the chest and the waist on the body's middle
+/// line, in world units with Y up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Waypoints {
+    pub chest: DVec2,
+    pub waist: DVec2,
+}
+
+impl Waypoints {
+    #[must_use]
+    pub fn of(rig: &Rig) -> Self {
+        let body = &rig.body;
+        let world = rig.stack.world;
+        Self {
+            chest: to_world(dvec2(body.centre, body.rib_y()), world),
+            waist: to_world(dvec2(body.centre, rig.anchors.waist_y), world),
+        }
+    }
+}
+
+/// Hair that hangs further below the chin than this share of the face's
+/// height is left out of the head zone, so a close-up stays on the head.
+const HANGING: f32 = 0.5;
+
+/// Marks the standard zones on the rig's own groups (the face, the head
+/// with the hair that stays around it, and the full body) and pins the
+/// chest and the waist to the torso.
+pub fn mark_body(model: &mut Model, at: Waypoints) -> Result<()> {
+    let (zones, landmarks) = body_marks(model, at)?;
+    let keys = MarkKeys::StandardOrCustom;
+    for (zone, nodes) in zones {
+        if !nodes.is_empty() {
+            humanoid::mark_zone(model, zone.name(), &nodes, keys).map_err(authoring)?;
+        }
+    }
+    for (landmark, part, vertex) in landmarks {
+        humanoid::mark_landmark_at(model, landmark.name(), &part, vertex, keys)
+            .map_err(authoring)?;
+    }
+    Ok(())
+}
+
+type Marks = (Vec<(Zone, Vec<NodeId>)>, Vec<(Landmark, NodeId, u32)>);
+
+fn body_marks(model: &Model, at: Waypoints) -> Result<Marks> {
+    let mut zones = Vec::new();
+    let everything: Vec<NodeId> = model
+        .root()
+        .and_then(|root| model.node(root))
+        .map_or_default(|root| root.children().to_vec());
+    zones.push((Zone::FullBody, everything));
+
+    let mut puppet = Puppet::new(model);
+    puppet.tick(model, 0.0);
+    let geometry = EvaluatedGeometry::new(model, &puppet).map_err(authoring)?;
+    let id = |name: &str| NodeId::new(name).ok();
+    let children = id(HEAD)
+        .and_then(|head| model.node(&head))
+        .map_or_default(|head| head.children().to_vec());
+    if !children.is_empty() {
+        let around: Vec<NodeId> = [HEAD_SIDE, "mg-ear-l", "mg-ear-r", "mg-headwear"]
+            .into_iter()
+            .filter_map(id)
+            .filter(|node| children.contains(node))
+            .collect();
+        let prefixes: Vec<String> = HairPiece::ALL
+            .iter()
+            .map(|piece| format!("mg-{}", piece.label().to_lowercase().replace(' ', "-")))
+            .collect();
+        let is_hair = |node: &NodeId| {
+            prefixes.iter().any(|prefix| {
+                node.as_str() == prefix || node.as_str().starts_with(&format!("{prefix}-"))
+            })
+        };
+        let hair: Vec<NodeId> = children.iter().filter(|n| is_hair(n)).cloned().collect();
+        let face: Vec<NodeId> = children
+            .iter()
+            .filter(|n| !around.contains(n) && !is_hair(n) && n.as_str() != JAW_SHADOW)
+            .cloned()
+            .collect();
+        let mut head = face.clone();
+        head.extend(around);
+        if let Some(bounds) = drawn(model, &geometry, &face) {
+            let lowest = bounds.min.y - HANGING * (bounds.max.y - bounds.min.y);
+            head.extend(hair.into_iter().filter(|node| {
+                drawn(model, &geometry, std::slice::from_ref(node))
+                    .is_some_and(|hair| hair.min.y >= lowest)
+            }));
+        }
+        zones.push((Zone::Face, face));
+        zones.push((Zone::Head, head));
+    }
+
+    let mut landmarks = Vec::new();
+    if let Some(torso) = id(TORSO).filter(|torso| geometry.is_visible(torso)) {
+        let mesh = geometry.mesh(&torso).map_err(authoring)?;
+        for (landmark, point) in [(Landmark::Chest, at.chest), (Landmark::Waist, at.waist)] {
+            let point = Vec2::new(point.x as f32, point.y as f32);
+            let nearest = mesh
+                .vertices()
+                .map(|v| (v.index, v.world.truncate().distance_squared(point)))
+                .filter(|(_, d)| d.is_finite())
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((vertex, _)) = nearest {
+                let vertex = u32::try_from(vertex).map_err(authoring)?;
+                landmarks.push((landmark, torso.clone(), vertex));
+            }
+        }
+    }
+    Ok((zones, landmarks))
+}
+
+/// The rig's own groups and parts the zones are found from.
+const HEAD: &str = "mg-head";
+const HEAD_SIDE: &str = "mg-head-side";
+const JAW_SHADOW: &str = "mg-jaw-shadow";
+const TORSO: &str = "torso";
+
+/// The world box of what the parts at or under `nodes` draw at rest.
+fn drawn(model: &Model, geometry: &EvaluatedGeometry, nodes: &[NodeId]) -> Option<Bounds2> {
+    let mut stack = nodes.to_vec();
+    let mut bounds: Option<Bounds2> = None;
+    while let Some(id) = stack.pop() {
+        let Some(node) = model.node(&id) else {
+            continue;
+        };
+        stack.extend(node.children().iter().cloned());
+        if !matches!(node.kind, ModelNodeKind::Part(_)) || !geometry.is_visible(&id) {
+            continue;
+        }
+        let Ok(mesh) = geometry.mesh(&id) else {
+            continue;
+        };
+        for v in mesh.vertices() {
+            let p = v.world.truncate();
+            if p.is_finite() {
+                let point = Bounds2 { min: p, max: p };
+                bounds = Some(bounds.map_or(point, |b| b.union(point)));
+            }
+        }
+    }
+    bounds
 }

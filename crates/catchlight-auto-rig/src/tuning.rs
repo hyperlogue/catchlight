@@ -24,9 +24,10 @@ fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>
         let names = std::iter::once(piece.clone()).chain(arm_front::copies(&piece));
         for name in names {
             let Some(id) = model.node_ids().find(|id| {
-                model.node(id).is_some_and(|n| {
-                    n.properties.name.as_str() == name && matches!(n.kind, ModelNodeKind::Part(_))
-                })
+                id.as_str() == name
+                    && model
+                        .node(id)
+                        .is_some_and(|n| matches!(n.kind, ModelNodeKind::Part(_)))
             }) else {
                 continue;
             };
