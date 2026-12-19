@@ -574,50 +574,114 @@ impl View {
             let mut verdicts = row().gap(px(4.0)).pl(px(30.0));
             for button in &clip.buttons {
                 let verdict = button.verdict;
-                verdicts = verdicts.child(
-                    Button::new(
-                        id(format!("round clip {number} {}", button.label)),
-                        button.label,
-                    )
-                    .compact(true)
-                    .selected(button.active)
-                    .tooltip(button.title.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.act(cx, |workbench| {
-                            drop(workbench.set_verdict(session, number, verdict));
-                        });
-                    })),
-                );
+                let mut chip = Button::new(
+                    id(format!("round clip {number} {}", button.label)),
+                    button.label,
+                )
+                .compact(true)
+                .selected(button.active)
+                .tooltip(button.title.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |workbench| {
+                        drop(workbench.set_verdict(session, number, verdict));
+                    });
+                }));
+                if button.active {
+                    chip = chip.icon(Icon::Check);
+                }
+                verdicts = verdicts.child(chip);
             }
-            clips = clips.child(column().gap(px(2.0)).child(line).child(verdicts));
+            let why = clip.why.map(|why| {
+                div()
+                    .pl(px(30.0))
+                    .text_size(px(11.0))
+                    .text_color(t.text_dim)
+                    .child(why)
+            });
+            clips = clips.child(
+                column()
+                    .gap(px(2.0))
+                    .child(line)
+                    .child(verdicts)
+                    .children(why),
+            );
         }
         let checks = card.checks.as_ref().map(|checks| {
             let version = card.version;
-            let colour = |level| match level {
-                CheckLevel::Pass => t.ok,
-                CheckLevel::Warn => t.warn,
-                CheckLevel::Fail => t.danger,
-            };
-            let mut list = column()
-                .gap(px(2.0))
-                .child(Label::new(checks.line.clone()).small(true).color(colour(checks.level)));
-            for problem in &checks.problems {
-                let index = problem.index;
+            let open = checks.open;
+            let mut list = column().gap(px(3.0)).child(
+                row()
+                    .id("round checks")
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .tooltip(tooltip(checks.title.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| workbench.show_check_details(session, !open));
+                    }))
+                    .child(
+                        Icon::Check
+                            .sized(px(12.0))
+                            .text_color(if checks.failed { t.warn } else { t.text_dim }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .text_color(if checks.failed { t.warn } else { t.text_secondary })
+                            .child(checks.line.clone()),
+                    )
+                    .child(Label::new(checks.toggle).small(true).color(t.text_dim)),
+            );
+            // The drawing is the first thing to look at when the rest pose
+            // differs from it, so its link shows with the line closed.
+            if let Some(compare) = checks.groups.iter().find_map(|g| g.compare) {
                 list = list.child(
-                    div()
-                        .id(id(format!("round check {index}")))
-                        .pl(px(8.0))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .cursor_pointer()
-                        .tooltip(tooltip(problem.text.clone()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.act(cx, |workbench| drop(workbench.show_check(session, version, index)));
-                        }))
-                        .child(Label::new(problem.text.clone()).small(true).color(colour(problem.level))),
+                    div().pl(px(14.0)).child(
+                        Button::new(id(format!("round checks compare {version}")), compare)
+                            .compact(true)
+                            .variant(ButtonVariant::Text)
+                            .icon(Icon::Composite)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(cx, |workbench| {
+                                    drop(workbench.compare_with_drawing(session, Some(version)));
+                                });
+                            })),
+                    ),
                 );
+            }
+            if !open {
+                return list;
+            }
+            for group in &checks.groups {
+                let failed = group.level == CheckLevel::Fail;
+                let mut lines = column()
+                    .gap(px(2.0))
+                    .pl(px(18.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if failed { t.warn } else { t.text_secondary })
+                            .child(group.line.clone()),
+                    );
+                for problem in &group.problems {
+                    let index = problem.index;
+                    lines = lines.child(
+                        div()
+                            .id(id(format!("round check {index}")))
+                            .pl(px(8.0))
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(if problem.level == CheckLevel::Fail { t.warn } else { t.text_dim })
+                            .hover(|style| style.text_color(TOKENS.text))
+                            .tooltip(tooltip(problem.detail.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(cx, |workbench| drop(workbench.show_check(session, version, index)));
+                            }))
+                            .child(problem.text.clone()),
+                    );
+                }
+                list = list.child(lines);
             }
             list
         });
@@ -705,16 +769,29 @@ impl View {
                     )
                     .child(Label::new(card.by.clone()).small(true).color(t.text_dim)),
             )
-            .children(card.summary.clone().map(|summary| {
-                div()
-                    .text_size(px(12.5))
-                    .text_color(t.text_secondary)
-                    .child(summary)
-            }))
-            .children(card.changed.as_ref().map(|changed| self.changed(changed, cx)))
+            .when(card.detail, |c| {
+                c.children(card.summary.clone().map(|summary| {
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(t.text_secondary)
+                        .child(summary)
+                }))
+                .children(card.changed.as_ref().map(|changed| self.changed(changed, cx)))
+            })
             .children(card.no_clips.map(|line| Label::hint(line).small(true)))
             .when(!card.clips.is_empty(), |c| c.child(clips))
             .children(checks)
+            .child({
+                let detail = card.detail;
+                div().child(
+                    Button::new("round detail", card.detail_toggle)
+                        .compact(true)
+                        .variant(ButtonVariant::Text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.act(cx, |workbench| workbench.show_round_detail(session, !detail));
+                        })),
+                )
+            })
             .when(!card.questions.is_empty(), |c| {
                 c.child(div().h(px(1.0)).bg(t.divider)).child(questions)
             })

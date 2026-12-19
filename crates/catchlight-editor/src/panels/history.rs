@@ -129,6 +129,26 @@ impl Render for View {
                     .pb(px(8.0))
                     .child(Label::hint(note).small(true))
             }))
+            .children(view.changes.as_ref().map(|changes| {
+                column()
+                    .gap(px(1.0))
+                    .mx(px(10.0))
+                    .mb(px(8.0))
+                    .pl(px(8.0))
+                    .border_l_2()
+                    .border_color(t.divider)
+                    .child(
+                        Label::new(changes.heading.clone())
+                            .small(true)
+                            .color(t.text_secondary),
+                    )
+                    .children(changes.lines.iter().map(|line| {
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.text_dim)
+                            .child(line.clone())
+                    }))
+            }))
             .children(view.empty.as_ref().map(empty_state))
             .child(
                 column()
