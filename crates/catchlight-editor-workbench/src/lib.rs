@@ -63,4 +63,4 @@ pub use tools::{
     Button, Cursor, GestureKind, Key, KeyEvent, Modifiers, PointerEvent, Tool, WheelEvent,
     WheelUnit,
 };
-pub use workbench::{Done, Refusal, Tab, Workbench};
+pub use workbench::{Done, Refusal, Tab, Workbench, document_name};

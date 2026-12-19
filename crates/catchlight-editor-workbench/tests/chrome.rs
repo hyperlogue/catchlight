@@ -401,7 +401,8 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert_eq!(canvas.zoom.readout, "100%");
     assert_eq!(
         canvas.scene_label.unwrap(),
-        format!("SCENE / {}", shown.title())
+        format!("SCENE / {} · v1", wb.tabs()[0].title),
+        "the document's name and the version on show"
     );
     let modes = canvas.modes.unwrap();
     assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);
@@ -580,5 +581,42 @@ fn the_model_dialogs_carry_their_wording_and_start() {
     assert_eq!(
         (export.directory.as_path(), export.file_name.as_str()),
         (dir.path(), "Lan.clm")
+    );
+}
+
+#[test]
+fn a_saved_document_is_named_by_its_file_over_untitled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, storage) = granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    let top = root(wb, session);
+    wb.send(add_group(session, top, "Head")).unwrap();
+    let untitled = wb.tabs()[0].title.clone();
+    assert!(untitled.starts_with("untitled-"), "{untitled}");
+    assert_eq!(
+        wb.status_bar().title,
+        untitled,
+        "kept nowhere, it has no other name"
+    );
+
+    wb.save_as(session, &dir.path().join("hero.clp")).unwrap();
+    bench.settle();
+    let wb = &bench.workbench;
+    assert_eq!(
+        wb.tabs()[0].title,
+        "hero",
+        "the file's name, not untitled-N"
+    );
+    assert_eq!(wb.status_bar().title, "hero");
+    assert_eq!(
+        wb.canvas_chrome().scene_label.as_deref(),
+        Some("SCENE / hero")
+    );
+    assert_eq!(
+        catchlight_editor_workbench::document_name("Lan", Some("/models/hero.clp")),
+        "Lan",
+        "a name of its own stays"
     );
 }

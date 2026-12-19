@@ -168,7 +168,7 @@ fn a_project_saves_each_edit_by_itself_and_closes_without_asking() {
     bench.settle();
     let wb = &bench.workbench;
     assert_eq!(wb.tabs()[0].read_only, None);
-    assert_eq!(wb.tabs()[0].title, "untitled-1");
+    assert_eq!(wb.tabs()[0].title, "kept", "named by its file");
 }
 
 #[test]

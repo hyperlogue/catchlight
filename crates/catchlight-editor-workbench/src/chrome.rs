@@ -1032,11 +1032,19 @@ impl Workbench {
         let mesh = replica.is_some_and(|r| r.mode() == Mode::Mesh);
         let covered = replica.is_none() || mesh;
         let tool = self.tool;
+        let document = active
+            .and_then(|s| self.tab(s).ok())
+            .map(|tab| tab.title.clone());
         let scene_label = shown.filter(|_| !covered).map(|r| {
+            let whole = || match (&document, r.status().viewing) {
+                (Some(name), Some(viewing)) => format!("{name} · v{}", viewing.version),
+                (Some(name), None) => name.clone(),
+                (None, _) => r.title().to_owned(),
+            };
             let name = r
                 .selection()
                 .and_then(|node| r.node_info(node))
-                .map_or_else(|| r.title().to_owned(), |info| info.name);
+                .map_or_else(whole, |info| info.name);
             format!("SCENE / {name}")
         });
         let manual = self.manual_mode();

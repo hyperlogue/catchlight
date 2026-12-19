@@ -107,11 +107,31 @@ fn is_project(key: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("clp"))
 }
 
+/// What a document is called: its own title, unless that is the
+/// `untitled-N` a new session is given, then its file's name.
+#[must_use]
+pub fn document_name(title: &str, file: Option<&str>) -> String {
+    let placeholder = title.strip_prefix("untitled").is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let stem = file
+        .and_then(|file| Path::new(file).file_stem())
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.trim().is_empty());
+    match stem {
+        Some(stem) if placeholder || title.trim().is_empty() => stem,
+        _ => title.to_owned(),
+    }
+}
+
 impl From<SessionInfo> for Tab {
     fn from(info: SessionInfo) -> Self {
         Self {
             session: info.session,
-            title: info.title,
+            title: document_name(&info.title, info.file.as_deref()),
             file: info.file,
             dirty: info.dirty,
             read_only: info.read_only,
