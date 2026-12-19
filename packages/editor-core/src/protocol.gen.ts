@@ -2383,6 +2383,10 @@ export type TaskProgress = {
    * Begun so far, oldest first; the last may still run.
    */
   stages: Array<StageProgress>,
+  /**
+   * It has ended; kept until the next task on the session begins.
+   */
+  done?: boolean,
 };
 
 export type StageProgress = {

@@ -3262,8 +3262,8 @@ class CheckGet:
 @dataclass(frozen=True, kw_only=True)
 class ProgressGet:
     """The stages of the long command running on the session, such as a
-    rig or [`Command::CheckAll`], so far; read from another connection
-    while it runs.
+    rig or [`Command::CheckAll`], so far, or of the last one; read from
+    another connection while it runs.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -5781,6 +5781,8 @@ class TaskProgress:
     task: str
     # Begun so far, oldest first; the last may still run.
     stages: list[StageProgress]
+    # It has ended; kept until the next task on the session begins.
+    done: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -8267,7 +8269,7 @@ class ResponseBodyReviewClipsMade:
 
 @dataclass(frozen=True, kw_only=True)
 class ResponseBodyProgress:
-    """What [`Command::ProgressGet`] found running."""
+    """What [`Command::ProgressGet`] found running, or last ran."""
 
     TAG_FIELD: ClassVar[str] = "result"
     TAG: ClassVar[str] = "progress"
