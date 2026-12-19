@@ -242,9 +242,13 @@ impl Session {
         Ok(model.slot_add_generated(node, hex)?)
     }
 
-    pub(crate) fn duplicate_subtree(&mut self, node: &NodeId) -> Result<NodeId, EditorError> {
+    pub(crate) fn duplicate_subtree(
+        &mut self,
+        node: &NodeId,
+        root: Option<NodeId>,
+    ) -> Result<NodeId, EditorError> {
         let Self { model, hex, .. } = self;
-        Ok(model.duplicate_subtree(node, hex)?)
+        Ok(model.duplicate_subtree_as(node, root, hex)?)
     }
 
     pub(crate) fn status(&self) -> SessionStatus {

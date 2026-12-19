@@ -99,15 +99,20 @@ pub enum JobCmd {
     Cancel,
     /// Make a version of a file current; `layers/` takes a layer set.
     Select { key: String, version: u32 },
-    /// Give PATH as the current version of the file KEY. For `layers/`,
-    /// PATH is a colour PSD, a See-through folder or a layer folder with
-    /// `layers.json`.
+    /// Give each PATH as the current version of the file KEY, as
+    /// `KEY=PATH` pairs split at the first `=`: a layer as
+    /// `layers/<layer>=PATH`, or `layers/=PATH` for a colour PSD, a
+    /// See-through folder or a layer folder with `layers.json`.
     Give {
-        key: String,
-        path: PathBuf,
-        /// Where it came from, as the versions list says.
+        #[arg(required = true, value_parser = parse_given, value_name = "KEY=PATH")]
+        files: Vec<(String, PathBuf)>,
+        /// Where it came from, as the versions list says; with one file only.
         #[arg(long = "file-name")]
         file_name: Option<String>,
+        /// Rig after giving, keeping what was edited by hand, and end with
+        /// the rest check of the parts the given layers draw.
+        #[arg(long)]
+        rig: bool,
     },
     /// Repaint layers from the drawing: each texel a layer shows at rest,
     /// as the current layer set puts it together, takes the drawing's
@@ -313,6 +318,143 @@ fn file_name_of(path: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// `KEY=PATH`, split at the first `=`.
+fn parse_given(pair: &str) -> Result<(String, PathBuf)> {
+    match pair.split_once('=') {
+        Some((key, path)) if !key.is_empty() && !path.is_empty() => {
+            Ok((key.to_owned(), PathBuf::from(path)))
+        }
+        _ => bail!("{pair:?}: KEY=PATH, such as layers/torso=fixed/torso.png"),
+    }
+}
+
+/// Gives each file in turn, stopping at the first refused; with `rig`,
+/// then rigs and checks the rest pose.
+fn give(
+    cli: &Cli,
+    stream: &mut transport::Transport,
+    given: &[(String, PathBuf)],
+    file_name: Option<&str>,
+    rig: bool,
+) -> Result<i32> {
+    if file_name.is_some() && given.len() > 1 {
+        bail!("--file-name names one file; give one KEY=PATH with it");
+    }
+    let session = resolve_session(cli)?;
+    let was = if rig {
+        rest_check(stream, session).ok()
+    } else {
+        None
+    };
+    for (key, path) in given {
+        let mut files = Map::new();
+        if key == "layers/" || key == "layers" {
+            attach_layers(path, &mut files)?;
+        } else {
+            files.insert("file".into(), path_str(path)?.into());
+        }
+        let command = Command::CharacterJobFileGive {
+            session,
+            key: key.clone(),
+            file_name: file_name.map(str::to_owned).or_else(|| file_name_of(path)),
+        };
+        let mut siblings = Map::new();
+        siblings.insert("files".into(), files.into());
+        let reply = stream.call(Request::new(1, command), siblings)?;
+        print_reply(cli, &reply);
+        if matches!(reply, Reply::Err { .. }) {
+            return Ok(1);
+        }
+    }
+    if !rig {
+        return Ok(0);
+    }
+    let keys: Vec<String> = given.iter().map(|(key, _)| key.clone()).collect();
+    rig_and_check_rest(cli, stream, session, &keys, was.as_ref())
+}
+
+/// The rest check of the live model against the job's drawing.
+pub fn rest_check(stream: &mut transport::Transport, session: SessionId) -> Result<RestCheck> {
+    let command = Command::CheckRest {
+        session,
+        version: None,
+        image: false,
+        rect: None,
+        sheet: false,
+    };
+    match stream.call(Request::new(1, command), Map::new())? {
+        Reply::Ok {
+            body: ResponseBody::CheckRest { check },
+            ..
+        } => Ok(*check),
+        Reply::Err { message, .. } => bail!("{message}"),
+        _ => bail!("check_rest returned an unexpected body"),
+    }
+}
+
+/// Rigs the job, keeping what was edited by hand, prints the reply, then
+/// the rest check of the parts the layers `keys` draw (`layers/<layer>`),
+/// against `was`, the check from before the layers were given.
+pub fn rig_and_check_rest(
+    cli: &Cli,
+    stream: &mut transport::Transport,
+    session: SessionId,
+    keys: &[String],
+    was: Option<&RestCheck>,
+) -> Result<i32> {
+    let command = Command::CharacterJobRig {
+        session,
+        replace_hand_edits: false,
+    };
+    let reply = stream.call(Request::new(1, command), Map::new())?;
+    print_reply(cli, &reply);
+    if matches!(reply, Reply::Err { .. }) {
+        return Ok(1);
+    }
+    match rest_check(stream, session) {
+        Ok(now) if cli.json => println!("{}", serde_json::json!({ "rest": now })),
+        Ok(now) => print!("{}", rest_line(&now, was, keys)),
+        Err(why) => println!("rest: not checked: {why}"),
+    }
+    Ok(0)
+}
+
+/// `rest: 0.7 % differs (was 2.4 %); torso 0.3 %, back-hair 1.1 %`: the
+/// whole, then each given layer's parts, by the layer's name.
+fn rest_line(now: &RestCheck, was: Option<&RestCheck>, keys: &[String]) -> String {
+    let mut line = format!("rest: {:.1} % differs", now.differs);
+    if let Some(was) = was {
+        let _ = write!(line, " (was {:.1} %)", was.differs);
+    }
+    let layers: Vec<String> = keys
+        .iter()
+        .filter_map(|key| key.strip_prefix("layers/"))
+        .filter(|layer| !layer.is_empty())
+        .map(|layer| {
+            let slug = layer.trim().to_lowercase().replace([' ', '_'], "-");
+            let pixels: f32 = now
+                .problems
+                .iter()
+                .filter(|p| p.kind == CheckProblemKind::Differs)
+                .filter(|p| {
+                    p.parts.first().is_some_and(|part| {
+                        let id = part.as_str();
+                        id.rsplit('/').next().unwrap_or(id).starts_with(&slug)
+                    })
+                })
+                .map(|p| p.size)
+                .sum();
+            let share = pixels * 100.0 / now.character_pixels.max(1) as f32;
+            format!("{slug} {share:.1} %")
+        })
+        .collect();
+    if !layers.is_empty() {
+        let _ = write!(line, "; {}", layers.join(", "));
+    }
+    line.push('\n');
+    line
+}
+
 pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Result<i32> {
     let session = || resolve_session(cli);
     let mut files = Map::new();
@@ -436,21 +578,10 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
             version: *version,
         },
         JobCmd::Give {
-            key,
-            path,
+            files: given,
             file_name,
-        } => {
-            if key == "layers/" || key == "layers" {
-                attach_layers(path, &mut files)?;
-            } else {
-                files.insert("file".into(), path_str(path)?.into());
-            }
-            Command::CharacterJobFileGive {
-                session: session()?,
-                key: key.clone(),
-                file_name: file_name.clone().or_else(|| file_name_of(path)),
-            }
-        }
+            rig,
+        } => return give(cli, stream, given, file_name.as_deref(), *rig),
         JobCmd::Copy { key, version, out } => {
             siblings.insert("out".into(), path_str(out)?.into());
             Command::CharacterJobFileGet {
@@ -1000,5 +1131,137 @@ pub fn describe(body: &ResponseBody) -> String {
             out
         }
         other => serde_json::to_string_pretty(other).unwrap_or_default() + "\n",
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+    use crate::commands::many::fake;
+
+    fn rest(differs: f32, problems: Vec<CheckProblem>) -> ResponseBody {
+        ResponseBody::CheckRest {
+            check: Box::new(RestCheck {
+                level: CheckLevel::Warn,
+                against: RestReference::Drawing,
+                differs,
+                differs_unshifted: differs,
+                character_pixels: 1000,
+                differing_pixels: 0,
+                scale: 1.0,
+                problems,
+                regions: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn give_takes_pairs_and_rigs_then_checks_the_rest_pose() {
+        let mut checks = 0;
+        let (code, seen) = fake::run(
+            &[
+                "cli",
+                "--session",
+                "7",
+                "character-job",
+                "give",
+                "layers/torso=fixed/torso.png",
+                "layers/back hair=fixed/a=b.png",
+                "--rig",
+            ],
+            move |command| match command {
+                Command::CheckRest { .. } => {
+                    checks += 1;
+                    rest(if checks == 1 { 2.4 } else { 0.7 }, Vec::new())
+                }
+                Command::CharacterJobFileGive { key, .. } => ResponseBody::CharacterJobFile {
+                    key: key.clone(),
+                    version: 66,
+                },
+                Command::CharacterJobRig { .. } => ResponseBody::CharacterJobRigged {
+                    name: "c3".to_owned(),
+                    warnings: Vec::new(),
+                    kept: Vec::new(),
+                    not_kept: Vec::new(),
+                    notes: Vec::new(),
+                    saved: None,
+                },
+                _ => ResponseBody::Empty,
+            },
+        );
+        assert_eq!(code, 0);
+        let order: Vec<&str> = seen
+            .iter()
+            .map(|c| match c {
+                Command::CheckRest { .. } => "rest",
+                Command::CharacterJobFileGive { .. } => "give",
+                Command::CharacterJobRig {
+                    replace_hand_edits: false,
+                    ..
+                } => "rig",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(order, ["rest", "give", "give", "rig", "rest"]);
+        let keys: Vec<&str> = seen
+            .iter()
+            .filter_map(|c| match c {
+                Command::CharacterJobFileGive { key, file_name, .. } => {
+                    assert!(file_name.as_deref().is_some_and(|f| f.ends_with(".png")));
+                    Some(key.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            ["layers/torso", "layers/back hair"],
+            "split at the first ="
+        );
+    }
+
+    #[test]
+    fn give_refuses_the_two_argument_form() {
+        use clap::Parser;
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|_| ());
+        assert!(parse(&["cli", "character-job", "give", "layers/torso", "torso.png"]).is_err());
+        assert!(parse(&["cli", "character-job", "give", "layers/torso=torso.png"]).is_ok());
+    }
+
+    #[test]
+    fn the_rest_line_gives_the_whole_and_each_layers_parts() {
+        let problem = |part: &str, size: f32| CheckProblem {
+            kind: CheckProblemKind::Differs,
+            level: CheckLevel::Warn,
+            line: String::new(),
+            source: None,
+            time: None,
+            span: None,
+            controls: Vec::new(),
+            params: Vec::new(),
+            parts: vec![NodeId::new(part).unwrap()],
+            min: [0.0; 2],
+            max: [0.0; 2],
+            size,
+        };
+        let ResponseBody::CheckRest { check: now } = rest(
+            0.7,
+            vec![
+                problem("torso", 3.0),
+                problem("back-hair", 8.0),
+                problem("back-hair-shadow", 3.0),
+            ],
+        ) else {
+            unreachable!()
+        };
+        let ResponseBody::CheckRest { check: was } = rest(2.4, Vec::new()) else {
+            unreachable!()
+        };
+        let keys = ["layers/torso".to_owned(), "layers/back hair".to_owned()];
+        assert_eq!(
+            rest_line(&now, Some(&was), &keys),
+            "rest: 0.7 % differs (was 2.4 %); torso 0.3 %, back-hair 1.1 %\n"
+        );
     }
 }

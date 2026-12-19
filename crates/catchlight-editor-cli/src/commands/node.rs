@@ -6,7 +6,10 @@ use catchlight_editor_protocol::{
 };
 use clap::Subcommand;
 
-use crate::args::{parse_kind, parse_vec2, parse_vec3, read_json, wire_enum};
+use anyhow::bail;
+
+use super::many::{self, Amount, ResponseFields, SetFields, parse_amount, parse_amounts};
+use crate::args::{parse_kind, read_json, wire_enum};
 use crate::cli::resolve_session;
 use crate::print::print_reply;
 use crate::route::Route;
@@ -18,8 +21,16 @@ fn duplicated(node: &NodeId, copy: &NodeId) -> String {
 
 #[derive(Subcommand)]
 pub enum NodeCmd {
-    /// Print the node tree (Ids and names).
-    Tree,
+    /// Print the node tree (Ids and names). With `--get`, one line a node:
+    /// the named fields, as `node info` names them, tab-separated.
+    Tree {
+        /// Parts only.
+        #[arg(long)]
+        parts: bool,
+        /// Fields to print, comma-separated, such as `id,z_order`.
+        #[arg(long, value_delimiter = ',')]
+        get: Vec<String>,
+    },
     /// Print one node in full, with the field names `node set` takes.
     Info { node: NodeId },
     /// Add a child node.
@@ -35,23 +46,27 @@ pub enum NodeCmd {
         #[arg(long)]
         id: Option<NodeId>,
     },
-    /// Change fields on a node.
+    /// Change fields on every node the patterns match, as one edit: an Id,
+    /// or a glob over Ids with `*` and `?`. A number field takes `xF` to
+    /// multiply, `+=F` or `-=F` to add, or a number to set; a vector, one
+    /// of those per component. Lists each node changed, old → new.
     Set {
-        node: NodeId,
+        #[arg(required = true)]
+        nodes: Vec<String>,
         /// The label a person reads; nothing is addressed by it.
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3, value_name = "X,Y,Z")]
-        translate: Option<[f32; 3]>,
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amounts::<3>, value_name = "X,Y,Z")]
+        translate: Option<[Amount; 3]>,
         /// Radians.
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3, value_name = "X,Y,Z")]
-        rotate: Option<[f32; 3]>,
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec2, value_name = "X,Y")]
-        scale: Option<[f32; 2]>,
-        #[arg(long, allow_hyphen_values = true)]
-        z_order: Option<f32>,
-        #[arg(long, allow_hyphen_values = true)]
-        opacity: Option<f32>,
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amounts::<3>, value_name = "X,Y,Z")]
+        rotate: Option<[Amount; 3]>,
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amounts::<2>, value_name = "X,Y")]
+        scale: Option<[Amount; 2]>,
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amount)]
+        z_order: Option<Amount>,
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amount)]
+        opacity: Option<Amount>,
         #[arg(long)]
         enabled: Option<bool>,
         #[arg(long)]
@@ -64,17 +79,20 @@ pub enum NodeCmd {
         /// normal | multiply | `color_dodge` | …
         #[arg(long = "blend-mode", value_parser = wire_enum::<BlendMode>)]
         blend_mode: Option<BlendMode>,
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3, value_name = "R,G,B")]
-        tint: Option<[f32; 3]>,
-        #[arg(long = "screen-tint", allow_hyphen_values = true, value_parser = parse_vec3,
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amounts::<3>, value_name = "R,G,B")]
+        tint: Option<[Amount; 3]>,
+        #[arg(long = "screen-tint", allow_hyphen_values = true, value_parser = parse_amounts::<3>,
               value_name = "R,G,B")]
-        screen_tint: Option<[f32; 3]>,
-        #[arg(long = "mask-threshold")]
-        mask_threshold: Option<f32>,
+        screen_tint: Option<[Amount; 3]>,
+        #[arg(long = "mask-threshold", allow_hyphen_values = true, value_parser = parse_amount)]
+        mask_threshold: Option<Amount>,
         #[arg(long = "propagate-meshgroup")]
         propagate_meshgroup: Option<bool>,
         #[arg(long = "mg-translate-children")]
         mg_translate_children: Option<bool>,
+        /// List what would change and change nothing.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
     },
     /// Move a node under a new parent (its Id does not change).
     Reparent {
@@ -98,25 +116,77 @@ pub enum NodeCmd {
     },
     /// Deep-copy a node's subtree as its next sibling, with fresh Ids.
     /// Prints the copy's Id alone on its last line.
-    Duplicate { node: NodeId },
+    Duplicate {
+        node: NodeId,
+        /// The copy's own Id, so it means the same after a re-rig.
+        #[arg(long = "as")]
+        id: Option<NodeId>,
+    },
     /// Delete a node and its subtree.
     Delete { node: NodeId },
-    /// Set a motion-response node's `inputs`, `period_s`, `damping_ratio`
-    /// and `output_param` from JSON, a file or `-` for stdin, in the shape
-    /// `node info` prints as its `motion-response`.
-    Response { node: NodeId, file: String },
+    /// Change motion responses. `NODE FILE` sets one node's `inputs`,
+    /// `period_s`, `damping_ratio` and `output_param` from JSON, a file or
+    /// `-` for stdin, in the shape `node info` prints as its
+    /// `motion-response`. With `--gain`, `--period` or `--damping`, every
+    /// motion response the patterns match changes as one edit; each takes
+    /// `xF`, `+=F`, `-=F` or a number, `--gain` for every input's gain.
+    Response {
+        #[arg(required = true)]
+        nodes: Vec<String>,
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amount)]
+        gain: Option<Amount>,
+        /// `period_s`.
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amount)]
+        period: Option<Amount>,
+        /// `damping_ratio`.
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_amount)]
+        damping: Option<Amount>,
+        /// List what would change and change nothing.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
 }
 
 pub fn route(action: &NodeCmd) -> Route<'_> {
     match action {
-        NodeCmd::Response { node, file } => Route::plain(move |cli| {
-            Ok(Command::MotionResponseSet {
-                session: resolve_session(cli)?,
-                node: node.clone(),
-                response: serde_json::from_str(&read_json(file)?)?,
-            })
-        }),
-        NodeCmd::Tree => Route::on_session(|session| Command::NodeTree { session }),
+        NodeCmd::Response {
+            nodes,
+            gain,
+            period,
+            damping,
+            dry_run,
+        } => {
+            let fields = ResponseFields {
+                gain: *gain,
+                period: *period,
+                damping: *damping,
+            };
+            if gain.is_none() && period.is_none() && damping.is_none() {
+                return Route::plain(move |cli| {
+                    let [node, file] = nodes.as_slice() else {
+                        bail!("give NODE FILE, or patterns with --gain, --period or --damping");
+                    };
+                    if *dry_run {
+                        bail!("--dry-run goes with --gain, --period or --damping");
+                    }
+                    Ok(Command::MotionResponseSet {
+                        session: resolve_session(cli)?,
+                        node: NodeId::new(node)?,
+                        response: serde_json::from_str(&read_json(file)?)?,
+                    })
+                });
+            }
+            Route::typed(move |cli, stream, _| many::response(cli, stream, nodes, fields, *dry_run))
+        }
+        NodeCmd::Tree { parts, get } if *parts || !get.is_empty() => {
+            let fields = if get.is_empty() {
+                vec!["id".to_owned()]
+            } else {
+                get.clone()
+            };
+            Route::typed(move |cli, stream, _| many::tree_get(cli, stream, *parts, &fields))
+        }
+        NodeCmd::Tree { .. } => Route::on_session(|session| Command::NodeTree { session }),
         NodeCmd::Info { node } => Route::on_session(move |session| Command::NodeInfo {
             session,
             node: node.clone(),
@@ -134,7 +204,7 @@ pub fn route(action: &NodeCmd) -> Route<'_> {
             node: id.clone(),
         }),
         NodeCmd::Set {
-            node,
+            nodes,
             name,
             translate,
             rotate,
@@ -151,31 +221,34 @@ pub fn route(action: &NodeCmd) -> Route<'_> {
             mask_threshold,
             propagate_meshgroup,
             mg_translate_children,
-        } => Route::on_session(move |session| Command::NodeSet {
-            session,
-            node: node.clone(),
-            patch: NodePatch {
-                name: name.clone(),
+            dry_run,
+        } => {
+            let fields = SetFields {
                 translate: *translate,
                 rotate: *rotate,
                 scale: *scale,
                 z_order: *z_order,
                 opacity: *opacity,
-                enabled: *enabled,
-                texture: match (clear_texture, texture) {
-                    (true, _) => Some(None),
-                    (false, Some(tex)) => Some(Some(tex.clone())),
-                    (false, None) => None,
-                },
-                lock_to_root: *lock_to_root,
-                blend_mode: *blend_mode,
                 tint: *tint,
                 screen_tint: *screen_tint,
                 mask_threshold: *mask_threshold,
-                propagate_meshgroup: *propagate_meshgroup,
-                mg_translate_children: *mg_translate_children,
-            },
-        }),
+                rest: NodePatch {
+                    name: name.clone(),
+                    enabled: *enabled,
+                    texture: match (clear_texture, texture) {
+                        (true, _) => Some(None),
+                        (false, Some(tex)) => Some(Some(tex.clone())),
+                        (false, None) => None,
+                    },
+                    lock_to_root: *lock_to_root,
+                    blend_mode: *blend_mode,
+                    propagate_meshgroup: *propagate_meshgroup,
+                    mg_translate_children: *mg_translate_children,
+                    ..NodePatch::default()
+                },
+            };
+            Route::typed(move |cli, stream, _| many::set(cli, stream, nodes, &fields, *dry_run))
+        }
         NodeCmd::Reparent { node, to } => Route::on_session(move |session| Command::NodeReparent {
             session,
             edit: NodeReparentArgs {
@@ -212,10 +285,11 @@ pub fn route(action: &NodeCmd) -> Route<'_> {
                 },
             ])
         }),
-        NodeCmd::Duplicate { node } => Route::typed(move |cli, stream, _| {
+        NodeCmd::Duplicate { node, id } => Route::typed(move |cli, stream, _| {
             let command = Command::NodeDuplicate {
                 session: resolve_session(cli)?,
                 node: node.clone(),
+                copy: id.clone(),
             };
             let reply = stream.call(Request::new(1, command), serde_json::Map::new())?;
             match &reply {

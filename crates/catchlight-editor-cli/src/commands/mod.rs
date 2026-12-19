@@ -3,6 +3,7 @@
 
 pub mod binding;
 pub mod deform;
+pub mod many;
 pub mod mask;
 pub mod mesh;
 pub mod model;

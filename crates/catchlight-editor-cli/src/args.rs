@@ -52,10 +52,6 @@ pub fn parse_floats<const N: usize>(s: &str) -> Result<[f32; N]> {
         .map_err(|_| anyhow!("expected {N} comma-separated numbers, got {s:?}"))
 }
 
-pub fn parse_vec3(s: &str) -> Result<[f32; 3]> {
-    parse_floats::<3>(s)
-}
-
 pub fn parse_vec2(s: &str) -> Result<[f32; 2]> {
     parse_floats::<2>(s)
 }

@@ -696,7 +696,11 @@ impl Workbench {
         let Some(node) = movable_selection(replica) else {
             return Ok(());
         };
-        let done = self.send(Command::NodeDuplicate { session, node })?;
+        let done = self.send(Command::NodeDuplicate {
+            session,
+            node,
+            copy: None,
+        })?;
         if let ResponseBody::Node { node, .. } = done.body {
             self.select(session, Some(node))?;
         }

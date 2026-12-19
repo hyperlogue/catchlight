@@ -497,12 +497,15 @@ pub enum Command {
         edit: NodeReorderArgs,
     },
 
-    /// Deep-copy a node's subtree as its next sibling; copies get fresh Ids.
+    /// Deep-copy a node's subtree as its next sibling; copies get fresh Ids,
+    /// the copy's root `copy` when given.
     #[serde(rename = "node_duplicate")]
     #[command(Edit)]
     NodeDuplicate {
         session: SessionId,
         node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<NodeId>,
     },
     /// Change an Id and every reference this model holds to it. Breaks addons:
     /// nothing outside the model is rewritten and no alias remains.

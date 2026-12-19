@@ -674,15 +674,17 @@ impl Editor {
                     dropped: Vec::new(),
                 })
             }),
-            Command::NodeDuplicate { session, node } => {
-                self.edit_session_captured(session, stamp, |s| {
-                    let copy = s.duplicate_subtree(&node)?;
-                    Ok(ResponseBody::Node {
-                        node: copy,
-                        dropped: Vec::new(),
-                    })
+            Command::NodeDuplicate {
+                session,
+                node,
+                copy,
+            } => self.edit_session_captured(session, stamp, |s| {
+                let copy = s.duplicate_subtree(&node, copy)?;
+                Ok(ResponseBody::Node {
+                    node: copy,
+                    dropped: Vec::new(),
                 })
-            }
+            }),
             Command::RenameId { session, rename } => {
                 self.edit_session_captured(session, stamp, |s| {
                     match &rename {
