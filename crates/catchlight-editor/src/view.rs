@@ -12,9 +12,7 @@ use catchlight_editor_workbench::panels::character_job::{JobChip, JobPanelView};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
 use catchlight_editor_workbench::room::view::{CompareView, SideChoice, ViewSwitch};
-use catchlight_editor_workbench::room::{
-    ConnectCard, InspectTab, Instrument, RoomLayout, SettingsView,
-};
+use catchlight_editor_workbench::room::{ConnectCard, Instrument, RoomLayout, SettingsView};
 use catchlight_editor_workbench::workspace::{
     DockPanel, DockTab, LeftTab, NoModel, TabButton, Workspace,
 };
@@ -72,6 +70,7 @@ pub struct Seen {
     /// How to attach an agent, while asked for.
     pub(crate) connect: Option<ConnectCard>,
     pub(crate) settings: Option<SettingsView>,
+    pub(crate) manual: bool,
 }
 
 /// The active tab as the panels around the viewport show it.
@@ -120,6 +119,7 @@ impl Seen {
             no_model: workbench.no_model(),
             connect: workbench.connect_card(),
             settings: workbench.settings_view(),
+            manual: workbench.manual_mode(),
             canvas: workbench.canvas_chrome(),
             status: workbench.status_bar(),
             session,
@@ -142,7 +142,7 @@ fn index_value(index: usize) -> SharedString {
     index.to_string().into()
 }
 
-fn index_of(value: &SharedString) -> Option<usize> {
+pub fn index_of(value: &SharedString) -> Option<usize> {
     value.parse().ok()
 }
 
@@ -155,7 +155,7 @@ fn session_of(value: &SharedString) -> Option<SessionId> {
 }
 
 /// A strip of the workbench's tabs, with `chosen` hearing the one picked.
-fn strip<T: Copy + 'static>(
+pub fn strip<T: Copy + 'static>(
     id: &'static str,
     tabs: &[TabButton<T>],
     icon: impl Fn(T) -> Option<Icon>,
@@ -196,7 +196,7 @@ const fn instrument_icon(instrument: Instrument) -> Option<Icon> {
 }
 
 /// A side panel's frame, as the web's `data-catchlight-panel`.
-fn panel_frame() -> Div {
+pub fn panel_frame() -> Div {
     column()
         .size_full()
         .min_h_0()
@@ -225,7 +225,10 @@ impl Render for Shell {
             .session
             .as_ref()
             .and_then(|shown| shown.workspace.room.clone());
-        let body = if focus {
+        // With no model open outside Manual mode the welcome card stands
+        // alone.
+        let alone = seen.session.is_none() && !seen.manual;
+        let body = if focus || alone {
             center
         } else if let Some(room) = room {
             self.room_body(&seen, &room, center, window, cx)
@@ -579,8 +582,8 @@ impl Shell {
         panel_frame().child(tabs).child(body)
     }
 
-    /// The review room: the look rail, Inspect beside it when chosen, the
-    /// stage and the conversation at the right.
+    /// The review room: the left panel with Inspect and the Clip and Pose
+    /// tabs, the stage, and the conversation at the right.
     fn room_body(
         &mut self,
         seen: &Seen,
@@ -601,52 +604,20 @@ impl Shell {
             .pane(right)
             .rest(center)
             .into_any_element();
-        let rest = match (&seen.session, room.inspect) {
-            (Some(shown), true) => {
-                let slot = match room.inspect_tab {
-                    InspectTab::Model => Slot::Inspect,
-                    InspectTab::History => Slot::History,
-                };
-                let view = self
-                    .panels
-                    .view(slot, shown.session, &self.bench, window, cx);
-                let tabs = strip("inspect-tabs", &room.inspect_tabs, |_| None).on_select(
-                    cx.listener(|this, value: &SharedString, _, cx| {
-                        let Some(index) = index_of(value) else {
-                            return;
-                        };
-                        this.act(cx, |workbench| {
-                            let tab = workbench
-                                .room_layout()
-                                .and_then(|room| room.inspect_tabs.get(index).map(|b| b.tab));
-                            if let Some(tab) = tab {
-                                workbench.choose_inspect_tab(tab);
-                            }
-                        });
-                    }),
-                );
-                let inspect = panel_frame()
-                    .child(tabs)
-                    .child(div().flex_1().min_h_0().child(view));
-                Split::new("left-split", Edge::Left, self.layout.left)
-                    .limits(px(180.0), px(400.0))
-                    .default_size(px(248.0))
-                    .gap(TOKENS.gutter)
-                    .on_resize(cx.listener(|this, size: &Pixels, _, cx| {
-                        this.layout.left = *size;
-                        cx.notify();
-                    }))
-                    .pane(inspect)
-                    .rest(rest)
-                    .into_any_element()
-            }
-            _ => rest,
+        let Some(shown) = &seen.session else {
+            return rest;
         };
-        row()
-            .size_full()
+        let left = self.room_left(shown, room, window, cx);
+        let (min, max) = crate::room_left::LEFT_LIMITS;
+        Split::new("room-left-split", Edge::Left, self.room_left_width(cx))
+            .limits(px(min), px(max))
+            .default_size(px(crate::room_left::LEFT_WIDTH))
             .gap(TOKENS.gutter)
-            .child(self.rail(room, cx))
-            .child(div().flex_1().min_w_0().h_full().child(rest))
+            .on_resize(cx.listener(|this, size: &Pixels, _, cx| {
+                this.resize_room_left(*size, cx);
+            }))
+            .pane(left)
+            .rest(rest)
             .into_any_element()
     }
 
@@ -693,6 +664,37 @@ impl Shell {
             );
         }
         stage = stage.child(self.viewport_area(seen, cx));
+        let room = seen
+            .session
+            .as_ref()
+            .and_then(|shown| Some((shown.session, shown.workspace.room.as_ref()?)));
+        // The review room has no dock: a held clip's rail, or nothing, and
+        // with no model open the welcome card alone.
+        if room.is_some() || (seen.session.is_none() && !seen.manual) {
+            let rail = room.filter(|(_, room)| room.clip_rail).map(|(session, _)| {
+                div()
+                    .flex_none()
+                    .bg(TOKENS.mantle)
+                    .border_t_1()
+                    .border_color(TOKENS.border)
+                    .rounded_b(inner)
+                    .child(
+                        self.panels
+                            .view(Slot::Timeline, session, &self.bench, window, cx),
+                    )
+            });
+            return column()
+                .size_full()
+                .min_w_0()
+                .bg(TOKENS.bg)
+                .border_1()
+                .border_color(TOKENS.border)
+                .rounded(TOKENS.radius_large)
+                .overflow_hidden()
+                .child(stage)
+                .children(rail)
+                .into_any_element();
+        }
         let dock = self.dock(seen, window, cx).bottom_radius(inner);
         let open = match (&seen.session, &seen.no_model) {
             (Some(shown), _) => shown.workspace.dock_open,

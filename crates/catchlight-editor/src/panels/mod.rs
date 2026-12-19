@@ -50,11 +50,15 @@ pub enum Slot {
     EditingBar,
     /// Mesh mode's tools over its canvas.
     MeshTools,
-    /// The review room's read-only tree and properties, beside its rail.
+    /// The review room's read-only tree and properties, atop its left
+    /// panel.
     Inspect,
-    /// The review room's Pose instrument, in the dock.
+    /// The review room's Pose instrument, in its left panel.
     Pose,
-    /// The review room's Clip instrument, the clip timeline, in the dock.
+    /// The review room's clip list, in its left panel.
+    Clips,
+    /// The held clip's title, transport and timeline, in the rail under
+    /// the viewport.
     Timeline,
     /// Every edit with its author and note: Inspect's History tab, and
     /// manual mode's left panel.
@@ -68,7 +72,7 @@ impl Slot {
     pub const fn scrolls_itself(self) -> bool {
         matches!(
             self,
-            Self::Artwork | Self::Params | Self::Timeline | Self::History
+            Self::Artwork | Self::Params | Self::Clips | Self::History
         )
     }
 
@@ -156,6 +160,7 @@ hosted! {
     RecordKeys => record_keys,
     Inspect => inspect,
     Pose => pose,
+    Clips => clips,
     Timeline => timeline,
     History => history,
 }

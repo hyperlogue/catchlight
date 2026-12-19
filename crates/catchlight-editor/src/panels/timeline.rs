@@ -1,5 +1,5 @@
-//! The Clip instrument: the round's review clips and the model's animations
-//! beside the held clip's transport and timeline, where a drag chooses a
+//! The rail under the viewport while a clip is held: its title and note,
+//! its transport, and its timeline, where a drag chooses a
 //! span and the comments on the clip show as markers.
 
 use std::cell::Cell;
@@ -8,7 +8,7 @@ use std::rc::Rc;
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::room::clips::{
-    ClipCamera, ClipItem, ClipList, ClipRef, Looping, Marker, MarkerState, Speed, Timeline,
+    ClipCamera, ClipRef, Looping, Marker, MarkerState, Speed, Timeline,
     Transport,
 };
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
@@ -98,106 +98,6 @@ impl View {
     fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {
         self.bench
             .update(cx, |bench, cx| bench.act(cx, |workbench| action(workbench)))
-    }
-
-    fn item(&self, item: &ClipItem, cx: &mut Context<Self>) -> AnyElement {
-        let t = &TOKENS;
-        let session = self.session;
-        let clip = item.clip.clone();
-        let key = match &item.clip {
-            ClipRef::Review(clip) => format!("review {clip}"),
-            ClipRef::Animation(name) => format!("animation {name}"),
-        };
-        let mut line = row()
-            .id(id(format!("clip item {key}")))
-            .gap(px(6.0))
-            .min_w_0()
-            .h(px(26.0))
-            .px(px(6.0))
-            .rounded(t.radius)
-            .cursor_pointer()
-            .when(item.selected, |line| line.bg(t.accent_soft))
-            .when(!item.selected, |line| line.hover(|style| style.bg(TOKENS.row_hover)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let clip = clip.clone();
-                this.act(cx, |workbench| {
-                    let holding = workbench
-                        .clip_timeline(session)
-                        .and_then(|timeline| timeline.transport)
-                        .is_some_and(|transport| transport.clip == clip);
-                    if holding {
-                        drop(workbench.toggle_clip_play(session));
-                    } else if workbench.hold_clip(session, clip).is_ok() {
-                        drop(workbench.play_clip(session));
-                    }
-                });
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.0))
-                    .text_color(if item.selected { t.text } else { t.text_secondary })
-                    .child(item.title.clone()),
-            );
-        if let Some(note) = &item.note {
-            line = line.tooltip(tooltip(note.clone()));
-        }
-        if item.comments > 0 {
-            line = line.child(
-                row()
-                    .gap(px(2.0))
-                    .child(Icon::Comment.sized(px(11.0)).text_color(t.text_dim))
-                    .child(Label::new(item.comments.to_string()).small(true).color(t.text_dim)),
-            );
-        }
-        line.child(
-            Label::new(item.length_text.clone())
-                .small(true)
-                .color(t.text_dim),
-        )
-        .into_any_element()
-    }
-
-    fn list(&self, list: &ClipList, cx: &mut Context<Self>) -> AnyElement {
-        let t = &TOKENS;
-        let heading = |text: String| {
-            div()
-                .px(px(6.0))
-                .pt(px(6.0))
-                .pb(px(2.0))
-                .text_size(px(11.0))
-                .text_color(t.text_dim)
-                .child(text)
-        };
-        let mut items = column()
-            .id("clip-list")
-            .w(px(240.0))
-            .flex_none()
-            .h_full()
-            .overflow_y_scroll()
-            .pr(px(6.0))
-            .border_r_1()
-            .border_color(t.divider);
-        if let Some(empty) = list.empty {
-            items = items.child(div().p(px(6.0)).child(Label::hint(empty).small(true)));
-        }
-        for group in &list.groups {
-            items = items.child(heading(group.heading.clone()));
-            for item in &group.clips {
-                items = items.child(self.item(item, cx));
-            }
-        }
-        if !list.animations.is_empty() {
-            items = items.child(heading("The model's animations".to_owned()));
-            for item in &list.animations {
-                items = items.child(self.item(item, cx));
-            }
-        }
-        items.into_any_element()
     }
 
     fn controls(&self, transport: &Transport, cx: &mut Context<Self>) -> Div {
@@ -304,6 +204,17 @@ impl View {
             .child(speeds)
             .child(loops)
             .children(camera)
+            .when_some(transport.span.as_ref(), |row, span| {
+                row.child(Label::new(span.text.clone()).small(true).color(t.accent))
+                    .child(
+                        Button::new("timeline-span-clear", span.clear)
+                            .compact(true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(cx, |workbench| drop(workbench.clear_span(session)));
+                            })),
+                    )
+            })
+            .children(transport.silent.map(|silent| Label::hint(silent).small(true)))
     }
 
     fn marker(&self, marker: &Marker, length: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -445,6 +356,8 @@ impl View {
         .into_any_element()
     }
 
+    /// The rail's three rows: the clip's title and note with "Comment at…"
+    /// and the button that lets the clip go, the transport, the timeline.
     fn transport(&self, transport: &Transport, cx: &mut Context<Self>) -> AnyElement {
         let t = &TOKENS;
         let session = self.session;
@@ -461,17 +374,17 @@ impl View {
             )
             .child(
                 div()
+                    .id("timeline-note")
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .children(
-                        transport
-                            .note
-                            .clone()
-                            .map(|note| Label::new(note).small(true).color(t.text_dim)),
-                    ),
+                    .text_size(px(11.5))
+                    .text_color(t.text_dim)
+                    .when_some(transport.note.clone(), |note, text| {
+                        note.tooltip(tooltip(text.clone())).child(text)
+                    }),
             )
             .child(
                 Button::new("timeline-comment", transport.comment.clone())
@@ -483,31 +396,22 @@ impl View {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.act(cx, |workbench| drop(workbench.comment_at_playhead(session)));
                     })),
+            )
+            .child(
+                IconButton::new("timeline-close", Icon::Close, "Close the clip")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| drop(workbench.release_clip(session)));
+                    })),
             );
-        let mut foot = row().gap(px(8.0)).min_h(px(22.0));
-        if let Some(span) = &transport.span {
-            foot = foot
-                .child(Label::new(span.text.clone()).small(true).color(t.accent))
-                .child(
-                    Button::new("timeline-span-clear", span.clear)
-                        .compact(true)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.act(cx, |workbench| drop(workbench.clear_span(session)));
-                        })),
-                );
-        }
-        if let Some(silent) = transport.silent {
-            foot = foot.child(Label::hint(silent).small(true));
-        }
         column()
-            .flex_1()
-            .min_w_0()
+            .w_full()
             .gap(px(8.0))
-            .pl(px(10.0))
+            .px(px(12.0))
+            .pt(px(8.0))
+            .pb(px(10.0))
             .child(head)
             .child(self.controls(transport, cx))
             .child(self.track(transport, cx))
-            .child(foot)
             .into_any_element()
     }
 }
@@ -518,22 +422,13 @@ impl Render for View {
         let Some(timeline) = self.watch.get(&self.bench, cx) else {
             return div().into_any_element();
         };
-        let timeline = (*timeline).clone();
-        let right = match (&timeline.transport, timeline.pick) {
-            (Some(transport), _) => self.transport(transport, cx),
-            (None, pick) => div()
-                .flex_1()
-                .p(px(12.0))
-                .children(pick.map(Label::hint))
-                .into_any_element(),
-        };
-        row()
-            .size_full()
-            .items_start()
-            .p(px(8.0))
-            .child(self.list(&timeline.list, cx))
-            .child(right)
-            .into_any_element()
+        match &timeline.transport {
+            Some(transport) => {
+                let transport = transport.clone();
+                self.transport(&transport, cx)
+            }
+            None => div().into_any_element(),
+        }
     }
 }
 

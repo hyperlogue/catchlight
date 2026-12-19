@@ -189,6 +189,9 @@ impl Shell {
                 .child(self.icon_button("fit", &zoom.fit, cx))
                 .into_any_element(),
         );
+        if let Some(look) = &canvas.look {
+            chrome.push(self.look_tools(look, cx));
+        }
         if let Some([select, hand]) = &canvas.tools {
             chrome.push(
                 island("tools", cx)
@@ -205,8 +208,13 @@ impl Shell {
             .get()
             .is_some_and(|placed| (placed.size[0] as f32) < 730.0 * placed.scale);
         if let Some(hint) = canvas.hint.as_ref().filter(|_| !narrow) {
-            // Mesh mode has no canvas tools to the hint's left.
-            let left = if hint.over_mesh { INSET } else { 92.0 };
+            // Mesh mode and the review room have no canvas tools to the
+            // hint's left.
+            let left = if hint.over_mesh || canvas.tools.is_none() {
+                INSET
+            } else {
+                92.0
+            };
             chrome.push(
                 island("hint", cx)
                     .bottom(px(INSET))

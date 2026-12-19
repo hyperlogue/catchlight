@@ -27,6 +27,7 @@ mod panels;
 mod prompts;
 mod render;
 mod room;
+mod room_left;
 mod schedule;
 mod shell;
 mod sound;

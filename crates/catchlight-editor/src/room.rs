@@ -1,5 +1,5 @@
 //! The review room's own chrome: the rounds strip and the Manual mode
-//! switch in the top bar, the look rail at the left, Nudge's bar over the
+//! switch in the top bar, Nudge's bar over the
 //! viewport, the connect card and the settings.
 
 use catchlight_editor_workbench::chrome::WindowAction;
@@ -7,7 +7,7 @@ use catchlight_editor_workbench::room::connect::{CopyBlock, InstallStep};
 use catchlight_editor_workbench::room::nudge::{BRUSH_STEP, NudgeBar};
 use catchlight_editor_workbench::room::rounds::{RoundsStrip, SavedBy};
 use catchlight_editor_workbench::room::view::{Side, Which};
-use catchlight_editor_workbench::room::{ConnectCard, ManualSwitch, RoomLayout, SettingsView};
+use catchlight_editor_workbench::room::{ConnectCard, ManualSwitch, SettingsView};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, ElementId, InteractiveElement as _,
@@ -19,7 +19,6 @@ use catchlight_ui::{
 };
 
 use crate::compare::{DraggedRound, Ghost};
-use crate::controls;
 use crate::shell::Shell;
 
 impl Shell {
@@ -111,34 +110,6 @@ impl Shell {
                     })),
             )
             .into_any_element()
-    }
-
-    /// Look, Nudge and Inspect, the review room's tools, as the left rail.
-    pub(crate) fn rail(&self, room: &RoomLayout, cx: &mut Context<Self>) -> AnyElement {
-        let mut rail = column()
-            .flex_none()
-            .w(px(40.0))
-            .h_full()
-            .items_center()
-            .gap(px(4.0))
-            .py(px(6.0))
-            .bg(TOKENS.mantle)
-            .border_1()
-            .border_color(TOKENS.border)
-            .rounded(TOKENS.radius_large);
-        for button in &room.rail {
-            let action = button.action;
-            rail = rail.child(
-                IconButton::new(
-                    button.label,
-                    controls::icon(button.icon).unwrap_or(Icon::Select),
-                    button.title,
-                )
-                .selected(button.active)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(action, window, cx))),
-            );
-        }
-        rail.into_any_element()
     }
 
     /// Nudge's tools, what is nudged, Reset, and the button that opens a

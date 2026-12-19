@@ -1,5 +1,6 @@
-//! The Pose instrument: the model's standard controls first, then its
-//! expressions and visemes, and every param under "All". Posing moves this
+//! The Pose instrument, in the review room's left panel: a filter, then
+//! the model's standard controls, its expressions and visemes, and every
+//! param a person poses under "All", one per row in folding groups. Posing moves this
 //! tab's pose and live inputs, never the model.
 
 use catchlight_editor_protocol::SessionId;
@@ -7,11 +8,13 @@ use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::room::pose::{PoseInput, PoseRow, PoseSection, PoseView};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
-    AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 use catchlight_ui::{
-    Button, Icon, IconButton, Label, Slider, TOKENS, auto_columns, column, row, tooltip,
+    Icon, IconButton, Label, ScrollArea, SearchField, Slider, TOKENS, TextFieldState, column, row,
+    tooltip,
 };
 
 use super::official::id;
@@ -21,6 +24,7 @@ pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
     watch: super::Watch<PoseView>,
+    search: TextFieldState,
 }
 
 fn key(input: &PoseInput) -> String {
@@ -36,11 +40,16 @@ impl View {
     pub fn new(
         bench: Entity<Bench>,
         session: SessionId,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             watch: super::Watch::new(session, read).observe(&bench, cx),
+            search: TextFieldState::new(
+                catchlight_editor_workbench::room::pose::POSE_SEARCH,
+                window,
+                cx,
+            ),
             bench,
             session,
         }
@@ -82,21 +91,19 @@ impl View {
             .gap(px(6.0))
             .min_w_0()
             .min_h(px(28.0))
-            .px(px(6.0))
-            .rounded(t.radius)
+            .px(px(8.0))
             .when(pose.set, |row| row.bg(t.accent_soft))
             .child(
                 div()
                     .id(id(format!("{key} name")))
                     .flex_none()
-                    .w(px(120.0))
+                    .w(px(128.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis()
                     .text_size(px(12.0))
                     .text_color(if pose.set { t.text } else { t.text_secondary })
                     .tooltip(tooltip(pose.label.clone()))
-                    .child(pose.label.clone()),
+                    .child(middle(&pose.label, 19)),
             )
             .child(div().flex_1().min_w(px(60.0)).child(slider))
             .child(
@@ -112,47 +119,68 @@ impl View {
 
     fn section(&self, section: &PoseSection, cx: &mut Context<Self>) -> AnyElement {
         let t = &TOKENS;
+        let (session, kind, open) = (self.session, section.kind, section.open);
         let mut head = row()
-            .gap(px(8.0))
-            .h(px(26.0))
-            .px(px(6.0))
+            .id(id(format!("pose {} fold", section.title)))
+            .gap(px(6.0))
+            .h(px(28.0))
+            .px(px(8.0))
+            // Unfolded by a search, it keeps its chevron so the headings
+            // stay in line.
+            .child(
+                if open { Icon::Down } else { Icon::Chevron }
+                    .sized(px(12.0))
+                    .text_color(if section.folds {
+                        t.text_dim
+                    } else {
+                        t.border_strong
+                    }),
+            )
+
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(t.text_dim)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_secondary)
                     .child(section.title),
             );
-        if let Some(toggle) = section.toggle {
-            let open = section.open;
-            let session = self.session;
-            head = head.child(
-                Button::new(id(format!("pose {} fold", section.title)), toggle)
-                    .compact(true)
-                    .icon(if open { Icon::Down } else { Icon::Chevron })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.act(cx, |workbench| {
-                            if let Some(replica) = workbench.shown_mut(session) {
-                                replica.set_pose_all(!open);
-                            }
-                        });
-                    })),
-            );
-        }
-        let mut rows = auto_columns(id(format!("pose {}", section.title)), px(320.0))
-            .gap(px(14.0))
-            .row_gap(px(1.0));
-        for pose in &section.rows {
-            rows = rows.child(self.row(pose, cx));
+        if section.folds {
+            head = head
+                .cursor_pointer()
+                .hover(|style| style.bg(TOKENS.row_hover))
+                .tooltip(tooltip(section.toggle))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |workbench| {
+                        if let Some(replica) = workbench.shown_mut(session) {
+                            replica.fold_pose_group(kind, !open);
+                        }
+                    });
+                }));
         }
         column()
-            .gap(px(2.0))
             .child(head)
-            .children(section.empty.map(|empty| {
-                div().px(px(6.0)).child(Label::hint(empty).small(true))
-            }))
-            .when(!section.rows.is_empty(), |column| column.child(rows))
+            .children(
+                section
+                    .empty
+                    .map(|empty| div().px(px(10.0)).pb(px(4.0)).child(Label::hint(empty).small(true))),
+            )
+            .children(section.rows.iter().map(|pose| self.row(pose, cx)))
             .into_any_element()
     }
+}
+
+/// `label` cut in its middle to `chars`, so names that share a start or an
+/// end still read apart.
+fn middle(label: &str, chars: usize) -> String {
+    let count = label.chars().count();
+    if count <= chars {
+        return label.to_owned();
+    }
+    let head = (chars - 1).div_ceil(2);
+    let tail = chars - 1 - head;
+    let start: String = label.chars().take(head).collect();
+    let end: String = label.chars().skip(count - tail).collect();
+    format!("{start}…{end}")
 }
 
 impl Render for View {
@@ -162,11 +190,29 @@ impl Render for View {
             return div().into_any_element();
         };
         let view = (*view).clone();
+        let (session, bench) = (self.session, self.bench.clone());
+        let search = SearchField::new("pose-search", &self.search, "filter controls").on_change(
+            move |text: &SharedString, _, cx| {
+                let text = text.to_string();
+                bench.update(cx, |bench, cx| {
+                    bench.act(cx, |workbench| workbench.set_pose_search(session, &text));
+                });
+            },
+        );
         column()
-            .gap(px(8.0))
-            .px(px(8.0))
-            .pb(px(10.0))
-            .children(view.sections.iter().map(|section| self.section(section, cx)))
+            .size_full()
+            .min_h_0()
+            .child(div().flex_none().p(px(8.0)).child(search))
+            .child(
+                ScrollArea::new("pose-scroll").flex_1().min_h_0().child(
+                    column()
+                        .pb(px(10.0))
+                        .children(view.no_match.map(|none| {
+                            div().p(px(10.0)).child(Label::hint(none).small(true))
+                        }))
+                        .children(view.sections.iter().map(|section| self.section(section, cx))),
+                ),
+            )
             .into_any_element()
     }
 }
@@ -174,4 +220,15 @@ impl Render for View {
 /// The instrument's data from the workbench.
 fn read(workbench: &Workbench, session: SessionId) -> Option<PoseView> {
     workbench.pose_view(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::middle;
+
+    #[test]
+    fn a_long_name_is_cut_in_its_middle() {
+        assert_eq!(middle("head_yaw", 18), "head_yaw");
+        assert_eq!(middle("back_hair_strand_2_sway", 12), "back_h…_sway");
+    }
 }

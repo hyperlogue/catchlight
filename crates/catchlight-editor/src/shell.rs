@@ -58,6 +58,11 @@ pub struct Layout {
     pub left: Pixels,
     pub right: Pixels,
     pub dock: Pixels,
+    /// The review room's left panel, once dragged; until then the width
+    /// the workbench remembers.
+    pub room_left: Option<Pixels>,
+    /// Inspect's height, once dragged, atop the review room's left panel.
+    pub inspect: Option<Pixels>,
 }
 
 impl Default for Layout {
@@ -67,6 +72,8 @@ impl Default for Layout {
             left: px(248.0),
             right: px(304.0),
             dock: px(220.0),
+            room_left: None,
+            inspect: None,
         }
     }
 }
@@ -117,6 +124,8 @@ pub struct Shell {
     pub(crate) check: Option<crate::check::Check>,
     /// The workbench let a quit go ahead and the app was told.
     quit: bool,
+    /// Remembers the left panel's width once a drag rests.
+    pub(crate) remember_left: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -257,6 +266,7 @@ impl Shell {
             after_opening: None,
             check: None,
             quit: false,
+            remember_left: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
         };
