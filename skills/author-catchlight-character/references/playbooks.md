@@ -165,11 +165,11 @@ catchlight-editor-cli --note "livelier hair for the brief" tuning update hair.js
 ```
 
 For one group (a fringe, a ponytail), change its strands' motion
-responses, `motion/<group>_strand_<n>_bend_<m>`, all at once: `xF`
+responses, every node under `motion/<group>_`, all at once: `xF`
 multiplies, `+=F` and `-=F` add, and `--dry-run` lists without changing:
 
 ```sh
-catchlight-editor-cli --note "livelier fringe" node response 'motion/front_hair_strand_*' --gain x1.7 --period x1.15 --damping -=0.13
+catchlight-editor-cli --note "livelier fringe" node response 'motion/front_hair_*' --gain x1.7 --period x1.15 --damping -=0.13
 ```
 
 Gain is how far it swings, the period how slowly, and a lower damping
