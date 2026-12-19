@@ -3,7 +3,9 @@ import "../lib/test/setup.js";
 import { describe, expect, test } from "bun:test";
 import { Editor, InTabBackend, MemoryProjectLibrary, MemoryStorage } from "@catchlight/editor-core";
 import type { ReviewAuthor, Session } from "@catchlight/editor-core";
-import { editorWasmBuilt, fakeWasm, loadEditorWasm } from "@catchlight/editor-core/fakes";
+import { fakeWasm } from "@catchlight/editor-core/fakes";
+// The one loader of the built wasm in a test run: a second instance strands the first's objects.
+import { loadWasm as loadEditorWasm, wasmBuilt as editorWasmBuilt } from "../../../editor-core/src/test/wasm-module.js";
 
 import { CatchlightEditor } from "./CatchlightEditor.js";
 import { mount, run, settle, stubLayout } from "../lib/test/harness.js";

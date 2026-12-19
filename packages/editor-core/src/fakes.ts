@@ -1709,8 +1709,6 @@ export interface FakeModule {
   failNextAcquire: string | undefined;
 }
 
-export { loadWasm as loadEditorWasm, wasmBuilt as editorWasmBuilt } from "./test/wasm-module.js";
-
 const NO_ROOM = (): string => {
   throw new Error("the room's rules come from the built wasm: run `cargo xtask build-wasm` and pass its `room` to fakeWasm");
 };
