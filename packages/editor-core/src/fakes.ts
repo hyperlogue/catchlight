@@ -222,7 +222,7 @@ export class FakeEditor implements WasmEditor {
     this.prepared.push(attachments);
     return {
       mouth_sheet: { picture: new Uint8Array([1]), prompt: "nine mouths", size: "1536x1024" },
-      closed_eyes: "this character has no pair of open eyes to draw from",
+      closed_eyes: "this character has no open eye to draw from",
       head_graph: { picture: new Uint8Array([2]), prompt: "nine heads", size: "1024x1024" },
     };
   }

@@ -21,7 +21,7 @@ pub enum Calibration {
 }
 
 struct Landmarks {
-    eyes: [NodeId; 2],
+    eyes: Vec<NodeId>,
     lips: [NodeId; 2],
     nose: NodeId,
     face: NodeId,
@@ -29,10 +29,12 @@ struct Landmarks {
 }
 
 impl Landmarks {
-    fn new() -> Result<Self> {
+    fn new(model: &Model) -> Result<Self> {
         let node = |id: &str| NodeId::new(id).map_err(ModelError::from);
+        let mut eyes = vec![node("irides-l")?, node("irides-r")?];
+        eyes.retain(|id| model.node(id).is_some());
         Ok(Self {
-            eyes: [node("irides-l")?, node("irides-r")?],
+            eyes,
             lips: [node("mouth-upper")?, node("mouth-lower")?],
             nose: node("nose")?,
             face: node("face")?,
@@ -90,21 +92,35 @@ impl Turn {
     }
 }
 
-fn measure_travel(marks: &Landmarks, rest: &Geometry, pose: &Geometry, yaw: f64) -> Travel {
-    let moved = |id: &NodeId| {
+fn measure_travel(
+    model: &Model,
+    marks: &Landmarks,
+    rest: &Geometry,
+    pose: &Geometry,
+    yaw: f64,
+) -> Result<Travel> {
+    let moved = |pose: &Geometry, id: &NodeId, yaw: f64| {
         let [from, to] = [rest, pose].map(|geometry| Rect::of(&geometry[id]).cx());
         (to - from) * yaw.signum()
     };
-    let [upper, lower] = marks.lips.each_ref().map(moved);
-    Travel {
-        eyes: marks.eyes.each_ref().map(moved),
+    let eyes = match &marks.eyes[..] {
+        [left, right] => [left, right].map(|id| moved(pose, id, yaw)),
+        // The hidden eye travels as this one does in the opposite turn.
+        eyes => {
+            let mirrored = marks.pose(model, -yaw)?;
+            [(pose, yaw), (&mirrored, -yaw)].map(|(pose, yaw)| moved(pose, &eyes[0], yaw))
+        }
+    };
+    let [upper, lower] = marks.lips.each_ref().map(|id| moved(pose, id, yaw));
+    Ok(Travel {
+        eyes,
         mouth: f64::midpoint(upper, lower),
-    }
+    })
 }
 
 fn measure(model: &Model) -> Result<std::result::Result<Turn, &'static str>> {
-    let marks = Landmarks::new()?;
-    if marks.nodes().any(|id| model.node(id).is_none()) {
+    let marks = Landmarks::new(model)?;
+    if marks.eyes.is_empty() || marks.nodes().any(|id| model.node(id).is_none()) {
         return Ok(Err("missing landmarks"));
     }
     let pitch = ParamId::new("head_pitch").map_err(ModelError::from)?;
@@ -121,7 +137,8 @@ fn measure(model: &Model) -> Result<std::result::Result<Turn, &'static str>> {
     }
     let rest = marks.pose(model, 0.0)?;
     let bounds = |id: &NodeId| Rect::of(&rest[id]);
-    let middle = |ids: &[NodeId; 2]| f64::midpoint(bounds(&ids[0]).cy(), bounds(&ids[1]).cy());
+    let middle =
+        |ids: &[NodeId]| ids.iter().map(|id| bounds(id).cy()).sum::<f64>() / ids.len() as f64;
     let (face, nose) = (bounds(&marks.face), bounds(&marks.nose));
     let (chin, lip, eye) = (face.y0, middle(&marks.lips), middle(&marks.eyes));
     let ordered = chin < lip && lip < nose.cy() && nose.cy() < eye;
@@ -132,7 +149,7 @@ fn measure(model: &Model) -> Result<std::result::Result<Turn, &'static str>> {
     let mut leads = Vec::new();
     for &yaw in keys.iter().filter(|&&yaw| yaw != 0.0) {
         let pose = marks.pose(model, yaw)?;
-        let moved = measure_travel(&marks, &rest, &pose, yaw);
+        let moved = measure_travel(model, &marks, &rest, &pose, yaw)?;
         let nose = (Rect::of(&pose[&marks.nose]).cx() - nose.cx()) * yaw.signum();
         leads.push(nose / moved.eye() - 1.0);
         travel.push((yaw, moved));
@@ -216,7 +233,7 @@ fn check(model: &Model, turn: &Turn, target: f64) -> Result<Option<&'static str>
     let mut poses = Vec::new();
     for yaw in between.chain(turn.travel.iter().map(|row| row.0)) {
         let pose = turn.marks.pose(model, yaw)?;
-        travel.push(measure_travel(&turn.marks, &turn.rest, &pose, yaw));
+        travel.push(measure_travel(model, &turn.marks, &turn.rest, &pose, yaw)?);
         poses.push(pose);
     }
     if !reliable(&travel, turn.width) {
@@ -441,6 +458,37 @@ mod tests {
         assert!(target > 1.0 && target <= 1.1 + 1e-9);
         assert!(turn.travel.iter().all(|(_, travel)| close(travel, target)));
         assert_eq!(calibrate(&mut model).unwrap(), Calibration::InRange);
+    }
+
+    #[test]
+    fn a_lone_eye_stands_in_for_the_one_hidden() {
+        let key = deform("head_yaw", "irides-l").unwrap();
+        let mut both = face(9.0).unwrap();
+        let mut lone = face(9.0).unwrap();
+        lone.delete_node(&node("irides-r").unwrap()).unwrap();
+        // The eye nearer the turn travels less, so a lone one would pull the
+        // mouth off to its side.
+        for model in [&mut both, &mut lone] {
+            bend(model, &key, &[0.0, 0.5, 1.0], |x, _| {
+                dvec2([-11.0, 0.0, 9.0][x], 0.0)
+            })
+            .unwrap();
+        }
+        let other = deform("head_yaw", "irides-r").unwrap();
+        bend(&mut both, &other, &[0.0, 0.5, 1.0], |x, _| {
+            dvec2([-9.0, 0.0, 11.0][x], 0.0)
+        })
+        .unwrap();
+        let mouth = |model: &mut Model| {
+            assert_eq!(calibrate(model).unwrap(), Calibration::Applied);
+            let turn = measure(model).unwrap().unwrap();
+            turn.travel
+                .iter()
+                .map(|row| row.1.mouth)
+                .collect::<Vec<_>>()
+        };
+        let [both, lone] = [&mut both, &mut lone].map(mouth);
+        assert!(both.iter().zip(&lone).all(|(a, b)| (a - b).abs() < 1e-4));
     }
 
     #[test]

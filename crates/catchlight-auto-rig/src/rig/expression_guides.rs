@@ -107,8 +107,8 @@ impl ExpressionGuides {
         }
         if let Some(eyes) = &self.closed_eyes {
             require(
-                eyes.keys().eq(&SIDES),
-                "closed-eye guidance needs both eyes",
+                !eyes.is_empty() && eyes.keys().all(|side| SIDES.contains(side)),
+                "closed-eye guidance needs an eye",
             )?;
             for eye in eyes.values() {
                 eye.check()?;
@@ -434,7 +434,8 @@ pub(crate) mod tests {
             .check()
         };
         assert!(eyes(&["r", "l"], &eye).is_ok());
-        assert!(eyes(&["r"], &eye).is_err());
+        assert!(eyes(&["r"], &eye).is_ok());
+        assert!(eyes(&[], &eye).is_err());
         let closed_eyes = Some(["r", "l"].map(|side| (side, eye.clone())).into());
         let both = ExpressionGuides {
             mouth: Some(guide()),

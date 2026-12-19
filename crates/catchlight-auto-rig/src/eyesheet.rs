@@ -18,8 +18,8 @@ use crate::rig::expression_guides::{ClosedEye, Contour};
 use crate::rig::layers::Rect;
 
 pub const PROMPT: &str = "\
-    Edit the supplied picture by changing ONLY the eyes: close both into a natural, fully shut, \
-    relaxed blink. No iris, pupil or sclera remains visible. Keep each eye's inner and outer \
+    Edit the supplied picture by changing ONLY the eyes: close every open eye into a natural, \
+    fully shut, relaxed blink. No iris, pupil or sclera remains visible. Keep each eye's inner and outer \
     corner exactly where it is, and keep this artist's lash style: the same line weight, line \
     colour and lash tails. Each closed eye is one shallow closed-lid curve that sags gently \
     downward, not a smiling inverted-U crescent, with the lashes pointing down. Where the eye \

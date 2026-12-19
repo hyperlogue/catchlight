@@ -104,15 +104,7 @@ fn rig_attachments(
             .map_err(|_| EditorError::BadRequest(format!("unknown mouth shape {name}")))?;
         pictures.mouths.insert(shape, bytes);
     }
-    pictures.blinks = match (attachments.take("blink:l"), attachments.take("blink:r")) {
-        (Some(l), Some(r)) => Some([l, r]),
-        (None, None) => None,
-        _ => {
-            return Err(EditorError::BadRequest(
-                "separate blinks need both eyes".into(),
-            ));
-        }
-    };
+    pictures.blinks = ["blink:l", "blink:r"].map(|name| attachments.take(name));
     rig_character(character, &art, &pictures, graph.as_deref(), landmarker)
 }
 
@@ -210,7 +202,7 @@ pub fn art_requests_of(character: &Character) -> ArtRequests {
         ),
         (
             ExpressionArtKind::ClosedEyes,
-            request(Drawing::ClosedEyes, "pair of open eyes"),
+            request(Drawing::ClosedEyes, "open eye"),
         ),
         (
             ExpressionArtKind::HeadGraph,

@@ -173,7 +173,7 @@ describe("importing from layers", () => {
     await pick(named("Choose PSD…"), psd());
     await saveKey();
     await click(named("Import"));
-    expect(container.textContent).toContain("no pair of open eyes");
+    expect(container.textContent).toContain("no open eye");
     expect(wasm.requests).toEqual([]);
 
     await choose("Closed eyes", "none");

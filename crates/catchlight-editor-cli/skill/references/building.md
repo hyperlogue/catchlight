@@ -48,7 +48,8 @@ side:
 
 - Required: `face`, `neck`, `torso`, `mouth`, `eyewhite`, `irides` and
   `eyelash`. The rig refuses a folder without them, or with a name it does
-  not know.
+  not know. Give an eye hidden under an eyepatch or hair none of its three,
+  and the patch as `eyewear`.
 - Each arm is one piece (`arm`), two (`arm`, `hand`) or three (`upper-arm`,
   `forearm`, `hand`), as the person likes; each leg is `leg`, `leg` and
   `foot`, or `thigh`, `shin` and `foot`. The rig cuts a whole limb at its

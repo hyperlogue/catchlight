@@ -10,7 +10,7 @@ use crate::layers::MAX_SIDE;
 use crate::mouthsheet;
 use crate::ops::{cv, pil};
 use crate::rig::expression_guides::ExpressionGuides;
-use crate::rig::frame::{Anchors, SIDES};
+use crate::rig::frame::Anchors;
 use crate::rig::layers::{Rect, Stack};
 
 const MAX_PIXELS: usize = 1 << 24;
@@ -169,10 +169,6 @@ pub fn read_drawn(reply: &Reply) -> Result<Vec<u8>> {
     pil::encode_rgb_png(&reply.picture()?)
 }
 
-fn has_eyes(anchors: &Anchors) -> bool {
-    anchors.eyes.keys().eq(&SIDES)
-}
-
 pub fn request(
     drawing: Drawing,
     reference: &Rgb8,
@@ -184,7 +180,7 @@ pub fn request(
             prompt: mouthsheet::PROMPT,
             size: mouthsheet::SIZE,
         }),
-        Drawing::ClosedEyes if has_eyes(anchors) => {
+        Drawing::ClosedEyes if !anchors.eyes.is_empty() => {
             let sent = eye_frame(reference, anchors)?;
             Some(ArtRequest {
                 picture: sent.picture,
@@ -225,10 +221,8 @@ pub fn enhance(
         guides.mouth = Some(read.mouth);
     }
     if let Some(file) = closed_eyes {
-        if !has_eyes(anchors) {
-            return Err(refused(
-                "a closed-eye image needs two measured eye openings",
-            ));
+        if anchors.eyes.is_empty() {
+            return Err(refused("a closed-eye image needs a measured eye opening"));
         }
         let sent = eye_frame(reference, anchors)?;
         let matches = |shape: (usize, usize), name: &str| {
@@ -428,14 +422,14 @@ pub(crate) mod tests {
         assert_eq!(missing, None);
         let found = enhance(&stack, &no_mouth, &picture, Some(&blank), None);
         assert_eq!(message(found), "a mouth sheet needs a measured mouth");
-        let mut one_eye = anchors.clone();
-        one_eye.eyes.remove("l");
-        let missing = request(Drawing::ClosedEyes, &picture, &one_eye).unwrap();
+        let mut no_eyes = anchors.clone();
+        no_eyes.eyes.clear();
+        let missing = request(Drawing::ClosedEyes, &picture, &no_eyes).unwrap();
         assert_eq!(missing, None);
-        let found = enhance(&stack, &one_eye, &picture, None, Some(&blank));
+        let found = enhance(&stack, &no_eyes, &picture, None, Some(&blank));
         assert_eq!(
             message(found),
-            "a closed-eye image needs two measured eye openings"
+            "a closed-eye image needs a measured eye opening"
         );
         let shut = pil::encode_rgb_png(&setting(-0.2).3.shut).unwrap();
         assert_eq!(

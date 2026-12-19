@@ -30,15 +30,9 @@ const PIECES: [(&str, &str); 17] = [
     ("neck-shadow", "face-shadow"),
 ];
 
-const REQUIRED: [&str; 7] = [
-    "face",
-    "neck",
-    "torso",
-    "mouth",
-    "eyewhite-*",
-    "irides-*",
-    "eyelash-*",
-];
+const REQUIRED: [&str; 4] = ["face", "neck", "torso", "mouth"];
+/// What each eye needs. One eye may be hidden, and then has none of these.
+const EYE: [&str; 3] = ["eyewhite", "irides", "eyelash"];
 
 /// `pattern` for each side it has.
 fn sides(pattern: &str) -> Vec<String> {
@@ -108,6 +102,23 @@ fn closest<'a>(name: &str, labels: impl Iterator<Item = &'a str>) -> Option<&'a 
         .map(|(_, label)| label)
 }
 
+fn given(layers: &[Layer], label: &str) -> bool {
+    layers.iter().any(|l| {
+        l.name == label
+            || (label != "torso" && l.tag == label)
+            || (label == "mouth" && l.tag.starts_with("mouth-"))
+    })
+}
+
+/// The eyes no piece is given for.
+fn hidden_eyes(layers: &[Layer]) -> Vec<&'static str> {
+    let shown = |side: &&str| {
+        EYE.iter()
+            .any(|piece| given(layers, &format!("{piece}-{side}")))
+    };
+    SIDES.into_iter().filter(|side| !shown(side)).collect()
+}
+
 /// Refuse a folder whose labels the rig would misread, naming everything
 /// wrong with it at once.
 pub fn check(layers: &[Layer]) -> Result<()> {
@@ -145,17 +156,18 @@ pub fn check(layers: &[Layer]) -> Result<()> {
             }
         }
     }
-    let given = |label: &str| {
-        layers.iter().any(|l| {
-            l.name == label
-                || (label != "torso" && l.tag == label)
-                || (label == "mouth" && l.tag.starts_with("mouth-"))
-        })
-    };
+    let hidden = hidden_eyes(layers);
+    let eyes = EYE.iter().flat_map(|piece| {
+        SIDES
+            .into_iter()
+            .filter(|side| hidden.len() == SIDES.len() || !hidden.contains(side))
+            .map(move |side| format!("{piece}-{side}"))
+    });
     let missing: Vec<String> = REQUIRED
         .into_iter()
-        .flat_map(sides)
-        .filter(|label| !given(label))
+        .map(str::to_owned)
+        .chain(eyes)
+        .filter(|label| !given(layers, label))
         .collect();
     if !missing.is_empty() {
         problems.push(format!("missing {}", missing.join(", ")));
@@ -195,7 +207,13 @@ pub fn notes(layers: &[Layer]) -> Vec<String> {
             }
         }
     }
-    let mut out = Vec::new();
+    let mut out: Vec<String> = hidden_eyes(layers)
+        .into_iter()
+        .map(|side| {
+            let pieces = EYE.map(|piece| format!("`{piece}-{side}`")).join(", ");
+            format!("No {pieces}: that eye is taken as hidden, and cannot blink or look.")
+        })
+        .collect();
     if !missing.is_empty() {
         out.push(format!("Parts not given: {}.", missing.join(", ")));
     }
@@ -258,6 +276,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn one_eye_may_be_hidden_but_not_both_or_half_of_one() {
+        let error = |names: &[&str]| check(&layers(names)).map_err(|e| e.to_string());
+        let body = &WHOLE[..4];
+        let left = ["eyewhite-l", "irides-l", "eyelash-l"];
+        let lone = [body, &left].concat();
+        assert_eq!(error(&lone), Ok(()));
+        assert!(notes(&layers(&lone))[0].starts_with("No `eyewhite-r`"));
+        let half = error(&[&lone[..], &["eyewhite-r"]].concat()).unwrap_err();
+        assert!(half.ends_with("missing irides-r, eyelash-r"), "{half}");
+        let none = error(body).unwrap_err();
+        assert!(none.contains("missing eyewhite-l, eyewhite-r"), "{none}");
+    }
+
+    #[test]
     fn a_misspelled_label_is_refused_with_the_one_it_was_meant_for() {
         let mut given = layers(&WHOLE);
         given.extend(layers(&["Fore Arm_L", "eyebrw-r", "sword"]));
@@ -304,9 +336,9 @@ pub(crate) mod tests {
 
     #[test]
     fn the_notes_name_the_controls_missing_and_those_of_a_cut_joint() {
-        let mut given = layers(&["eyebrow-l", "upper-arm-l", "forearm-l", "hand-l", "hand-r"]);
-        given[1].cut = false;
-        given[2].cut = true;
+        let arm = ["eyebrow-l", "upper-arm-l", "forearm-l", "hand-l", "hand-r"];
+        let mut given = layers(&[&WHOLE, &arm[..]].concat());
+        given[WHOLE.len() + 2].cut = true;
         let [missing, cut] = &notes(&given)[..] else {
             panic!("two notes");
         };

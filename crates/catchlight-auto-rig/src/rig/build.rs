@@ -186,8 +186,8 @@ impl Rig {
         if guide.is_some() && outline.is_none() {
             return refused("mouth guidance requires a measured mouth aperture");
         }
-        if eyes.is_some() && anchors.eyes.len() < 2 {
-            return refused("closed-eye guidance requires both eye apertures");
+        if eyes.is_some_and(|eyes| !eyes.keys().eq(anchors.eyes.keys())) {
+            return refused("closed-eye guidance must cover each measured eye and no other");
         }
         let stack = with_eye_art(stack, &anchors, guides)?;
         let chin = anchors.roll.to_canvas(dvec2(anchors.cx, anchors.chin_y));
@@ -432,7 +432,9 @@ impl Rig {
         if turn == 0.0 || across <= 0.35 || self.stack.get(FACE_OUT).is_none() {
             return 0.0;
         }
-        let Some(eye) = a.eyes.get(if side > 0.0 { "l" } else { "r" }) else {
+        // A hidden eye leaves its temple to be shaped by the other one.
+        let own = a.eyes.get(if side > 0.0 { "l" } else { "r" });
+        let Some(eye) = own.or_else(|| a.eyes.values().next()) else {
             return 0.0;
         };
         let depth = (a.rx * (1.0 - turn.cos()))
@@ -3437,7 +3439,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_eye_guidance_needs_two_measured_eyes() {
+    fn closed_eye_guidance_covers_the_measured_eyes() {
         let mut stack = character();
         stack.layers.retain(|layer| !layer.tag.ends_with("-l"));
         let eye = ClosedEye {
@@ -3447,11 +3449,13 @@ mod tests {
             corners: [DVec2::ZERO, DVec2::X],
             reference_height: 1.0,
         };
-        let guides = ExpressionGuides {
-            mouth: None,
-            closed_eyes: Some(SIDES.into_iter().map(|side| (side, eye.clone())).collect()),
-        };
-        let error = Rig::new(&stack, Some(&guides)).unwrap_err().to_string();
-        assert!(error.contains("both eye apertures"), "{error}");
+        for sides in [&["l", "r"][..], &["l"]] {
+            let guides = ExpressionGuides {
+                mouth: None,
+                closed_eyes: Some(sides.iter().map(|&side| (side, eye.clone())).collect()),
+            };
+            let error = Rig::new(&stack, Some(&guides)).unwrap_err().to_string();
+            assert!(error.contains("each measured eye"), "{error}");
+        }
     }
 }

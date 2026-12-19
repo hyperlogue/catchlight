@@ -250,7 +250,7 @@ impl Character {
     pub fn has_picture(&self, drawing: Drawing) -> bool {
         match drawing {
             Drawing::MouthSheet => !self.pictures.mouths.is_empty(),
-            Drawing::ClosedEyes => self.pictures.blinks.is_some(),
+            Drawing::ClosedEyes => self.pictures.has_blinks(),
             Drawing::HeadGraph => false,
         }
     }
@@ -279,15 +279,17 @@ impl Character {
             art.mouth_sheet.as_deref(),
             art.closed_eyes.as_deref(),
         )?;
-        if self.pictures.mouths.is_empty() && self.pictures.blinks.is_none() {
+        if self.pictures.mouths.is_empty() && !self.pictures.has_blinks() {
             pictures.apply(&self.stack, &mut guides)?;
-        } else if pictures.mouths.is_empty() && pictures.blinks.is_none() {
+        } else if pictures.mouths.is_empty() && !pictures.has_blinks() {
             self.pictures.apply(&self.stack, &mut guides)?;
         } else {
             let mut merged = self.pictures.clone();
             merged.mouths.extend(pictures.mouths.clone());
-            if pictures.blinks.is_some() {
-                merged.blinks.clone_from(&pictures.blinks);
+            for (blink, given) in merged.blinks.iter_mut().zip(&pictures.blinks) {
+                if given.is_some() {
+                    blink.clone_from(given);
+                }
             }
             merged.apply(&self.stack, &mut guides)?;
         }

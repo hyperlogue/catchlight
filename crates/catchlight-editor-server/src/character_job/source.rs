@@ -45,7 +45,8 @@ struct Manifest {
     drawing: Option<String>,
     #[serde(default)]
     mouths: BTreeMap<String, String>,
-    blinks: Option<[String; 2]>,
+    #[serde(default)]
+    blinks: [Option<String>; 2],
 }
 
 #[derive(Deserialize)]
@@ -354,7 +355,7 @@ impl GivenSet {
         read_info(&info)?;
         let supplies = [
             (Unit::MouthSheet, !read.mouths.is_empty()),
-            (Unit::ClosedEyes, read.blinks.is_some()),
+            (Unit::ClosedEyes, read.blinks.iter().any(Option::is_some)),
         ];
         Ok(Self {
             info,

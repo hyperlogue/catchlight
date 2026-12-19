@@ -27,7 +27,8 @@ struct Layout {
     joints: BTreeMap<String, [f64; 2]>,
     #[serde(default)]
     mouths: BTreeMap<MouthName, String>,
-    blinks: Option<[String; 2]>,
+    #[serde(default)]
+    blinks: [Option<String>; 2],
 }
 
 #[derive(Deserialize)]
@@ -197,9 +198,12 @@ impl Character {
                 .into_iter()
                 .map(|(shape, key)| Ok((shape, read(&key)?.into_owned())))
                 .collect::<Result<_>>()?,
-            blinks: match layout.blinks {
-                Some([l, r]) => Some([read(&l)?.into_owned(), read(&r)?.into_owned()]),
-                None => None,
+            blinks: {
+                let picture = |key: Option<String>| -> Result<_> {
+                    key.map(|key| Ok(read(&key)?.into_owned())).transpose()
+                };
+                let [l, r] = layout.blinks;
+                [picture(l)?, picture(r)?]
             },
         };
         for (name, key) in depths {

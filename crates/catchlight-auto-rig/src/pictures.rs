@@ -27,8 +27,8 @@ pub struct ExpressionPictures {
     /// layer. All other shapes are optional and override the inferred poses.
     pub mouths: BTreeMap<MouthName, Vec<u8>>,
     /// Isolated closed lashes in character left, right order. Each shares
-    /// its open aperture's pixel scale.
-    pub blinks: Option<[Vec<u8>; 2]>,
+    /// its open aperture's pixel scale. A hidden eye has none.
+    pub blinks: [Option<Vec<u8>>; 2],
 }
 
 fn refused(message: impl Into<String>) -> RigError {
@@ -354,6 +354,11 @@ pub fn drawn_mouth(stack: &Stack, anchors: &Anchors) -> Option<MouthGuide> {
 }
 
 impl ExpressionPictures {
+    #[must_use]
+    pub fn has_blinks(&self) -> bool {
+        self.blinks.iter().any(Option::is_some)
+    }
+
     fn mouth(&self, stack: &Stack) -> Result<MouthGuide> {
         let mut pictures = BTreeMap::new();
         for (&name, bytes) in &self.mouths {
@@ -369,14 +374,17 @@ impl ExpressionPictures {
             }
             guides.mouth = Some(self.mouth(stack)?);
         }
-        if let Some(blinks) = &self.blinks {
+        if self.has_blinks() {
             if guides.closed_eyes.is_some() {
                 return Err(refused(
                     "choose either separate blinks or a closed-eye picture",
                 ));
             }
             let mut eyes = BTreeMap::new();
-            for (side, bytes) in SIDES.into_iter().zip(blinks) {
+            for (side, bytes) in SIDES.into_iter().zip(&self.blinks) {
+                let Some(bytes) = bytes else {
+                    continue;
+                };
                 let name = format!("blink-{side}");
                 let lash_image = image(bytes, &name)?;
                 let stroke = Stroke::measure(&lash_image, &name)?;
@@ -461,6 +469,33 @@ mod tests {
             .guides_with_pictures(&ExpressionArt::default(), &extra)
             .unwrap();
         assert_eq!(merged.mouth.unwrap()[MouthName::Round].width, 0.4);
+    }
+
+    #[test]
+    fn a_hidden_eye_needs_no_blink_and_the_other_still_closes() {
+        let mut textures = BTreeMap::new();
+        let mut layers = Vec::new();
+        for layer in crate::parts::tests::complete(character().layers) {
+            if layer.name.ends_with("-r") && layer.name != "eyebrow-r" {
+                continue;
+            }
+            layers
+                .push(serde_json::json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+            textures.insert(layer.name, pil::encode_png(&layer.image).unwrap());
+        }
+        textures.insert("l".to_owned(), pil::encode_png(&drawing(25, 3)).unwrap());
+        let white = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
+        let doc = serde_json::json!({"world":[300,400],"layers":layers,"blinks":["l",null]});
+        let doc = serde_json::to_vec(&doc).unwrap();
+        let c = Character::from_layer_stack(&doc, &textures, &white, false).unwrap();
+        let model = c.build(&ExpressionArt::default()).unwrap();
+        let has = |name: &str| {
+            let id = crate::rig::fixture::param(name).unwrap();
+            model.param(&id).is_some()
+        };
+        assert!(has("eye_left_open") && !has("eye_right_open"));
+        let closed = crate::rig::fixture::node("eyelash-closed-l").unwrap();
+        assert!(model.node(&closed).is_some());
     }
 
     #[test]
@@ -653,7 +688,7 @@ mod tests {
         let png = |w, h| pil::encode_png(&drawing(w, h)).unwrap();
         let mut pictures = ExpressionPictures::default();
         pictures.mouths.insert(Open, png(91, 51));
-        pictures.blinks = Some([png(25, 3), png(27, 3)]);
+        pictures.blinks = [png(25, 3), png(27, 3)].map(Some);
         let read = |pictures: &ExpressionPictures| {
             character
                 .guides_with_pictures(&ExpressionArt::default(), pictures)

@@ -86,6 +86,9 @@ The rig cuts a limb given in one or two pieces at its joints, so every choice
 has the same controls. Little paint is hidden under such a cut, so that joint
 bends only slightly. Mark the `joints` of a limb drawn bent.
 
+One eye may be hidden, as by an eyepatch: leave out its `eyewhite-*`,
+`irides-*` and `eyelash-*` together. The other eye still blinks and looks.
+
 A missing required piece, an unknown name or paint given twice, such as
 `arm-l` beside `forearm-l`, is refused. `Character::notes` says what the
 optional pieces left out would have moved.
@@ -122,7 +125,7 @@ Supply individual transparent PNGs at a shared pixel scale through the manifest
 or `guides_with_pictures`. For example, `"mouths": {"open": "open.png",
 "round": "round.png"}` uses the neutral `mouth` layer as the closed shape and
 infers the remaining poses. `"blinks": ["left.png", "right.png"]` gives the
-closed lashes in character left, right order. The editor also accepts
+closed lashes in character left, right order, with `null` for a hidden eye. The editor also accepts
 `mouth:open`, `mouth:half`, `blink:l` and `blink:r` attachments. Without a
 mouth sheet or mouth pictures, the open and rounded mouths are drawn from the
 `mouth` layer itself: its line parts into the opening's edges, with a cavity,

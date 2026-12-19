@@ -226,9 +226,17 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
     let face0 = face_layer.bbox(SOLID).ok_or_else(missing)?;
 
     let mut angle = 0.0;
-    if let [Some(left), Some(right)] = SIDES.map(|side| opening(stack, side)) {
-        let d = mean(left.solid_points(SOLID)) - mean(right.solid_points(SOLID));
-        angle = d.to_angle();
+    let centre = |layer: Option<&Layer>| {
+        let points = layer?.solid_points(SOLID);
+        (!points.is_empty()).then(|| mean(points))
+    };
+    let apart = |[left, right]: [Option<&Layer>; 2]| Some(centre(left)? - centre(right)?);
+    let pair = |tag: &str| SIDES.map(|side| stack.get(&format!("{tag}-{side}")));
+    let level = apart(SIDES.map(|side| opening(stack, side)))
+        .or_else(|| apart(pair("ears")))
+        .or_else(|| apart(pair("eyebrow")));
+    if let Some(level) = level {
+        angle = level.to_angle();
         if angle.abs() < 1.5_f64.to_radians() {
             angle = 0.0;
         }
@@ -271,7 +279,8 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         Rect::union_all(parts.map(|layer| aligned_box(Some(layer), &roll)))
     });
 
-    let eye_centre = if eyes.is_empty() {
+    let brows = sided("eyebrow");
+    let mut eye_centre = if eyes.is_empty() {
         dvec2(face.cx(), face.y0 + face.h() * 0.45)
     } else {
         mean(
@@ -279,6 +288,14 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
                 .map(|eye| dvec2(eye.opening.cx(), eye.opening.cy())),
         )
     };
+    // A lone eye gives the height of the pair but not its middle.
+    if eyes.len() == 1 {
+        eye_centre.x = match (brows.get("l"), brows.get("r"), mouth) {
+            (Some(left), Some(right), _) => f64::midpoint(left.cx(), right.cx()),
+            (_, _, Some(mouth)) => mouth.cx(),
+            _ => face.cx(),
+        };
+    }
     let mouth_y = mouth.map_or_else(|| face.y0 + face.h() * 0.78, |mouth| mouth.cy());
     let cx = match (nose, mouth) {
         (Some(nose), _) => eye_centre.x * 0.72 + nose.cx() * 0.28,
@@ -343,7 +360,7 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         jaw_y,
         jaw,
         eyes,
-        brows: sided("eyebrow"),
+        brows,
         ears: sided("ears"),
         nose,
         mouth,
@@ -426,6 +443,27 @@ pub(crate) mod tests {
         assert!((left - right).abs() < 0.1);
         let p = dvec2(7.0, 9.0);
         assert!((a.roll.to_canvas(a.roll.to_aligned(p)) - p).length() < 1e-9);
+    }
+
+    #[test]
+    fn a_hidden_eye_leaves_the_face_centred_and_upright() {
+        for hidden in ["l", "r"] {
+            let mut stack = portrait();
+            stack.layers.retain(|layer| {
+                !["eyewhite", "irides"].contains(&layer.tag.trim_end_matches(&format!("-{hidden}")))
+            });
+            let a = measure(&stack).unwrap();
+            assert_eq!(a.eyes.len(), 1);
+            assert_eq!((a.cx, a.eye_y, a.roll.angle), (150.0, 96.0, 0.0));
+
+            stack.layers.extend([
+                layer("ears-r", [94.0, 80.0, 10.0, 20.0]),
+                layer("eyebrow-r", [112.0, 70.0, 24.0, 4.0]),
+                layer("eyebrow-l", [164.0, 60.0, 24.0, 4.0]),
+            ]);
+            let a = measure(&stack).unwrap();
+            assert!((a.roll.angle - (10.0_f64 / 102.0).atan()).abs() < 1e-9);
+        }
     }
 
     #[test]
