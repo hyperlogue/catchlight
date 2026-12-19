@@ -527,10 +527,13 @@ pub struct ZoomTools {
 pub struct CanvasChrome {
     pub modes: Option<[ModeButton; 3]>,
     /// "SCENE / " and the selected node's name, or the model's title;
-    /// `None` while mesh mode's canvas covers it.
+    /// `None` while mesh mode's canvas covers it, and in the review room.
     pub scene_label: Option<String>,
     /// Select and Hand; `None` while mesh mode's canvas covers them.
     pub tools: Option<[Control; 2]>,
+    /// The review room's Look and Nudge, at the viewport's top-left
+    /// corner; `None` in manual mode.
+    pub look: Option<[Control; 2]>,
     pub grid: Control,
     /// Beside the grid toggle.
     pub focus: Control,
@@ -963,7 +966,7 @@ impl Workbench {
                         .pressed(look == LookTool::Nudge)
                         .enabled(open),
                     Control::new(WindowAction::Inspect, "Inspect", "search")
-                        .pressed(look == LookTool::Inspect)
+                        .pressed(self.inspect_open())
                         .enabled(open),
                 ],
             )
@@ -1035,7 +1038,9 @@ impl Workbench {
         let document = active
             .and_then(|s| self.tab(s).ok())
             .map(|tab| tab.title.clone());
-        let scene_label = shown.filter(|_| !covered).map(|r| {
+        let manual = self.manual_mode();
+        // The review room names the selection in the status bar alone.
+        let scene_label = shown.filter(|_| !covered && manual).map(|r| {
             let whole = || match (&document, r.status().viewing) {
                 (Some(name), Some(viewing)) => format!("{name} · v{}", viewing.version),
                 (Some(name), None) => name.clone(),
@@ -1047,7 +1052,6 @@ impl Workbench {
                 .map_or_else(whole, |info| info.name);
             format!("SCENE / {name}")
         });
-        let manual = self.manual_mode();
         CanvasChrome {
             modes: replica.filter(|_| manual).map(Replica::mode_buttons),
             scene_label,
@@ -1058,6 +1062,16 @@ impl Workbench {
                     Control::new(WindowAction::HandTool, "Pan", "hand").pressed(tool == Tool::Hand),
                 ]
             }),
+            look: (!covered && !manual).then(|| {
+                let look = self.look_tool();
+                [
+                    Control::new(WindowAction::Look, "Look", "select")
+                        .pressed(look == LookTool::Look),
+                    Control::new(WindowAction::Nudge, "Nudge", "arrow")
+                        .pressed(look == LookTool::Nudge),
+                ]
+            }),
+
             grid: Control::new(WindowAction::ToggleGrid, "Show grid", "grid")
                 .pressed(self.grid)
                 .enabled(!mesh),
@@ -1400,7 +1414,7 @@ impl Workbench {
                 Ok(Ran::Done)
             }
             WindowAction::Inspect => {
-                self.choose_look_tool(LookTool::Inspect);
+                self.toggle_inspect();
                 Ok(Ran::Done)
             }
             WindowAction::ConnectAgent => {

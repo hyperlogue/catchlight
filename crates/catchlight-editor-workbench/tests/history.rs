@@ -14,9 +14,9 @@ mod common;
 use catchlight_editor_protocol::{
     Command, EditStamp, Request, ResponseBody, ReviewAuthor, ReviewTarget, SessionId,
 };
+use catchlight_editor_workbench::room::InspectTab;
 use catchlight_editor_workbench::room::history::FIRST_CHANGES;
 use catchlight_editor_workbench::room::view::Side;
-use catchlight_editor_workbench::room::{InspectTab, LookTool};
 use catchlight_editor_workbench::workspace::LeftTab;
 
 use common::{Bench, add_group, body, gated, root};
@@ -180,7 +180,7 @@ fn the_round_card_says_what_changed_since_the_round_before() {
 fn history_lists_each_edit_under_the_version_saved_after_it() {
     let (mut bench, session, [v1, v2]) = rounds();
     let wb = &mut bench.workbench;
-    wb.choose_look_tool(LookTool::Inspect);
+    wb.set_inspect_open(true);
     let layout = wb.room_layout().unwrap();
     assert_eq!(
         layout

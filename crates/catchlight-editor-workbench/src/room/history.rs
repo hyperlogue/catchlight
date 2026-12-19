@@ -17,7 +17,7 @@ use crate::modes::workspace::LeftTab;
 use crate::panels::official::EmptyState;
 
 use crate::panels::versions::version_name;
-use crate::room::{InspectTab, LookTool};
+use crate::room::InspectTab;
 use crate::workbench::Workbench;
 
 pub use catchlight_editor_room::changes::{FIRST_CHANGES, MoreButton, RawChanges, WhatChanged};
@@ -149,7 +149,7 @@ impl Workbench {
         if self.room.manual {
             self.chosen.left == LeftTab::History
         } else {
-            self.room.look == LookTool::Inspect && self.room.inspect_tab == InspectTab::History
+            self.room.inspect && self.room.inspect_tab == InspectTab::History
         }
     }
 

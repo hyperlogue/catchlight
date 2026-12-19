@@ -97,12 +97,27 @@ fn marks(scene: &Scene, out: &mut Vec<Primitive>) {
 }
 
 /// The spots review comments leave on a clip's frame: a ring round each
-/// point with a dot at it.
+/// point with a dot at it, a tinted box for a box.
 fn spots(scene: &Scene, out: &mut Vec<Primitive>) {
     let style = scene.style();
     let (camera, size) = (scene.camera(), scene.logical_size());
-    for &world in scene.spots() {
-        let center = crate::camera::screen_at(camera, size, world);
+    for &[min, max] in scene.spots() {
+        if min != max {
+            let a = crate::camera::screen_at(camera, size, min);
+            let b = crate::camera::screen_at(camera, size, max);
+            out.push(Primitive::Rect {
+                min: a.min(b),
+                max: a.max(b),
+                fill: Some(faded(style.accent, 0.12)),
+                stroke: Some(Stroke {
+                    width: 2.0,
+                    color: style.accent,
+                }),
+            });
+            continue;
+        }
+        let center = crate::camera::screen_at(camera, size, min);
+
         out.push(Primitive::Circle {
             center,
             radius: 11.0,

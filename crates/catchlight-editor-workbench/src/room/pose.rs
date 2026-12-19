@@ -1,7 +1,8 @@
 //! The Pose instrument: posing by hand for a quick look. The standard
 //! controls, the expressions and the visemes come first; every raw param
-//! waits under "All". Posing changes the pose and the live inputs, never
-//! the model.
+//! a person poses waits under "All", without the params motion responses
+//! write, which follow motion. A search filters every section. Posing
+//! changes the pose and the live inputs, never the model.
 
 use catchlight_editor_protocol::{
     Command, ExpressionGroup, ParamId, ResponseBody, SessionId, StandardControlInfo,
@@ -16,8 +17,11 @@ use crate::workbench::{Refusal, Workbench};
 /// The Pose instrument's working state on a replica.
 #[derive(Debug, Default)]
 pub struct State {
-    /// "All" is open.
-    pub(crate) all: bool,
+    /// The groups the person opened or folded; "All" starts folded, the
+    /// others open.
+    pub(crate) open: std::collections::HashMap<PoseKind, bool>,
+    /// What the search field holds, kept on the live model's replica.
+    pub(crate) search: String,
 }
 
 /// What a row poses.
@@ -29,7 +33,7 @@ pub enum PoseInput {
     Param(ParamId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PoseKind {
     Controls,
     Expressions,
@@ -55,12 +59,13 @@ pub struct PoseRow {
 pub struct PoseSection {
     pub kind: PoseKind,
     pub title: &'static str,
-    /// Folded sections show their title alone; only "All" folds.
+    /// Folded groups show their title alone.
     pub open: bool,
-    /// Only "All" folds and unfolds.
+    /// While filtering, groups open on their matches and do not fold.
     pub folds: bool,
-    /// The fold button's label, on "All".
-    pub toggle: Option<&'static str>,
+    /// The fold button's tooltip.
+    pub toggle: &'static str,
+    /// Shown while open.
     pub rows: Vec<PoseRow>,
     /// Said in place of rows the model has none of.
     pub empty: Option<&'static str>,
@@ -68,9 +73,16 @@ pub struct PoseSection {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoseView {
+    /// What the search field holds; empty shows every row.
+    pub search: String,
+    pub search_placeholder: &'static str,
     pub sections: Vec<PoseSection>,
+    /// Said while a search matches no row.
+    pub no_match: Option<String>,
     pub reset: &'static str,
 }
+
+pub const POSE_SEARCH: &str = "Filter controls";
 
 pub const NO_CONTROLS: &str = "No standard controls are mapped on this model yet.";
 pub const NO_EXPRESSIONS: &str = "This model has no expressions yet.";
@@ -144,10 +156,27 @@ fn controls(replica: &Replica) -> Vec<PoseRow> {
     rows
 }
 
+/// Whether `text` holds every word of `query`, ignoring case.
+pub(crate) fn matches(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+
 impl Replica {
-    /// What the Pose instrument shows now.
+    /// What the Pose instrument shows now, every row.
     #[must_use]
     pub fn pose_view(&self) -> PoseView {
+        self.pose_view_matching("")
+    }
+
+    /// What the Pose instrument shows with `search` in its field: only
+    /// the rows whose names hold it, "All" among them unfolded.
+    #[must_use]
+    pub fn pose_view_matching(&self, search: &str) -> PoseView {
+        let searching = !search.trim().is_empty();
         let inputs = self.inputs();
         let (expressions, visemes) = members(self).map_or_else(
             |_| (Vec::new(), Vec::new()),
@@ -180,10 +209,23 @@ impl Replica {
                 )
             },
         );
-        let all = self.panels.pose.all;
+        let open = |kind: PoseKind| {
+            searching
+                || self
+                    .panels
+                    .pose
+                    .open
+                    .get(&kind)
+                    .copied()
+                    .unwrap_or(kind != PoseKind::All)
+        };
+        let all = open(PoseKind::All);
         let params: Vec<PoseRow> = if all {
             param_options(self)
                 .into_iter()
+                // A motion response's output follows motion; posing it
+                // would only fight the spring.
+                .filter(|p| !p.driven)
                 .map(|p| {
                     let posed = self.param_value(&p.id);
                     let default = self.model().param(&p.id).map_or(0.0, |m| m.default);
@@ -201,35 +243,53 @@ impl Replica {
         } else {
             Vec::new()
         };
-        let section = |kind, title, rows: Vec<PoseRow>, empty| PoseSection {
-            kind,
-            title,
-            open: true,
-            folds: false,
-            toggle: None,
-            empty: rows.is_empty().then_some(empty),
-            rows,
+        let kept = |rows: Vec<PoseRow>| -> Vec<PoseRow> {
+            rows.into_iter()
+                .filter(|row| !searching || matches(&row.label, search))
+                .collect()
         };
+        let (controls, expressions, visemes, params) = (
+            kept(controls(self)),
+            kept(expressions),
+            kept(visemes),
+            kept(params),
+        );
+        let section = |kind, title, rows: Vec<PoseRow>, empty| {
+            let open = open(kind);
+            PoseSection {
+                kind,
+                title,
+                open,
+                folds: !searching,
+                toggle: if open { "Fold" } else { "Open" },
+                empty: (open && rows.is_empty() && !searching).then_some(empty),
+                rows: if open { rows } else { Vec::new() },
+            }
+        };
+        let found = [&controls, &expressions, &visemes, &params]
+            .iter()
+            .map(|rows| rows.len())
+            .sum::<usize>();
+        let mut sections = vec![
+            section(PoseKind::Controls, "Controls", controls, NO_CONTROLS),
+            section(
+                PoseKind::Expressions,
+                "Expressions",
+                expressions,
+                NO_EXPRESSIONS,
+            ),
+            section(PoseKind::Visemes, "Visemes", visemes, NO_VISEMES),
+            section(PoseKind::All, "All", params, NO_PARAMS),
+        ];
+        if searching {
+            sections.retain(|section| !section.rows.is_empty());
+        }
         PoseView {
-            sections: vec![
-                section(PoseKind::Controls, "Controls", controls(self), NO_CONTROLS),
-                section(
-                    PoseKind::Expressions,
-                    "Expressions",
-                    expressions,
-                    NO_EXPRESSIONS,
-                ),
-                section(PoseKind::Visemes, "Visemes", visemes, NO_VISEMES),
-                PoseSection {
-                    kind: PoseKind::All,
-                    title: "All",
-                    open: all,
-                    folds: true,
-                    toggle: Some(if all { "Hide" } else { "Show every param" }),
-                    empty: (all && params.is_empty()).then_some(NO_PARAMS),
-                    rows: params,
-                },
-            ],
+            search: search.to_owned(),
+            search_placeholder: POSE_SEARCH,
+            sections,
+            no_match: (searching && found == 0)
+                .then(|| format!("Nothing to pose matches “{}”.", search.trim())),
             reset: "Reset pose",
         }
     }
@@ -252,15 +312,32 @@ impl Replica {
 
     /// Opens or folds "All".
     pub fn set_pose_all(&mut self, open: bool) {
-        self.panels_mut().pose.all = open;
+        self.fold_pose_group(PoseKind::All, open);
+    }
+
+    /// Opens or folds a group of the Pose instrument.
+    pub fn fold_pose_group(&mut self, kind: PoseKind, open: bool) {
+        self.panels_mut().pose.open.insert(kind, open);
     }
 }
 
 impl Workbench {
-    /// The Pose instrument for the model on show.
+    /// The Pose instrument for the model on show, filtered by its search.
     #[must_use]
     pub fn pose_view(&self, session: SessionId) -> Option<PoseView> {
-        self.shown(session).map(Replica::pose_view)
+        let search = &self.replica(session)?.panels.pose.search;
+        self.shown(session)
+            .map(|shown| shown.pose_view_matching(search))
+    }
+
+    /// Filters the Pose instrument's rows by `search`.
+    pub fn set_pose_search(&mut self, session: SessionId, search: &str) {
+        if let Some(replica) = self.replica_mut(session)
+            && replica.panels.pose.search != search
+        {
+            search.clone_into(&mut replica.panels_mut().pose.search);
+            self.changes.bump();
+        }
     }
 
     /// Poses the model on show, or both sides of a compare while the pose

@@ -109,7 +109,7 @@ impl Workbench {
         if event.button != Button::Primary {
             return Ok(());
         }
-        if self.spot_press(session, event.position)? {
+        if self.spot_press(session, event.position) {
             return Ok(());
         }
         let replica = self.viewport(session)?;
@@ -128,6 +128,9 @@ impl Workbench {
         }
         if let Some(moved) = self.side_move(session, &event) {
             return moved;
+        }
+        if self.spot_move(session, event.position) {
+            return Ok(());
         }
         let replica = self.viewport(session)?;
         match &replica.tools.gesture {
@@ -152,6 +155,11 @@ impl Workbench {
         }
         if let Some(released) = self.side_release(session, &event) {
             return released;
+        }
+        if event.button == Button::Primary
+            && let Some(spotted) = self.spot_release(session, event.position)
+        {
+            return spotted;
         }
         let replica = self.viewport(session)?;
         if replica.tools.gesture.button() != Some(event.button) {
@@ -220,6 +228,7 @@ impl Workbench {
     /// The window lost focus: any gesture ends without an edit, a mesh drag
     /// restoring the draft, and Space is taken as released.
     pub fn viewport_cancel(&mut self, session: SessionId) -> Result<(), Refusal> {
+        self.cancel_spot(session);
         let replica = self.viewport(session)?;
         replica.cancel_gesture();
         replica.set_space(false);
@@ -409,6 +418,9 @@ impl Workbench {
             self.space_everywhere(session, true);
             return Ok(true);
         }
+        if key == Key::Escape && self.cancel_spot(session) {
+            return Ok(true);
+        }
         if key == Key::Escape && self.cancel_nudge(session) {
             return Ok(true);
         }
@@ -471,7 +483,7 @@ impl Workbench {
                 match c.to_ascii_lowercase() {
                     'v' => self.choose_look_tool(crate::room::LookTool::Look),
                     'n' => self.choose_look_tool(crate::room::LookTool::Nudge),
-                    'i' => self.choose_look_tool(crate::room::LookTool::Inspect),
+                    'i' => self.toggle_inspect(),
                     'h' => self.set_tool(Tool::Hand),
                     'g' => self.toggle_grid(),
                     'f' => {

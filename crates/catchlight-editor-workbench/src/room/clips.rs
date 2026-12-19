@@ -41,6 +41,8 @@ pub struct State {
     pub(crate) camera: ClipCamera,
     /// Where a press on the timeline began, while it is held.
     drag: Option<f32>,
+    /// A press on the paused frame, until it is let go.
+    pub(crate) spotting: Option<super::places::Spotting>,
     holds: u64,
     /// Moves whenever playing starts, seeks or changes speed or loop, which
     /// the sound follows.
@@ -364,6 +366,14 @@ impl Workbench {
         .ok();
         self.changes.bump();
         Ok(())
+    }
+
+    /// The scenes the held clip plays on: the view shown, or both sides
+    /// of a compare.
+    pub(crate) fn held_scenes(&self, session: SessionId) -> Vec<SceneHandle> {
+        self.replica(session)
+            .and_then(|r| r.panels.timeline.held.as_ref())
+            .map_or_else(Vec::new, |held| held.on.clone())
     }
 
     /// A clip is held on the session's shown view.

@@ -1487,3 +1487,279 @@ fn the_round_card_folds_its_detail_once_the_person_has_opened_the_round() {
     bench.workbench.show_round_detail(session, false);
     assert!(!bench.workbench.round_card(session).unwrap().detail);
 }
+
+#[test]
+fn the_clip_list_folds_by_version_and_searches_clip_names() {
+    use catchlight_editor_workbench::room::shelf::ShelfKey;
+
+    let (mut bench, session, _dir) = lan();
+    let v1 = save_version(&mut bench, session, "first pass");
+    put(&bench, session, "Rest hold", Some(v1), None, Vec::new());
+    put(&bench, session, "Head sweep", Some(v1), None, Vec::new());
+    let v2 = save_version(&mut bench, session, "calmer fringe");
+    put(&bench, session, "Head sweep", Some(v2), None, Vec::new());
+    put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(v2),
+        None,
+        Vec::new(),
+    );
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+
+    let shelf = wb.clip_shelf(session).unwrap();
+    let sections: Vec<(ShelfKey, bool, usize, usize)> = shelf
+        .sections
+        .iter()
+        .map(|s| (s.key, s.open, s.count, s.clips.len()))
+        .collect();
+    assert_eq!(
+        sections[..2],
+        [
+            (ShelfKey::Version(Some(v2)), true, 2, 2),
+            (ShelfKey::Version(Some(v1)), false, 2, 0),
+        ],
+        "the newest open, the others folded with their counts"
+    );
+    assert!(shelf.sections.iter().all(|s| s.folds));
+
+    wb.fold_clip_section(session, ShelfKey::Version(Some(v1)), true);
+    wb.fold_clip_section(session, ShelfKey::Version(Some(v2)), false);
+    let shelf = wb.clip_shelf(session).unwrap();
+    assert!(!shelf.sections[0].open && shelf.sections[0].clips.is_empty());
+    assert!(shelf.sections[1].open && shelf.sections[1].clips.len() == 2);
+
+    // A search opens every section with a match and shows only those.
+    wb.set_clip_search(session, "sweep");
+    let shelf = wb.clip_shelf(session).unwrap();
+    let found: Vec<(ShelfKey, Vec<&str>)> = shelf
+        .sections
+        .iter()
+        .map(|s| (s.key, s.clips.iter().map(|c| c.title.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (ShelfKey::Version(Some(v2)), vec!["Head sweep"]),
+            (ShelfKey::Version(Some(v1)), vec!["Head sweep"]),
+        ]
+    );
+    assert!(shelf.sections.iter().all(|s| s.open && !s.folds));
+    wb.set_clip_search(session, "nothing like it");
+    let shelf = wb.clip_shelf(session).unwrap();
+    assert!(shelf.sections.is_empty() && shelf.no_match.is_some());
+
+    // The folds come back once the search is cleared.
+    wb.set_clip_search(session, "");
+    let shelf = wb.clip_shelf(session).unwrap();
+    assert!(!shelf.sections[0].open && shelf.sections[1].open);
+}
+
+#[test]
+fn picking_a_clip_brings_up_the_rail_and_closing_it_takes_it_away() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    assert!(!wb.room_layout().unwrap().clip_rail, "no clip, no rail");
+
+    wb.pick_clip(session, ClipRef::Review(clip)).unwrap();
+    assert!(wb.room_layout().unwrap().clip_rail);
+    assert!(at(wb, session).playing, "a pick plays");
+    wb.pick_clip(session, ClipRef::Review(clip)).unwrap();
+    assert!(!at(wb, session).playing, "picked again, it pauses");
+
+    // Posing by hand lets the clip go.
+    wb.choose_instrument(Instrument::Pose);
+    assert!(!wb.room_layout().unwrap().clip_rail);
+    wb.pick_clip(session, ClipRef::Review(clip)).unwrap();
+    assert!(wb.room_layout().unwrap().clip_rail);
+    assert_eq!(wb.room_layout().unwrap().instrument, Instrument::Clip);
+    // The rail's ×.
+    wb.release_clip(session).unwrap();
+    assert!(!wb.room_layout().unwrap().clip_rail);
+}
+
+/// A drag with Look from `from` to `to` over the viewport.
+fn drag(wb: &mut Workbench, session: SessionId, from: Vec2, to: Vec2) {
+    wb.pointer_down(session, PointerEvent::primary(from))
+        .unwrap();
+    wb.pointer_move(session, PointerEvent::primary((from + to) * 0.5))
+        .unwrap();
+    wb.pointer_move(session, PointerEvent::primary(to)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(to)).unwrap();
+}
+
+#[test]
+fn a_drag_on_a_paused_frame_leaves_a_box_spot_that_reaches_the_comment() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    let camera_before = wb.shown(session).unwrap().scene().lock().camera();
+    let at = middle(wb, session);
+    let (from, to) = (at - Vec2::new(40.0, 30.0), at + Vec2::new(40.0, 30.0));
+
+    // Drawn while it is dragged.
+    wb.pointer_down(session, PointerEvent::primary(from))
+        .unwrap();
+    wb.pointer_move(session, PointerEvent::primary(to)).unwrap();
+    let drawn = wb.shown(session).unwrap().scene().lock().spots().to_vec();
+    assert_eq!(drawn.len(), 1);
+    assert_ne!(drawn[0][0], drawn[0][1], "a box, not a point");
+    assert!(
+        wb.review_panel(session).unwrap().composer.is_none(),
+        "nothing opens until it is let go"
+    );
+    wb.pointer_up(session, PointerEvent::primary(to)).unwrap();
+    assert_eq!(
+        wb.shown(session).unwrap().scene().lock().camera(),
+        camera_before,
+        "a drag on a paused frame does not pan"
+    );
+
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    let place = composer.place.unwrap();
+    assert!(place.label.ends_with(" · box"), "{}", place.label);
+    assert!(matches!(composer.target, ReviewTarget::Node { .. }));
+    let shown = wb.shown(session).unwrap().scene().lock().spots().to_vec();
+    assert_eq!(shown, drawn, "drawn after the drag as during it");
+
+    let thread = wb.submit_comment(session, "This whole area").unwrap();
+    let ResponseBody::Review { review } = body(bench.host.handle(
+        catchlight_editor_protocol::Request::new(9101, Command::ReviewGet { session }),
+    )) else {
+        panic!()
+    };
+    let opened = review.threads.iter().find(|t| t.thread == thread).unwrap();
+    let spot = opened.comments[0].place.clone().unwrap().spot.unwrap();
+    let wb = &bench.workbench;
+    let scene = wb.shown(session).unwrap().scene().clone();
+    let held = scene.lock();
+    let (a, b) = (
+        camera::world_at(held.camera(), held.logical_size(), from),
+        camera::world_at(held.camera(), held.logical_size(), to),
+    );
+    drop(held);
+    let close = |x: f32, y: f32| (x - y).abs() < 1e-3;
+    assert!(
+        close(spot.min[0], a.x.min(b.x)) && close(spot.max[1], a.y.max(b.y)),
+        "in world units, as the agent's own --box: {spot:?}"
+    );
+    assert!(spot.min[0] < spot.max[0] && spot.min[1] < spot.max[1]);
+    assert!(!spot.parts.is_empty(), "with the parts it covers");
+}
+
+#[test]
+fn a_press_leaves_a_point_a_small_wobble_too_and_esc_drops_a_drag() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    let at = middle(wb, session);
+
+    drag(wb, session, at, at + Vec2::new(3.0, 0.0));
+    let place = wb
+        .review_panel(session)
+        .unwrap()
+        .composer
+        .unwrap()
+        .place
+        .unwrap();
+    assert!(place.label.contains(" · spot on "), "{}", place.label);
+    let spots = wb.shown(session).unwrap().scene().lock().spots().to_vec();
+    assert_eq!(spots.len(), 1);
+    assert_eq!(spots[0][0], spots[0][1], "within 4 px it is a point");
+    wb.compose(session, None).unwrap();
+
+    // Esc drops a box being dragged: nothing opens and nothing is drawn.
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_move(session, PointerEvent::primary(at + Vec2::new(50.0, 50.0)))
+        .unwrap();
+    assert!(
+        wb.key_down(
+            session,
+            catchlight_editor_workbench::KeyEvent::plain(catchlight_editor_workbench::Key::Escape),
+        )
+        .unwrap()
+    );
+    wb.pointer_up(session, PointerEvent::primary(at + Vec2::new(50.0, 50.0)))
+        .unwrap();
+    assert!(wb.review_panel(session).unwrap().composer.is_none());
+    assert!(wb.shown(session).unwrap().scene().lock().spots().is_empty());
+
+    // Space-drag still pans.
+    let space =
+        catchlight_editor_workbench::KeyEvent::plain(catchlight_editor_workbench::Key::Space);
+    wb.key_down(session, space).unwrap();
+    let before = wb.shown(session).unwrap().scene().lock().camera();
+    drag(wb, session, at, at + Vec2::new(60.0, 0.0));
+    wb.key_up(session, space).unwrap();
+    assert_ne!(wb.shown(session).unwrap().scene().lock().camera(), before);
+    assert!(wb.review_panel(session).unwrap().composer.is_none());
+}
+
+#[test]
+fn show_draws_a_box_spot_on_both_sides_of_a_compare() {
+    let (mut bench, session, _dir) = lan();
+    bench.workbench.place_viewport([800, 600], 1.0);
+    let v1 = save_version(&mut bench, session, "before");
+    let v2 = save_version(&mut bench, session, "after");
+    let clip = put(&bench, session, "Hair", Some(v2), None, Vec::new());
+    let boxed = catchlight_editor_protocol::ReviewSpot {
+        min: [-50.0, 900.0],
+        max: [50.0, 1100.0],
+        parts: Vec::new(),
+    };
+    let asked = body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: claude(),
+        body: "This box settles sooner now.".into(),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version: Some(v2),
+        place: Some(ReviewPlace {
+            moment: Some(ClipMoment {
+                clip,
+                revision: 1,
+                from: 1.0,
+                to: None,
+            }),
+            camera: None,
+            spot: Some(boxed),
+            parts: Vec::new(),
+            compare: Some(v1),
+            nudge: None,
+        }),
+        options: Vec::new(),
+    }));
+    let ResponseBody::ReviewThread { thread } = asked else {
+        panic!()
+    };
+    bench.workbench.pump();
+    bench
+        .workbench
+        .show_place(session, thread.thread, thread.comments[0].comment)
+        .unwrap();
+    bench.settle();
+    let wb = &bench.workbench;
+    let want = [Vec2::new(-50.0, 900.0), Vec2::new(50.0, 1100.0)];
+    for which in [Which::A, Which::B] {
+        let spots = wb
+            .side_replica(session, which)
+            .unwrap()
+            .scene()
+            .lock()
+            .spots()
+            .to_vec();
+        assert_eq!(spots, [want], "drawn on {which:?} as a box");
+    }
+}

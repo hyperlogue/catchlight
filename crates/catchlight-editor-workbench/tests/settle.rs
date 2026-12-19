@@ -344,6 +344,7 @@ fn manual_mode_use_is_counted_per_project_and_kept() {
         .write(catchlight_editor_workbench::room::Remembered {
             manual_mode: true,
             notify_rounds: true,
+            left_panel: None,
         })
         .unwrap();
     let (host, storage) = gated();

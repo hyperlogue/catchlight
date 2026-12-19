@@ -144,6 +144,8 @@ pub struct ParamOption {
     pub name: String,
     pub min: f32,
     pub max: f32,
+    /// A motion response writes it.
+    pub driven: bool,
 }
 
 /// The model's params in the model's order.
@@ -157,6 +159,7 @@ pub(crate) fn param_options(replica: &Replica) -> Vec<ParamOption> {
                 name: p.name.clone(),
                 min: p.min,
                 max: p.max,
+                driven: p.driven_by.is_some(),
             })
             .collect(),
         _ => Vec::new(),

@@ -7,8 +7,8 @@
 use catchlight_core::Vec2;
 use catchlight_core::components::NodeIdx;
 use catchlight_editor_protocol::{
-    ClipMoment, Command, ErrorCode, NodeId, Reply, ResponseBody, ReviewPlace, ReviewTarget,
-    SessionId, ThreadId,
+    ClipMoment, Command, ErrorCode, NodeId, Reply, ResponseBody, ReviewPlace, ReviewSpot,
+    ReviewTarget, SessionId, ThreadId,
 };
 use catchlight_editor_room::places::{self, FrameAsk};
 use catchlight_editor_server::{Attachments, Editor, MAX_COMMENT_IMAGES};
@@ -21,7 +21,43 @@ use crate::workbench::{Refusal, Workbench};
 
 pub use catchlight_editor_room::places::{NO_CLIP_HELD, PlaceChip, SHEET_FRAMES};
 
+/// How far, in logical pixels, a press on a paused clip moves before it
+/// draws a box rather than leaving a point.
+const BOX_DRAG: f32 = 4.0;
+
+/// Points a box samples for the parts under it, along each side.
+const BOX_SAMPLES: usize = 5;
+
+/// A press with Look on a paused review clip, until it is released: a
+/// point where it stays, a box once it moves. In the viewport's logical
+/// pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Spotting {
+    from: Vec2,
+    to: Vec2,
+    moved: bool,
+}
+
 impl Replica {
+    /// The parts under the box from `a` to `b` on the frame shown, those
+    /// at its middle first, then front to back over the rest of it.
+    pub(crate) fn parts_in(&self, a: Vec2, b: Vec2) -> Vec<NodeId> {
+        let (min, max) = (a.min(b), a.max(b));
+        let mut parts = self.parts_at((min + max) * 0.5);
+        let step = (max - min) / (BOX_SAMPLES - 1) as f32;
+        for row in 0..BOX_SAMPLES {
+            for column in 0..BOX_SAMPLES {
+                let at = min + Vec2::new(step.x * column as f32, step.y * row as f32);
+                for part in self.parts_at(at) {
+                    if !parts.contains(&part) {
+                        parts.push(part);
+                    }
+                }
+            }
+        }
+        parts
+    }
+
     /// The parts under `world` on the frame shown, front to back.
     pub(crate) fn parts_at(&self, world: Vec2) -> Vec<NodeId> {
         let scene = self.scene().lock();
@@ -128,39 +164,108 @@ impl Workbench {
             .unwrap_or(ReviewTarget::Model)
     }
 
-    /// A press with Look at `world` on a paused review clip leaves a spot
-    /// there with the parts under it, and opens the composer with it.
-    /// Whether it did: a press on nothing, or on a clip playing, is not a
-    /// spot.
-    pub(crate) fn spot_press(
-        &mut self,
-        session: SessionId,
-        position: Vec2,
-    ) -> Result<bool, Refusal> {
+    /// A press with Look on a paused review clip starts a spot at
+    /// `position`: a point if it is let go where it was pressed, a box if
+    /// it is dragged. Whether it did: on a clip playing it does not.
+    pub(crate) fn spot_press(&mut self, session: SessionId, position: Vec2) -> bool {
         if !self.holds_review_clip(session)
             || self.room.instrument != crate::room::Instrument::Clip
             || self.room.look != crate::room::LookTool::Look
         {
-            return Ok(false);
+            return false;
         }
-        let Some(shown) = self.shown(session) else {
-            return Ok(false);
+        let paused = self
+            .shown(session)
+            .and_then(Replica::clip_at)
+            .is_some_and(|at| !at.playing);
+        let Some(replica) = self.replica_mut(session).filter(|_| paused) else {
+            return false;
         };
-        if shown.clip_at().is_none_or(|at| at.playing) {
-            return Ok(false);
+        replica.panels_mut().timeline.spotting = Some(Spotting {
+            from: position,
+            to: position,
+            moved: false,
+        });
+        true
+    }
+
+    /// The pressed spot follows the pointer; past a few pixels it is a
+    /// box, drawn as it is dragged. Whether a spot was pressed.
+    pub(crate) fn spot_move(&mut self, session: SessionId, position: Vec2) -> bool {
+        let Some(spotting) = self
+            .replica_mut(session)
+            .and_then(|r| r.panels_mut().timeline.spotting.as_mut())
+        else {
+            return false;
+        };
+        spotting.to = position;
+        spotting.moved |= (position - spotting.from).length() >= BOX_DRAG;
+        self.follow_spots();
+        true
+    }
+
+    /// The pressed spot is let go at `position`: a point leaves a spot on
+    /// the part under it, a box a spot round what it covers, and either
+    /// opens the composer with it. A point on nothing selects nothing.
+    /// `None` while no spot was pressed.
+    pub(crate) fn spot_release(
+        &mut self,
+        session: SessionId,
+        position: Vec2,
+    ) -> Option<Result<(), Refusal>> {
+        let mut spotting = self
+            .replica_mut(session)?
+            .panels_mut()
+            .timeline
+            .spotting
+            .take()?;
+        spotting.to = position;
+        spotting.moved |= (position - spotting.from).length() >= BOX_DRAG;
+        Some(self.leave_spot(session, spotting))
+    }
+
+    /// A press that was not let go leaves nothing, as Esc and losing the
+    /// window do. Whether one was pressed.
+    pub(crate) fn cancel_spot(&mut self, session: SessionId) -> bool {
+        let pressed = self
+            .replica_mut(session)
+            .and_then(|r| r.panels_mut().timeline.spotting.take())
+            .is_some();
+        if pressed {
+            self.follow_spots();
         }
-        let world = shown.world_at(position);
-        let parts = shown.parts_at(world);
-        let Some(front) = parts.first().cloned() else {
-            return Ok(false);
+        pressed
+    }
+
+    fn leave_spot(&mut self, session: SessionId, spotting: Spotting) -> Result<(), Refusal> {
+        let shown = self.shown(session).ok_or_else(|| no_session(session))?;
+        let spot = if spotting.moved {
+            let (a, b) = (shown.world_at(spotting.from), shown.world_at(spotting.to));
+            ReviewSpot {
+                min: a.min(b).into(),
+                max: a.max(b).into(),
+                parts: shown.parts_in(a, b),
+            }
+        } else {
+            let world = shown.world_at(spotting.from);
+            places::spot_at(world.into(), shown.parts_at(world))
+        };
+        let Some(front) = spot.parts.first().cloned() else {
+            if !spotting.moved {
+                self.follow_spots();
+                return self.select_shown(session, None);
+            }
+            let mut place = self.place_now(session)?;
+            place.spot = Some(spot);
+            let target = self.shown_target(session);
+            return self.open_placed(session, target, place);
         };
         let mut place = self.place_now(session)?;
-        place.spot = Some(places::spot_at(world.into(), parts));
+        place.spot = Some(spot);
         if let Some(shown) = self.shown_mut(session) {
             shown.set_selection(Some(front.clone()));
         }
-        self.open_placed(session, ReviewTarget::Node { node: front }, place)?;
-        Ok(true)
+        self.open_placed(session, ReviewTarget::Node { node: front }, place)
     }
 
     /// Plays the place a comment names: its clip, paused at its moment or
@@ -261,8 +366,9 @@ impl Workbench {
         Ok(())
     }
 
-    /// The spots to draw: the one the composer holds, and those of the
-    /// thread being read on the clip held.
+    /// The spots to draw on every view the held clip plays on: the one
+    /// being pressed, the one the composer holds, and those of the thread
+    /// being read on that clip.
     pub(crate) fn follow_spots(&mut self) {
         let sessions: Vec<SessionId> = self.replicas.keys().copied().collect();
         for session in sessions {
@@ -278,13 +384,21 @@ impl Workbench {
                     ClipRef::Review(clip) => Some(clip),
                     ClipRef::Animation(_) => None,
                 });
-            let mut spots: Vec<Vec2> = Vec::new();
+            let corners = |spot: &ReviewSpot| [Vec2::from(spot.min), Vec2::from(spot.max)];
+            let mut spots: Vec<[Vec2; 2]> = Vec::new();
             if let Some(held) = held {
                 let review = &replica.panels.review;
+                if let Some(spotting) = replica.panels.timeline.spotting
+                    && spotting.moved
+                    && let Some(shown) = self.shown(session)
+                {
+                    let (a, b) = (shown.world_at(spotting.from), shown.world_at(spotting.to));
+                    spots.push([a.min(b), a.max(b)]);
+                }
                 if let Some(place) = &review.placing
                     && let Some(spot) = &place.spot
                 {
-                    spots.push(Vec2::from(spot.min));
+                    spots.push(corners(spot));
                 }
                 if let Some(focused) = review.focused {
                     let read = self.review_of(session);
@@ -296,28 +410,49 @@ impl Workbench {
                                 .filter_map(|c| c.place.as_ref())
                                 .filter(|p| p.moment.is_some_and(|m| m.clip == held))
                                 .filter_map(|p| p.spot.as_ref())
-                                .map(|spot| Vec2::from(spot.min)),
+                                .map(corners),
                         );
                     }
                 }
             }
             let marks = self.check_boxes(session);
-            if let Some(shown) = self.shown(session) {
-                let scene = shown.scene();
-                let (stale_spots, stale_marks) = {
-                    let scene = scene.lock();
-                    (
-                        scene.spots() != spots.as_slice(),
-                        scene.marks() != marks.as_slice(),
-                    )
+            let mut scenes = self.held_scenes(session);
+            if let Some(shown) = self.shown(session)
+                && !scenes.iter().any(|scene| scene.same(shown.scene()))
+            {
+                scenes.push(shown.scene().clone());
+            }
+            let shown = self.shown(session).map(|shown| shown.scene().clone());
+            let mut stale = false;
+            for scene in &scenes {
+                // The checks' boxes are the view shown's alone.
+                let marks = if shown.as_ref().is_some_and(|s| s.same(scene)) {
+                    marks.clone()
+                } else {
+                    Vec::new()
                 };
-                if stale_spots || stale_marks {
+                let changed = {
+                    let held = scene.lock();
+                    held.spots() != spots.as_slice() || held.marks() != marks.as_slice()
+                };
+                if changed {
+                    let spots = spots.clone();
                     scene.change(|scene| {
                         scene.set_spots(spots);
                         scene.set_marks(marks);
                     });
-                    self.changes.bump();
+                    stale = true;
                 }
+            }
+            if let Some(live) = self.replica(session).map(|r| r.scene().clone())
+                && !scenes.iter().any(|scene| scene.same(&live))
+                && !live.lock().spots().is_empty()
+            {
+                live.change(|scene| scene.set_spots(Vec::new()));
+                stale = true;
+            }
+            if stale {
+                self.changes.bump();
             }
         }
     }

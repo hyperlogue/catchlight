@@ -43,8 +43,9 @@ pub struct Scene {
     sweep: Option<Sweep>,
     /// A clip holding the puppet, in place of posing.
     clip: Option<ClipPlay>,
-    /// Spots on show, in world units.
-    spots: Vec<Vec2>,
+    /// Spots on show, each its two corners in world units; a point has
+    /// them equal.
+    spots: Vec<[Vec2; 2]>,
     /// Boxes round problems a check found, in world units.
     marks: Vec<[Vec2; 2]>,
     nudge: NudgeMarks,
@@ -394,8 +395,9 @@ impl Scene {
         Some(result)
     }
 
-    /// The spots drawn over the frame, in world units.
-    pub fn spots(&self) -> &[Vec2] {
+    /// The spots drawn over the frame, each its two corners in world
+    /// units; a point has them equal.
+    pub fn spots(&self) -> &[[Vec2; 2]] {
         &self.spots
     }
 
@@ -411,7 +413,7 @@ impl Scene {
         }
     }
 
-    pub(crate) fn set_spots(&mut self, spots: Vec<Vec2>) {
+    pub(crate) fn set_spots(&mut self, spots: Vec<[Vec2; 2]>) {
         if self.spots != spots {
             self.spots = spots;
             self.frame_wanted = true;

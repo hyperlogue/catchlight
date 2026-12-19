@@ -134,11 +134,12 @@ fn manual_mode_brings_the_authoring_chrome_back_and_takes_it_away() {
     assert_eq!(workspace.side, SidePanel::Review, "the conversation rail");
     assert_eq!(workspace.dock, DockPanel::Timeline, "Clip first");
     assert_eq!(
-        layout.rail.map(|b| b.label),
-        ["Look", "Nudge", "Inspect"],
-        "no Markup or Compare yet"
+        layout.tools.map(|b| b.label),
+        ["Look", "Nudge"],
+        "Inspect is a section of the left panel, not a tool"
     );
-    assert!(layout.rail[0].active && !layout.inspect && layout.nudge.is_none());
+    assert!(layout.tools[0].active && !layout.inspect && layout.nudge.is_none());
+    assert!(!layout.clip_rail, "no clip held, no rail");
     assert_eq!(
         layout
             .instruments
@@ -155,6 +156,15 @@ fn manual_mode_brings_the_authoring_chrome_back_and_takes_it_away() {
     );
     let canvas = wb.canvas_chrome();
     assert!(canvas.modes.is_none() && canvas.tools.is_none());
+    assert_eq!(
+        canvas.look.map(|tools| tools.map(|t| (t.label, t.pressed))),
+        Some([("Look", Some(true)), ("Nudge", Some(false))]),
+        "the look tools over the viewport"
+    );
+    assert!(
+        canvas.scene_label.is_none(),
+        "the status bar names the selection"
+    );
     let menus = wb.menus();
     let file = actions(&menus.file);
     assert!(!file.contains(&WindowAction::ImportArtwork));
@@ -296,7 +306,12 @@ fn outside_manual_mode_shortcuts_and_presses_never_edit() {
 
     // Look picks and pans; it never moves what it picked.
     assert!(key(wb, Key::Char('i'), Modifiers::NONE));
-    assert_eq!(wb.look_tool(), LookTool::Inspect);
+    assert!(wb.inspect_open(), "I unfolds Inspect");
+    assert_eq!(wb.look_tool(), LookTool::Look, "and leaves the tool");
+    assert!(key(wb, Key::Char('i'), Modifiers::NONE));
+    assert!(!wb.inspect_open(), "and folds it again");
+    assert!(key(wb, Key::Char('n'), Modifiers::NONE));
+    assert_eq!(wb.look_tool(), LookTool::Nudge);
     assert!(key(wb, Key::Char('v'), Modifiers::NONE));
     assert_eq!(wb.look_tool(), LookTool::Look);
     wb.select(session, None).unwrap();
@@ -709,6 +724,7 @@ fn the_pose_instrument_lists_controls_first_and_never_edits() {
         all.folds && !all.open && all.rows.is_empty(),
         "raw params wait"
     );
+    assert!(pose.sections[..3].iter().all(|s| s.folds && s.open));
 
     let before = rev(wb, session);
     let input = controls.rows[0].input.clone();
@@ -731,6 +747,13 @@ fn the_pose_instrument_lists_controls_first_and_never_edits() {
             .all(|r| matches!(r.input, PoseInput::Param(_)))
     );
     assert_eq!(rev(wb, session), before, "posing is never an edit");
+
+    // A group folds to its title.
+    wb.replica_mut(session)
+        .unwrap()
+        .fold_pose_group(PoseKind::Expressions, false);
+    let expressions = &wb.pose_view(session).unwrap().sections[1];
+    assert!(!expressions.open && expressions.rows.is_empty());
 }
 
 #[test]
@@ -738,8 +761,18 @@ fn inspect_reads_the_tree_and_hides_in_the_view_only() {
     let (mut bench, session) = room();
     let wb = &mut bench.workbench;
     let shirt = shirt(wb, session);
+    assert!(
+        !wb.workspace(session).unwrap().room.unwrap().inspect,
+        "folded by default"
+    );
     wb.window_action(WindowAction::Inspect).unwrap();
     assert!(wb.workspace(session).unwrap().room.unwrap().inspect);
+    let view_menu: Vec<_> = wb.menus().view.into_iter().flatten().collect();
+    let entry = view_menu
+        .iter()
+        .find(|c| c.action == WindowAction::Inspect)
+        .unwrap();
+    assert_eq!(entry.pressed, Some(true), "View → Inspect shows it open");
     wb.inspect_select(session, &shirt).unwrap();
     let view = wb.inspect_view(session).unwrap();
     let row = view.rows.iter().find(|r| r.node == shirt).unwrap();
@@ -773,4 +806,104 @@ fn inspect_reads_the_tree_and_hides_in_the_view_only() {
     assert_eq!(rev(wb, session), before, "hiding is never an edit");
     wb.set_hidden(session, &shirt, false).unwrap();
     assert!(!wb.replica(session).unwrap().hidden(&shirt));
+}
+
+/// Lan, copied to pose, with the review room around her.
+fn lan_room() -> (Bench, SessionId, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lan.clm");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm"),
+        &file,
+    )
+    .unwrap();
+    let (host, storage) = granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
+    let session = common::open_copy(&mut bench, &file);
+    (bench, session, dir)
+}
+
+#[test]
+fn every_param_leaves_out_what_motion_responses_write() {
+    let (mut bench, session, _dir) = lan_room();
+    let ResponseBody::Params { params } = common::body(
+        bench
+            .host
+            .handle(Request::new(9200, Command::ParamList { session })),
+    ) else {
+        panic!("a param list")
+    };
+    let driven: Vec<String> = params
+        .iter()
+        .filter(|p| p.driven_by.is_some())
+        .map(|p| p.name.clone())
+        .collect();
+    assert!(!driven.is_empty(), "Lan's hair follows motion");
+    let wb = &mut bench.workbench;
+    wb.replica_mut(session).unwrap().set_pose_all(true);
+    let all = wb.pose_view(session).unwrap().sections[3].clone();
+    assert!(!all.rows.is_empty());
+    assert!(
+        all.rows.iter().all(|row| !driven.contains(&row.label)),
+        "nobody poses a param that follows motion"
+    );
+    assert_eq!(
+        all.rows.len(),
+        params.len() - driven.len(),
+        "every other param stays"
+    );
+}
+
+#[test]
+fn the_pose_filter_finds_rows_in_every_group_and_hides_empty_groups() {
+    let (mut bench, session, _dir) = lan_room();
+    let wb = &mut bench.workbench;
+    wb.choose_instrument(Instrument::Pose);
+    wb.set_pose_search(session, "HEAD");
+    let pose = wb.pose_view(session).unwrap();
+    assert_eq!(pose.search, "HEAD");
+    assert!(pose.no_match.is_none());
+    let kinds: Vec<PoseKind> = pose.sections.iter().map(|s| s.kind).collect();
+    assert!(kinds.contains(&PoseKind::Controls), "head_yaw and its kin");
+    assert!(kinds.contains(&PoseKind::All), "folded All is searched too");
+    for section in &pose.sections {
+        assert!(section.open && !section.folds && !section.rows.is_empty());
+        assert!(
+            section
+                .rows
+                .iter()
+                .all(|row| row.label.to_lowercase().contains("head")),
+            "{:?}",
+            section.kind
+        );
+    }
+
+    wb.set_pose_search(session, "no such control");
+    let pose = wb.pose_view(session).unwrap();
+    assert!(pose.sections.is_empty(), "empty groups are hidden");
+    assert!(pose.no_match.is_some());
+
+    wb.set_pose_search(session, "");
+    let pose = wb.pose_view(session).unwrap();
+    assert_eq!(pose.sections.len(), 4);
+    assert!(!pose.sections[3].open, "All folds again");
+}
+
+#[test]
+fn the_left_panels_width_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut bench, _session) = room();
+    let wb = &mut bench.workbench;
+    wb.set_window_memory(Some(WindowMemory::in_dir(dir.path())));
+    assert_eq!(wb.left_panel_width(), None);
+    wb.remember_left_panel(312);
+    assert_eq!(
+        WindowMemory::in_dir(dir.path()).read().left_panel,
+        Some(312)
+    );
+    let (mut next, _) = room();
+    next.workbench
+        .set_window_memory(Some(WindowMemory::in_dir(dir.path())));
+    assert_eq!(next.workbench.left_panel_width(), Some(312));
 }

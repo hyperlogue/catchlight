@@ -19,6 +19,7 @@ pub mod pose;
 pub mod round;
 pub mod rounds;
 pub mod settings;
+pub mod shelf;
 pub mod usage;
 pub mod view;
 
@@ -42,21 +43,20 @@ pub const MESH_DRAFT_OPEN: &str =
 /// Why an authoring action waits for manual mode.
 pub const MANUAL_ONLY: &str = "Turn on Manual mode to edit the model by hand.";
 
-/// The look tools on the review room's left rail. None of them edits the
+/// The look tools at the viewport's top-left corner. Neither edits the
 /// model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LookTool {
-    /// Camera navigation and selection.
+    /// Camera navigation and selection; on a paused review clip a press
+    /// leaves a point spot and a drag a box.
     #[default]
     Look,
     /// Drags the art into the shape it should take at a paused moment or
     /// a pose, as scratch a comment carries ([`nudge`]).
     Nudge,
-    /// The model's tree and the selection's properties, read-only.
-    Inspect,
 }
 
-/// What Inspect shows.
+/// What Inspect, atop the left panel, shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum InspectTab {
     /// The model's tree and the selection's properties.
@@ -66,7 +66,8 @@ pub enum InspectTab {
     History,
 }
 
-/// The review room's instruments, in the dock under the viewport.
+/// The review room's instruments, the tabs under Inspect in the left
+/// panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Instrument {
     /// The clip timeline: the round's review clips and the model's
@@ -84,6 +85,10 @@ pub enum Instrument {
 pub(crate) struct Room {
     pub manual: bool,
     pub look: LookTool,
+    /// Inspect, atop the left panel, is unfolded.
+    pub inspect: bool,
+    /// The left panel's width the person chose, in logical pixels.
+    pub left_panel: Option<u32>,
     pub inspect_tab: InspectTab,
     pub instrument: Instrument,
     /// The connect card is open.
@@ -117,7 +122,7 @@ pub struct ManualSwitch {
     pub title: &'static str,
 }
 
-/// One button of the review room's left rail.
+/// One of the look tools at the viewport's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RailButton {
     pub tool: LookTool,
@@ -129,12 +134,16 @@ pub struct RailButton {
     pub active: bool,
 }
 
-/// What the review room lays out around the viewport, outside manual mode.
+/// What the review room lays out around the viewport, outside manual mode:
+/// the left panel with Inspect folded atop the Clip and Pose tabs, the
+/// look tools over the viewport, and the held clip's rail under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomLayout {
-    pub rail: [RailButton; 3],
-    /// Inspect shows beside the rail.
+    pub tools: [RailButton; 2],
+    /// Inspect is unfolded.
     pub inspect: bool,
+    /// Folds and unfolds Inspect, with its key.
+    pub inspect_title: &'static str,
     /// Inspect's Model and History tabs.
     pub inspect_tabs: Vec<crate::modes::workspace::TabButton<InspectTab>>,
     pub inspect_tab: InspectTab,
@@ -142,6 +151,9 @@ pub struct RoomLayout {
     pub instrument: Instrument,
     /// Over the viewport while Nudge is the look tool.
     pub nudge: Option<nudge::NudgeBar>,
+    /// A clip is held: its title, transport and timeline show in the rail
+    /// under the viewport. With none, there is no rail.
+    pub clip_rail: bool,
 }
 
 /// The window actions only manual mode takes: they change the model by
@@ -185,7 +197,7 @@ impl Room {
             attention: false,
         };
         RoomLayout {
-            rail: [
+            tools: [
                 rail(
                     LookTool::Look,
                     WindowAction::Look,
@@ -200,15 +212,13 @@ impl Room {
                     "arrow",
                     "Nudge: drag the art into the shape you want, for a comment (N)",
                 ),
-                rail(
-                    LookTool::Inspect,
-                    WindowAction::Inspect,
-                    "Inspect",
-                    "search",
-                    "Inspect: the model's tree and properties, read-only (I)",
-                ),
             ],
-            inspect: self.look == LookTool::Inspect,
+            inspect: self.inspect,
+            inspect_title: if self.inspect {
+                "Fold Inspect (I)"
+            } else {
+                "Inspect the model's parts and history, read-only (I)"
+            },
             inspect_tabs: vec![
                 inspect_tab(InspectTab::Model, "Model"),
                 inspect_tab(InspectTab::History, "History"),
@@ -220,6 +230,7 @@ impl Room {
             ],
             instrument: self.instrument,
             nudge: None,
+            clip_rail: false,
         }
     }
 }
@@ -277,6 +288,7 @@ impl Workbench {
             .map_or_else(Remembered::default, WindowMemory::read);
         self.room.memory = memory;
         self.room.quiet = !remembered.notify_rounds;
+        self.room.left_panel = remembered.left_panel;
         if remembered.manual_mode != self.room.manual {
             // Remembered, so nothing is left in an editing mode to refuse.
             self.switch_manual(remembered.manual_mode, false).ok();
@@ -288,6 +300,7 @@ impl Workbench {
         let remembered = Remembered {
             manual_mode: self.room.manual,
             notify_rounds: !self.room.quiet,
+            left_panel: self.room.left_panel,
         };
         if let Some(memory) = &self.room.memory
             && let Err(error) = memory.write(remembered)
@@ -356,7 +369,7 @@ impl Workbench {
         Err(Refusal::new(ErrorCode::BadRequest, MANUAL_ONLY))
     }
 
-    /// Picks a look tool on the rail.
+    /// Picks a look tool.
     pub fn choose_look_tool(&mut self, tool: LookTool) {
         self.room.look = tool;
         self.chosen.focus = false;
@@ -369,14 +382,48 @@ impl Workbench {
         self.room.look
     }
 
-    /// Shows Inspect's model or its history.
+    /// Shows Inspect's model or its history, unfolding it.
     pub fn choose_inspect_tab(&mut self, tab: InspectTab) {
         self.room.inspect_tab = tab;
+        self.room.inspect = true;
         self.changes.bump();
     }
 
-    /// Shows an instrument in the dock, opening it. Posing by hand takes
-    /// the puppet back from a clip holding it.
+    /// Unfolds or folds Inspect atop the left panel.
+    pub fn set_inspect_open(&mut self, open: bool) {
+        if self.room.inspect != open {
+            self.room.inspect = open;
+            self.changes.bump();
+        }
+    }
+
+    /// Inspect's key and its View menu entry.
+    pub fn toggle_inspect(&mut self) {
+        self.set_inspect_open(!self.room.inspect);
+    }
+
+    #[must_use]
+    pub const fn inspect_open(&self) -> bool {
+        self.room.inspect
+    }
+
+    /// The review room's left panel's width as last chosen, in logical
+    /// pixels; `None` for its default.
+    #[must_use]
+    pub const fn left_panel_width(&self) -> Option<u32> {
+        self.room.left_panel
+    }
+
+    /// Remembers the left panel's width across runs.
+    pub fn remember_left_panel(&mut self, width: u32) {
+        if self.room.left_panel != Some(width) {
+            self.room.left_panel = Some(width);
+            self.remember_window();
+        }
+    }
+
+    /// Shows an instrument's tab in the left panel. Posing by hand takes
+    /// the puppet back from a clip holding it, so the clip's rail goes.
     pub fn choose_instrument(&mut self, instrument: Instrument) {
         if instrument == Instrument::Pose
             && let Some(session) = self.active()
@@ -384,7 +431,6 @@ impl Workbench {
             self.release_clip(session).ok();
         }
         self.room.instrument = instrument;
-        self.chosen.dock_open = true;
         self.changes.bump();
     }
 
@@ -393,6 +439,9 @@ impl Workbench {
     pub fn room_layout(&self) -> Option<RoomLayout> {
         (!self.room.manual).then(|| RoomLayout {
             nudge: self.nudge_bar(),
+            clip_rail: self
+                .active()
+                .is_some_and(|session| self.holds_clip(session)),
             ..self.room.layout()
         })
     }

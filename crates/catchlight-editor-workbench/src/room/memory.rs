@@ -16,6 +16,9 @@ pub struct Remembered {
     /// A desktop notification tells of a round or a question that lands
     /// while the window is in the background.
     pub notify_rounds: bool,
+    /// The review room's left panel's width, in logical pixels, once the
+    /// person dragged it.
+    pub left_panel: Option<u32>,
 }
 
 impl Default for Remembered {
@@ -23,6 +26,7 @@ impl Default for Remembered {
         Self {
             manual_mode: false,
             notify_rounds: true,
+            left_panel: None,
         }
     }
 }
@@ -70,6 +74,10 @@ impl WindowMemory {
         Remembered {
             manual_mode: flag("manual_mode", false),
             notify_rounds: flag("notify_rounds", true),
+            left_panel: value
+                .get("left_panel")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|width| u32::try_from(width).ok()),
         }
     }
 
@@ -78,6 +86,7 @@ impl WindowMemory {
             "format": FORMAT,
             "manual_mode": remembered.manual_mode,
             "notify_rounds": remembered.notify_rounds,
+            "left_panel": remembered.left_panel,
         });
         let bytes = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
         keep(&self.dir, FILE, &bytes)

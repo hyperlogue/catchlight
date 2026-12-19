@@ -90,7 +90,9 @@ pub fn chip(
     }
     // A nudge's parts are the ones it nudged, named already.
     let spot = place.spot.as_ref().filter(|_| place.nudge.is_none());
-    if let Some(spot) = spot {
+    if spot.is_some_and(|spot| spot.min != spot.max) {
+        label.push_str(" · box");
+    } else if let Some(spot) = spot {
         let parts: Vec<String> = spot.parts.iter().take(2).map(&name).collect();
         if parts.is_empty() {
             label.push_str(" · spot");
