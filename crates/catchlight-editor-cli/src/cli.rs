@@ -304,6 +304,12 @@ pub enum Cmd {
     /// what the character is for and the budget of paid image requests.
     /// Read it at the start of work on a character.
     Brief(brief::BriefArgs),
+    /// How much the person used the Editor's manual mode, as it counted on
+    /// this computer. Read it only when asked.
+    Usage {
+        #[command(subcommand)]
+        action: crate::usage::UsageCmd,
+    },
     /// The person's taste note, kept in their configuration folder and in
     /// no project. Read it at the start of every character.
     Taste {

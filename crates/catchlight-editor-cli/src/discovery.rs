@@ -32,3 +32,20 @@ pub fn default_connection_path() -> Option<PathBuf> {
     }?;
     Some(base.join(EDITOR_DIR).join(CONNECTION_FILE))
 }
+
+/// `<base>/catchlight`, the editor's per-user state directory (see the
+/// server's `state_dir.rs`). `CATCHLIGHT_STATE_DIR` replaces it whole.
+pub fn state_dir(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let absolute = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    if let Some(dir) = absolute("CATCHLIGHT_STATE_DIR") {
+        return Some(dir);
+    }
+    let base = if cfg!(windows) {
+        absolute("LOCALAPPDATA")?
+    } else if cfg!(target_os = "macos") {
+        absolute("HOME")?.join("Library/Application Support")
+    } else {
+        absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?
+    };
+    Some(base.join("catchlight"))
+}

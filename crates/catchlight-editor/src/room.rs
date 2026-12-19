@@ -1,11 +1,12 @@
 //! The review room's own chrome: the rounds strip and the Manual mode
-//! switch in the top bar, the look rail at the left, and the connect card.
+//! switch in the top bar, the look rail at the left, the connect card and
+//! the settings.
 
 use catchlight_editor_workbench::chrome::WindowAction;
-use catchlight_editor_workbench::room::connect::CopyBlock;
+use catchlight_editor_workbench::room::connect::{CopyBlock, InstallStep};
 use catchlight_editor_workbench::room::rounds::{RoundsStrip, SavedBy};
 use catchlight_editor_workbench::room::view::{Side, Which};
-use catchlight_editor_workbench::room::{ConnectCard, ManualSwitch, RoomLayout};
+use catchlight_editor_workbench::room::{ConnectCard, ManualSwitch, RoomLayout, SettingsView};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, ElementId, InteractiveElement as _,
@@ -139,8 +140,9 @@ impl Shell {
         rail.into_any_element()
     }
 
-    /// How to attach an agent: the skill, the prompt to paste and where
-    /// this editor's door is. The Editor never starts an agent itself.
+    /// How to attach an agent: the CLI and the skill, each found or with the
+    /// command that installs it, the prompt to paste and where this
+    /// editor's door is. The Editor never starts an agent itself.
     pub(crate) fn connect_card(
         &self,
         card: Option<&ConnectCard>,
@@ -172,6 +174,22 @@ impl Shell {
                         )
                 }))
         };
+        let connected =
+            row()
+                .gap(px(6.0))
+                .items_center()
+                .child(div().flex_none().size(px(7.0)).rounded_full().bg(
+                    if card.connected.is_some() {
+                        t.ok
+                    } else {
+                        t.text_dim
+                    },
+                ))
+                .child(Label::new(
+                    card.connected
+                        .clone()
+                        .unwrap_or_else(|| card.not_connected.clone()),
+                ));
         let close = card.close;
         let modal = Modal::new("connect-card", card.title)
             .wide(true)
@@ -183,7 +201,9 @@ impl Shell {
                     .gap(px(14.0))
                     .w_full()
                     .child(Label::new(card.text.clone()))
-                    .child(copy_block("connect skill", &card.skill, cx))
+                    .child(connected)
+                    .child(install_step("connect cli", &card.cli, cx))
+                    .child(install_step("connect skill", &card.skill, cx))
                     .child(copy_block("connect prompt", &card.prompt, cx))
                     .children(card.taste.as_ref().map(|taste| {
                         column()
@@ -223,6 +243,105 @@ impl Shell {
                     .variant(ButtonVariant::Primary)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.act(cx, catchlight_editor_workbench::Workbench::close_connect);
+                    })),
+            );
+        Some(modal.into_any_element())
+    }
+
+    /// The window's settings: notifications of rounds, and the manual mode
+    /// use with its clear button.
+    pub(crate) fn settings_dialog(
+        &self,
+        settings: Option<&SettingsView>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let settings = settings?;
+        let t = &TOKENS;
+        let usage = &settings.usage;
+        let projects = column()
+            .gap(px(2.0))
+            .children(usage.projects.iter().map(|project| {
+                row()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(150.0))
+                            .text_color(t.text_secondary)
+                            .child(project.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(t.text_dim)
+                            .child(project.counted.clone()),
+                    )
+            }));
+        let modal = Modal::new("settings", settings.title)
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.act(cx, catchlight_editor_workbench::Workbench::close_settings);
+            }))
+            .child(
+                column()
+                    .gap(px(16.0))
+                    .w_full()
+                    .child(
+                        column()
+                            .gap(px(4.0))
+                            .child(
+                                Toggle::new("notify-rounds", settings.notify.label)
+                                    .on(settings.notify.on)
+                                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        this.act(cx, |workbench| {
+                                            workbench.set_round_notifications(on);
+                                        });
+                                    })),
+                            )
+                            .child(Label::hint(settings.notify.hint).small(true)),
+                    )
+                    .child(
+                        column()
+                            .gap(px(6.0))
+                            .child(Label::new(usage.heading).small(true).color(t.text_dim))
+                            .child(
+                                row()
+                                    .gap(px(8.0))
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Label::new(usage.summary.clone())),
+                                    )
+                                    .child(
+                                        Button::new("usage-clear", usage.clear)
+                                            .compact(true)
+                                            .disabled(!usage.can_clear)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.act(
+                                                    cx,
+                                                    catchlight_editor_workbench::Workbench::clear_usage,
+                                                );
+                                            })),
+                                    ),
+                            )
+                            .children(
+                                usage
+                                    .kinds
+                                    .clone()
+                                    .map(|kinds| Label::hint(kinds).small(true)),
+                            )
+                            .child(projects)
+                            .child(Label::hint(usage.note.clone()).small(true)),
+                    ),
+            )
+            .footer(
+                Button::new("settings-close", settings.close)
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(cx, catchlight_editor_workbench::Workbench::close_settings);
                     })),
             );
         Some(modal.into_any_element())
@@ -296,6 +415,39 @@ fn round_chip(
                     .child(side.letter()),
             )
         })
+}
+
+/// A step that needs something installed: what was found, or that it is
+/// missing with the command that installs it.
+fn install_step(key: &'static str, step: &InstallStep, cx: &mut Context<Shell>) -> AnyElement {
+    let t = &TOKENS;
+    let mut column = column().gap(px(4.0)).child(
+        Label::new(step.heading.clone())
+            .small(true)
+            .color(t.text_dim),
+    );
+    if let Some(done) = &step.done {
+        column = column.child(
+            row()
+                .gap(px(6.0))
+                .items_center()
+                .child(Icon::Check.sized(px(12.0)).text_color(t.ok))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.0))
+                        .text_color(t.text_secondary)
+                        .child(done.clone()),
+                ),
+        );
+    } else {
+        column = column
+            .children(step.missing.map(Label::warning))
+            .child(copy_block(key, &step.fix, cx))
+            .child(Label::hint(step.hint.clone()).small(true));
+    }
+    column.into_any_element()
 }
 
 /// A block of text to copy, under its heading, with a copy button.

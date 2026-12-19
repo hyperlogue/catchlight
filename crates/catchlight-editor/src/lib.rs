@@ -40,9 +40,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use catchlight_editor_protocol::CONNECTION_ENV;
 use catchlight_editor_server::connection::{Connection, default_connection_path};
 use catchlight_editor_server::launch::{Found, find};
-use catchlight_editor_workbench::room::{DoorAddress, WindowMemory};
+use catchlight_editor_workbench::room::{DoorAddress, UsageFile, WindowMemory};
 use catchlight_editor_workbench::{Door, DoorOptions, hand_over_to, native_host};
 use catchlight_ui::gpui::{Pixels, Size, px, size};
 
@@ -143,11 +144,13 @@ fn handed_model<'a>(
     }
 }
 
-/// Where the connect card says agents reach this editor.
-fn address(door: &Door) -> DoorAddress {
+/// Where the connect card says agents reach this editor. Agents find a
+/// connection file in its default place without being told.
+fn address(door: &Door, found_by_default: bool) -> DoorAddress {
     DoorAddress {
         url: door.url().to_owned(),
         connection: door.connection().to_path_buf(),
+        found_by_default,
     }
 }
 
@@ -172,6 +175,7 @@ impl Started {
         unshown
             .workbench
             .set_window_memory(WindowMemory::for_user());
+        unshown.workbench.set_usage_file(UsageFile::for_user());
         let door = Door::open(
             host,
             &DoorOptions {
@@ -182,7 +186,10 @@ impl Started {
         )
         .map_err(|e| format!("listening on 127.0.0.1: {e}"))?;
         drop(lock);
-        unshown.workbench.set_door(Some(address(&door)));
+        let found_by_default = std::env::var_os(CONNECTION_ENV).is_none();
+        unshown
+            .workbench
+            .set_door(Some(address(&door, found_by_default)));
         eprintln!("{NAME}: agents' door at {}", door.url());
         eprintln!(
             "{NAME}: connection recorded in {}",
@@ -215,7 +222,7 @@ impl Started {
             Some(unshown.workbench.on_launch()),
         )
         .map_err(|e| format!("listening on 127.0.0.1: {e}"))?;
-        unshown.workbench.set_door(Some(address(&door)));
+        unshown.workbench.set_door(Some(address(&door, false)));
         Ok((
             Self {
                 door,
@@ -250,7 +257,10 @@ impl Started {
                 async {}
             })
             .detach();
+            // Names the app on its notifications; Windows shows none without it.
+            cx.set_app_identity(APP_ID, "Catchlight Editor");
             let bench = Bench::over(unshown, cx);
+            notifications(&bench, cx);
             let opened = catchlight_ui::open_window(
                 "Catchlight Editor",
                 Some(MIN_SIZE),
@@ -306,6 +316,31 @@ impl Started {
         });
         ExitCode::SUCCESS
     }
+}
+
+/// The bundle identifier the macOS app is signed with, and the Windows
+/// `AppUserModelID`.
+const APP_ID: &str = "tech.hyperlogue.catchlight.editor";
+
+/// A click on a notification shows what it told of; quitting keeps the
+/// manual mode use counted so far.
+fn notifications(bench: &catchlight_ui::gpui::Entity<Bench>, cx: &mut catchlight_ui::gpui::App) {
+    let clicked = bench.downgrade();
+    cx.on_system_notification_response(move |response, cx| {
+        clicked
+            .update(cx, |bench, cx| {
+                bench.act(cx, |workbench| workbench.open_notified(&response.tag));
+            })
+            .ok();
+    });
+    let quitting = bench.downgrade();
+    cx.on_app_quit(move |cx| {
+        quitting
+            .update(cx, |bench, _| bench.workbench_mut().flush_usage())
+            .ok();
+        async {}
+    })
+    .detach();
 }
 
 /// Closes the agents' door, removing its record.

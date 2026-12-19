@@ -9,10 +9,22 @@ const FILE: &str = "window.json";
 const FORMAT: u64 = 1;
 
 /// The window's remembered state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Remembered {
     /// Manual mode was on when the window last changed it.
     pub manual_mode: bool,
+    /// A desktop notification tells of a round or a question that lands
+    /// while the window is in the background.
+    pub notify_rounds: bool,
+}
+
+impl Default for Remembered {
+    fn default() -> Self {
+        Self {
+            manual_mode: false,
+            notify_rounds: true,
+        }
+    }
 }
 
 /// Where the window's state is kept.
@@ -49,23 +61,33 @@ impl WindowMemory {
         if value.get("format").and_then(serde_json::Value::as_u64) != Some(FORMAT) {
             return Remembered::default();
         }
-        Remembered {
-            manual_mode: value
-                .get("manual_mode")
+        let flag = |key: &str, default: bool| {
+            value
+                .get(key)
                 .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
+                .unwrap_or(default)
+        };
+        Remembered {
+            manual_mode: flag("manual_mode", false),
+            notify_rounds: flag("notify_rounds", true),
         }
     }
 
     pub fn write(&self, remembered: Remembered) -> io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
         let value = serde_json::json!({
             "format": FORMAT,
             "manual_mode": remembered.manual_mode,
+            "notify_rounds": remembered.notify_rounds,
         });
         let bytes = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
-        replace(&self.path(), &bytes)
+        keep(&self.dir, FILE, &bytes)
     }
+}
+
+/// Keeps `bytes` as `file` in `dir`, making `dir` first.
+pub fn keep(dir: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    replace(&dir.join(file), bytes)
 }
 
 /// Writes beside the file and renames over it, so a write cut short never

@@ -50,6 +50,7 @@ catchlight_ui::actions!(
         LookTool,
         InspectTool,
         ConnectAgent,
+        OpenSettings,
         ExportLive,
     ]
 );
@@ -120,6 +121,7 @@ window_actions! {
     [Look] => LookTool,
     [Inspect] => InspectTool,
     [ConnectAgent] => ConnectAgent,
+    [Settings] => OpenSettings,
     [ExportLive] => ExportLive,
 }
 

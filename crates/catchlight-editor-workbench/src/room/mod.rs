@@ -4,6 +4,7 @@
 //! authoring tools back beside it; manual edits are drafted as threads that
 //! tell the agent what changed.
 
+pub mod alerts;
 pub mod checks;
 pub mod clips;
 pub mod connect;
@@ -15,6 +16,8 @@ pub mod places;
 pub mod pose;
 pub mod round;
 pub mod rounds;
+pub mod settings;
+pub mod usage;
 pub mod view;
 
 use catchlight_editor_protocol::{ErrorCode, SessionId};
@@ -23,8 +26,11 @@ use crate::chrome::WindowAction;
 use crate::modes::Mode;
 use crate::{MeshMode, Refusal, Workbench};
 
+pub use alerts::DesktopNotification;
 pub use connect::{ConnectCard, DoorAddress, TasteNote};
 pub use memory::{Remembered, WindowMemory};
+pub use settings::SettingsView;
+pub use usage::UsageFile;
 
 /// Why manual mode stays on: leaving it would drop a mesh draft.
 pub const MESH_DRAFT_OPEN: &str =
@@ -84,6 +90,16 @@ pub(crate) struct Room {
     pub drafts: drafts::Drafted,
     /// Where the app last placed the viewport.
     pub placed: Option<view::Placed>,
+    /// The person turned off desktop notifications of rounds.
+    pub quiet: bool,
+    pub alerts: alerts::Alerts,
+    pub usage: usage::Usage,
+    /// The settings dialog is open.
+    pub settings: bool,
+    /// Where the connect card looks for the CLI and the skill.
+    pub setup: connect::Environment,
+    /// What the connect card found installed as it last opened.
+    pub found: Option<connect::Found>,
 }
 
 /// The Manual mode switch in the top bar.
@@ -221,15 +237,35 @@ impl Workbench {
             .as_ref()
             .map_or_else(Remembered::default, WindowMemory::read);
         self.room.memory = memory;
+        self.room.quiet = !remembered.notify_rounds;
         if remembered.manual_mode != self.room.manual {
             // Remembered, so nothing is left in an editing mode to refuse.
-            self.set_manual_mode(remembered.manual_mode).ok();
+            self.switch_manual(remembered.manual_mode, false).ok();
+        }
+    }
+
+    /// Writes what the window remembers as it stands.
+    pub(crate) fn remember_window(&self) {
+        let remembered = Remembered {
+            manual_mode: self.room.manual,
+            notify_rounds: !self.room.quiet,
+        };
+        if let Some(memory) = &self.room.memory
+            && let Err(error) = memory.write(remembered)
+        {
+            tracing::warn!(%error, "the window's state could not be remembered");
         }
     }
 
     /// Turns manual mode on or off, remembering it. Off, every tab goes
     /// back to arranging; a mesh draft with unapplied changes keeps it on.
     pub fn set_manual_mode(&mut self, on: bool) -> Result<(), Refusal> {
+        self.switch_manual(on, true)
+    }
+
+    /// As [`Self::set_manual_mode`]; `by_person` counts a switch on in the
+    /// manual mode use, where a remembered state does not.
+    fn switch_manual(&mut self, on: bool, by_person: bool) -> Result<(), Refusal> {
         if on == self.room.manual {
             return Ok(());
         }
@@ -266,11 +302,8 @@ impl Workbench {
         }
         self.room.manual = on;
         self.looks_only_everywhere();
-        if let Some(memory) = &self.room.memory
-            && let Err(error) = memory.write(Remembered { manual_mode: on })
-        {
-            tracing::warn!(%error, "manual mode could not be remembered");
-        }
+        self.remember_window();
+        self.manual_switched(on, by_person);
         self.changes.bump();
         Ok(())
     }

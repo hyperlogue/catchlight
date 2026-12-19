@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use catchlight_editor_server::Editor;
 use catchlight_editor_workbench::{Grants, SystemClock, Workbench};
-use catchlight_ui::gpui::{App, AppContext as _, Context, Entity, Task};
+use catchlight_ui::gpui::{App, AppContext as _, Context, Entity, SystemNotification, Task};
 
 use crate::wake::WakeTimer;
 use crate::watch::Shown;
@@ -85,6 +85,10 @@ impl Bench {
         })
     }
 
+    pub const fn workbench_mut(&mut self) -> &mut Workbench {
+        &mut self.workbench
+    }
+
     #[must_use]
     pub const fn workbench(&self) -> &Workbench {
         &self.workbench
@@ -119,6 +123,14 @@ impl Bench {
             .active()
             .and_then(|session| self.workbench.clip_sound(session));
         self.sound.follow(cue);
+        for notification in self.workbench.take_desktop_notifications() {
+            cx.show_system_notification(SystemNotification {
+                tag: notification.tag.into(),
+                title: notification.title.into(),
+                body: notification.body.into(),
+                actions: Vec::new(),
+            });
+        }
         if self.workbench.take_raise() {
             cx.defer(|cx| {
                 cx.activate(true);

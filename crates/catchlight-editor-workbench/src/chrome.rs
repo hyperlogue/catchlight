@@ -149,6 +149,8 @@ pub enum WindowAction {
     Inspect,
     /// Opens the connect card ([`Workbench::connect_card`]).
     ConnectAgent,
+    /// Opens the window's settings ([`Workbench::settings_view`]).
+    Settings,
     /// Writes the live model as a `.clm` the window asks for, when a
     /// version is accepted and Export model writes that.
     ExportLive,
@@ -865,6 +867,7 @@ impl Workbench {
         ]);
         let manual_item =
             Control::new(WindowAction::ToggleManual, "Manual mode", "pen").pressed(manual);
+        let settings = Control::new(WindowAction::Settings, "Settings…", "settings");
         let edit = if manual {
             vec![
                 vec![undo, redo],
@@ -873,10 +876,13 @@ impl Workbench {
                         .enabled(movable),
                     Control::new(WindowAction::Delete, "Delete", "trash").enabled(movable),
                 ],
-                vec![manual_item],
+                vec![manual_item, settings],
             ]
         } else {
-            vec![vec![self.go_back_control(active)], vec![manual_item]]
+            vec![
+                vec![self.go_back_control(active)],
+                vec![manual_item, settings],
+            ]
         };
         Menus {
             file: vec![
@@ -1375,6 +1381,10 @@ impl Workbench {
             }
             WindowAction::ConnectAgent => {
                 self.open_connect();
+                Ok(Ran::Done)
+            }
+            WindowAction::Settings => {
+                self.open_settings();
                 Ok(Ran::Done)
             }
         }

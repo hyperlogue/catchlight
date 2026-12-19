@@ -172,8 +172,9 @@ pub struct Workbench {
     pub(crate) tool: crate::Tool,
     pub(crate) grid: bool,
     next_request: u64,
-    /// A later launch asked for the window to come to the front.
-    raise: bool,
+    /// A later launch, or a click on a notification, asked for the window
+    /// to come to the front.
+    pub(crate) raise: bool,
     /// The person asked to quit, and has not called it off.
     pub(crate) quitting: bool,
 }
@@ -304,12 +305,14 @@ impl Workbench {
                 }
                 Message::Host(Event::ReviewChanged { session }) => {
                     self.review_changed(session);
+                    self.heard_rounds(session);
                     // The brief's budget is kept with the review.
                     self.how_changed(session);
                     self.changes.bump();
                 }
                 Message::Host(Event::VersionsChanged { session }) => {
                     self.versions_changed(session);
+                    self.heard_rounds(session);
                     self.changes.bump();
                 }
                 Message::Host(Event::CharacterJobChanged { session }) => {
@@ -352,6 +355,8 @@ impl Workbench {
         self.follow_spots();
         self.follow_history();
         self.follow_mode();
+        self.follow_rounds();
+        self.follow_usage();
         self.job_panel_tick();
         self.changes.get() != before
     }
@@ -371,6 +376,7 @@ impl Workbench {
             .flatten()
             .chain(self.review_wake())
             .chain(self.job_panel_wake())
+            .chain(self.alerts_wake())
             .min()
     }
 

@@ -23,6 +23,7 @@ mod print;
 mod review;
 mod route;
 mod transport;
+mod usage;
 mod version;
 
 // `review`, `version`, `extension` and `official` take these through
@@ -161,6 +162,9 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         Cmd::Review(args) => review::route(args),
         Cmd::Version(args) => Route::typed(move |cli, stream, _| version::run(cli, args, stream)),
         Cmd::Brief(args) => Route::typed(move |cli, stream, _| brief::run(cli, args, stream)),
+        Cmd::Usage { action } => match action {
+            usage::UsageCmd::Show => Route::local(|cli| usage::show(cli.json)),
+        },
         Cmd::Taste { action } => {
             Route::typed(move |cli, stream, _| brief::taste(cli, action, stream))
         }

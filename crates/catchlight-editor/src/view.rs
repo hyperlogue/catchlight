@@ -12,7 +12,9 @@ use catchlight_editor_workbench::panels::character_job::{JobChip, JobPanelView};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
 use catchlight_editor_workbench::room::view::{CompareView, SideChoice, ViewSwitch};
-use catchlight_editor_workbench::room::{ConnectCard, InspectTab, Instrument, RoomLayout};
+use catchlight_editor_workbench::room::{
+    ConnectCard, InspectTab, Instrument, RoomLayout, SettingsView,
+};
 use catchlight_editor_workbench::workspace::{
     DockPanel, DockTab, LeftTab, NoModel, TabButton, Workspace,
 };
@@ -69,6 +71,7 @@ pub struct Seen {
     pub(crate) no_model: Option<NoModel>,
     /// How to attach an agent, while asked for.
     pub(crate) connect: Option<ConnectCard>,
+    pub(crate) settings: Option<SettingsView>,
 }
 
 /// The active tab as the panels around the viewport show it.
@@ -116,6 +119,7 @@ impl Seen {
             palette: workbench.palette(query),
             no_model: workbench.no_model(),
             connect: workbench.connect_card(),
+            settings: workbench.settings_view(),
             canvas: workbench.canvas_chrome(),
             status: workbench.status_bar(),
             session,
@@ -271,6 +275,7 @@ impl Render for Shell {
             .children(self.characters_panel(seen.job_panel.as_ref(), window, cx))
             .children(self.recent_projects_dialog(seen.recent_projects.as_ref(), cx))
             .children(self.connect_card(seen.connect.as_ref(), cx))
+            .children(self.settings_dialog(seen.settings.as_ref(), cx))
             .children(self.brief_dialog(seen.brief.as_ref(), window, cx))
             .children(self.how_dialog(seen.how.as_ref(), cx))
             .children(self.prompt_dialog(&seen, cx))

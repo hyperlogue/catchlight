@@ -300,6 +300,13 @@ impl Workbench {
                 "spark",
                 true,
             ),
+            command(
+                WindowAction::Settings,
+                "Settings…",
+                "Notifications, and how much manual mode is used",
+                "settings",
+                true,
+            ),
         ]);
         commands.push(command(
             WindowAction::FocusMode,

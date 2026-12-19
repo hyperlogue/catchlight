@@ -532,6 +532,7 @@ fn the_connect_card_shows_how_to_attach_an_agent() {
     wb.set_door(Some(DoorAddress {
         url: "http://127.0.0.1:7123".into(),
         connection: PathBuf::from("/state/catchlight/connection.json"),
+        found_by_default: true,
     }));
     wb.window_action(WindowAction::ConnectAgent).unwrap();
     let card = wb.connect_card().unwrap();
@@ -540,8 +541,8 @@ fn the_connect_card_shows_how_to_attach_an_agent() {
         assert!(card.text.contains(harness), "{harness}");
         assert!(card.prompt.heading.contains(harness), "{harness}");
     }
-    assert_eq!(card.skill.text, SKILL_INSTALL);
-    assert!(card.skill.text.contains(SKILL));
+    assert_eq!(card.skill.fix.text, SKILL_INSTALL);
+    assert!(card.skill.fix.text.contains(SKILL));
     assert!(card.prompt.text.contains(SKILL));
     assert!(
         card.prompt
@@ -560,6 +561,7 @@ fn the_connect_card_shows_how_to_attach_an_agent() {
                     .display()
                     .to_string()
             ),
+            ("Check", "catchlight-editor-cli session list".to_owned()),
         ]
     );
     assert!(card.door_closed.is_none());

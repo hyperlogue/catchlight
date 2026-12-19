@@ -362,6 +362,17 @@ impl Workbench {
     /// Tells the agent what an edit by hand changed, once it landed. A
     /// draft that fails to be written fails nothing: the edit stands.
     pub(crate) fn draft_manual(&mut self, session: SessionId, touches: Vec<Touch>) {
+        let mut kinds: Vec<String> = Vec::new();
+        for touch in &touches {
+            let kind = match &touch.change {
+                Change::Aspect(aspect) => (*aspect).to_owned(),
+                Change::Act(act) => act.split(' ').next().unwrap_or_default().to_owned(),
+            };
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        self.count_manual_edit(session, &kinds);
         let mut grouped: Vec<(ReviewTarget, String, Vec<&'static str>, Vec<String>)> = Vec::new();
         for Touch {
             target,

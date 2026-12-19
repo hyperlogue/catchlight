@@ -17,20 +17,7 @@ use super::harness::Target;
 use super::process::{AgentProcess, Liveness};
 use crate::transport::Endpoint;
 
-/// `<base>/catchlight`, the editor's per-user state directory (see the
-/// server's `state_dir.rs`). `CATCHLIGHT_STATE_DIR` replaces it whole.
-pub fn state_dir(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
-    let absolute = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    if let Some(dir) = absolute("CATCHLIGHT_STATE_DIR") {
-        return Some(dir);
-    }
-    let base = if cfg!(target_os = "macos") {
-        absolute("HOME")?.join("Library/Application Support")
-    } else {
-        absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?
-    };
-    Some(base.join("catchlight"))
-}
+pub use crate::discovery::state_dir;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registration {

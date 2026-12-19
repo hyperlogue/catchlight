@@ -19,6 +19,7 @@ mod edit;
 mod extension;
 mod reply;
 mod review;
+mod usage;
 mod vocab;
 
 pub use brief::*;
@@ -30,6 +31,7 @@ pub use edit::*;
 pub use extension::*;
 pub use reply::*;
 pub use review::*;
+pub use usage::*;
 pub use vocab::*;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]

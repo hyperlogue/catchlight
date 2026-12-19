@@ -210,7 +210,9 @@ impl Shell {
         let subscriptions = vec![
             cx.observe(&bench, |this, _, cx| this.bench_changed(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
+                let active = window.is_window_active();
+                this.act(cx, |workbench| workbench.set_window_active(active));
+                if !active {
                     this.cancel_gesture(cx);
                 }
             }),
@@ -275,6 +277,8 @@ impl Shell {
         if !rest.is_empty() {
             shell.after_opening = Some((opening, rest));
         }
+        let active = window.is_window_active();
+        shell.act(cx, |workbench| workbench.set_window_active(active));
         shell.bench_changed(cx);
         shell
     }

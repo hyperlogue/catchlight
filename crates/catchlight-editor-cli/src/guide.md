@@ -231,3 +231,9 @@ A version is a numbered snapshot kept with the model; a revision (`rev`)
 counts edits within a session. Accepting is the person's call: run `version
 accept <n>` only when they ask. When they accept, clear your status with
 `review status` and run `review unlisten`.
+
+When the person or a maintainer asks how much the Editor's manual mode was
+used, `catchlight-editor-cli usage show` prints what the Editor counted on
+this computer: how often it was switched on, for how long and the edits made
+by hand in it by kind, beside the rounds agents presented. Read it only when
+asked; it never leaves the machine.
