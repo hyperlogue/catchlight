@@ -189,8 +189,9 @@ fn guide(matte: &Mask, origin: DVec2, step: f64, face_width: f64, front: bool) -
         length,
         width,
         links: link_count(length, face_width, front),
-        period: (0.33 * (length / face_width).sqrt()).clamp(0.21, 0.78),
-        damping: 0.46 + 0.38 * width / (width + 0.33 * face_width),
+        period: (0.36 * (length / face_width).sqrt()).clamp(0.30, 0.95),
+        damping: interp(length / face_width, &[0.6, 2.0], &[0.42, 0.30])
+            * (1.0 + 0.25 * width / (width + 0.33 * face_width)),
     })
 }
 

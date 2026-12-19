@@ -9,7 +9,7 @@ use crate::error::{Result, RigError};
 use crate::ops::par;
 use crate::rigmeasure::{FoldRows, Folds, hair_folds, hair_responses, hair_trace};
 
-pub const CALIBRATION_AMPLITUDE: f64 = 5.0;
+pub const CALIBRATION_AMPLITUDE: f64 = 4.0;
 pub const DEFAULT_AMPLITUDE: f64 = 2.5;
 pub const DEFAULT_DAMPING: f64 = 1.0;
 
@@ -178,6 +178,8 @@ pub fn scale_fitted(model: &mut Model, amplitude: f64) -> Result<()> {
 }
 
 const DRIVE_TRAVEL: f64 = 0.92;
+const MOST_RAISE: f64 = 2.0;
+const STILL: f64 = 1e-3;
 const UNBOUNDED: f64 = 20.0;
 
 pub fn fit_drive(model: &mut Model) -> Result<BTreeMap<ParamId, f64>> {
@@ -198,7 +200,7 @@ pub fn fit_drive(model: &mut Model) -> Result<BTreeMap<ParamId, f64>> {
     }
     let trace = hair_trace(&free, &outputs)?;
     let mut roots: BTreeMap<&NodeId, &ParamId> = BTreeMap::new();
-    let mut gains: BTreeMap<&ParamId, f64> = BTreeMap::new();
+    let mut travel: BTreeMap<&ParamId, f64> = BTreeMap::new();
     for (((id, output, _), (low, high)), values) in responses.iter().zip(ranges).zip(&trace) {
         let parent = model.node(id).and_then(|node| node.parent());
         let root = parent.and_then(|parent| roots.get(parent).copied());
@@ -208,16 +210,15 @@ pub fn fit_drive(model: &mut Model) -> Result<BTreeMap<ParamId, f64>> {
         let least = values.iter().copied().fold(f64::INFINITY, f64::min);
         let above = if high > 0.0 { most / high } else { 0.0 };
         let below = if low < 0.0 { least / low } else { 0.0 };
-        let used = above.max(below);
-        let gain = if used > DRIVE_TRAVEL {
-            DRIVE_TRAVEL / used
-        } else {
-            1.0
-        };
-        let chain = gains.entry(root).or_insert(1.0);
-        *chain = chain.min(gain);
+        let busiest = travel.entry(root).or_insert(0.0);
+        *busiest = busiest.max(above.max(below));
     }
-    gains.retain(|_, gain| *gain != 1.0);
+    let gains: BTreeMap<&ParamId, f64> = travel
+        .into_iter()
+        .filter(|&(_, used)| used > STILL)
+        .map(|(root, used)| (root, (DRIVE_TRAVEL / used).min(MOST_RAISE)))
+        .filter(|&(_, gain)| gain != 1.0)
+        .collect();
     for (id, _, response) in &responses {
         if let Some(gain) = gains.get(roots[id]) {
             model.set_motion_response(id, with_gains(response, |_, old| old * gain))?;
@@ -293,6 +294,8 @@ pub fn all_folds(model: &Model, parts: &BTreeSet<NodeId>) -> Result<FoldRows> {
     Ok(combined_folds(burst?, &release?))
 }
 
+const ENVELOPE: [f64; 11] = [0.8, 0.65, 0.5, 0.4, 0.3, 0.2, 0.12, 0.08, 0.04, 0.02, 0.01];
+
 pub fn fit_envelope(
     model: &mut Model,
     mut folds: FoldRows,
@@ -301,7 +304,7 @@ pub fn fit_envelope(
     let original = model.clone();
     let responses = painted_responses(model);
     let parts: BTreeSet<NodeId> = folds.keys().cloned().collect();
-    for fraction in [0.65, 0.4, 0.25, 0.15, 0.08, 0.04, 0.02, 0.01] {
+    for fraction in ENVELOPE {
         let squeezed = responses.iter().filter(|row| row.squeezed(&folds));
         let affected: BTreeSet<ParamId> = squeezed.map(|row| row.output.clone()).collect();
         if affected.is_empty() {
@@ -417,21 +420,31 @@ mod tests {
             assert!(!any_squeezed(&fitted));
             assert_eq!(measure(&model).unwrap(), fitted);
             let range = model.param(&param("front_hair_strand").unwrap()).unwrap();
-            assert!([0.65, 0.4, 0.25].contains(&range.max), "{}", range.max);
+            let rungs = ENVELOPE.map(|fraction| fraction as f32);
+            assert!(rungs.contains(&range.max), "{}", range.max);
             assert_eq!(tip(&model, "front_hair_strand"), range.max * before);
         }
     }
 
     #[test]
-    fn strong_drives_stop_short_of_their_limit() {
-        let mut model = hair(0.1, 1.0).unwrap();
-        let gains = fit_drive(&mut model).unwrap();
-        assert_eq!(gains.len(), 2);
+    fn drives_are_scaled_to_reach_most_of_their_limit() {
         let strand = param("front_hair_strand").unwrap();
-        assert_eq!(gain(&model, "front_hair_strand"), gains[&strand] as f32);
-        let trace = hair_trace(&model, &[strand]).unwrap();
-        let most = trace[0].iter().fold(0.0, |most: f64, v| most.max(v.abs()));
-        assert!((most - DRIVE_TRAVEL).abs() < 1e-4, "{most}");
+        let busiest = |model: &Model| {
+            let trace = hair_trace(model, std::slice::from_ref(&strand)).unwrap();
+            trace[0].iter().fold(0.0, |most: f64, v| most.max(v.abs()))
+        };
+        for (drive, capped) in [(1.0, None), (0.1, None), (0.02, Some(2.0))] {
+            let mut model = hair(0.1, drive).unwrap();
+            let before = busiest(&model);
+            let gains = fit_drive(&mut model).unwrap();
+            assert_eq!(gains.len(), 2);
+            assert_eq!(
+                gain(&model, "front_hair_strand"),
+                drive * gains[&strand] as f32
+            );
+            let reached = capped.map_or(DRIVE_TRAVEL, |raise| raise * before);
+            assert!((busiest(&model) - reached).abs() < 1e-4, "{drive}");
+        }
         assert!(fit_drive(&mut hair(0.1, 1e-4).unwrap()).unwrap().is_empty());
     }
 }

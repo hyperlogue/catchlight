@@ -26,7 +26,7 @@ pub fn weights(height: f64, crown: f64, tip: f64, face_width: f64) -> (f64, f64)
     let upper = (0.30 * face_width).min(0.24 * hanging) * smoothstep(bend);
     let bend = (drop / hanging - 0.18) / 0.82;
     let distal = (0.46 * face_width).min(0.30 * hanging) * smoothstep(bend);
-    let strength = interp(hanging / face_width, &[1.0, 3.0], &[0.26, 0.63]);
+    let strength = interp(hanging / face_width, &[1.0, 3.0], &[0.42, 1.0]);
     (strength * upper, strength * distal)
 }
 
@@ -36,14 +36,17 @@ struct Shape {
     hinge: f64,
 }
 
-// The guide period describes a whole lock. Each spring follows its
-// parent's position, so using that period on every link compounds the lag.
 fn response_at(guide: &Guide, link: usize) -> (f64, f64) {
-    let along = link as f64 / (guide.links - 1) as f64;
-    let chain = 1.0 + 0.12 * (guide.links - 2) as f64 + 0.7 * (guide.period - 0.34).max(0.0);
-    let period = guide.period * (0.92 + 0.45 * along) / chain;
-    let damping = guide.damping * (1.2 - 0.28 * along);
-    (period, damping)
+    if link == 0 {
+        (guide.period, guide.damping)
+    } else {
+        (guide.period * 0.8_f64.powi(link as i32), 0.5)
+    }
+}
+
+fn out_of_step(column: usize) -> (f64, f64) {
+    let alt = [1.0, -0.6, 0.3, -1.0, 0.6][column % 5];
+    (1.0 + 0.10 * alt, 1.0 - 0.08 * alt)
 }
 
 fn shape(points: &[DVec2], guide: &Guide, layer: &Layer, link: usize, width: f64) -> Shape {
@@ -315,6 +318,7 @@ impl Hair {
             };
         }
         let tangent = tangent(&mesh(model, &self.group)?.verts, points);
+        let (slower, looser) = out_of_step(column);
         let mut links = Vec::new();
         for link in 0..guide.links {
             let shape = shape(points, guide, &self.layout, link, self.face_width);
@@ -327,6 +331,7 @@ impl Hair {
                 continue;
             }
             let (period, resistance) = response_at(guide, link);
+            let (period, resistance) = (slower * period, looser * resistance);
             let name = format!("{prefix}_link_{}", link + 1);
             let outputs = [
                 ParamId::new(&name).map_err(ModelError::from)?,
@@ -622,8 +627,8 @@ mod tests {
     fn strands_bend_most_at_their_tips() {
         assert_eq!(weights(400.0, 400.0, 0.0, 100.0), (0.0, 0.0));
         let (upper, distal) = weights(0.0, 400.0, 0.0, 100.0);
-        assert!((upper - 0.63 * 30.0).abs() < 1e-9);
-        assert!((distal - 0.63 * 46.0).abs() < 1e-9);
+        assert!((upper - 30.0).abs() < 1e-9);
+        assert!((distal - 46.0).abs() < 1e-9);
         assert_eq!(upper_response(1.0, 0.0), 1.0);
         assert!((upper_response(2.0, 0.2) - 0.7).abs() < 1e-12);
         assert_eq!(upper_response(2.0, 0.9), 1.0);
@@ -656,8 +661,7 @@ mod tests {
                     let (parent, root) = &responses[start];
                     let (node, tip) = &responses[end];
                     assert_eq!(model.node(node).unwrap().parent(), Some(parent));
-                    assert!(tip.period_s > root.period_s);
-                    assert!(tip.damping_ratio < root.damping_ratio);
+                    assert!(tip.period_s < root.period_s);
                 }
             }
         }
@@ -671,6 +675,48 @@ mod tests {
                 .all(|values| values.iter().any(|v| v.abs() > 1e-3))
         );
         assert!(tune_sections(&model, &installed).is_ok());
+    }
+
+    #[test]
+    fn later_links_follow_quicker_and_calmer() {
+        let mut model = hair(0.1, 0.02).unwrap();
+        let installed = install(&mut model, 5.0, 1.0).unwrap();
+        let responses: BTreeMap<_, _> = hair_responses(&model)
+            .into_iter()
+            .map(|(_, param, response)| (param, response))
+            .collect();
+        let chain = &installed[0].chains[0];
+        assert!(chain.links.len() > 2);
+        let (slower, looser) = out_of_step(chain.column);
+        let first = &responses[&chain.links[0].xy];
+        let first_period = f64::from(first.period_s);
+        assert!((first_period - slower * chain.guide.period).abs() < 1e-6);
+        for (k, link) in chain.links.iter().enumerate().skip(1) {
+            let (xy, z) = (&responses[&link.xy], &responses[&link.z]);
+            let quicker = first_period * 0.8_f64.powi(k as i32);
+            assert!((f64::from(xy.period_s) - quicker).abs() < 1e-6);
+            assert!((f64::from(xy.damping_ratio) - 0.5 * looser).abs() < 1e-6);
+            assert_eq!(z.damping_ratio, xy.damping_ratio);
+            assert!(z.period_s < xy.period_s);
+        }
+    }
+
+    #[test]
+    fn neighbouring_locks_swing_out_of_step() {
+        let mut model = hair(0.1, 0.02).unwrap();
+        let installed = install(&mut model, 5.0, 1.0).unwrap();
+        let responses: BTreeMap<_, _> = hair_responses(&model)
+            .into_iter()
+            .map(|(_, param, response)| (param, response))
+            .collect();
+        let chains = &installed[0].chains;
+        for pair in chains.windows(2) {
+            let [a, b] = [&pair[0], &pair[1]].map(|chain| {
+                let first = &responses[&chain.links[0].xy];
+                f64::from(first.period_s) / chain.guide.period
+            });
+            assert!((a - b).abs() > 0.05, "{a} {b}");
+        }
     }
 
     #[test]
