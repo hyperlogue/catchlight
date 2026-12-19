@@ -81,7 +81,8 @@ read again. `undo` and `redo` step through everyone's edits.
 
 The rig's tuning controls (hair swing, mouth lead) set groups of
 properties at once. `update.json` holds `if_revision` from `tuning get`
-and `selections`, such as `{"hair-swing": {"choice": "livelier"}}`:
+and `selections` among the choices it lists, such as `{"hair-swing":
+{"choice": "<listed choice>"}}`:
 
 ```sh
 catchlight-editor-cli tuning get

@@ -154,14 +154,13 @@ strands bend into curves the drawing never had, or are still swinging at
 the "settled" frame. Render the lagging moments with and without `--still`
 to see how far the hair lags.
 
-For the whole head of hair, pick another fitted response (`livelier` or
-`looser` for stiff, `calmer` or `subtler` for noodly), taking
-`if_revision` from `tuning get`:
+For the whole head of hair, pick another `hair-swing` choice from those
+`tuning get` lists for this model, with `if_revision` from the same read:
 
 ```sh
-echo '{"if_revision": 12, "selections": {"hair-swing": {"choice": "livelier"}}}' > hair.json
+echo '{"if_revision": 12, "selections": {"hair-swing": {"choice": "<listed choice>"}}}' > hair.json
 catchlight-editor-cli tuning preview hair.json
-catchlight-editor-cli --note "livelier hair for the brief" tuning update hair.json
+catchlight-editor-cli --note "hair swing for the brief" tuning update hair.json
 ```
 
 For one group (a fringe, a ponytail), change its strands' motion
