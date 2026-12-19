@@ -1,4 +1,4 @@
-use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8};
+use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8, Window};
 use crate::layers::{Blend, Layers, Part};
 use crate::ops::color::{linear, luma, srgb};
 use crate::ops::filter::{Edge, gaussian_1d, gaussian_axes, median_1d, per_channel};
@@ -6,11 +6,19 @@ use crate::ops::label::label;
 use crate::ops::math::{
     gradient, interp, median, median_f32, median_rgb, percentile_f32, smoothstep,
 };
-use crate::ops::morph::{cross, erode, fill_holes, open, square};
+use crate::ops::morph::{cross, erode, fill_holes, open, open_1d, square};
 use crate::ops::sample::{inset, nearest, nearest_scaled};
 
 const CHIN_SHADOW_CONTRAST: f64 = 12.0;
 const CHIN_SHADOW_BLACK: f64 = 0.15;
+/// How far short of fully lit the skin below the cast may be. A pointed cast
+/// over graded skin brightens slowly, and the strictest edge can fall past the
+/// end of the neck.
+const LIT_SLACK: [f64; 3] = [0.1, 0.2, 0.3];
+/// Share of the neck's width a shadow down one side covers at least.
+const SIDE_WIDTH: f64 = 0.2;
+/// A neck narrower than this share of its layer is painted with the body.
+const WIDE_NECK: f64 = 0.7;
 const JAW_UNDER: f64 = 0.05;
 const JAW_INK_DEPTH: f64 = 0.15;
 const JAW_DIP: f32 = 10.0;
@@ -20,7 +28,12 @@ fn share(fraction: f64, of: usize) -> i64 {
     (fraction * of as f64).round_ties_even() as i64
 }
 
-fn chin_shadow_edge(luma: &Gray, interior: &Mask, face_bottom: &[i64]) -> Option<usize> {
+fn chin_shadow_edge(
+    luma: &Gray,
+    interior: &Mask,
+    face_bottom: &[i64],
+    slack: f64,
+) -> Option<usize> {
     let (h, w) = luma.shape();
     let profile: Vec<f64> = (0..h)
         .map(|below| {
@@ -51,7 +64,7 @@ fn chin_shadow_edge(luma: &Gray, interior: &Mask, face_bottom: &[i64]) -> Option
     if lit - dark < CHIN_SHADOW_CONTRAST {
         return None;
     }
-    (steep..h).find(|&y| profile[y] >= lit - 0.1 * (lit - dark))
+    (steep..h).find(|&y| profile[y] >= lit - slack * (lit - dark))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -170,8 +183,11 @@ fn lit_columns(tex: &Rgb, band: &Mask) -> Option<Grid<[f64; 3]>> {
         median(&values.map(|(pixel, _)| pixel[c]).collect::<Vec<_>>())
     });
     let floor = 0.92 * light(&clear);
-    for (pixel, &level) in lit.data_mut().iter_mut().zip(&level) {
-        if level < floor {
+    // A shadow down one side of the neck is wider than a tendon and stays.
+    let dark: Vec<bool> = level.iter().map(|&level| level < floor).collect();
+    let side = open_1d(&dark, (SIDE_WIDTH * w as f64) as usize);
+    for (pixel, (&dark, &side)) in lit.data_mut().iter_mut().zip(dark.iter().zip(&side)) {
+        if dark && !side {
             *pixel = clear;
         }
     }
@@ -300,12 +316,72 @@ fn retain_neck_detail(
     Some(edge)
 }
 
+/// The part of a wide neck layer that receives the cast. A neck painted in one
+/// piece with the shoulders or chest would otherwise be measured across them.
+fn throat(neck: &Part, face: &Part) -> Option<Window> {
+    let (h, w) = neck.image.shape();
+    let (row, columns) = (0..face.image.h()).rev().find_map(|y| {
+        let solid: Vec<usize> = (0..face.image.w())
+            .filter(|&x| face.image[(y, x)][3] > 127)
+            .collect();
+        (!solid.is_empty()).then_some((y, solid))
+    })?;
+    let (sx, sy) = neck.texels_per_unit();
+    let chin = (face.texel_y(row) - neck.place[1]) * sy;
+    let x = (face.texel_x(columns[columns.len() / 2]) - neck.place[0]) * sx;
+    if !(0.0..h as f64).contains(&chin) || !(0.0..w as f64).contains(&x) {
+        return None;
+    }
+    let x = x as usize;
+    let above = (chin - 0.15 * face.place[3] * sy).max(0.0) as usize;
+    let solid = |y: usize, x: usize| neck.image[(y, x)][3] > 127;
+    let (x0, x1) = (above..=chin as usize)
+        .filter(|&y| solid(y, x))
+        .map(|y| {
+            let x0 = (0..x).rev().find(|&x| !solid(y, x)).map_or(0, |x| x + 1);
+            let x1 = (x..w).find(|&x| !solid(y, x)).unwrap_or(w);
+            (x0, x1)
+        })
+        .min_by_key(|(x0, x1)| x1 - x0)?;
+    let width = x1 - x0;
+    (width >= 12 && (width as f64) < WIDE_NECK * w as f64).then(|| Window {
+        y0: 0,
+        y1: h.min(chin as usize + width),
+        x0,
+        x1,
+    })
+}
+
 pub fn neck_shadow_split(layers: &mut Layers) {
-    let (Some(neck_index), Some(_), None) = (
+    let (Some(at), Some(face), None) = (
         layers.position("neck"),
-        layers.position("face"),
+        layers.get("face"),
         layers.position("face-shadow"),
     ) else {
+        return;
+    };
+    let window = throat(&layers.parts[at], face);
+    split(layers);
+    let Some(window) = window.filter(|_| !layers.has("face-shadow")) else {
+        return;
+    };
+    let whole = layers.parts[at].clone();
+    let (sx, sy) = whole.texels_per_unit();
+    let neck = &mut layers.parts[at];
+    neck.image = whole.image.crop(window);
+    neck.place = [
+        whole.place[0] + window.x0 as f64 / sx,
+        whole.place[1] + window.y0 as f64 / sy,
+        window.w() as f64 / sx,
+        window.h() as f64 / sy,
+    ];
+    split(layers);
+    let lit = std::mem::replace(&mut layers.parts[at], whole).image;
+    layers.parts[at].image.paste(window.y0, window.x0, &lit);
+}
+
+fn split(layers: &mut Layers) {
+    let Some(neck_index) = layers.position("neck") else {
         return;
     };
     let neck = &layers.parts[neck_index];
@@ -371,18 +447,21 @@ pub fn neck_shadow_split(layers: &mut Layers) {
         }
         None => tex.clone(),
     };
-    let Some(edge) = chin_shadow_edge(&drawn.map(|&pixel| luma(pixel)), &interior, bottom) else {
-        return;
-    };
+    let level = drawn.map(|&pixel| luma(pixel));
     let ramp = share(0.05, h).max(2);
-    let below = |y: usize, x: usize| y as i64 - (bottom[x] + edge as i64 + ramp);
     let deep = share(0.12, h).max(3);
-    let band = Grid::from_fn(h, w, |y, x| {
-        interior[(y, x)] && (0..deep).contains(&below(y, x))
+    let found = LIT_SLACK.into_iter().find_map(|slack| {
+        let edge = chin_shadow_edge(&level, &interior, bottom, slack)?;
+        let band = Grid::from_fn(h, w, |y, x| {
+            let below = y as i64 - (bottom[x] + edge as i64 + ramp);
+            interior[(y, x)] && (0..deep).contains(&below)
+        });
+        Some((edge, lit_columns(&tex, &band)?))
     });
-    let Some(lit) = lit_columns(&tex, &band) else {
+    let Some((edge, lit)) = found else {
         return;
     };
+    let below = |y: usize, x: usize| y as i64 - (bottom[x] + edge as i64 + ramp);
 
     let fade = |y: usize, x: usize| (below(y, x) as f64 / (2 * ramp) as f64).clamp(0.0, 1.0);
     let toward = |from: [f64; 3], y: usize, x: usize| {
@@ -514,6 +593,86 @@ mod tests {
                 .is_none()
         );
         assert!(base.cells().all(|(_, _, &p)| p == skin));
+    }
+
+    const SKIN: [f32; 3] = [240.0, 205.0, 180.0];
+
+    /// A pointed face over a neck layer `left..right` down to `end`, whose skin takes
+    /// `light(x, depth below the jaw)` of its full colour.
+    fn portrait(
+        (left, right, end): (usize, usize, usize),
+        shown: impl Fn(usize, usize) -> bool,
+        light: impl Fn(f64, f64) -> f64,
+    ) -> Layers {
+        let jaw = |x: f64| 110.0 - 0.6 * (x - 100.0).abs();
+        let face = Rgba8::from_fn(100, 100, |y, x| {
+            let inside = (y as f64 + 20.5) < jaw(x as f64 + 50.5);
+            [240, 205, 180, if inside { 255 } else { 0 }]
+        });
+        let neck = Rgba8::from_fn(end - 60, right - left, |y, x| {
+            let (cx, cy) = ((left + x) as f64 + 0.5, y as f64 + 60.5);
+            let [r, g, b] = SKIN.map(|c| (f64::from(c) * light(cx, cy - jaw(cx))) as u8);
+            [r, g, b, if shown(y + 60, left + x) { 255 } else { 0 }]
+        });
+        let place = [left as f64, 60.0, (right - left) as f64, (end - 60) as f64];
+        crate::repair::drawn::layers([
+            ("neck", place, neck),
+            ("face", [50.0, 20.0, 100.0, 100.0], face),
+        ])
+    }
+
+    fn green(layers: &Layers, (y, x): (usize, usize)) -> f64 {
+        let neck = layers.get("neck").unwrap();
+        f64::from(neck.image[(y - 60, x - neck.place[0] as usize)][1])
+    }
+
+    #[test]
+    fn a_pointed_cast_over_graded_skin_on_a_short_neck_is_lifted() {
+        let mut layers = portrait(
+            (60, 140, 132),
+            |_, _| true,
+            |x, depth| {
+                let tip = 26.0 - 0.3 * (x - 100.0).abs();
+                if depth < tip {
+                    0.78
+                } else {
+                    0.86 + 0.14 * ((depth - tip) / 25.0).min(1.0)
+                }
+            },
+        );
+        neck_shadow_split(&mut layers);
+        assert!(layers.has("face-shadow"));
+        assert!(green(&layers, (118, 100)) > 0.85 * 205.0);
+    }
+
+    #[test]
+    fn a_neck_painted_with_the_shoulders_gives_up_its_cast_and_keeps_them() {
+        let shown = |y: usize, x: usize| (75..125).contains(&x) || y >= 135;
+        let cast = |_, depth| if depth < 12.0 { 0.7 } else { 1.0 };
+        let mut layers = portrait((10, 190, 160), shown, cast);
+        let before = layers.clone();
+        neck_shadow_split(&mut layers);
+        assert!(layers.has("face-shadow"));
+        assert!(green(&layers, (115, 100)) > 0.95 * 205.0);
+        assert_eq!(layers.parts[0].place, before.parts[0].place);
+        for at in [(140, 20), (150, 100), (140, 180)] {
+            assert_eq!(green(&layers, at), green(&before, at));
+        }
+    }
+
+    #[test]
+    fn a_shadow_down_one_side_of_the_neck_continues_behind_the_cast() {
+        let side = |x: f64| if x > 112.0 { 0.75 } else { 1.0 };
+        let mut layers = portrait(
+            (60, 140, 160),
+            |_, _| true,
+            |x, depth| if depth < 12.0 { 0.5 } else { side(x) },
+        );
+        neck_shadow_split(&mut layers);
+        assert!(layers.has("face-shadow"));
+        assert!(green(&layers, (108, 90)) > 0.95 * 205.0);
+        let shaded = green(&layers, (100, 126)) / 205.0;
+        assert!((0.7..0.8).contains(&shaded), "{shaded}");
     }
 
     #[test]
