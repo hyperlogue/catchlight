@@ -445,13 +445,6 @@ pub(crate) fn restore_record(files: &mut KeptFiles, bytes: &[u8]) -> Result<(), 
 
 const PLAIN: [&str; 5] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH];
 
-/// The paid requests the job `files` hold has made: every paid reply it
-/// keeps, usable or not. 0 without a job.
-pub(crate) fn spent(files: &KeptFiles) -> Result<u32, EditorError> {
-    let count = read_record(files)?.map_or(0, |record| record.responses.len());
-    Ok(u32::try_from(count).unwrap_or(u32::MAX))
-}
-
 /// The job's drawing version or layer set `version` names under `key`,
 /// `drawing` or `layers/`, else its current one, with the name it was
 /// given as; `None` while the job has none.

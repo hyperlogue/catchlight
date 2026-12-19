@@ -93,14 +93,11 @@ pub enum ReviewClipCmd {
         #[command(flatten)]
         made: MadeArgs,
     },
-    /// Write a template of the character at the brief's use, talking (to
+    /// Write one general template of the character in use: talking (to
     /// `--sound` when given), idling, glancing and with an expression or
-    /// two, for you to `get`, edit and `put` back with `--clip`.
+    /// two, waist up, 20 s. `get` it, edit it to the brief and `put` it
+    /// back with `--clip`.
     Use {
-        /// streaming (head and shoulders, 20 s), game (full body, 12 s) or
-        /// video (waist up, 20 s); the use the brief names when absent.
-        #[arg(long = "for", value_name = "USE", value_parser = args::wire_enum::<ClipUse>)]
-        purpose: Option<ClipUse>,
         /// Its length, 2 to 600; with `--sound`, the sound's.
         #[arg(long, value_name = "N")]
         seconds: Option<f32>,
@@ -274,18 +271,10 @@ fn make_command(
             made,
         ),
         ReviewClipCmd::Use {
-            purpose,
             seconds,
             sound,
             made,
-        } => (
-            ClipRecipe::Use {
-                purpose: *purpose,
-                seconds: *seconds,
-            },
-            sound.as_ref(),
-            made,
-        ),
+        } => (ClipRecipe::Use { seconds: *seconds }, sound.as_ref(), made),
         ReviewClipCmd::Replay {
             clips,
             commented,
@@ -1045,16 +1034,13 @@ mod tests {
         assert!(made(&["talk", "--sound", "a.wav", "--expression", "happy"]).is_err());
 
         assert!(matches!(
-            made(&["use", "--for", "game", "--seconds", "8"]),
+            made(&["use", "--seconds", "8"]),
             Ok(Command::ReviewClipMake {
-                recipe: ClipRecipe::Use {
-                    purpose: Some(ClipUse::Game),
-                    seconds: Some(8.0),
-                },
+                recipe: ClipRecipe::Use { seconds: Some(8.0) },
                 ..
             })
         ));
-        assert!(made(&["use", "--for", "radio"]).is_err());
+        assert!(made(&["use", "--for", "game"]).is_err());
 
         assert!(matches!(
             made(&["replay", "--commented"]),

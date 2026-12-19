@@ -3,7 +3,7 @@
 //! viewport, the connect card and the settings.
 
 use catchlight_editor_workbench::chrome::WindowAction;
-use catchlight_editor_workbench::room::connect::{CopyBlock, InstallStep};
+use catchlight_editor_workbench::room::connect::{CliStep, CopyBlock, SkillOption};
 use catchlight_editor_workbench::room::nudge::{BRUSH_STEP, NudgeBar};
 use catchlight_editor_workbench::room::rounds::{RoundsStrip, SavedBy};
 use catchlight_editor_workbench::room::view::{Side, Which};
@@ -264,13 +264,17 @@ impl Shell {
                     .w_full()
                     .child(Label::new(card.text.clone()))
                     .child(connected)
-                    .child(install_step("connect cli", &card.cli, cx))
-                    .child(install_step("connect skill", &card.skill, cx))
+                    .child(cli_step(&card.cli, cx))
                     .child(copy_block("connect prompt", &card.prompt, cx))
-                    .children(card.taste.as_ref().map(|taste| {
+                    .child(skill_option(&card.skill, cx))
+                    .children(card.preferences.as_ref().map(|preferences| {
                         column()
                             .gap(px(4.0))
-                            .child(Label::new(taste.heading).small(true).color(t.text_dim))
+                            .child(
+                                Label::new(preferences.heading)
+                                    .small(true)
+                                    .color(t.text_dim),
+                            )
                             .child(
                                 div()
                                     .p(px(8.0))
@@ -279,18 +283,18 @@ impl Shell {
                                     .border_1()
                                     .border_color(t.border)
                                     .text_size(px(12.0))
-                                    .text_color(if taste.text.is_empty() {
+                                    .text_color(if preferences.text.is_empty() {
                                         t.text_dim
                                     } else {
                                         t.text
                                     })
-                                    .child(if taste.text.is_empty() {
-                                        taste.empty.to_owned()
+                                    .child(if preferences.text.is_empty() {
+                                        preferences.empty.to_owned()
                                     } else {
-                                        taste.text.clone()
+                                        preferences.text.clone()
                                     }),
                             )
-                            .child(Label::hint(taste.hint).small(true))
+                            .child(Label::hint(preferences.hint).small(true))
                     }))
                     .child(
                         column()
@@ -479,17 +483,13 @@ fn round_chip(
         })
 }
 
-/// A step that needs something installed: what was found, or that it is
-/// missing with the command that installs it.
-fn install_step(key: &'static str, step: &InstallStep, cx: &mut Context<Shell>) -> AnyElement {
+/// Where the CLI is, or the command that installs it.
+fn cli_step(step: &CliStep, cx: &mut Context<Shell>) -> AnyElement {
     let t = &TOKENS;
-    let mut column = column().gap(px(4.0)).child(
-        Label::new(step.heading.clone())
-            .small(true)
-            .color(t.text_dim),
-    );
-    if let Some(done) = &step.done {
-        column = column.child(
+    let mut column = column()
+        .gap(px(4.0))
+        .child(Label::new(step.heading).small(true).color(t.text_dim))
+        .children(step.done.as_ref().map(|done| {
             row()
                 .gap(px(6.0))
                 .items_center()
@@ -501,13 +501,55 @@ fn install_step(key: &'static str, step: &InstallStep, cx: &mut Context<Shell>) 
                         .text_size(px(12.0))
                         .text_color(t.text_secondary)
                         .child(done.clone()),
-                ),
-        );
-    } else {
+                )
+        }))
+        .children(step.missing.map(Label::warning));
+    if let Some(copy) = &step.copy {
+        column = column.child(copy_block("connect cli", copy, cx));
+    }
+    column
+        .children(step.hint.clone().map(|hint| Label::hint(hint).small(true)))
+        .into_any_element()
+}
+
+/// The skill, on one quiet line that unfolds its install command.
+fn skill_option(skill: &SkillOption, cx: &mut Context<Shell>) -> AnyElement {
+    let t = &TOKENS;
+    let line = div()
+        .id("connect-skill-toggle")
+        .cursor_pointer()
+        .child(
+            row()
+                .gap(px(6.0))
+                .items_center()
+                .child(
+                    if skill.open {
+                        Icon::Down
+                    } else {
+                        Icon::Chevron
+                    }
+                    .sized(px(12.0))
+                    .text_color(t.text_dim),
+                )
+                .child(Label::new(skill.label).small(true).color(t.text_dim)),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.act(
+                cx,
+                catchlight_editor_workbench::Workbench::toggle_connect_skill,
+            );
+        }));
+    let mut column = column().gap(px(6.0)).child(line);
+    if skill.open {
         column = column
-            .children(step.missing.map(Label::warning))
-            .child(copy_block(key, &step.fix, cx))
-            .child(Label::hint(step.hint.clone()).small(true));
+            .children(
+                skill
+                    .installed
+                    .clone()
+                    .map(|installed| Label::new(installed).small(true).color(t.text_secondary)),
+            )
+            .child(copy_block("connect skill", &skill.install, cx))
+            .child(Label::hint(skill.hint.clone()).small(true));
     }
     column.into_any_element()
 }

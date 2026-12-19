@@ -65,8 +65,8 @@ const SERVER_ITEMS: &[(&str, &str)] = &[
         "makes the host, with the person's image models and keys",
     ),
     (
-        "Taste",
-        "makes the host, with where the person's taste note is kept",
+        "DesignPreferences",
+        "makes the host, with where the person's design preferences are kept",
     ),
     (
         "scene_panel",

@@ -105,10 +105,6 @@ pub struct CharacterJobInfo {
     /// Each service's model and where its key comes from; never the key.
     pub providers: Vec<JobProviderInfo>,
     pub spent: JobSpentInfo,
-    /// The paid requests the session's brief allows the job, all its runs
-    /// together, when it has a brief.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<u32>,
     /// Every paid reply, oldest first.
     pub responses: Vec<JobResponseInfo>,
     /// Who set each setting the job holds, as their requests said: the

@@ -1,11 +1,9 @@
-//! The brief and the budget it sets a character job's paid runs, who set
-//! each of the job's settings, and the person's taste note, as an agent
-//! reaches them over the protocol. The paid models are the stand-ins of the
+//! The brief, who set each of the job's settings, and the person's design
+//! preferences, as an agent reaches them over the protocol. The paid models are the stand-ins of the
 //! tests above: nothing here reaches a real service.
 
 use catchlight_editor_protocol::{
-    BriefArt, BriefInfo, CharacterUse, EditStamp, JobSettings, JobTuningValue, JobUnit,
-    ReviewAuthor,
+    BriefArt, BriefInfo, EditStamp, JobSettings, JobTuningValue, JobUnit, ReviewAuthor,
 };
 
 use super::commands::Agent;
@@ -16,17 +14,6 @@ fn brief(agent: &Agent, session: SessionId) -> Option<BriefInfo> {
         ResponseBody::Brief { brief } => brief,
         other => panic!("{other:?}"),
     }
-}
-
-fn budget(agent: &Agent, session: SessionId, budget: u32) {
-    agent.ok(Command::BriefSet {
-        session,
-        art: None,
-        art_version: None,
-        words: None,
-        purpose: None,
-        budget: Some(budget),
-    });
 }
 
 fn rev(agent: &Agent, session: SessionId) -> u64 {
@@ -64,11 +51,11 @@ fn a_brief_is_kept_in_the_project_and_never_in_the_model() {
         art: Some("drawing".to_owned()),
         art_version: None,
         words: Some("  shy, lively-hair-WORDS-7  ".to_owned()),
-        purpose: Some(CharacterUse::Streaming),
-        budget: Some(3),
     };
     match agent.ok(set) {
-        ResponseBody::Brief { brief: Some(brief) } => assert_eq!(brief.budget, 3),
+        ResponseBody::Brief { brief: Some(brief) } => {
+            assert_eq!(brief.words, "shy, lively-hair-WORDS-7");
+        }
         other => panic!("{other:?}"),
     }
     let kept = brief(&agent, session).unwrap();
@@ -81,17 +68,16 @@ fn a_brief_is_kept_in_the_project_and_never_in_the_model() {
     );
     assert_eq!(kept.art_name.as_deref(), Some("girl.png"));
     assert_eq!(kept.words, "shy, lively-hair-WORDS-7");
-    assert_eq!(kept.purpose, Some(CharacterUse::Streaming));
-    assert_eq!((kept.budget, kept.spent, kept.left()), (3, 0, 3));
-    assert_eq!(agent.job(session).budget, Some(3));
 
     // What is not given stays.
-    budget(&agent, session, 5);
+    agent.ok(Command::BriefSet {
+        session,
+        art: Some(DRAWING.to_owned()),
+        art_version: None,
+        words: None,
+    });
     let kept = brief(&agent, session).unwrap();
-    assert_eq!(
-        (kept.budget, kept.words.as_str()),
-        (5, "shy, lively-hair-WORDS-7")
-    );
+    assert_eq!(kept.words, "shy, lively-hair-WORDS-7");
 
     let exported = match agent
         .send_with(
@@ -142,10 +128,6 @@ fn a_brief_is_kept_in_the_project_and_never_in_the_model() {
     };
     let again = brief(&agent, reopened).unwrap();
     assert_eq!(again.words, "shy, lively-hair-WORDS-7");
-    assert_eq!(
-        (again.budget, again.purpose),
-        (5, Some(CharacterUse::Streaming))
-    );
 }
 
 #[test]
@@ -157,8 +139,6 @@ fn a_brief_names_only_art_the_job_holds() {
         art: Some(key.to_owned()),
         art_version: version,
         words: None,
-        purpose: None,
-        budget: None,
     };
     let (code, why) = agent.refused(art(DRAWING, None));
     assert_eq!(code, ErrorCode::BadRequest);
@@ -176,70 +156,25 @@ fn a_brief_names_only_art_the_job_holds() {
         art: None,
         art_version: None,
         words: Some("x".repeat(5000)),
-        purpose: None,
-        budget: None,
     });
     assert!(why.contains("a few words"), "{why}");
 }
 
 #[test]
-fn a_run_past_the_budget_is_refused_before_anything_is_asked_for() {
+fn a_brief_holds_back_no_paid_run() {
     let agent = Agent::new();
     let session = agent.session("mika");
     agent.create_from_drawing(session);
-    budget(&agent, session, 0);
-    let whole = || Command::CharacterJobRun {
+    agent.ok(Command::BriefSet {
         session,
-        units: Vec::new(),
-        services: Vec::new(),
-        if_revision: None,
-    };
-    let (code, why) = agent.refused(whole());
-    assert_eq!(code, ErrorCode::OverBudget);
-    assert!(
-        why.contains("asks for 5 paid requests, about $1.20")
-            && why.contains("budget of 0 paid requests leaves 0 (0 spent)")
-            && why.contains("Nothing was asked for")
-            && why.contains("brief ask-budget"),
-        "{why}"
-    );
-    assert_eq!(asked(&agent), 0);
-    assert!(agent.job(session).run.is_none(), "no run started");
-
-    // The body brings the face: two requests, which a budget of 2 allows.
-    budget(&agent, session, 2);
-    let (code, _) = agent.refused(whole());
-    assert_eq!(code, ErrorCode::OverBudget, "the whole job asks for 5");
-    agent.run(session, &[JobUnit::Body]);
-    agent.ended(session);
-    let job = agent.job(session);
-    assert_eq!((job.spent.requests, job.budget), (2, Some(2)));
-    assert_eq!(brief(&agent, session).unwrap().left(), 0);
-
-    let (code, why) = agent.refused(Command::CharacterJobRun {
-        session,
-        units: vec![JobUnit::MouthSheet],
-        services: Vec::new(),
-        if_revision: None,
+        art: Some(DRAWING.to_owned()),
+        art_version: None,
+        words: Some("shy".to_owned()),
     });
-    assert_eq!(code, ErrorCode::OverBudget);
-    assert!(why.contains("leaves 0 (2 spent)"), "{why}");
-    let before = asked(&agent);
-    budget(&agent, session, 3);
-    agent.run(session, &[JobUnit::MouthSheet]);
-    agent.ended(session);
-    assert_eq!(asked(&agent), before + 1, "raised by one, one more request");
-}
-
-#[test]
-fn a_job_with_no_brief_has_no_budget() {
-    let agent = Agent::new();
-    let session = agent.session("mika");
-    agent.create_from_drawing(session);
-    assert_eq!(agent.job(session).budget, None);
     agent.run(session, &[JobUnit::Body]);
     agent.ended(session);
     assert_eq!(agent.job(session).spent.requests, 2);
+    assert_eq!(asked(&agent), 2, "the body brings the face");
 }
 
 fn stamped(agent: &Agent, session: SessionId, by: &EditStamp, settings: JobSettings) {
@@ -344,36 +279,44 @@ fn each_setting_is_kept_as_the_one_who_set_it() {
 }
 
 #[test]
-fn the_taste_note_is_kept_in_the_configuration_folder_and_in_no_project() {
+fn the_design_preferences_are_kept_in_the_configuration_folder_and_in_no_project() {
     let agent = Agent::new();
-    let (code, why) = agent.refused(Command::TasteGet);
+    let (code, why) = agent.refused(Command::PreferencesGet);
     assert_eq!(code, ErrorCode::BadRequest);
-    assert!(why.contains("keeps no taste note"), "{why}");
+    assert!(why.contains("keeps no design preferences"), "{why}");
 
     let config = tempfile::tempdir().unwrap();
-    let editor =
-        Arc::new(file_editor(agent.root()).with_taste(Some(crate::Taste::in_dir(config.path()))));
-    let taste = |command| match editor.handle(Request::new(1, command)) {
-        Answer::Ok {
-            body: ResponseBody::Taste { note },
-            ..
-        } => note,
+    let editor = Arc::new(
+        file_editor(agent.root())
+            .with_preferences(Some(crate::DesignPreferences::in_dir(config.path()))),
+    );
+    let answer = |command| match editor.handle(Request::new(1, command)) {
+        Answer::Ok { body, .. } => body,
         other => panic!("{other:?}"),
     };
-    assert_eq!(taste(Command::TasteGet), "");
+    let text = || match answer(Command::PreferencesGet) {
+        ResponseBody::Preferences { text } => text,
+        other => panic!("{other:?}"),
+    };
+    let saved = |command| match answer(command) {
+        ResponseBody::PreferencesSaved { lines } => lines,
+        other => panic!("only the get command answers with the text: {other:?}"),
+    };
+    assert_eq!(text(), "");
     assert_eq!(
-        taste(Command::TasteAdd {
+        saved(Command::PreferencesAdd {
             line: "subtle hair".into()
         }),
-        "subtle hair"
+        1
     );
     assert_eq!(
-        taste(Command::TasteAdd {
+        saved(Command::PreferencesAdd {
             line: " never noodle arms ".into()
         }),
-        "subtle hair\nnever noodle arms"
+        2
     );
-    let kept = config.path().join("taste.md");
+    assert_eq!(text(), "subtle hair\nnever noodle arms");
+    let kept = config.path().join("design-preferences.md");
     assert_eq!(
         std::fs::read_to_string(&kept).unwrap(),
         "subtle hair\nnever noodle arms\n"
@@ -381,23 +324,27 @@ fn the_taste_note_is_kept_in_the_configuration_folder_and_in_no_project() {
 
     assert!(
         !kept.starts_with(agent.root()),
-        "the note is kept beside the person's settings, outside every project's folder"
+        "they are kept beside the person's settings, outside every project's folder"
     );
 
     assert_eq!(
-        taste(Command::TasteSet {
-            note: "  bold eyes\n".into()
+        saved(Command::PreferencesSet {
+            text: "  bold eyes\n".into()
         }),
-        "  bold eyes"
+        1
     );
-    match editor.handle(Request::new(1, Command::TasteAdd { line: "  ".into() })) {
+    assert_eq!(text(), "  bold eyes");
+    match editor.handle(Request::new(
+        1,
+        Command::PreferencesAdd { line: "  ".into() },
+    )) {
         Answer::Err { code, .. } => assert_eq!(code, ErrorCode::BadRequest),
         other => panic!("{other:?}"),
     }
     match editor.handle(Request::new(
         1,
-        Command::TasteSet {
-            note: "x".repeat(crate::MAX_TASTE_BYTES + 1),
+        Command::PreferencesSet {
+            text: "x".repeat(crate::MAX_PREFERENCES_BYTES + 1),
         },
     )) {
         Answer::Err { code, message, .. } => {
@@ -406,6 +353,6 @@ fn the_taste_note_is_kept_in_the_configuration_folder_and_in_no_project() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(taste(Command::TasteSet { note: " \n".into() }), "");
-    assert!(!kept.exists(), "a blank note is none");
+    assert_eq!(saved(Command::PreferencesSet { text: " \n".into() }), 0);
+    assert!(!kept.exists(), "blank preferences are none");
 }

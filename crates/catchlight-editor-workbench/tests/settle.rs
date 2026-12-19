@@ -22,7 +22,8 @@ use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::room::alerts::SETTLE;
 use catchlight_editor_workbench::room::connect::{
-    CLI_INSTALL_PS1, CLI_INSTALL_SH, DoorAddress, Environment, Platform, SKILL, SKILL_INSTALL,
+    CLI_INSTALL_PS1, CLI_INSTALL_SH, CliAt, DoorAddress, Environment, Platform, SKILL,
+    SKILL_INSTALL, SKILL_OPTION,
 };
 use catchlight_editor_workbench::room::{UsageFile, WindowMemory};
 
@@ -378,6 +379,7 @@ fn bare(platform: Platform, home: Option<&Path>) -> Environment {
         home: home.map(Path::to_path_buf),
         path: None,
         install_dirs: Vec::new(),
+        own_dir: None,
         claude_dir: None,
         codex_dir: None,
     }
@@ -389,39 +391,46 @@ fn touch(path: &Path) {
 }
 
 #[test]
-fn the_card_says_what_is_missing_and_how_to_fix_it() {
+fn with_no_cli_the_card_gives_the_install_command_and_the_skill_stays_optional() {
     let home = tempfile::tempdir().unwrap();
     let (mut bench, _) = room();
     let wb = &mut bench.workbench;
     wb.set_environment(bare(Platform::Linux, Some(home.path())));
     wb.open_connect();
     let card = wb.connect_card().unwrap();
+    assert_eq!(card.cli.heading, "1. The CLI");
     assert_eq!(card.cli.missing, Some("CLI not found"));
-    assert_eq!(card.cli.fix.text, CLI_INSTALL_SH);
+    assert_eq!(card.cli.copy.as_ref().unwrap().text, CLI_INSTALL_SH);
     assert!(card.cli.done.is_none());
-    assert_eq!(card.skill.missing, Some("Skill not installed"));
-    assert_eq!(card.skill.fix.text, SKILL_INSTALL);
+    assert!(card.prompt.heading.starts_with("2. Paste this into"));
+    assert!(
+        card.prompt
+            .text
+            .contains("`catchlight-editor-cli guide` first")
+    );
+    assert_eq!(card.skill.label, SKILL_OPTION);
+    assert!(!card.skill.open, "folded until asked for");
+    assert!(card.skill.installed.is_none());
+    assert_eq!(card.skill.install.text, SKILL_INSTALL);
     assert!(card.skill.hint.contains("Node.js"));
     assert_eq!(card.connected, None);
     assert_eq!(card.not_connected, "No agent is connected yet.");
+    wb.toggle_connect_skill();
+    assert!(wb.connect_card().unwrap().skill.open);
 
     // Installed since: the card looks again as it opens.
     let bin = home.path().join(".local/bin");
     touch(&bin.join("catchlight-editor-cli"));
-    touch(
-        &home
-            .path()
-            .join(".codex/skills")
-            .join(SKILL)
-            .join("SKILL.md"),
-    );
-    touch(
-        &home
-            .path()
-            .join(".claude/skills")
-            .join(SKILL)
-            .join("SKILL.md"),
-    );
+    for harness in [".codex", ".claude"] {
+        touch(
+            &home
+                .path()
+                .join(harness)
+                .join("skills")
+                .join(SKILL)
+                .join("SKILL.md"),
+        );
+    }
     let mut environment = bare(Platform::Linux, Some(home.path()));
     environment.install_dirs = vec![bin.clone()];
     wb.set_environment(environment);
@@ -434,24 +443,63 @@ fn the_card_says_what_is_missing_and_how_to_fix_it() {
             bin.join("catchlight-editor-cli").display()
         ))
     );
-    assert!(card.cli.missing.is_none());
+    assert!(card.cli.missing.is_none() && card.cli.copy.is_none());
     assert_eq!(
-        card.skill.done.as_deref(),
+        card.skill.installed.as_deref(),
         Some("Installed for Claude Code and Codex")
     );
-    assert!(card.skill.missing.is_none());
+}
 
-    touch(
-        &home
-            .path()
-            .join(".gemini/config/skills")
-            .join(SKILL)
-            .join("SKILL.md"),
-    );
+#[test]
+fn the_card_shows_the_cli_bundled_beside_the_editor_and_the_prompt_runs_it_by_its_path() {
+    let app = tempfile::tempdir().unwrap();
+    let own = app.path().join("Catchlight Editor.app/Contents/MacOS");
+    let cli = own.join("catchlight-editor-cli");
+    touch(&cli);
+    let (mut bench, _) = room();
+    let wb = &mut bench.workbench;
+    let mut environment = bare(Platform::MacOs, None);
+    environment.own_dir = Some(own);
+    wb.set_environment(environment.clone());
     wb.open_connect();
+    let card = wb.connect_card().unwrap();
+    assert_eq!(card.cli.done.as_deref(), Some("Comes with this app"));
+    assert!(card.cli.missing.is_none() && card.cli.hint.is_none());
+    let copy = card.cli.copy.unwrap();
+    assert_eq!(copy.text, cli.display().to_string());
+    assert_eq!(copy.copy, "Copy");
+    let quoted = format!("'{}'", cli.display());
+    let title = wb.tabs()[0].title.clone();
+    assert!(
+        card.prompt.text.starts_with(&format!(
+            "Work on “{title}”, which is open in my Catchlight Editor. Run `{quoted} guide` first \
+             and follow it, read the brief and my design preferences, then `{quoted} review \
+             listen`. Show your work as rounds of review clips and act on the comments I send \
+             you."
+        )),
+        "{}",
+        card.prompt.text
+    );
+
+    // On PATH it is the bare name, even with a copy beside the Editor.
+    let path = tempfile::tempdir().unwrap();
+    touch(&path.path().join("catchlight-editor-cli"));
+    environment.path = Some(path.path().as_os_str().to_owned());
+    wb.set_environment(environment);
+    wb.open_connect();
+    let card = wb.connect_card().unwrap();
     assert_eq!(
-        wb.connect_card().unwrap().skill.done.as_deref(),
-        Some("Installed for Claude Code, Codex and Antigravity")
+        card.cli.done,
+        Some(format!(
+            "Found at {}",
+            path.path().join("catchlight-editor-cli").display()
+        ))
+    );
+    assert!(card.cli.copy.is_none());
+    assert!(
+        card.prompt
+            .text
+            .contains("Run `catchlight-editor-cli guide` first")
     );
 }
 
@@ -464,7 +512,9 @@ fn the_card_finds_the_cli_on_path_by_each_platforms_name() {
         Some(format!("{};{}", dirs[0].path().display(), dirs[1].path().display()).into());
     assert_eq!(
         windows.find_cli(),
-        Some(dirs[1].path().join("catchlight-editor-cli.exe"))
+        Some(CliAt::Installed(
+            dirs[1].path().join("catchlight-editor-cli.exe")
+        ))
     );
     let mut linux = windows;
     linux.platform = Platform::Linux;
@@ -508,17 +558,18 @@ fn the_card_words_its_commands_for_each_platform() {
         }));
         wb.open_connect();
         let card = wb.connect_card().unwrap();
-        assert_eq!(card.cli.fix.text, install, "{platform:?}");
-        assert_eq!(card.cli.fix.heading, run_in, "{platform:?}");
-        assert_eq!(card.skill.fix.text, SKILL_INSTALL, "{platform:?}");
+        let copy = card.cli.copy.clone().unwrap();
+        assert_eq!(copy.text, install, "{platform:?}");
+        assert_eq!(copy.heading, run_in, "{platform:?}");
+        assert_eq!(card.skill.install.text, SKILL_INSTALL, "{platform:?}");
+        let hint = card.cli.hint.clone().unwrap();
         assert!(
-            card.cli.hint.contains(if platform == Platform::Windows {
+            hint.contains(if platform == Platform::Windows {
                 "adds them to your PATH"
             } else {
                 "~/.local/bin"
             }),
-            "{platform:?}: {}",
-            card.cli.hint
+            "{platform:?}: {hint}"
         );
         assert_eq!(card.door[1], ("Connection file", connection.to_owned()));
         assert_eq!(card.door[2], ("Check", check.to_owned()), "{platform:?}");

@@ -1,19 +1,14 @@
 //! The brief: what the person gives a new character, and reads back on a
 //! character an agent makes. Outside manual mode it is the whole way a
-//! character starts: the drawing or layers, a few words, what the
-//! character is for and a budget of paid image requests. It is kept with
-//! the review in the model's Project, never in the model. Agents read it
-//! before they work, and the host refuses a paid run past its budget until
-//! the person raises it here.
+//! character starts: the drawing or layers and a few words. It is kept
+//! with the review in the model's Project, never in the model. Agents read
+//! it before they work.
 
 pub mod how;
 
 use std::path::{Path, PathBuf};
 
-use catchlight_editor_protocol::{
-    BriefInfo, CharacterUse, Command, ErrorCode, Reply, ResponseBody, SessionId,
-};
-use catchlight_editor_server::Unit;
+use catchlight_editor_protocol::{BriefInfo, Command, ErrorCode, Reply, ResponseBody, SessionId};
 use catchlight_editor_server::character_job::{DRAWING, LAYERS};
 
 use crate::host::{by_person, timed};
@@ -28,17 +23,13 @@ pub use how::{HowRow, HowUnit, HowView};
 pub const NOT_ART: &str = "A brief's art is one drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers \
      with info.json or layers.json.";
 pub const NO_ART: &str = "Drop a drawing or layers first.";
-pub const NO_BUDGET: &str = "Set a budget. At 0 your agent asks you before any paid image request.";
-pub const NOT_A_BUDGET: &str = "A budget is a whole number of paid image requests, 0 or more.";
 pub const UNCHANGED: &str = "Nothing changed yet.";
 
-/// The words, use and budget of a new character's brief, kept while the
-/// person is asked where its project goes.
+/// The words of a new character's brief, kept while the person is asked
+/// where its project goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewBrief {
     pub words: String,
-    pub purpose: Option<CharacterUse>,
-    pub budget: u32,
 }
 
 impl NewBrief {
@@ -53,8 +44,6 @@ impl NewBrief {
             }),
             art_version: None,
             words: Some(self.words.clone()),
-            purpose: self.purpose,
-            budget: Some(self.budget),
         }
     }
 }
@@ -76,8 +65,6 @@ pub struct BriefPanel {
     session: Option<SessionId>,
     art: Option<Art>,
     words: String,
-    purpose: Option<CharacterUse>,
-    budget: String,
     /// The brief as the host keeps it, for a character's.
     kept: Option<BriefInfo>,
     /// The character's model has a character job.
@@ -85,14 +72,6 @@ pub struct BriefPanel {
     saving: bool,
     error: Option<String>,
     pub(crate) how: how::How,
-}
-
-/// One of the uses a character may be for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UseChoice {
-    pub purpose: CharacterUse,
-    pub label: &'static str,
-    pub chosen: bool,
 }
 
 /// A button that opens a file dialog; what is chosen goes to
@@ -134,18 +113,6 @@ pub struct WordsView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BudgetView {
-    pub heading: &'static str,
-    pub placeholder: &'static str,
-    pub text: String,
-    pub hint: String,
-    /// What the kept budget has spent and leaves.
-    pub spent: Option<String>,
-    /// Nothing of a kept budget is left.
-    pub spent_out: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BriefButton {
     pub label: &'static str,
     pub enabled: bool,
@@ -162,9 +129,6 @@ pub struct BriefView {
     pub intro: &'static str,
     pub art: ArtView,
     pub words: WordsView,
-    pub uses_heading: &'static str,
-    pub uses: Vec<UseChoice>,
-    pub budget: BudgetView,
     /// Start a new character, or save a kept brief.
     pub submit: BriefButton,
     /// "How it was made", for a character with a character job.
@@ -178,56 +142,12 @@ pub struct BriefView {
 pub struct BriefLine {
     /// Its words, or that there are none.
     pub words: String,
-    /// As in "For streaming".
-    pub purpose: Option<String>,
     /// As in "From girl.png".
     pub art: Option<String>,
-    /// As in "Budget 5 paid image requests · 2 left".
-    pub budget: String,
-    pub spent_out: bool,
     /// "Edit brief", or "Write a brief" while there is none.
     pub edit: &'static str,
     /// "How it was made", for a character with a character job.
     pub how: Option<&'static str>,
-}
-
-#[must_use]
-pub const fn use_label(purpose: CharacterUse) -> &'static str {
-    match purpose {
-        CharacterUse::Streaming => "Streaming",
-        CharacterUse::Game => "Game",
-        CharacterUse::Video => "Video",
-        CharacterUse::Other => "Other",
-    }
-}
-
-const fn use_words(purpose: CharacterUse) -> &'static str {
-    match purpose {
-        CharacterUse::Streaming => "streaming",
-        CharacterUse::Game => "a game",
-        CharacterUse::Video => "video",
-        CharacterUse::Other => "something the words say",
-    }
-}
-
-/// "1 paid image request", "5 paid image requests".
-#[must_use]
-pub fn requests(count: u32) -> String {
-    if count == 1 {
-        "1 paid image request".to_owned()
-    } else {
-        format!("{count} paid image requests")
-    }
-}
-
-/// The paid requests a whole character asks for: every unit from a
-/// drawing; from layers, only the pictures.
-fn whole(target: Option<&Target>) -> usize {
-    let layered = |unit: &Unit| matches!(unit, Unit::Body | Unit::Face);
-    match target {
-        Some(Target::Layers) => Unit::ALL.iter().filter(|u| !layered(u)).count(),
-        _ => Unit::ALL.len(),
-    }
 }
 
 fn file_name(path: &Path) -> String {
@@ -265,10 +185,7 @@ impl BriefLine {
         let Some(brief) = brief else {
             return Some(Self {
                 words: "No brief yet".to_owned(),
-                purpose: None,
                 art: None,
-                budget: "No budget: paid image requests are not held back".to_owned(),
-                spent_out: false,
                 edit: "Write a brief",
                 how,
             });
@@ -279,12 +196,7 @@ impl BriefLine {
             } else {
                 brief.words.clone()
             },
-            purpose: brief
-                .purpose
-                .map(|purpose| format!("For {}", use_words(purpose))),
             art: brief.art_name.as_ref().map(|name| format!("From {name}")),
-            budget: format!("Budget {} · {} left", requests(brief.budget), brief.left()),
-            spent_out: brief.left() == 0,
             edit: "Edit brief",
             how,
         })
@@ -301,14 +213,6 @@ impl BriefPanel {
     #[must_use]
     pub const fn session(&self) -> Option<SessionId> {
         self.session
-    }
-
-    fn budget(&self) -> Result<u32, &'static str> {
-        let text = self.budget.trim();
-        if text.is_empty() {
-            return Err(NO_BUDGET);
-        }
-        text.parse().map_err(|_| NOT_A_BUDGET)
     }
 
     fn words_too_long(&self) -> Option<String> {
@@ -331,17 +235,12 @@ impl BriefPanel {
         if let Some(why) = self.words_too_long() {
             return Some(why);
         }
-        let budget = match self.budget() {
-            Ok(budget) => budget,
-            Err(why) => return Some(why.to_owned()),
-        };
-        if let Some(kept) = &self.kept {
-            let same = kept.words == self.words.trim()
-                && kept.purpose == self.purpose
-                && kept.budget == budget;
-            if same {
-                return Some(UNCHANGED.to_owned());
-            }
+        if self
+            .kept
+            .as_ref()
+            .is_some_and(|kept| kept.words == self.words.trim())
+        {
+            return Some(UNCHANGED.to_owned());
         }
         None
     }
@@ -396,18 +295,6 @@ impl BriefPanel {
             }
         };
         let blocked = self.blocked();
-        let budget_hint = if new {
-            format!(
-                "Paid image requests your agent may make for this character: a whole one \
-                 takes {} from a drawing, {} from layers. At 0 it asks you before any.",
-                whole(None),
-                whole(Some(&Target::Layers))
-            )
-        } else {
-            "Raise it to let your agent ask for more paid images; it asks you before it \
-             goes past it."
-                .to_owned()
-        };
         BriefView {
             title: if new { "New character" } else { "Brief" },
             subtitle: name,
@@ -415,7 +302,7 @@ impl BriefPanel {
                 "Give your agent the art and a few words. It makes the character, and you \
                  review it here."
             } else {
-                "What this character is made from and for. Your agent reads it before it works."
+                "What this character is made from. Your agent reads it before it works."
             },
             art,
             words: WordsView {
@@ -423,26 +310,6 @@ impl BriefPanel {
                 placeholder: "Shy, lively hair, a soft smile…",
                 text: self.words.clone(),
                 hint: "Your agent reads these before it works.",
-            },
-            uses_heading: "For",
-            uses: CharacterUse::ALL
-                .into_iter()
-                .map(|purpose| UseChoice {
-                    purpose,
-                    label: use_label(purpose),
-                    chosen: self.purpose == Some(purpose),
-                })
-                .collect(),
-            budget: BudgetView {
-                heading: "Budget",
-                placeholder: "Paid image requests, such as 5",
-                text: self.budget.clone(),
-                hint: budget_hint,
-                spent: self
-                    .kept
-                    .as_ref()
-                    .map(|kept| format!("{} spent, {} left", kept.spent, kept.left())),
-                spent_out: self.kept.as_ref().is_some_and(|kept| kept.left() == 0),
             },
             submit: BriefButton {
                 label: if new { "Start" } else { "Save brief" },
@@ -486,7 +353,7 @@ impl Workbench {
     }
 
     /// Opens the brief kept on `session`'s model, to read it or change its
-    /// words, use and budget.
+    /// words.
     pub fn open_brief(&mut self, session: SessionId) {
         let kept = kept_brief(self.host(), session);
         let has_job = self.host().character_jobs().has(session).unwrap_or(false);
@@ -495,10 +362,6 @@ impl Workbench {
             open: true,
             session: Some(session),
             words: kept.as_ref().map_or_else(String::new, |k| k.words.clone()),
-            purpose: kept.as_ref().and_then(|k| k.purpose),
-            budget: kept
-                .as_ref()
-                .map_or_else(String::new, |k| k.budget.to_string()),
             kept,
             has_job,
             how,
@@ -556,16 +419,6 @@ impl Workbench {
         }
     }
 
-    pub fn choose_brief_use(&mut self, purpose: CharacterUse) {
-        self.brief_panel().purpose = Some(purpose);
-    }
-
-    pub fn set_brief_budget(&mut self, text: &str) {
-        if self.brief.budget != text {
-            text.clone_into(&mut self.brief_panel().budget);
-        }
-    }
-
     /// Starts the new character the brief describes, asking first where its
     /// project goes; or keeps a character's changed brief. `None` while the
     /// person is asked.
@@ -573,11 +426,8 @@ impl Workbench {
         if let Some(why) = self.brief.blocked() {
             return Err(Refusal::new(ErrorCode::BadRequest, why));
         }
-        let budget = self.brief.budget().unwrap_or_default();
         let brief = NewBrief {
             words: self.brief.words.trim().to_owned(),
-            purpose: self.brief.purpose,
-            budget,
         };
         let Some(session) = self.brief.session else {
             let Some(art) = self.brief.art.clone() else {
@@ -598,8 +448,6 @@ impl Workbench {
             art: None,
             art_version: None,
             words: Some(brief.words),
-            purpose: brief.purpose,
-            budget: Some(brief.budget),
         };
         Ok(Some(self.spawn_job_or(
             JobKind::Brief,
@@ -691,16 +539,5 @@ impl Workbench {
     pub fn brief_line(&self, session: SessionId) -> Option<BriefLine> {
         let (brief, has_job) = self.brief_of(session);
         BriefLine::of(brief.as_ref(), has_job)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_whole_character_asks_for_every_unit_from_a_drawing_and_the_pictures_from_layers() {
-        assert_eq!(whole(Some(&Target::File(DRAWING.to_owned()))), 5);
-        assert_eq!(whole(Some(&Target::Layers)), 3);
     }
 }

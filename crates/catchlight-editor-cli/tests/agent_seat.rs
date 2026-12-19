@@ -13,7 +13,9 @@ use std::process::Output;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{Command, ParamId, Reply, Request, ResponseBody, SessionId};
-use catchlight_editor_server::{Editor, FileStorage, HttpOptions, ImageModel, Taste, bind_http};
+use catchlight_editor_server::{
+    DesignPreferences, Editor, FileStorage, HttpOptions, ImageModel, bind_http,
+};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
@@ -36,7 +38,7 @@ fn serve(tag: &str, image_models: bool) -> Served {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut editor = Editor::with_storage(Arc::new(FileStorage::new(&dir).unwrap()))
-        .with_taste(Some(Taste::in_dir(dir.join("config"))));
+        .with_preferences(Some(DesignPreferences::in_dir(dir.join("config"))));
     if image_models {
         editor = editor.with_image_model(Some(ImageModel::in_dir(dir.join("models"))));
     }
@@ -340,7 +342,7 @@ const DRAWING: [u8; 72] = [
 ];
 
 #[test]
-fn a_brief_holds_paid_runs_to_its_budget_and_asks_the_person_to_raise_it() {
+fn a_brief_is_its_art_and_words_and_holds_back_no_paid_run() {
     let s = serve("brief", false);
     s.ok(&["save", "seat.clp"]);
     std::fs::write(s.dir.join("girl.png"), DRAWING).unwrap();
@@ -352,55 +354,22 @@ fn a_brief_holds_paid_runs_to_its_budget_and_asks_the_person_to_raise_it() {
         "drawing",
         "--words",
         "shy, lively hair",
-        "--for",
-        "streaming",
-        "--budget",
-        "0",
     ]);
-    assert!(set.contains("for: streaming"), "{set}");
+    assert!(set.contains("words: shy, lively hair"), "{set}");
     let got = s.ok(&["brief", "get"]);
-    assert!(
-        got.contains("art: drawing version 1, given as girl.png"),
-        "{got}"
-    );
-    assert!(got.contains("words: shy, lively hair"), "{got}");
-    assert!(
-        got.contains("budget: 0 paid image requests, 0 spent, 0 left"),
-        "{got}"
-    );
-
-    let why = s.refused(&["character-job", "run"]);
-    assert!(why.contains("[over_budget]"), "{why}");
-    assert!(why.contains("brief ask-budget"), "{why}");
-    let job = s.ok(&["character-job", "get"]);
-    assert!(
-        job.contains("budget 0 paid requests in the brief, 0 left"),
-        "{job}"
-    );
-
-    let drafted = s.ok(&["brief", "ask-budget", "--print"]);
-    assert!(drafted.contains("needs 5 paid image requests"), "{drafted}");
-    assert!(drafted.contains("A · Raise the budget to 5"), "{drafted}");
-    assert!(
-        s.json(&["review", "list"])["review"]["threads"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    s.ok(&["brief", "ask-budget", "--key", "budget-1"]);
-    s.ok(&["brief", "ask-budget", "--key", "budget-1"]);
-    let threads = s.json(&["review", "list"])["review"]["threads"].clone();
     assert_eq!(
-        threads.as_array().unwrap().len(),
-        1,
-        "a retry opens nothing twice"
+        got,
+        "art: drawing version 1, given as girl.png\nwords: shy, lively hair\n"
     );
-    let asked = &threads[0]["comments"][0];
-    assert_eq!(asked["author"]["role"], "agent");
-    assert!(
-        asked["body"].as_str().unwrap().contains("about $1.20"),
-        "{asked}"
-    );
+    for gone in [
+        &["brief", "set", "--for", "streaming"][..],
+        &["brief", "set", "--budget", "3"],
+        &["brief", "ask-budget"],
+    ] {
+        s.refused(gone);
+    }
+    let job = s.ok(&["character-job", "get"]);
+    assert!(!job.contains("budget"), "{job}");
 
     s.ok(&["character-job", "set", "--blush", "off"]);
     let job = s.ok(&["character-job", "get"]);
@@ -408,21 +377,90 @@ fn a_brief_holds_paid_runs_to_its_budget_and_asks_the_person_to_raise_it() {
 }
 
 #[test]
-fn the_taste_note_is_read_and_added_to_outside_any_project() {
-    let s = serve("taste", false);
-    assert!(s.ok(&["taste", "get"]).contains("no taste note yet"));
-    s.ok(&["taste", "add", "subtle hair"]);
+fn the_design_preferences_are_read_and_added_to_outside_any_project() {
+    let s = serve("preferences", false);
+    assert!(
+        s.ok(&["preferences", "get"])
+            .contains("no design preferences yet")
+    );
     assert_eq!(
-        s.ok(&["taste", "add", "never noodle arms"]),
+        s.ok(&["preferences", "add", "subtle hair"]),
+        "Design preferences saved: 1 line.\n"
+    );
+    assert_eq!(
+        s.ok(&["preferences", "add", "never noodle arms"]),
+        "Design preferences saved: 2 lines.\n"
+    );
+    assert_eq!(
+        s.ok(&["preferences", "get"]),
         "subtle hair\nnever noodle arms\n"
     );
     assert_eq!(
-        std::fs::read_to_string(s.dir.join("config/taste.md")).unwrap(),
+        std::fs::read_to_string(s.dir.join("config/design-preferences.md")).unwrap(),
         "subtle hair\nnever noodle arms\n"
     );
-    let note = s.write("note.md", "bold eyes\n");
-    assert_eq!(s.ok(&["taste", "set", "--file", &note]), "bold eyes\n");
-    assert_eq!(s.json(&["taste", "get"])["note"], "bold eyes");
+    let text = s.write("preferences.md", "bold eyes\n");
+    s.ok(&["preferences", "set", "--file", &text]);
+    assert_eq!(s.json(&["preferences", "get"])["text"], "bold eyes");
+}
+
+/// The preferences reach an agent's context only when it asks for them.
+#[test]
+fn only_preferences_get_prints_the_design_preferences() {
+    const SECRET: &str = "PREFERENCE-LINE-7c1f";
+    let s = serve("printed-once", false);
+    s.ok(&["save", "seat.clp"]);
+    std::fs::write(s.dir.join("girl.png"), DRAWING).unwrap();
+    s.ok(&["character-job", "create", "--drawing", "girl.png"]);
+    let file = s.write("preferences.md", &format!("{SECRET} set\n"));
+    let mut printed = vec![
+        s.ok(&["preferences", "set", "--file", &file]),
+        s.ok(&["--json", "preferences", "set", "--file", &file]),
+        s.ok(&["preferences", "add", &format!("{SECRET} added")]),
+        s.ok(&["--json", "preferences", "add", "subtle hair"]),
+    ];
+    assert!(s.ok(&["preferences", "get"]).contains(SECRET));
+    assert!(s.ok(&["--json", "preferences", "get"]).contains(SECRET));
+
+    let others: &[&[&str]] = &[
+        &["brief", "set", "--words", "shy"],
+        &["brief", "get"],
+        &["session", "list"],
+        &["status"],
+        &["character-job", "get"],
+        &["review", "list"],
+        &["version", "list"],
+        &["--json", "brief", "get"],
+        &["--json", "status"],
+        &["--json", "session", "list"],
+        &["--help"],
+        &["preferences", "--help"],
+    ];
+    for args in others {
+        printed.push(s.ok(args));
+    }
+    let index = s.ok(&["guide"]);
+    let topics: Vec<String> = index
+        .split("catchlight-editor-cli guide ")
+        .skip(1)
+        .filter_map(|rest| rest.split_whitespace().next())
+        .map(|topic| {
+            topic
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '-')
+                .to_owned()
+        })
+        .collect();
+    assert!(!topics.is_empty(), "the index names its topics:\n{index}");
+    printed.push(index);
+    for topic in &topics {
+        printed.push(s.ok(&["guide", topic]));
+    }
+    for (i, out) in printed.iter().enumerate() {
+        assert!(
+            !out.contains(SECRET),
+            "output {i} printed the design preferences:\n{out}"
+        );
+    }
 }
 
 /// An editor whose session 1 holds `tests/models/<file>`.

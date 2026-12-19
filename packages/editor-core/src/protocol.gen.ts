@@ -45,14 +45,14 @@ export type Command =
     remove_key: boolean,
   }
   | {
-    "cmd": "taste_get"
+    "cmd": "preferences_get"
   }
   | {
-    "cmd": "taste_set",
-    note: string,
+    "cmd": "preferences_set",
+    text: string,
   }
   | {
-    "cmd": "taste_add",
+    "cmd": "preferences_add",
     line: string,
   }
   | {
@@ -1012,8 +1012,6 @@ export type Command =
     art?: string | null,
     art_version?: number | null,
     words?: string | null,
-    purpose?: CharacterUse | null,
-    budget?: number | null,
   }
   | {
     "cmd": "clip_render",
@@ -2603,7 +2601,6 @@ export type ClipRecipe =
   }
   | {
     "kind": "use",
-    purpose?: ClipUse | null,
     /**
      * The length; without a sound, the use's own, and with one, the
      * sound's.
@@ -2647,23 +2644,6 @@ export type StandardClip =
   | "idle";
 
 /**
- * What the character is for, as the brief says.
- */
-export type ClipUse =
-  | "streaming"
-  | "game"
-  | "video";
-
-/**
- * What a character is for, as its brief says.
- */
-export type CharacterUse =
-  | "streaming"
-  | "game"
-  | "video"
-  | "other";
-
-/**
  * The art a brief hands over: a version of the character job's drawing,
  * or one of its layer sets.
  */
@@ -2691,16 +2671,6 @@ export type BriefInfo = {
    * A few words, such as "shy, lively hair".
    */
   words: string,
-  purpose?: CharacterUse | null,
-  /**
-   * The most paid image requests the character's job may make, all its
-   * runs together; 0 allows none.
-   */
-  budget: number,
-  /**
-   * The paid requests the job has made.
-   */
-  spent: number,
   /**
    * When it last changed, in milliseconds since the Unix epoch.
    */
@@ -3329,8 +3299,7 @@ export type ErrorCode =
   | "image_key"
   | "image_credit"
   | "image_busy"
-  | "hand_edited"
-  | "over_budget";
+  | "hand_edited";
 
 export type ResponseBody =
   | {
@@ -3491,8 +3460,12 @@ export type ResponseBody =
     key: ApiKeySource,
   }
   | {
-    "result": "taste",
-    note: string,
+    "result": "preferences",
+    text: string,
+  }
+  | {
+    "result": "preferences_saved",
+    lines: number,
   }
   | {
     "result": "brief",
@@ -4202,11 +4175,6 @@ export type CharacterJobInfo = {
   providers: Array<JobProviderInfo>,
   spent: JobSpentInfo,
   /**
-   * The paid requests the session's brief allows the job, all its runs
-   * together, when it has a brief.
-   */
-  budget?: number | null,
-  /**
    * Every paid reply, oldest first.
    */
   responses: Array<JobResponseInfo>,
@@ -4688,9 +4656,9 @@ export type ServerQueryCommandTag =
   | "expression_art_draw"
   | "image_model_get"
   | "image_model_set"
-  | "taste_get"
-  | "taste_set"
-  | "taste_add"
+  | "preferences_get"
+  | "preferences_set"
+  | "preferences_add"
   | "character_job_get"
   | "character_job_create"
   | "character_job_settings_set"

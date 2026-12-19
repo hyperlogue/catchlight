@@ -23,7 +23,7 @@ mod native {
     use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
     use catchlight_editor_server::connection::ConnectionFile;
     use catchlight_editor_server::{
-        Editor, FileStorage, HttpOptions, ImageModel, Taste, bind_http,
+        DesignPreferences, Editor, FileStorage, HttpOptions, ImageModel, bind_http,
     };
 
     const USAGE: &str = "usage: catchlight-editor-server [--socket <path>] [--root <dir>] \
@@ -77,7 +77,7 @@ mod native {
         let editor = Arc::new(
             Editor::with_storage(Arc::new(store))
                 .with_image_model(ImageModel::for_user())
-                .with_taste(Taste::for_user()),
+                .with_preferences(DesignPreferences::for_user()),
         );
 
         if let Some(path) = model {

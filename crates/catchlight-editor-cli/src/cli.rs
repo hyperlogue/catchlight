@@ -300,8 +300,7 @@ pub enum Cmd {
     /// Saved versions: numbered snapshots of the model to compare, restore or
     /// point a reply at.
     Version(version::VersionArgs),
-    /// The session's brief: the art the person handed over, their words,
-    /// what the character is for and the budget of paid image requests.
+    /// The session's brief: the art the person handed over and their words.
     /// Read it at the start of work on a character.
     Brief(brief::BriefArgs),
     /// How much the person used the Editor's manual mode, as it counted on
@@ -310,11 +309,11 @@ pub enum Cmd {
         #[command(subcommand)]
         action: crate::usage::UsageCmd,
     },
-    /// The person's taste note, kept in their configuration folder and in
-    /// no project. Read it at the start of every character.
-    Taste {
+    /// The person's design preferences, kept in their configuration folder
+    /// and in no project. Read them at the start of every character.
+    Preferences {
         #[command(subcommand)]
-        action: brief::TasteCmd,
+        action: brief::PreferencesCmd,
     },
     /// The session's character job: a new character made from a drawing or
     /// layers by paid image models, then rigged into its model.

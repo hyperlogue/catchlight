@@ -57,7 +57,9 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::ClipRemoved { .. } => {
             println!("{}", serde_json::to_string_pretty(body).unwrap_or_default());
         }
-        ResponseBody::Brief { .. } | ResponseBody::Taste { .. } => {
+        ResponseBody::Brief { .. }
+        | ResponseBody::Preferences { .. }
+        | ResponseBody::PreferencesSaved { .. } => {
             print!("{}", brief::describe(body));
         }
         ResponseBody::CharacterJob { .. }

@@ -149,7 +149,7 @@ impl Workbench {
                 command(
                     WindowAction::NewFromDrawing,
                     "New Character…",
-                    "Give your agent a drawing or layers, a few words and a budget",
+                    "Give your agent a drawing or layers and a few words",
                     "spark",
                     true,
                 )

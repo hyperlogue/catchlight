@@ -5,12 +5,10 @@
 //! changes them.
 
 use catchlight_editor_protocol::{
-    BriefInfo, CharacterJobInfo, Command, JobFileState, JobUnit, Reply, ResponseBody, ReviewAuthor,
-    SessionId,
+    CharacterJobInfo, Command, JobFileState, JobUnit, Reply, ResponseBody, ReviewAuthor, SessionId,
 };
 use catchlight_editor_server::Unit;
 
-use super::requests;
 use crate::host::by_person;
 use crate::jobs::JobKind;
 use crate::panels::character_job::words::{service_name, unit_title};
@@ -33,7 +31,6 @@ pub struct How {
 struct Read {
     session: SessionId,
     job: Option<Box<CharacterJobInfo>>,
-    brief: Option<BriefInfo>,
 }
 
 /// One unit of the job: what makes a part of the character.
@@ -94,8 +91,6 @@ pub struct HowView {
     pub tunings_toggle: Option<String>,
     /// As in "3 paid image requests spent, about $0.72".
     pub spent: String,
-    /// As in "Budget 5 paid image requests · 2 left".
-    pub budget: String,
     /// In manual mode: opens the character job's own panel.
     pub change: Option<&'static str>,
     pub close: &'static str,
@@ -348,15 +343,7 @@ impl Workbench {
                     ResponseBody::CharacterJob { job } => job,
                     other => return Err(format!("the host answered {other:?}")),
                 };
-                let brief = match ask(host, Command::BriefGet { session })? {
-                    ResponseBody::Brief { brief } => brief,
-                    other => return Err(format!("the host answered {other:?}")),
-                };
-                Ok(Read {
-                    session,
-                    job,
-                    brief,
-                })
+                Ok(Read { session, job })
             },
             move |workbench, read| {
                 let how = workbench.how();
@@ -407,7 +394,6 @@ impl Workbench {
             tunings: Vec::new(),
             tunings_toggle: None,
             spent: String::new(),
-            budget: String::new(),
             change: None,
             close: "Close",
         };
@@ -441,15 +427,17 @@ impl Workbench {
                 job.spent.usd
             )
         };
-        view.budget = match (&read.brief, job.budget) {
-            (Some(brief), _) => {
-                format!("Budget {} · {} left", requests(brief.budget), brief.left())
-            }
-            (None, Some(budget)) => format!("Budget {}", requests(budget)),
-            (None, None) => "No brief sets a budget, so paid requests are not held back".to_owned(),
-        };
         view.change = manual.then_some("Change in the character job…");
         Some(view)
+    }
+}
+
+/// "1 paid image request", "5 paid image requests".
+fn requests(count: u32) -> String {
+    if count == 1 {
+        "1 paid image request".to_owned()
+    } else {
+        format!("{count} paid image requests")
     }
 }
 

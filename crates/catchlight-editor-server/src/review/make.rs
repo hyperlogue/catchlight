@@ -375,14 +375,10 @@ impl Editor {
                 )?;
                 (vec![made], Vec::new(), None)
             }
-            ClipRecipe::Use { purpose, seconds } => {
-                let purpose = match purpose {
-                    Some(purpose) => purpose,
-                    None => self.brief_use(session)?,
-                };
+            ClipRecipe::Use { seconds } => {
                 let voice = voice()?;
                 let cast = Cast::of(&self.made_from(session, version)?);
-                let made = clip_library::made_for(&cast, purpose, seconds, voice.as_ref())?;
+                let made = clip_library::use_clip(&cast, seconds, voice.as_ref())?;
                 (vec![made], Vec::new(), None)
             }
             ClipRecipe::Video { .. } => {

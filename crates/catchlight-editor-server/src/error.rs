@@ -119,9 +119,6 @@ pub enum EditorError {
     /// A character job's run was asked for a plan its job no longer gives.
     #[error("the character job changed since its run was shown: {0}")]
     JobChanged(String),
-    /// A paid run asks for more than its brief's budget leaves.
-    #[error("{0}")]
-    OverBudget(String),
     /// A rig would replace changes made to the model by hand.
     #[error(
         "the model has changes made by hand since it was last rigged, which rigging again replaces; rig with replace_hand_edits to replace them, after the model is saved as a version"
@@ -169,7 +166,6 @@ impl EditorError {
             Self::Limit { .. } => ErrorCode::LimitExceeded,
             Self::RevisionConflict | Self::JobChanged(_) => ErrorCode::RevisionConflict,
             Self::HandEdited => ErrorCode::HandEdited,
-            Self::OverBudget(_) => ErrorCode::OverBudget,
             Self::NoSession(_) => ErrorCode::NoSession,
             Self::SessionPoisoned(_) => ErrorCode::SessionPoisoned,
             Self::NoNode(_) => ErrorCode::NoNode,

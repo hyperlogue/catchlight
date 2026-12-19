@@ -193,10 +193,6 @@ pub enum ErrorCode {
     /// its last rig. Rigs no longer send it: they carry what was set by
     /// hand.
     HandEdited,
-    /// A character job's run asks for more paid image requests than its
-    /// brief's budget leaves, so nothing was asked for. The person raises
-    /// the budget; an agent asks them to, with the estimate.
-    OverBudget,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -337,9 +333,14 @@ pub enum ResponseBody {
         model: String,
         key: ApiKeySource,
     },
-    /// The person's taste note; empty when they have none.
-    Taste {
-        note: String,
+    /// The person's design preferences; empty when they have none.
+    Preferences {
+        text: String,
+    },
+    /// The person's design preferences were changed; they now hold `lines`
+    /// lines. The text itself is only in [`ResponseBody::Preferences`].
+    PreferencesSaved {
+        lines: u32,
     },
     /// The session's brief; `None` when it has none.
     Brief {

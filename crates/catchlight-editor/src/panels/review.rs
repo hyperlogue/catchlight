@@ -482,14 +482,14 @@ impl View {
 
     /// The newest round an agent presented: its summary, what changed,
     /// each clip with its verdict, and the questions with their options.
-    /// The character's brief: its words, use, art and what its budget
-    /// leaves, with the way to change it and to read how it was made.
+    /// The character's brief: its words and art, with the way to change it
+    /// and to read how it was made.
     fn brief(&self, line: &BriefLine, cx: &mut Context<Self>) -> Div {
         let t = &TOKENS;
         let session = self.session;
         let mut facts = row().gap(px(6.0)).flex_wrap();
-        for fact in line.purpose.iter().chain(&line.art) {
-            facts = facts.child(Label::new(fact.clone()).small(true).color(t.text_secondary));
+        if let Some(art) = &line.art {
+            facts = facts.child(Label::new(art.clone()).small(true).color(t.text_secondary));
         }
         column()
             .gap(px(4.0))
@@ -520,11 +520,6 @@ impl View {
             )
             .child(Label::new(line.words.clone()))
             .child(facts)
-            .child(Label::new(line.budget.clone()).small(true).color(if line.spent_out {
-                t.warn
-            } else {
-                t.text_dim
-            }))
             .children(line.how.map(|how| {
                 row().child(
                     Button::new("review-brief-how", how)

@@ -32,6 +32,8 @@ mod model_diff;
 mod official;
 mod ops;
 #[cfg(not(target_arch = "wasm32"))]
+mod preferences;
+#[cfg(not(target_arch = "wasm32"))]
 mod preview;
 mod project;
 mod query;
@@ -47,8 +49,6 @@ mod state_dir;
 #[cfg(not(target_arch = "wasm32"))]
 mod still;
 mod storage;
-#[cfg(not(target_arch = "wasm32"))]
-mod taste;
 #[cfg(unix)]
 mod transport;
 mod tuning;
@@ -67,6 +67,8 @@ pub use http::{HttpOptions, HttpServer, OnLaunch, bind_http, serve_http};
 #[cfg(not(target_arch = "wasm32"))]
 pub use image_model::{ImageModel, ImageModelChange, ImageServiceStatus};
 #[cfg(not(target_arch = "wasm32"))]
+pub use preferences::{DesignPreferences, MAX_PREFERENCES_BYTES};
+#[cfg(not(target_arch = "wasm32"))]
 pub use preview::PreviewError;
 pub use project::ProjectPlan;
 pub use query::{extension_value_info, model_query, replica_query, replica_reply};
@@ -81,7 +83,5 @@ pub use state_dir::user_state_dir;
 pub use storage::{FileStorage, GrantedStorage};
 pub use storage::{NoStorage, Storage};
 pub(crate) use storage::{join_key, key_stem, parent_key};
-#[cfg(not(target_arch = "wasm32"))]
-pub use taste::{MAX_TASTE_BYTES, Taste};
 #[cfg(unix)]
 pub use transport::{default_socket_path, serve_unix};

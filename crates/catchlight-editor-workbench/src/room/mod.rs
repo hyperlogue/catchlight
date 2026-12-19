@@ -31,7 +31,7 @@ use crate::modes::Mode;
 use crate::{MeshMode, Refusal, Workbench};
 
 pub use alerts::DesktopNotification;
-pub use connect::{ConnectCard, DoorAddress, TasteNote};
+pub use connect::{ConnectCard, DoorAddress, PreferencesView};
 pub use memory::{Remembered, WindowMemory};
 pub use settings::SettingsView;
 pub use usage::UsageFile;
@@ -93,9 +93,11 @@ pub(crate) struct Room {
     pub instrument: Instrument,
     /// The connect card is open.
     pub connecting: bool,
-    /// The person's taste note, read as the card opens; `None` while this
-    /// Editor keeps none.
-    pub taste: Option<String>,
+    /// The person's design preferences, read as the card opens; `None`
+    /// while this Editor keeps none.
+    pub preferences: Option<String>,
+    /// The connect card shows the skill's install command.
+    pub skill_open: bool,
     pub door: Option<DoorAddress>,
     pub memory: Option<WindowMemory>,
     pub drafts: drafts::Drafted,

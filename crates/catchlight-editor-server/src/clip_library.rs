@@ -25,7 +25,7 @@ pub use frames::{Frames, Poses, Shot};
 pub use frames::features;
 pub use standard::standard;
 pub use talk::talk;
-pub use uses::made_for;
+pub use uses::made as use_clip;
 #[cfg_attr(
     not(all(feature = "tracking", not(target_arch = "wasm32"))),
     expect(unused_imports, reason = "only the tracker follows a video yet")

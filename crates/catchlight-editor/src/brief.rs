@@ -3,7 +3,6 @@
 //! enabled state is the workbench's; this file only lays them out and hands
 //! gestures back.
 
-use catchlight_editor_protocol::CharacterUse;
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::brief::{BriefView, HowRow, HowUnit, HowView};
 use catchlight_editor_workbench::panels::character_job::Want as Pick;
@@ -13,8 +12,7 @@ use catchlight_ui::gpui::{
     ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Icon, Label, Modal, Segment, Segmented, TOKENS, TextArea, TextAreaState,
-    TextField, TextFieldState, column, row,
+    Button, ButtonVariant, Icon, Label, Modal, TOKENS, TextArea, TextAreaState, column, row,
 };
 
 use crate::files::{self, Want};
@@ -24,21 +22,12 @@ use crate::shell::Shell;
 #[derive(Default)]
 pub struct BriefFields {
     words: Option<TextAreaState>,
-    budget: Option<TextFieldState>,
 }
 
 impl std::fmt::Debug for BriefFields {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BriefFields").finish_non_exhaustive()
     }
-}
-
-const fn use_value(purpose: CharacterUse) -> &'static str {
-    purpose.name()
-}
-
-fn use_of(value: &str) -> Option<CharacterUse> {
-    CharacterUse::ALL.into_iter().find(|u| u.name() == value)
 }
 
 fn heading(text: &'static str) -> Div {
@@ -115,14 +104,6 @@ impl Shell {
         if words.value(cx).as_ref() != view.words.text {
             words.set_value(view.words.text.clone(), window, cx);
         }
-        let budget = self
-            .brief_fields
-            .budget
-            .get_or_insert_with(|| TextFieldState::new(view.budget.placeholder, window, cx))
-            .clone();
-        if budget.value(cx).as_ref() != view.budget.text {
-            budget.set_value(view.budget.text.clone(), window, cx);
-        }
         let mut body = column()
             .gap(px(16.0))
             .w_full()
@@ -139,56 +120,6 @@ impl Shell {
                     },
                 )))
                 .child(dim(view.words.hint)),
-        );
-        let mut uses = Segmented::new("brief-use");
-        for choice in &view.uses {
-            uses = uses.segment(Segment::new(use_value(choice.purpose), choice.label));
-        }
-        if let Some(chosen) = view.uses.iter().find(|u| u.chosen) {
-            uses = uses.selected(use_value(chosen.purpose));
-        }
-        body = body.child(
-            column()
-                .gap(px(6.0))
-                .child(heading(view.uses_heading))
-                .child(
-                    uses.on_change(cx.listener(|this, value: &SharedString, _, cx| {
-                        if let Some(purpose) = use_of(value) {
-                            this.act(cx, |wb| wb.choose_brief_use(purpose));
-                        }
-                    })),
-                ),
-        );
-        let spent = view.budget.spent.clone().map(|spent| {
-            Label::new(spent)
-                .small(true)
-                .color(if view.budget.spent_out {
-                    TOKENS.warn
-                } else {
-                    TOKENS.text_secondary
-                })
-        });
-        body = body.child(
-            column()
-                .gap(px(6.0))
-                .child(heading(view.budget.heading))
-                .child(
-                    row()
-                        .gap(px(10.0))
-                        .child(
-                            div().w(px(220.0)).flex_none().child(
-                                TextField::new(&budget)
-                                    .on_escape(|_, _| {})
-                                    .compact(true)
-                                    .on_change(cx.listener(|this, text: &SharedString, _, cx| {
-                                        let text = text.to_string();
-                                        this.act(cx, |wb| wb.set_brief_budget(&text));
-                                    })),
-                            ),
-                        )
-                        .children(spent),
-                )
-                .child(dim(view.budget.hint.clone())),
         );
         if let Some(error) = &view.error {
             body = body.child(Label::error(error.clone()));
@@ -316,12 +247,7 @@ impl Shell {
             body = body.child(Label::hint(empty));
         } else if view.error.is_none() {
             body = body
-                .child(
-                    row()
-                        .gap(px(16.0))
-                        .child(Label::new(view.spent.clone()))
-                        .child(Label::new(view.budget.clone()).color(TOKENS.text_secondary)),
-                )
+                .child(Label::new(view.spent.clone()))
                 .child(
                     column()
                         .gap(px(6.0))

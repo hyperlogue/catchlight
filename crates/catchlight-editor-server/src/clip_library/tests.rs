@@ -5,7 +5,7 @@ use catchlight_core::{
     BindingKey, BindingTarget, Model, ModelNode, ModelNodeKind, ModelParam, ModelPart, Name,
     NodeId, ParamId, ScalarTarget,
 };
-use catchlight_editor_protocol::{ClipUse, ExpressionCue, StandardClip};
+use catchlight_editor_protocol::{ExpressionCue, StandardClip};
 use catchlight_extension_expressions::{Group, LIP_SYNC_VISEMES, Setting};
 use catchlight_extension_humanoid::Zone;
 use catchlight_extension_humanoid::authoring::{ControlNames, MarkKeys};
@@ -308,12 +308,10 @@ fn the_same_model_makes_the_same_clips() {
     for which in StandardClip::ALL {
         assert_eq!(standard(&a, which), standard(&b, which), "{which:?}");
     }
-    for purpose in [ClipUse::Streaming, ClipUse::Game, ClipUse::Video] {
-        assert_eq!(
-            made_for(&a, purpose, None, None).unwrap(),
-            made_for(&b, purpose, None, None).unwrap()
-        );
-    }
+    assert_eq!(
+        uses::made(&a, None, None).unwrap(),
+        uses::made(&b, None, None).unwrap()
+    );
 }
 
 #[test]
@@ -373,20 +371,16 @@ fn a_talk_clip_writes_the_visemes_lip_sync_hears_and_the_expressions_asked() {
 #[test]
 fn a_use_clip_runs_as_long_as_asked_or_as_its_sound() {
     let cast = Cast::of(&figure(true));
-    let streaming = made_for(&cast, ClipUse::Streaming, Some(8.0), None).unwrap();
-    assert_eq!(streaming.length, 8 * 60 + 1);
+    let used = uses::made(&cast, Some(8.0), None).unwrap();
+    assert_eq!(used.length, 8 * 60 + 1);
+    assert!(used.lanes.iter().any(|l| l.viseme.is_some()), "it talks");
     assert!(
-        streaming.lanes.iter().any(|l| l.viseme.is_some()),
-        "it talks"
-    );
-    assert!(
-        streaming
-            .lanes
+        used.lanes
             .iter()
             .any(|l| l.expression.as_deref() == Some("happy"))
     );
     let voice = vowels();
-    let game = made_for(&cast, ClipUse::Game, Some(30.0), Some(&voice)).unwrap();
-    assert!((game.length as f32 / 60.0 - voice.duration() - 0.5).abs() < 0.05);
-    assert!(made_for(&cast, ClipUse::Video, Some(f32::NAN), None).is_err());
+    let spoken = uses::made(&cast, Some(30.0), Some(&voice)).unwrap();
+    assert!((spoken.length as f32 / 60.0 - voice.duration() - 0.5).abs() < 0.05);
+    assert!(uses::made(&cast, Some(f32::NAN), None).is_err());
 }

@@ -4,10 +4,10 @@
     reason = "a test aborts on a broken fixture"
 )]
 
-//! The brief outside manual mode: a new character starts from its art, a
-//! few words, its use and a budget; the review room shows the brief and the
-//! person raises its budget there; "How it was made" reads the character
-//! job's settings with who set each; the connect card shows the taste note.
+//! The brief outside manual mode: a new character starts from its art and
+//! a few words; the review room shows the brief and the person changes its
+//! words there; "How it was made" reads the character job's settings with
+//! who set each; the connect card shows the design preferences.
 //! Nothing here asks a paid image model: no run starts.
 
 mod common;
@@ -17,10 +17,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{
-    BriefArt, BriefInfo, CharacterUse, Command, EditStamp, JobSettings, JobTuningValue, Reply,
-    Request, ResponseBody, ReviewAuthor, SessionId,
+    BriefArt, BriefInfo, Command, EditStamp, JobSettings, JobTuningValue, Reply, Request,
+    ResponseBody, ReviewAuthor, SessionId,
 };
-use catchlight_editor_server::{Editor, GrantedStorage, ImageModel, Taste};
+use catchlight_editor_server::{DesignPreferences, Editor, GrantedStorage, ImageModel};
 use catchlight_editor_workbench::chrome::WindowAction;
 use catchlight_editor_workbench::panels::brief::{self, BriefView, HowView};
 use catchlight_editor_workbench::panels::character_job::Dropped;
@@ -42,13 +42,13 @@ struct Room {
 
 impl Room {
     /// The review room, outside manual mode, keeping its projects, keys and
-    /// taste note in a temporary folder.
+    /// design preferences in a temporary folder.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(GrantedStorage::new(dir.path()).unwrap());
         let host = Editor::with_storage(storage.clone())
             .with_image_model(Some(ImageModel::in_dir(dir.path().join("settings"))))
-            .with_taste(Some(Taste::in_dir(dir.path().join("settings"))));
+            .with_preferences(Some(DesignPreferences::in_dir(dir.path().join("settings"))));
         let mut bench = Bench::over(Arc::new(host), storage);
         bench.workbench.set_manual_mode(false).unwrap();
         Self { bench, dir }
@@ -93,15 +93,12 @@ impl Room {
         }
     }
 
-    /// A character started from `girl.png` with words, streaming and
-    /// `budget`, shown in its tab.
-    fn started(&mut self, budget: &str) -> SessionId {
+    /// A character started from `girl.png` with words, shown in its tab.
+    fn started(&mut self) -> SessionId {
         let girl = self.drawing_file("girl.png");
         self.wb().open_new_brief();
         self.wb().set_brief_art(vec![girl]).unwrap();
         self.wb().set_brief_words("shy, lively hair");
-        self.wb().choose_brief_use(CharacterUse::Streaming);
-        self.wb().set_brief_budget(budget);
         assert_eq!(self.wb().submit_brief().unwrap(), None, "asks where first");
         self.place("girl");
         self.bench.workbench.active().unwrap()
@@ -150,23 +147,14 @@ fn outside_manual_mode_a_new_character_starts_from_its_brief() {
         (Some("girl.png"), Some("Drawing"))
     );
     assert!(view.error.is_none());
-    assert_eq!(view.submit.reason.as_deref(), Some(brief::NO_BUDGET));
     assert!(
-        view.budget
-            .hint
-            .contains("takes 5 from a drawing, 3 from layers")
+        view.submit.enabled,
+        "art is enough: {:?}",
+        view.submit.reason
     );
-    room.wb().set_brief_budget("a few");
-    assert_eq!(
-        room.view().submit.reason.as_deref(),
-        Some(brief::NOT_A_BUDGET)
-    );
-    room.wb().set_brief_budget("0");
     room.wb().set_brief_words("  shy, lively hair ");
-    room.wb().choose_brief_use(CharacterUse::Streaming);
     let view = room.view();
     assert!(view.submit.enabled, "{:?}", view.submit.reason);
-    assert!(view.uses.iter().any(|u| u.chosen && u.label == "Streaming"));
 
     // Cancelled, the question leaves the brief as it was.
     assert_eq!(room.wb().submit_brief().unwrap(), None);
@@ -192,10 +180,6 @@ fn outside_manual_mode_a_new_character_starts_from_its_brief() {
     );
     assert_eq!(kept.art_name.as_deref(), Some("girl.png"));
     assert_eq!(kept.words, "shy, lively hair");
-    assert_eq!(
-        (kept.purpose, kept.budget),
-        (Some(CharacterUse::Streaming), 0)
-    );
 
     let line = room
         .bench
@@ -205,10 +189,7 @@ fn outside_manual_mode_a_new_character_starts_from_its_brief() {
         .brief
         .unwrap();
     assert_eq!(line.words, "shy, lively hair");
-    assert_eq!(line.purpose.as_deref(), Some("For streaming"));
     assert_eq!(line.art.as_deref(), Some("From girl.png"));
-    assert_eq!(line.budget, "Budget 0 paid image requests · 0 left");
-    assert!(line.spent_out);
     assert_eq!(
         (line.edit, line.how),
         ("Edit brief", Some("How it was made"))
@@ -242,9 +223,9 @@ fn in_manual_mode_a_new_character_is_the_character_job_form() {
 }
 
 #[test]
-fn the_person_raises_a_kept_brief_s_budget_from_the_review_room() {
+fn the_person_changes_a_kept_brief_s_words_from_the_review_room() {
     let mut room = Room::new();
-    let session = room.started("0");
+    let session = room.started();
     room.wb().open_brief(session);
     let view = room.view();
     assert_eq!(
@@ -254,21 +235,18 @@ fn the_person_raises_a_kept_brief_s_budget_from_the_review_room() {
     assert!(view.art.drop.is_none(), "a kept brief's art is only read");
     assert_eq!(view.art.given.as_deref(), Some("girl.png"));
     assert_eq!(view.words.text, "shy, lively hair");
-    assert_eq!(view.budget.text, "0");
-    assert_eq!(view.budget.spent.as_deref(), Some("0 spent, 0 left"));
-    assert!(view.budget.spent_out);
     assert_eq!(view.submit.label, "Save brief");
     assert_eq!(view.submit.reason.as_deref(), Some(brief::UNCHANGED));
     assert_eq!(view.how, Some("How it was made"));
     let other = room.drawing_file("other.png");
     assert!(room.wb().set_brief_art(vec![other]).is_err());
 
-    room.wb().set_brief_budget("5");
+    room.wb().set_brief_words("shy, lively hair, big boots");
     room.wb().submit_brief().unwrap().unwrap();
     room.bench.settle();
     assert!(room.bench.workbench.brief_view().is_none());
     let kept = room.brief(session).unwrap();
-    assert_eq!((kept.budget, kept.words.as_str()), (5, "shy, lively hair"));
+    assert_eq!(kept.words, "shy, lively hair, big boots");
     let line = room
         .bench
         .workbench
@@ -276,14 +254,13 @@ fn the_person_raises_a_kept_brief_s_budget_from_the_review_room() {
         .unwrap()
         .brief
         .unwrap();
-    assert_eq!(line.budget, "Budget 5 paid image requests · 5 left");
-    assert!(!line.spent_out);
+    assert_eq!(line.words, "shy, lively hair, big boots");
 }
 
 #[test]
 fn how_it_was_made_reads_the_job_and_says_who_set_each_setting() {
     let mut room = Room::new();
-    let session = room.started("3");
+    let session = room.started();
     let tuning = match common::body(room.bench.agent(Command::CharacterJobGet { session })) {
         ResponseBody::CharacterJob { job: Some(job) } => job.rig.tuning[0].clone(),
         other => panic!("no job: {other:?}"),
@@ -375,18 +352,11 @@ fn how_it_was_made_reads_the_job_and_says_who_set_each_setting() {
     assert_eq!(how.tunings[0].label, tuning.key);
     assert!(how.tunings[0].agent);
     assert_eq!(how.spent, "No paid image requests yet");
-    assert_eq!(how.budget, "Budget 3 paid image requests · 3 left");
 
     room.wb().show_all_tunings(true);
     let all = room.how();
     assert_eq!(all.tunings.len().to_string(), total);
     assert_eq!(all.tunings_toggle.as_deref(), Some("Show the changed ones"));
-
-    // The budget raised in the brief shows here once it is kept.
-    room.wb().open_brief(session);
-    room.wb().set_brief_budget("4");
-    room.wb().submit_brief().unwrap();
-    assert_eq!(room.how().budget, "Budget 4 paid image requests · 4 left");
 
     room.wb().set_manual_mode(true).unwrap();
     let how = room.how();
@@ -416,19 +386,24 @@ fn a_model_without_a_job_or_brief_shows_neither() {
 }
 
 #[test]
-fn the_connect_card_shows_the_person_s_taste_note() {
+fn the_connect_card_shows_the_person_s_design_preferences() {
     let mut room = Room::new();
     room.wb().open_connect();
     let card = room.bench.workbench.connect_card().unwrap();
-    let taste = card.taste.unwrap();
-    assert!(taste.text.is_empty());
-    assert!(taste.empty.contains("No taste note yet"));
+    let preferences = card.preferences.unwrap();
+    assert_eq!(preferences.heading, "Your design preferences");
+    assert!(preferences.text.is_empty());
+    assert!(preferences.empty.contains("No design preferences yet"));
     room.wb().close_connect();
 
-    room.bench.agent(Command::TasteAdd {
-        line: "subtle hair".to_owned(),
+    room.bench.agent(Command::PreferencesAdd {
+        line: "PREFERENCE-subtle hair".to_owned(),
     });
     room.wb().open_connect();
     let card = room.bench.workbench.connect_card().unwrap();
-    assert_eq!(card.taste.unwrap().text, "subtle hair");
+    assert_eq!(card.preferences.unwrap().text, "PREFERENCE-subtle hair");
+    assert!(
+        !card.prompt.text.contains("PREFERENCE"),
+        "the prompt names the preferences, never their text"
+    );
 }

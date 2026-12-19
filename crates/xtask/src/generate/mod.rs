@@ -188,8 +188,6 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::ClipReplay,
         proto::ClipRecipe,
         proto::StandardClip,
-        proto::ClipUse,
-        proto::CharacterUse,
         proto::BriefArt,
         proto::BriefInfo,
         proto::ExpressionCue,

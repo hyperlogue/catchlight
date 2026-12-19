@@ -382,26 +382,20 @@ _Avoid_: step, task
 
 **Brief**:
 What the person gives a new character for an agent to make it from: the
-drawing or layer set handed to its character job, a few words, what the
-character is for (streaming, a game, a video or something else) and its
-budget. Kept with the review, never in the model, and not carried into a
-fork. Outside manual mode the Editor starts every character from one.
+drawing or layer set handed to its character job and a few words. Kept with
+the review, never in the model, and not carried into a fork. Outside manual
+mode the Editor starts every character from one. It sets no budget: what an
+agent may spend on paid image requests is between the person and their
+agent harness.
 _Avoid_: prompt (that's what a job unit sends), form, wizard
 
-**Budget**:
-The most paid image requests a character job may make, all its runs
-together, set by the person in the brief; 0 allows none. A run asking for
-more than it leaves is refused before anything is asked for, and the agent
-asks the person to raise it, with the estimate. A job with no brief has
-none.
-_Avoid_: limit, quota, credits
-
-**Taste note**:
-A short note of what one person wants in their characters, kept in their
-own configuration folder rather than any Project, and read by agents at the
-start of every character. When a correction repeats, an agent asks to add
-it; only the person's yes changes the note.
-_Avoid_: preferences, profile, memory
+**Design preferences**:
+A few short lines on what one person wants in their characters, kept in
+their own configuration folder rather than any Project, and read by agents
+at the start of every character. Only `preferences get` prints them. When a
+correction repeats, an agent asks to add a line; only the person's yes
+changes them.
+_Avoid_: taste note, profile, memory
 
 **Manifest**:
 A JSON description of a model as loose textures, params and nodes, with
@@ -763,9 +757,8 @@ to both of the extremes its mapping reaches, through a camera on the face
 or the full body taken from the zones and landmarks.
 
 **Use clip**:
-A template of the character at the use its brief names, streaming, a game
-or a video: talking, idling, glancing and an expression or two, for the
-agent to edit to the brief.
+One general template of the character in use: talking, idling, glancing
+and an expression or two, for the agent to edit to the brief.
 
 **Replay**:
 A review clip put again as it is for a newer version, naming the clip and

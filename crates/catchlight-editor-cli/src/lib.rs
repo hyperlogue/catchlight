@@ -166,8 +166,8 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         Cmd::Usage { action } => match action {
             usage::UsageCmd::Show => Route::local(|cli| usage::show(cli.json)),
         },
-        Cmd::Taste { action } => {
-            Route::typed(move |cli, stream, _| brief::taste(cli, action, stream))
+        Cmd::Preferences { action } => {
+            Route::typed(move |cli, stream, _| brief::preferences(cli, action, stream))
         }
         Cmd::CharacterJob { action } => {
             Route::typed(move |cli, stream, _| character_job::run(cli, action, stream))

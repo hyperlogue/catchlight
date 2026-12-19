@@ -556,9 +556,13 @@ fn the_connect_card_shows_how_to_attach_an_agent() {
         assert!(card.text.contains(harness), "{harness}");
         assert!(card.prompt.heading.contains(harness), "{harness}");
     }
-    assert_eq!(card.skill.fix.text, SKILL_INSTALL);
-    assert!(card.skill.fix.text.contains(SKILL));
-    assert!(card.prompt.text.contains(SKILL));
+    assert_eq!(card.skill.install.text, SKILL_INSTALL);
+    assert!(card.skill.install.text.contains(SKILL));
+    assert!(
+        !card.prompt.text.contains(SKILL),
+        "the prompt needs no skill: {}",
+        card.prompt.text
+    );
     assert!(
         card.prompt
             .text

@@ -223,8 +223,10 @@ from .protocol_gen import (
     BriefGet,
     BriefInfo,
     BriefSet,
+    PreferencesAdd,
+    PreferencesGet,
+    PreferencesSet,
     CharacterJobSettingsSet,
-    CharacterUse,
     JobSettings,
     JobUnit,
     MaskAdd,
@@ -279,7 +281,8 @@ from .protocol_gen import (
     ResponseBodySlot,
     ResponseBodySlots,
     ResponseBodyStatus,
-    ResponseBodyTaste,
+    ResponseBodyPreferences,
+    ResponseBodyPreferencesSaved,
     ResponseBodyTextureBytes,
     ResponseBodyTextures,
     ResponseBodyTree,
@@ -310,9 +313,6 @@ from .protocol_gen import (
     SlotPair,
     Slots,
     StatusInfo,
-    TasteAdd,
-    TasteGet,
-    TasteSet,
     TexInfo,
     TextureGet,
     TextureList,
@@ -1916,9 +1916,8 @@ class Client:
     # -- character jobs
 
     def brief(self, session: SessionId) -> BriefInfo | None:
-        """The session's brief: the art the person handed over, their words,
-        what the character is for and the budget of paid image requests, with
-        what is spent. Read it at the start of work on a character."""
+        """The session's brief: the art the person handed over and their
+        words. Read it at the start of work on a character."""
         return self._expect(BriefGet(session=session), ResponseBodyBrief).brief
 
     def brief_set(
@@ -1928,20 +1927,15 @@ class Client:
         art: str | None = None,
         art_version: int | None = None,
         words: str | None = None,
-        purpose: CharacterUse | None = None,
-        budget: int | None = None,
     ) -> BriefInfo:
         """Changes the brief; what is not given stays. `art` is the job's
-        `drawing` or `layers/`, at `art_version` or the current one. The
-        budget is the person's: set it only to the number they give."""
+        `drawing` or `layers/`, at `art_version` or the current one."""
         brief = self._expect(
             BriefSet(
                 session=session,
                 art=art,
                 art_version=art_version,
                 words=words,
-                purpose=purpose,
-                budget=budget,
             ),
             ResponseBodyBrief,
         ).brief
@@ -1949,21 +1943,21 @@ class Client:
             raise ProtocolError(ErrorCode.BAD_REQUEST, "brief_set answered with no brief")
         return brief
 
-    def taste(self) -> str:
-        """The person's taste note, kept in their configuration folder and in
-        no project; empty when they have none. Read it at the start of every
-        character."""
-        return self._expect(TasteGet(), ResponseBodyTaste).note
+    def preferences(self) -> str:
+        """The person's design preferences, kept in their configuration
+        folder and in no project; empty when they have none. Read them at the
+        start of every character. Only this call returns their text."""
+        return self._expect(PreferencesGet(), ResponseBodyPreferences).text
 
-    def taste_set(self, note: str) -> str:
-        """Replaces the person's taste note; a blank one clears it. Only when
-        the person asks."""
-        return self._expect(TasteSet(note=note), ResponseBodyTaste).note
+    def preferences_set(self, text: str) -> int:
+        """Replaces the person's design preferences; a blank text clears
+        them. Only when the person asks. Returns how many lines they hold."""
+        return self._expect(PreferencesSet(text=text), ResponseBodyPreferencesSaved).lines
 
-    def taste_add(self, line: str) -> str:
-        """Adds `line` to the end of the person's taste note, once they
-        agreed to it."""
-        return self._expect(TasteAdd(line=line), ResponseBodyTaste).note
+    def preferences_add(self, line: str) -> int:
+        """Adds `line` to the end of the person's design preferences, once
+        they agreed to it. Returns how many lines they hold."""
+        return self._expect(PreferencesAdd(line=line), ResponseBodyPreferencesSaved).lines
 
     def character_job(self, session: SessionId) -> CharacterJobInfo | None:
         """The session's character job, if its model has one."""

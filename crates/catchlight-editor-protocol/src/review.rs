@@ -534,11 +534,9 @@ pub enum ClipRecipe {
     },
     /// A template of the character at its use, for the agent to edit:
     /// talking (to the attachment `sound` when there is one), idling,
-    /// glancing and an expression or two. Without `purpose`, the use the
-    /// session's brief names.
+    /// glancing and an expression or two, waist up. One template for every
+    /// character; the agent edits it to the brief.
     Use {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        purpose: Option<ClipUse>,
         /// The length; without a sound, the use's own, and with one, the
         /// sound's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -633,19 +631,6 @@ impl StandardClip {
             Self::Idle => "idle",
         }
     }
-}
-
-/// What the character is for, as the brief says.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub enum ClipUse {
-    /// Talking to a stream, framed head and shoulders.
-    Streaming,
-    /// Reacting in a game, the full body.
-    Game,
-    /// Presenting in a video, from the waist up.
-    Video,
 }
 
 /// An expression faded in at `from` and out at `to`, in seconds from the

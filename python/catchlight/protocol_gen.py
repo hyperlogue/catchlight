@@ -335,14 +335,15 @@ class ImageModelSet:
 
 
 @dataclass(frozen=True, kw_only=True)
-class TasteGet:
-    """The person's taste note: a few short lines such as "subtle hair,
-    never noodle arms", kept in their own configuration folder and in no
-    project, which agents read at the start of every character.
+class PreferencesGet:
+    """The person's design preferences: a few short lines such as "subtle
+    hair, never noodle arms", kept in their own configuration folder and
+    in no project, which agents read at the start of every character.
+    Only this command answers with them.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
-    TAG: ClassVar[str] = "taste_get"
+    TAG: ClassVar[str] = "preferences_get"
     CMD: ClassVar[str] = TAG
     KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
 
@@ -352,17 +353,18 @@ class TasteGet:
 
 
 @dataclass(frozen=True, kw_only=True)
-class TasteSet:
-    """Replace the person's taste note with `note`; a blank one clears it.
-    The note is the person's: an agent writes it only when they say so.
+class PreferencesSet:
+    """Replace the person's design preferences with `text`; a blank one
+    clears them. They are the person's: an agent writes them only when
+    they say so.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
-    TAG: ClassVar[str] = "taste_set"
+    TAG: ClassVar[str] = "preferences_set"
     CMD: ClassVar[str] = TAG
     KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
 
-    note: str
+    text: str
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -370,13 +372,13 @@ class TasteSet:
 
 
 @dataclass(frozen=True, kw_only=True)
-class TasteAdd:
-    """Add `line` to the end of the person's taste note; an agent adds one
-    only once the person agrees to it.
+class PreferencesAdd:
+    """Add `line` to the end of the person's design preferences; an agent
+    adds one only once the person agrees to it.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
-    TAG: ClassVar[str] = "taste_add"
+    TAG: ClassVar[str] = "preferences_add"
     CMD: ClassVar[str] = TAG
     KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
 
@@ -2805,9 +2807,7 @@ class ReviewClipMake:
 
 @dataclass(frozen=True, kw_only=True)
 class BriefGet:
-    """The session's brief, if it has one: the art, the person's words, what
-    the character is for and the budget of paid image requests.
-    """
+    """The session's brief, if it has one: the art and the person's words."""
 
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "brief_get"
@@ -2824,10 +2824,8 @@ class BriefGet:
 @dataclass(frozen=True, kw_only=True)
 class BriefSet:
     """Change the session's brief, kept with its review and never in the
-    model; each absent field is left as it is, and a brief begun here
-    has a budget of 0. `art` names the character job's `drawing` or
-    `layers/`, at `art_version`, else the current one. The budget is the
-    person's to set: an agent changes it only when they say so.
+    model; each absent field is left as it is. `art` names the character
+    job's `drawing` or `layers/`, at `art_version`, else the current one.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -2839,8 +2837,6 @@ class BriefSet:
     art: str | None = None
     art_version: int | None = None
     words: str | None = None
-    purpose: CharacterUse | None = None
-    budget: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -3170,9 +3166,9 @@ Command = (
     | ExpressionArtDraw
     | ImageModelGet
     | ImageModelSet
-    | TasteGet
-    | TasteSet
-    | TasteAdd
+    | PreferencesGet
+    | PreferencesSet
+    | PreferencesAdd
     | CharacterJobGet
     | CharacterJobCreate
     | CharacterJobSettingsSet
@@ -3318,9 +3314,9 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "expression_art_draw": ExpressionArtDraw,
     "image_model_get": ImageModelGet,
     "image_model_set": ImageModelSet,
-    "taste_get": TasteGet,
-    "taste_set": TasteSet,
-    "taste_add": TasteAdd,
+    "preferences_get": PreferencesGet,
+    "preferences_set": PreferencesSet,
+    "preferences_add": PreferencesAdd,
     "character_job_get": CharacterJobGet,
     "character_job_create": CharacterJobCreate,
     "character_job_settings_set": CharacterJobSettingsSet,
@@ -3479,9 +3475,9 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "expression_art_draw": CommandKind.SERVER_QUERY,
     "image_model_get": CommandKind.SERVER_QUERY,
     "image_model_set": CommandKind.SERVER_QUERY,
-    "taste_get": CommandKind.SERVER_QUERY,
-    "taste_set": CommandKind.SERVER_QUERY,
-    "taste_add": CommandKind.SERVER_QUERY,
+    "preferences_get": CommandKind.SERVER_QUERY,
+    "preferences_set": CommandKind.SERVER_QUERY,
+    "preferences_add": CommandKind.SERVER_QUERY,
     "character_job_get": CommandKind.SERVER_QUERY,
     "character_job_create": CommandKind.SERVER_QUERY,
     "character_job_settings_set": CommandKind.SERVER_QUERY,
@@ -3945,9 +3941,9 @@ ServerQueryCommand = (
     ExpressionArtDraw
     | ImageModelGet
     | ImageModelSet
-    | TasteGet
-    | TasteSet
-    | TasteAdd
+    | PreferencesGet
+    | PreferencesSet
+    | PreferencesAdd
     | CharacterJobGet
     | CharacterJobCreate
     | CharacterJobSettingsSet
@@ -5959,14 +5955,13 @@ class ClipRecipeTalk:
 class ClipRecipeUse:
     """A template of the character at its use, for the agent to edit:
     talking (to the attachment `sound` when there is one), idling,
-    glancing and an expression or two. Without `purpose`, the use the
-    session's brief names.
+    glancing and an expression or two, waist up. One template for every
+    character; the agent edits it to the brief.
     """
 
     TAG_FIELD: ClassVar[str] = "kind"
     TAG: ClassVar[str] = "use"
 
-    purpose: ClipUse | None = None
     # The length; without a sound, the use's own, and with one, the
     # sound's.
     seconds: float | None = None
@@ -6079,27 +6074,6 @@ class StandardClip(StrEnum):
     IDLE = "idle"
 
 
-class ClipUse(StrEnum):
-    """What the character is for, as the brief says."""
-
-    # Talking to a stream, framed head and shoulders.
-    STREAMING = "streaming"
-    # Reacting in a game, the full body.
-    GAME = "game"
-    # Presenting in a video, from the waist up.
-    VIDEO = "video"
-
-
-class CharacterUse(StrEnum):
-    """What a character is for, as its brief says."""
-
-    STREAMING = "streaming"
-    GAME = "game"
-    VIDEO = "video"
-    # Something else, which the brief's words say.
-    OTHER = "other"
-
-
 @dataclass(frozen=True, kw_only=True)
 class BriefArt:
     """The art a brief hands over: a version of the character job's drawing,
@@ -6121,12 +6095,6 @@ class BriefInfo:
     art_name: str | None = None
     # A few words, such as "shy, lively hair".
     words: str
-    purpose: CharacterUse | None = None
-    # The most paid image requests the character's job may make, all its
-    # runs together; 0 allows none.
-    budget: int
-    # The paid requests the job has made.
-    spent: int
     # When it last changed, in milliseconds since the Unix epoch.
     changed: int
 
@@ -6989,10 +6957,6 @@ class ErrorCode(StrEnum):
     # its last rig. Rigs no longer send it: they carry what was set by
     # hand.
     HAND_EDITED = "hand_edited"
-    # A character job's run asks for more paid image requests than its
-    # brief's budget leaves, so nothing was asked for. The person raises
-    # the budget; an agent asks them to, with the estimate.
-    OVER_BUDGET = "over_budget"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -7362,13 +7326,29 @@ class ResponseBodyImageModel:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ResponseBodyTaste:
-    """The person's taste note; empty when they have none."""
+class ResponseBodyPreferences:
+    """The person's design preferences; empty when they have none."""
 
     TAG_FIELD: ClassVar[str] = "result"
-    TAG: ClassVar[str] = "taste"
+    TAG: ClassVar[str] = "preferences"
 
-    note: str
+    text: str
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyPreferencesSaved:
+    """The person's design preferences were changed; they now hold `lines`
+    lines. The text itself is only in [`ResponseBody::Preferences`].
+    """
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "preferences_saved"
+
+    lines: int
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -8174,7 +8154,8 @@ ResponseBody = (
     | ResponseBodyPreview
     | ResponseBodyExpressionArt
     | ResponseBodyImageModel
-    | ResponseBodyTaste
+    | ResponseBodyPreferences
+    | ResponseBodyPreferencesSaved
     | ResponseBodyBrief
     | ResponseBodyCharacterJob
     | ResponseBodyCharacterJobFile
@@ -8256,7 +8237,8 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "preview": ResponseBodyPreview,
     "expression_art": ResponseBodyExpressionArt,
     "image_model": ResponseBodyImageModel,
-    "taste": ResponseBodyTaste,
+    "preferences": ResponseBodyPreferences,
+    "preferences_saved": ResponseBodyPreferencesSaved,
     "brief": ResponseBodyBrief,
     "character_job": ResponseBodyCharacterJob,
     "character_job_file": ResponseBodyCharacterJobFile,
@@ -8798,9 +8780,6 @@ class CharacterJobInfo:
     # Each service's model and where its key comes from; never the key.
     providers: list[JobProviderInfo]
     spent: JobSpentInfo
-    # The paid requests the session's brief allows the job, all its runs
-    # together, when it has a brief.
-    budget: int | None = None
     # Every paid reply, oldest first.
     responses: list[JobResponseInfo]
     # Who set each setting the job holds, as their requests said: the
@@ -9195,9 +9174,9 @@ __all__ = [
     "ExpressionArtDraw",
     "ImageModelGet",
     "ImageModelSet",
-    "TasteGet",
-    "TasteSet",
-    "TasteAdd",
+    "PreferencesGet",
+    "PreferencesSet",
+    "PreferencesAdd",
     "CharacterJobGet",
     "CharacterJobCreate",
     "CharacterJobSettingsSet",
@@ -9504,8 +9483,6 @@ __all__ = [
     "CLIP_RECIPE_VARIANTS",
     "parse_clip_recipe",
     "StandardClip",
-    "ClipUse",
-    "CharacterUse",
     "BriefArt",
     "BriefInfo",
     "ExpressionCue",
@@ -9602,7 +9579,8 @@ __all__ = [
     "ResponseBodyPreview",
     "ResponseBodyExpressionArt",
     "ResponseBodyImageModel",
-    "ResponseBodyTaste",
+    "ResponseBodyPreferences",
+    "ResponseBodyPreferencesSaved",
     "ResponseBodyBrief",
     "ResponseBodyCharacterJob",
     "ResponseBodyCharacterJobFile",

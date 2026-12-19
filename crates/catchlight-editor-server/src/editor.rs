@@ -169,7 +169,7 @@ pub struct Editor {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) image_model: Option<crate::ImageModel>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) taste: Option<crate::Taste>,
+    pub(crate) preferences: Option<crate::DesignPreferences>,
 }
 
 /// Reads no lock, so it is safe while a session is held.
@@ -286,7 +286,7 @@ impl Editor {
             #[cfg(not(target_arch = "wasm32"))]
             image_model: None,
             #[cfg(not(target_arch = "wasm32"))]
-            taste: None,
+            preferences: None,
         }
     }
 
@@ -298,11 +298,12 @@ impl Editor {
         self
     }
 
-    /// Where the person's taste note is kept; without this, there is none.
+    /// Where the person's design preferences are kept; without this, there
+    /// are none.
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
-    pub fn with_taste(mut self, taste: Option<crate::Taste>) -> Self {
-        self.taste = taste;
+    pub fn with_preferences(mut self, preferences: Option<crate::DesignPreferences>) -> Self {
+        self.preferences = preferences;
         self
     }
 
@@ -507,13 +508,13 @@ impl Editor {
             Command::ExpressionArtDraw { .. }
             | Command::ImageModelGet { .. }
             | Command::ImageModelSet { .. }
-            | Command::TasteGet
-            | Command::TasteSet { .. }
-            | Command::TasteAdd { .. } => Err(EditorError::NativeOnly),
+            | Command::PreferencesGet
+            | Command::PreferencesSet { .. }
+            | Command::PreferencesAdd { .. } => Err(EditorError::NativeOnly),
             #[cfg(not(target_arch = "wasm32"))]
-            command @ (Command::TasteGet | Command::TasteSet { .. } | Command::TasteAdd { .. }) => {
-                self.taste_command(&command)
-            }
+            command @ (Command::PreferencesGet
+            | Command::PreferencesSet { .. }
+            | Command::PreferencesAdd { .. }) => self.preferences_command(&command),
             Command::BriefGet { session } => self.with_session_captured(session, |s| {
                 Ok(ResponseBody::Brief {
                     brief: crate::brief::brief_of(&s.files)?,
@@ -524,15 +525,11 @@ impl Editor {
                 art,
                 art_version,
                 words,
-                purpose,
-                budget,
             } => {
                 let change = crate::brief::BriefChange {
                     art,
                     art_version,
                     words,
-                    purpose,
-                    budget,
                 };
                 let brief = self.set_brief(session, change)?;
                 Ok(Captured::unscoped(ResponseBody::Brief {

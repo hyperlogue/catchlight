@@ -76,18 +76,6 @@ pub fn plan_info(plan: &RunPlan) -> JobPlanInfo {
     }
 }
 
-/// What `plan` asks for and roughly costs, in words: "3 paid requests,
-/// about $0.39". Runs are native.
-#[cfg(not(target_arch = "wasm32"))]
-#[must_use]
-pub fn estimate(plan: &JobPlanInfo) -> String {
-    let price = match plan.unpriced {
-        0 => format!("about ${:.2}", plan.usd),
-        n => format!("about ${:.2} and {n} of unknown price", plan.usd),
-    };
-    format!("{}, {price}", crate::brief::requests_text(plan.requests))
-}
-
 impl CharacterJobs<'_> {
     /// The service a picture is drawn by unless the job chose one: Gemini,
     /// which splits anyway, so one key does everything, unless only `OpenAI`
@@ -299,9 +287,6 @@ impl CharacterJobs<'_> {
             },
             providers: self.providers(),
             spent,
-            budget: self
-                .editor
-                .with_session(session, |s| crate::brief::budget(&s.files))?,
             set_by: job
                 .set_by()
                 .iter()
