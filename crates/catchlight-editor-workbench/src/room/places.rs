@@ -261,8 +261,11 @@ impl Workbench {
             return self.open_placed(session, target, place);
         };
         let mut place = self.place_now(session)?;
+        let boxed = spotting.moved;
         place.spot = Some(spot);
-        if let Some(shown) = self.shown_mut(session) {
+        // A point picks its part; a box covers several, and the selection's
+        // outline would read as a second box.
+        if !boxed && let Some(shown) = self.shown_mut(session) {
             shown.set_selection(Some(front.clone()));
         }
         self.open_placed(session, ReviewTarget::Node { node: front }, place)

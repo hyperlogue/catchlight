@@ -1763,3 +1763,32 @@ fn show_draws_a_box_spot_on_both_sides_of_a_compare() {
         assert_eq!(spots, [want], "drawn on {which:?} as a box");
     }
 }
+
+#[test]
+fn manual_mode_keeps_the_selection_and_the_held_clip_both_ways() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    let node = wb
+        .inspect_view(session)
+        .unwrap()
+        .rows
+        .last()
+        .unwrap()
+        .node
+        .clone();
+    wb.select(session, Some(node.clone())).unwrap();
+
+    wb.set_manual_mode(true).unwrap();
+    assert!(wb.room_layout().is_none(), "the authoring layout");
+    assert!(wb.holds_clip(session));
+    assert_eq!(wb.shown(session).unwrap().selection(), Some(&node));
+
+    wb.set_manual_mode(false).unwrap();
+    assert!(wb.room_layout().unwrap().clip_rail, "the rail comes back");
+    assert!(wb.holds_clip(session));
+    assert_eq!(wb.shown(session).unwrap().selection(), Some(&node));
+}

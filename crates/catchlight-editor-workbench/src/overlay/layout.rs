@@ -108,9 +108,10 @@ fn spots(scene: &Scene, out: &mut Vec<Primitive>) {
             out.push(Primitive::Rect {
                 min: a.min(b),
                 max: a.max(b),
-                fill: Some(faded(style.accent, 0.12)),
+                fill: Some(faded(style.accent, 0.1)),
                 stroke: Some(Stroke {
-                    width: 2.0,
+                    width: 1.0,
+
                     color: style.accent,
                 }),
             });
