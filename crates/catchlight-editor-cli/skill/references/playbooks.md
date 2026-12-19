@@ -36,7 +36,7 @@ the layers have a hole; its whole-body sheet is too small to show them, so
 open the tiles of SKILL.md step 3 at each part it names.
 
 - A layer recoloured or smeared (hair, mouth line, thighs): repaint what
-  it shows at rest with `scripts/from_drawing.py`, as in playbook 7.
+  it shows at rest with `character-job repaint`, as in playbook 7.
 - Hair hidden at rest that turns pale or washed out on a head turn keeps
   the split's colours: shift it toward the visible hair's, in the same
   layer.
@@ -207,13 +207,8 @@ eye layers in the job from the drawing, keeping what they hide at rest,
 then rig (building.md, "Fixing a layer"):
 
 ```sh
-catchlight-editor-cli character-job copy drawing --out drawing.png
-catchlight-editor-cli character-job copy layers/ --out composite.png
-catchlight-editor-cli character-job copy "layers/eyelash-l" --out eyes/eyelash-l.png   # each eye layer
-python scripts/from_drawing.py --drawing drawing.png --composite composite.png --out fixed --erode 0 eyes/eyelash-l.png eyes/irides-l.png
-python scripts/from_drawing.py --drawing drawing.png --composite composite.png --out fixed --erode 1 eyes/eyewhite-l.png
-catchlight-editor-cli character-job give "layers/eyelash-l" fixed/eyelash-l.png         # each one
-catchlight-editor-cli character-job rig --note "eyes taken from the drawing"
+catchlight-editor-cli character-job repaint "layers/eyelash-l" "layers/irides-l" --erode 0
+catchlight-editor-cli --note "eyes taken from the drawing" character-job repaint "layers/eyewhite-l" --erode 1 --rig
 ```
 
 Lashes and irises take no erosion, or their thin strokes vanish; the white

@@ -60,18 +60,20 @@ only a hand, give a layer folder with the arm pieces cut apart
 ## Fixing a layer
 
 Fix a wrong layer in the job, not in the model, so every later rig starts
-from the fix: copy it, edit it, give it back, rig.
+from the fix. When the layer's colours are off, repaint it from the
+drawing:
 
 ```sh
-catchlight-editor-cli character-job copy drawing --out drawing.png
-catchlight-editor-cli character-job copy layers/ --out composite.png
-catchlight-editor-cli character-job copy "layers/eyelash-l" --out eyelash-l.png
-python scripts/from_drawing.py --drawing drawing.png --composite composite.png --out fixed eyelash-l.png
-catchlight-editor-cli character-job give "layers/eyelash-l" fixed/eyelash-l.png
+catchlight-editor-cli character-job repaint "layers/eyelash-l" --preview before-after.png
+catchlight-editor-cli character-job repaint "layers/eyelash-l" --rig
 ```
 
-`scripts/from_drawing.py` (Pillow and NumPy) repaints the texels a layer
-shows at rest with the drawing's pixels and keeps the hidden ones. `give
+`character-job repaint` gives each texel a layer shows at rest the
+drawing's colour, keeps the hidden ones, and makes the result the layer's
+current version; `--preview` only draws before and after, `--box
+x0,y0,x1,y1` limits it to part of the canvas. For any other fix, copy the
+layer (`character-job copy "layers/<tag>" --out layer.png`), edit it, give
+it back (`character-job give "layers/<tag>" layer.png`) and rig. `give
 layers/ <folder>` replaces the whole set with a PSD, a See-through folder
 or a layer folder. A texture you gave a part in the model (`texture add`)
 survives a re-rig while the rig draws that part as before, and the copies

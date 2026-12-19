@@ -68,10 +68,11 @@ Your image reader shrinks a large picture, and a lash line, a seam or a
 hole in a layer is lost: keep every picture you open near a megapixel,
 four cells of 512 at most.
 
-**Rest, tile by tile.** `uv run scripts/rest_tiles.py --out tiles`
-copies the drawing, draws the rest pose on its canvas and cuts both into
-tiles: the drawing, the model and their difference at the drawing's size,
-most different first. Open every tile. Every line `check rest` prints is a
+**Rest, tile by tile.** `catchlight-editor-cli preview --beside drawing
+--tiles 3x4 --out rest.png` cuts the rest pose and the drawing into tiles
+(`rest-r1c1.png` and on), each the drawing, the model and where they
+differ side by side at the drawing's size or larger, and lists them most
+different first. Open every tile. Every line `check rest` prints is a
 place to look, warn or pass. Fix each difference in the job (building.md,
 "Fixing a layer"), all in one rig.
 

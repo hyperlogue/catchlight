@@ -65,20 +65,10 @@ const TOPICS: [Topic; 5] = [
     },
 ];
 
-const SCRIPTS: [Script; 3] = [
-    Script {
-        path: "scripts/from_drawing.py",
-        text: skill!("scripts/from_drawing.py"),
-    },
-    Script {
-        path: "scripts/ming_layers.py",
-        text: skill!("scripts/ming_layers.py"),
-    },
-    Script {
-        path: "scripts/rest_tiles.py",
-        text: skill!("scripts/rest_tiles.py"),
-    },
-];
+const SCRIPTS: [Script; 1] = [Script {
+    path: "scripts/ming_layers.py",
+    text: skill!("scripts/ming_layers.py"),
+}];
 
 const SCRIPTS_GOAL: &str = "Get the Python scripts the topics run";
 
@@ -328,10 +318,7 @@ mod tests {
             building.contains("[Ming-Image](https://github.com/"),
             "{building}"
         );
-        assert!(
-            building.contains("python scripts/from_drawing.py"),
-            "{building}"
-        );
+        assert!(building.contains("character-job repaint"), "{building}");
     }
 
     #[test]
