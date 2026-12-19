@@ -53,7 +53,7 @@ fn a_clm_opens_read_only_and_edit_a_copy_takes_its_tab() {
     let refused = wb.send(add_group(shown, parent, "Head")).unwrap_err();
     assert_eq!(refused.code, ErrorCode::ReadOnly);
     let toolbar = wb.toolbar();
-    assert_eq!(wb.status_bar().save.text, "Read-only · .clm model");
+    assert_eq!(wb.status_bar().save.unwrap().text, "Read-only · .clm model");
     assert!(!wb.menus().file[1][0].enabled);
     assert!(!toolbar.tabs[0].dirty);
     let edit_copy = toolbar.edit_copy.unwrap();
@@ -88,8 +88,8 @@ fn a_clm_opens_read_only_and_edit_a_copy_takes_its_tab() {
     let parent = root(wb, copy);
     wb.send(add_group(copy, parent, "Head")).unwrap();
     let toolbar = wb.toolbar();
-    assert_eq!(wb.status_bar().save.text, "Not saved yet");
-    assert!(wb.status_bar().save.dirty);
+    assert_eq!(wb.status_bar().save.unwrap().text, "Not saved yet");
+    assert!(wb.status_bar().save.unwrap().dirty);
     assert!(toolbar.tabs[0].dirty);
     let save = wb.model_save(copy).unwrap();
     assert_eq!(save.directory, elsewhere.path());
@@ -133,8 +133,8 @@ fn a_project_saves_each_edit_by_itself_and_closes_without_asking() {
     wb.send(add_group(session, parent.clone(), "Arm")).unwrap();
     let toolbar = wb.toolbar();
     if wb.tabs()[0].dirty {
-        assert_eq!(wb.status_bar().save.text, "Saving…");
-        assert!(!wb.status_bar().save.dirty);
+        assert_eq!(wb.status_bar().save.unwrap().text, "Saving…");
+        assert!(!wb.status_bar().save.unwrap().dirty);
     }
     assert!(!toolbar.tabs[0].dirty, "no mark for a save under way");
     until(
@@ -348,11 +348,15 @@ fn a_project_whose_saves_fail_says_why_and_asks_before_closing() {
     let wb = &mut bench.workbench;
     let toolbar = wb.toolbar();
     assert!(
-        wb.status_bar().save.text.starts_with("Not saved: "),
+        wb.status_bar()
+            .save
+            .unwrap()
+            .text
+            .starts_with("Not saved: "),
         "{}",
-        wb.status_bar().save.text
+        wb.status_bar().save.unwrap().text
     );
-    assert!(wb.status_bar().save.dirty);
+    assert!(wb.status_bar().save.unwrap().dirty);
     assert!(toolbar.tabs[0].dirty);
 
     wb.close(session).unwrap();
@@ -399,7 +403,10 @@ fn a_project_open_elsewhere_opens_read_only_until_taken_over() {
         warnings[0].text
     );
     let toolbar = wb.toolbar();
-    assert_eq!(wb.status_bar().save.text, "Read-only · open elsewhere");
+    assert_eq!(
+        wb.status_bar().save.unwrap().text,
+        "Read-only · open elsewhere"
+    );
     assert!(!wb.menus().file[1][0].enabled);
     assert!(toolbar.edit_copy.is_none());
     let (prompt, kind) = only_prompt(wb);
