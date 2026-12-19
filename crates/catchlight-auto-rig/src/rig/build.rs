@@ -1406,19 +1406,39 @@ impl<'a> Builder<'a> {
         let [x, y, w, h] = layer.place;
         let (verts, uvs, tris) = super::parts::lattice(&Rect::new(x, y, x + w, y + h), 40, 6, &[]);
         self.claimed.insert(&layer.name);
-        let mut part = Part::new(layer, PartMesh { verts, uvs, tris });
+        let mesh = PartMesh { verts, uvs, tris };
+        // The first half of a nod down brings the copy over the chest in.
+        let fade = |leaves: bool, enters: bool| {
+            Fade::new([Axis::new(&HEAD_PITCH, PITCH_KEYS)], move |v| {
+                let down = (-v[0] / PITCH_KEYS[3]).clamp(0.0, 1.0);
+                let shown = match (leaves, enters) {
+                    (true, _) => 1.0 - down,
+                    (_, true) => down,
+                    _ => 1.0,
+                };
+                shown * cast_at(rig.travel.y * v[0] / HEAD_PITCH.max).opacity
+            })
+        };
+        let chest = self.stack.get(super::jaw_shadow::CHEST).map(|copy| {
+            self.claimed.insert(&copy.name);
+            let mut part = Part::new(copy, mesh.clone());
+            part.deforms.extend(opening.clone());
+            part.fades.push(fade(false, true));
+            part
+        });
+        let mut part = Part::new(layer, mesh);
         part.deforms.extend(opening);
-        if cast_at(1.0).opacity < 0.999 || cast_at(-1.0).opacity < 0.999 {
-            part.fades
-                .push(Fade::new([Axis::new(&HEAD_PITCH, PITCH_KEYS)], move |v| {
-                    cast_at(rig.travel.y * v[0] / HEAD_PITCH.max).opacity
-                }));
+        let yields = chest
+            .as_ref()
+            .is_some_and(|chest| chest.layer.masks.iter().any(|mask| mask == "neck"));
+        if yields || cast_at(1.0).opacity < 0.999 || cast_at(-1.0).opacity < 0.999 {
+            part.fades.push(fade(yields, false));
         }
         Some(Group::new(
             "Jaw Shadow",
             [moved],
             (40, 6),
-            vec![part.into()],
+            nodes(std::iter::once(part).chain(chest).collect()),
         ))
     }
 

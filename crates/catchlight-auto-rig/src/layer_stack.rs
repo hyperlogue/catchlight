@@ -642,7 +642,6 @@ mod tests {
         use crate::rigmeasure::mesh;
 
         let mut portrait = crate::rig::frame::tests::portrait().layers;
-        portrait.retain(|layer| layer.name != "torso");
         // The face's oval ends at y = 160.
         let jaw = |x: f64| 100.0 + 60.0 * (1.0 - ((x - 150.0) / 50.0).powi(2)).sqrt();
         let neck = Rgba8::from_fn(90, 50, |y, x| {
@@ -680,6 +679,22 @@ mod tests {
         let rest = geometry(model, &[], [&cast]).unwrap();
         let under_chin = [dvec2(0., 34.)];
         let track = bind(&rest[&cast], &mesh(model, &cast).unwrap().tris, &under_chin);
+        let chest = node("neck-shadow-chest").unwrap();
+        let catchlight_core::ModelNodeKind::Part(part) = &model.node(&chest).unwrap().kind else {
+            panic!("the cast on the chest is a part");
+        };
+        let receivers: Vec<_> = part.masks().iter().map(|m| m.source().as_str()).collect();
+        assert_eq!(receivers, ["torso", "neck"]);
+        let mut puppet = catchlight_core::Puppet::new(model);
+        let pitch = param("head_pitch").unwrap();
+        let mut shown = |nod| {
+            puppet.set_param_value(&pitch, nod);
+            puppet.tick(model, 1.0 / 60.0);
+            [&cast, &chest].map(|id| puppet.opacity(puppet.node_idx(id).unwrap()).unwrap())
+        };
+        assert_eq!(shown(0.0), [1.0, 0.0]);
+        assert_eq!(shown(-30.0), [0.0, 1.0]);
+
         let yaw = param("head_yaw").unwrap();
         for turn in [-30., 30.] {
             let posed = geometry(model, &[(&yaw, turn)], [&cast]).unwrap();

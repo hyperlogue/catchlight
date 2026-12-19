@@ -23,6 +23,48 @@ pub fn with_wide_cast(mut stack: Stack) -> Stack {
     stack
 }
 
+pub(super) const CHEST: &str = "face-shadow-chest";
+
+/// The torso is drawn over the neck, so a cast clipped to the neck stops
+/// where the two meet. A second copy over the torso takes the shadow on down
+/// the chest as the head nods. It covers the neck too, where it can take over
+/// from the first, so no light shows through the torso's soft edge.
+pub fn with_chest_cast(stack: Stack) -> Stack {
+    let Stack { world, mut layers } = stack;
+    let stack = Stack {
+        world,
+        layers: Vec::new(),
+    };
+    let found = (|| {
+        let cast = layers.iter().find(|l| l.tag == "face-shadow")?;
+        let chest = layers
+            .iter()
+            .position(|l| l.tag == "topwear" && l.name == "torso")?;
+        let plain = layers[chest].masks.is_empty() && layers[chest].opacity == 1.0;
+        (plain && cast.masks == ["neck"] && layers[chest].rank > cast.rank).then(|| {
+            let mut copy = cast.clone();
+            copy.name = format!("{}-chest", cast.name);
+            CHEST.clone_into(&mut copy.tag);
+            copy.masks = vec![layers[chest].name.clone()];
+            if !inked(cast) {
+                copy.masks.push("neck".to_owned());
+            }
+            (chest, copy)
+        })
+    })();
+    if let Some((chest, copy)) = found {
+        layers.insert(chest + 1, copy);
+    }
+    Stack::new(stack.world, layers)
+}
+
+/// Ink this dark would turn grey halfway through a crossfade.
+fn inked(cast: &Layer) -> bool {
+    let ink = |&&[r, g, b, a]: &&[u8; 4]| a > 127 && r.max(g).max(b) < 110;
+    let cells = cast.image.data();
+    cells.iter().filter(ink).count() * 50 > cells.len()
+}
+
 fn widened(cast: &Layer, neck: &Rect, face: &Layer) -> Option<Layer> {
     let scale = cast.texels_per_unit();
     let [x, y, w, h] = cast.place;
