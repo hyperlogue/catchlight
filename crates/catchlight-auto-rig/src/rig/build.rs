@@ -497,6 +497,42 @@ impl Rig {
         }
     }
 
+    // Project both sheets from the same dome. The brow sets the depth of
+    // the fringe. A forehead sample sets the depth farther up, allowing for
+    // the stand-off of the hair over the fitted, often recessed, skull.
+    fn hair_surface(&self, yaw: f64, pitch: f64) -> impl Fn(DVec2) -> DVec2 + '_ {
+        let (a, t) = (&self.anchors, &self.tuning);
+        let height = (a.eye_y - a.crown_y).max(1.);
+        let forehead = dvec2(a.cx, a.eye_y - 0.55 * height);
+        let brow = dvec2(a.cx, fields::crown_rows(a).1);
+        let turn = (t.turn_degrees * yaw).to_radians();
+        let front = fields::feature(a, Feature::Brow, brow, yaw, pitch, t)
+            + self.correction(Follow::Feature(Feature::Brow), brow, yaw, pitch)
+            + dvec2(
+                (t.hair_depth - Tuning::default().hair_depth) * a.rx * turn.sin(),
+                0.,
+            );
+        let scalp = self.scalp()(forehead, yaw, pitch);
+        let tracked = self.track.as_ref().map_or(0., |_| t.head_track);
+        let root = scalp.lerp(front, 0.56 * tracked);
+        let half = [false, true].map(|left| {
+            let outer = a.front_outline.half(left, brow.y);
+            f64::midpoint(outer, a.rx).clamp(a.rx, 1.35 * a.rx)
+        });
+        move |p| {
+            // A rounded longitudinal section becomes vertical at the eye.
+            // Continue its depth down hanging locks, with no change in slope.
+            let v = ((a.eye_y - p.y).max(0.) / (a.eye_y - forehead.y)).powi(2);
+            let section = front.lerp(root, 2. * v / (1. + v));
+            let x = p.x - a.cx;
+            let u = x / half[usize::from(x < 0.)];
+            let depth = (-1.25 * u * u).exp();
+            let shift = t.shift_x / 100. * a.rx * yaw * t.hair_shift;
+            let dx = (turn.cos() - 1.) * x * depth + shift * (1. - depth);
+            section * depth + dvec2(dx, 0.)
+        }
+    }
+
     fn turned_ear(&self, ear: &Rect, yaw: f64, pitch: f64) -> glam::DAffine2 {
         let (a, t) = (&self.anchors, &self.tuning);
         let mut frame = fields::ear_frame(a, ear, yaw, t, |p| {
@@ -1485,10 +1521,9 @@ impl<'a> Builder<'a> {
         };
         let held =
             move |p: DVec2| gap.map_or(0.0, |(from, to)| smoothstep((p.y - from) / (to - from)));
-        let scalp = rig.scalp();
-        let fringe = move |p: DVec2| smoothstep((p.y - a.eye_y + 0.52 * a.ry) / (0.58 * a.ry));
         let follow = Deform::aligned(a.roll, turn_axes(), move |points, v| {
             let (yaw, pitch) = rig.angles(v);
+            let dome = rig.hair_surface(yaw, pitch);
             let far = a
                 .ears
                 .values()
@@ -1497,25 +1532,17 @@ impl<'a> Builder<'a> {
             points
                 .iter()
                 .map(|&p| {
-                    let hair = fields::hair(a, p, yaw, pitch, front, &rig.tuning)
-                        + rig.correction(Follow::Hair, p, yaw, pitch);
-                    // Share the crown with the head. A fringe passes in front
-                    // of the brows while the rear sheet falls behind the ears.
                     let side = (p.x - a.cx).abs() / a.rx;
-                    let cap = smoothstep((1.28 - side) / 0.65)
-                        * smoothstep((p.y - a.face.y0 + 0.32 * a.ry) / (0.54 * a.ry));
-                    let hair = if front {
-                        let free = fringe(p);
-                        let brow = Feature::Brow;
-                        let over = fields::feature(a, brow, p, yaw, pitch, &rig.tuning)
-                            + rig.correction(Follow::Feature(brow), p, yaw, pitch);
-                        let across_brow = smoothstep((a.chin_y - p.y) / (0.65 * a.ry));
-                        let locks = hair.lerp(over, 0.85 * cap * across_brow);
-                        hair.lerp(scalp(p, yaw, pitch).lerp(locks, free), cap)
-                    } else {
-                        let down = smoothstep((a.eye_y + 0.57 * a.ry - p.y) / (1.12 * a.ry));
-                        hair.lerp(scalp(p, yaw, pitch), cap * down)
-                    };
+                    let mut hair = dome(p);
+                    if !front {
+                        // Behind the temples the rear sheet peels away from
+                        // the common crown and descends behind the ears.
+                        let height = (a.eye_y - a.crown_y).max(1.);
+                        let behind = smoothstep((p.y - a.crown_y) / height - 0.25);
+                        let rear = fields::hair(a, p, yaw, pitch, false, &rig.tuning);
+                        hair = hair.lerp(rear, behind);
+                    }
+                    hair += rig.correction(Follow::Hair, p, yaw, pitch);
                     if piece != HairPiece::Back {
                         let pin = held(a.roll.to_canvas(p));
                         return if pin > 0.0 {
@@ -2271,6 +2298,63 @@ mod tests {
                             "{y} {p} {r} {a} {b} {slide}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fitted_turn_carries_the_parting_through_to_the_fringe_without_a_kink() {
+        use crate::rig::head_fit::tests::{rest, views};
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+
+        let mut stack = character();
+        let at = stack.position("front hair").unwrap();
+        stack.layers[at] = solid("front hair", [90., 20., 120., 110.]);
+        let mut rig = Rig::new(&stack, None).unwrap();
+        let marks = rest(&rig.anchors);
+        let poses = views(&rig.anchors, &marks, &rig.tuning);
+        rig.track = crate::rig::head_track::track(
+            &rig.anchors,
+            &marks,
+            &poses,
+            &[false; 8],
+            None,
+            &rig.tuning,
+        );
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let front = NodeId::new("front-hair").unwrap();
+        let rest = geometry(&model, &[], [&front]).unwrap();
+        let tris = mesh(&model, &front).unwrap().tris;
+        let yaw = ParamId::new("head_yaw").unwrap();
+        let pitch = ParamId::new("head_pitch").unwrap();
+        let centre = (0..=12).map(|i| dvec2(0., 175. - f64::from(i) * 8.));
+        let points: Vec<_> = centre.chain([dvec2(-45., 95.), dvec2(45., 95.)]).collect();
+        let strand = bind(&rest[&front], &tris, &points);
+        for sign in [-1., 1.] {
+            let pose = geometry(&model, &[(&yaw, sign * 30.)], [&front]).unwrap();
+            let dx: Vec<_> = strand
+                .evaluate(&pose[&front])
+                .into_iter()
+                .zip(&points)
+                .map(|(p, start)| sign * (p.unwrap().x - start.x))
+                .collect();
+            // The parting turns with the fringe. The front projects past
+            // the temples, and hanging lengths retain their depth.
+            assert!(dx[0] > 0.4 * dx[10] && dx[10] > dx[0] + 2., "{dx:?}");
+            assert!(dx[10] > dx[13].max(dx[14]) + 3., "{dx:?}");
+            assert!((dx[12] - dx[10]).abs() < 1., "{dx:?}");
+            for row in dx[..13].windows(3) {
+                let kink = (row[0] + row[2] - 2. * row[1]).abs();
+                assert!(kink < 1.2, "{dx:?}");
+            }
+            for nod in [-30., 30.] {
+                let pose =
+                    geometry(&model, &[(&yaw, sign * 30.), (&pitch, nod)], [&front]).unwrap();
+                for &[i, j, k] in &tris {
+                    let area = |p: &[DVec2]| (p[j] - p[i]).perp_dot(p[k] - p[i]);
+                    assert!(area(&pose[&front]) * area(&rest[&front]) > 0.);
                 }
             }
         }
