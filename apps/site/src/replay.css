@@ -1,0 +1,58 @@
+/* The editor demo's replay bar, inside the review room under its top bar. */
+.replay {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "transport caption" "transport hint";
+  align-items: center;
+  gap: 2px 16px;
+  padding: 8px 12px;
+  border: 1px solid var(--cl-border-strong, #364550);
+  border-left: 3px solid var(--cl-accent, #72bffb);
+  border-radius: 8px;
+  background: var(--cl-surface, #1d242b);
+  font-size: 13px;
+}
+.replay[data-who="agent"] { border-left-color: var(--cl-agent, #b9a3ff); }
+.replay-transport { grid-area: transport; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.replay-transport button {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--cl-border-strong, #364550);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--cl-text, #e6edf3);
+  font: inherit;
+  cursor: pointer;
+}
+.replay-transport button[data-replay-play] { background: var(--cl-accent, #72bffb); border-color: transparent; color: #0b1116; font-weight: 600; min-width: 74px; }
+.replay-transport button:disabled { opacity: 0.5; cursor: default; }
+.replay-transport button:focus-visible { outline: 2px solid var(--cl-accent, #72bffb); outline-offset: 2px; }
+.replay-count { color: var(--cl-text-secondary, #b9c5ce); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.replay-count small { color: var(--cl-text-dim, #92a3b0); font-size: 12px; }
+.replay-caption { grid-area: caption; margin: 0; display: flex; gap: 8px; align-items: baseline; min-width: 0; line-height: 1.4; }
+.replay-caption strong {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--cl-accent-soft, #1b3346);
+  color: var(--cl-accent, #72bffb);
+  font-size: 12px;
+}
+.replay[data-who="agent"] .replay-caption strong { background: var(--cl-agent-soft, #241f3d); color: var(--cl-agent, #b9a3ff); }
+.replay-hint { grid-area: hint; margin: 0; color: var(--cl-text-dim, #92a3b0); font-size: 12px; }
+
+@media (max-width: 700px) {
+  .replay {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "caption" "transport" "hint";
+    padding: 6px 8px;
+    gap: 4px;
+  }
+  .replay-caption span {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .replay-count small { display: none; }
+}

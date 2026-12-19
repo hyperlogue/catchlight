@@ -28,6 +28,7 @@ import { assertPresentedCanvas } from "./presentation.ts";
 import { workspaces } from "./workspaces.ts";
 import { draftClose, drawerKeyboard } from "./draft-close.ts";
 import { projectExchange } from "./project-exchange.ts";
+import { replayDemo } from "./replay.ts";
 import { migrated } from "./migrated.ts";
 import { sceneDemo } from "./scene.ts";
 import { chromium } from "playwright-core";
@@ -283,6 +284,12 @@ const canvasFrame = async (
 
 try {
   page.setDefaultTimeout(90000);
+  if (!server && tier !== "none") {
+    await step("the editor demo replays a recorded session to its last beat", () =>
+      replayDemo(page, site, async (name) => {
+        await page.screenshot({ path: `${shots}/${tag}-replay-${name}.png` });
+      }));
+  }
   if (!server && tier !== "none") {
     await step("the café renders both models and focuses on the counter", () =>
       sceneDemo(page, site, tier, `${shots}/${tag}-cafe.png`));
