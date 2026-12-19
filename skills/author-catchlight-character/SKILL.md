@@ -12,9 +12,10 @@ checks. The person watches the clips and comments on a moment or a span,
 often with a spot on the frame. Make round 1 good and later rounds short;
 the aim is an accepted version within three rounds.
 
-`catchlight-editor-cli guide` is the command reference of the installed
-binary: read it once per session, and `catchlight-editor-cli help
-<command>` for flags. If `catchlight-editor-cli` is not on `PATH`, put
+`catchlight-editor-cli guide` prints this skill and its references from
+the installed binary, and [tools.md](references/tools.md) is the command
+reference: `catchlight-editor-cli help <command>` gives the flags. If
+`catchlight-editor-cli` is not on `PATH`, put
 `npx --yes @catchlight/editor-cli@latest` (or `bunx
 @catchlight/editor-cli@latest`) in its place in every command, or install
 the Editor with its CLI (Windows: `install.ps1` from the same release, run
@@ -26,25 +27,24 @@ curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/ins
 
 ## The round loop
 
-### 1. Read the brief and the taste note
+### 1. Read the brief and the design preferences
 
 ```sh
 catchlight-editor-cli session list
 catchlight-editor-cli session use <id>
 catchlight-editor-cli brief get
-catchlight-editor-cli taste get
+catchlight-editor-cli preferences get
 catchlight-editor-cli review listen
 ```
 
-The brief is this character: the art handed over, the person's words, what
-it is for (streaming, a game, a video) and its budget of paid image
-requests. The taste note is what the person wants in every character.
+The brief is this character: the art handed over and the person's words.
+The design preferences are what the person wants in every character.
 Where the two disagree, the brief wins for this character; say so in the
 first round. `listen` returns at once, and a notice arrives each time the
 person sends comments. If it exits 5, or you are a subagent, run `review watch
 --attachments-dir review-images` in the background instead. Done when you
-can say the use, the budget and each taste line that bears on this
-character.
+can say what the character is for, as its words suggest, and each design
+preference that bears on it.
 
 ### 2. Build
 
@@ -123,7 +123,9 @@ it is ready.
 ### 5. Read the comments
 
 When a notice arrives, run the `review fetch` it names, with
-`--attachments-dir`, and act only on exit 0. For every comment:
+`--attachments-dir`, and act only on exit 0
+([tools.md](references/tools.md) has the other exits). For every
+comment:
 
 - Draw what the person saw: the clip at the version the comment names,
   at its moment or over its span: `clip render --clip 7 --version 1
@@ -191,12 +193,13 @@ The person accepts a version in the Editor, and `version list` marks it.
 Then clear your status with `review status` and run `review unlisten`.
 Export only when asked. Until then, every send starts again at step 5.
 
-## Taste notes
+## Design preferences
 
-The taste note is the person's, kept outside every project, and read in
-step 1. When the person makes the same correction a second time, in this
-character or an earlier one, ask in that thread whether to add a line, and
-quote it: "Shall I add 'Expressions read at a glance at stream size' to
-your taste note?" Run `taste add "<line>"` only after they say yes. A line
-says what they want, short and general enough for every character. Use
-`taste set` only when they ask for it.
+The design preferences are the person's, kept outside every project, and
+read in step 1. When the person makes the same correction a second time,
+in this character or an earlier one, ask in that thread whether to add a
+line, and quote it: "Shall I add 'Expressions read at a glance at stream
+size' to your design preferences?" Run `preferences add "<line>"` only
+after they say yes. A line says what they want, short and general enough
+for every character. Use `preferences set` only when they ask for it.
+

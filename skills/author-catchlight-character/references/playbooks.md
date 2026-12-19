@@ -24,7 +24,7 @@ bends it in. A check's `--sheet` boxes each problem at its frame:
 ![check all --sheet: a cut-off piece boxed at its frame](../pictures/check-sheet.webp)
 
 No check judges likeness, expression or how hair feels: those you find
-only by looking, at the size the brief's use shows the character.
+only by looking, at the size the use clip shows the character.
 
 ## 1. The rest pose differs in one place
 
@@ -259,6 +259,5 @@ catchlight-editor-cli character-job give layers/ arm-layers   # a layer folder w
 catchlight-editor-cli character-job rig
 ```
 
-When the budget allows, the paid `body` and `face` units split the drawing
-into such pieces. The rig carries your zones, landmarks, limits, tuning and
+The paid `body` and `face` units split the drawing into such pieces. The rig carries your zones, landmarks, limits, tuning and
 expressions onto the new pieces; redo what its reply lists as not carried.

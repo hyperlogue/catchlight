@@ -11,10 +11,11 @@ catchlight-editor-cli character-job get
 
 It lists the job's files and their versions, the layer sets, each paid
 unit with its price, what a run of the whole job would ask for, the rig
-settings, and the budget left. A session with no job yet needs a project
+settings and who set them. A session with no job yet needs a project
 first: `save /absolute/path/character.clp`, then `character-job create
 --drawing portrait.png` or `--layers <PSD, See-through folder or layer
-folder>`.
+folder>`. `image-model` says which model draws and where its key comes
+from; `draw` makes one picture outside any job.
 
 ## Layers
 
@@ -24,16 +25,14 @@ Layers cut by a mask alone carry no hidden paint and open holes in motion.
 
 - Layers in the brief: go on to the rig.
 - A drawing only: split it with the job's paid `body` and `face` units,
-  about four minutes, within the budget:
+  about four minutes:
 
   ```sh
   catchlight-editor-cli character-job run body face --wait
   ```
 
-  A run the budget cannot cover is refused with `over_budget` before
-  anything is asked for. Then run `brief ask-budget --key budget-1`, which
-  asks the person with the estimate, and wait for their answer. The budget
-  and the keys are the person's: never raise or set them.
+  `run` answers at once unless `--wait`; `cancel` stops it and keeps what
+  was paid for.
 
 Look at the layers before you rig: `character-job copy layers/ --out
 composite.png` puts them together, and `copy "layers/<tag>" --out x.png`
@@ -83,7 +82,9 @@ into lips with a cavity, teeth and tongue; without closed eyes it closes
 the drawn lids. For drawn art, run the paid units `mouth_sheet`,
 `closed_eyes` and `head_graph` (the head's turn and nod fitted to a drawn
 grid of head poses), or give pictures the person has: `character-job give
-mouth_sheet mouths.png`.
+mouth_sheet mouths.png`. Fitting a head graph needs a 39 MB face landmark
+model: the editor asks the person before downloading it, so an unattended
+run needs it cached, or a local copy named by `CATCHLIGHT_HRNETV2`.
 
 ## Rig settings
 
@@ -102,7 +103,9 @@ catchlight-editor-cli character-job rig --note "first rig from the brief's layer
 catchlight-editor-cli humanoid list
 ```
 
-A rig takes about half a minute and is one undoable edit. It maps every
+A rig takes about half a minute and is one undoable edit, made after
+saving the model as an automatic version when that is needed (`version
+list --all` shows those). It maps every
 standard control the art allows, the shoulder, elbow, wrist, knee and
 ankle ones included, and marks the `head`, `face` and `full_body` zones
 and the `chest` and `waist` landmarks that frame the clips and `clip
@@ -124,8 +127,7 @@ catchlight-editor-cli session open /absolute/path/character.clp
 
 `catchlight-editor rig --help` and `split --help` list the options. If
 `catchlight-editor` is not on `PATH`, use `npx --yes
-@catchlight/editor@latest` in its place. Ask before any paid request made
-outside a brief's budget. Only the person sets a key (`catchlight-editor
+@catchlight/editor@latest` in its place. Only the person sets a key (`catchlight-editor
 config set-key [--gemini]`); never ask for the key itself.
 
 ## Ming-Image-0.2-Design-Layer

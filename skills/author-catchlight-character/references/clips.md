@@ -34,11 +34,10 @@ playbooks.md says which moment of which clip shows each common fault.
 
 ## The use clip and talk clips
 
-`review clip use` writes a template of the brief's use: streaming (head and
-shoulders, 20 s), a game (full body, 12 s) or a video (waist up, 20 s),
-talking, idling, glancing, with an expression or two. Make it fit the
-brief: `review clip get <id> > use.json`, edit it, `review clip put
-use.json --clip <id>`. With `--sound line.wav` it talks to that line and
+`review clip use` writes one general template of the character in use,
+waist up for 20 s: talking, idling, glancing, with an expression or two.
+Make it fit the brief: `review clip get <id> > use.json`, edit it, `review
+clip put use.json --clip <id>`. With `--sound line.wav` it talks to that line and
 takes its length.
 
 `review clip talk --sound line.wav --text "<what it says>"` writes a clip
@@ -147,6 +146,16 @@ and cloth still, and `--camera-center`/`--camera-height` replace the
 camera. A clip that moves only the face is framed on the `head` zone by
 itself. Cells are 768 pixels by default, and a sheet's rows are full. Each
 cell's line names its camera, which turns a pixel into a world point.
+
+## Checks
+
+`check all --version N` checks the rest pose against the drawing (the
+whole body, and the face, eyes, brows and mouth alone), seams over every
+frame of the version's clips and the standard poses, and motion, and keeps
+the result on the person's round card. `check rest`, `check seams` and
+`check motion` run alone on the live model. A fail is one a person would
+name: fix it first. A warning may be one they never notice: look at it in
+`--sheet` and say why you left it.
 
 ## Placing your own comments
 
