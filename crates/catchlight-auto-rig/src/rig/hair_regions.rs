@@ -104,6 +104,19 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// The period and damping every lock of this piece swings with: the
+    /// upper medians of its guides'. Neighbouring locks out of phase fold
+    /// the sheet they are painted on.
+    #[must_use]
+    pub fn timing(&self) -> (f64, f64) {
+        let upper = |value: fn(&Guide) -> f64| {
+            let mut values: Vec<f64> = self.guides.iter().map(value).collect();
+            values.sort_by(f64::total_cmp);
+            values[values.len() / 2]
+        };
+        (upper(|guide| guide.period), upper(|guide| guide.damping))
+    }
+
     #[must_use]
     pub fn coordinate(&self, p: DVec2) -> f64 {
         let dx = p.x - self.centre;
@@ -412,6 +425,31 @@ mod tests {
             period: 0.4,
             damping: 0.6,
         }
+    }
+
+    #[test]
+    fn a_piece_times_its_locks_together() {
+        let piece = |timings: &[(f64, f64)]| {
+            let guides = timings.iter().map(|&(period, damping)| Guide {
+                period,
+                damping,
+                ..strand(DVec2::ZERO, dvec2(0.0, -100.0))
+            });
+            Layer {
+                guides: guides.collect(),
+                centre: 0.0,
+                height: vec![0.0],
+                left: vec![1.0],
+                right: vec![1.0],
+                centres: vec![0.0],
+                top: 0.0,
+                bottom: -100.0,
+            }
+        };
+        let back = piece(&[(0.9, 0.30), (0.5, 0.40), (0.7, 0.35)]);
+        assert_eq!(back.timing(), (0.7, 0.35));
+        let front = piece(&[(0.4, 0.42), (0.3, 0.38)]);
+        assert_eq!(front.timing(), (0.4, 0.42));
     }
 
     #[test]

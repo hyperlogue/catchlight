@@ -36,17 +36,12 @@ struct Shape {
     hinge: f64,
 }
 
-fn response_at(guide: &Guide, link: usize) -> (f64, f64) {
+fn response_at((period, damping): (f64, f64), link: usize) -> (f64, f64) {
     if link == 0 {
-        (guide.period, guide.damping)
+        (period, damping)
     } else {
-        (guide.period * 0.8_f64.powi(link as i32), 0.5)
+        (period * 0.8_f64.powi(link as i32), 0.5)
     }
-}
-
-fn out_of_step(column: usize) -> (f64, f64) {
-    let alt = [1.0, -0.6, 0.3, -1.0, 0.6][column % 5];
-    (1.0 + 0.10 * alt, 1.0 - 0.08 * alt)
 }
 
 fn shape(points: &[DVec2], guide: &Guide, layer: &Layer, link: usize, width: f64) -> Shape {
@@ -271,7 +266,8 @@ impl Hair {
         let guide = &self.layout.guides[column];
         let prefix = format!("{}_chain_{}", self.piece.key(), column + 1);
         let root = self.root(model, &prefix, guide)?;
-        let gain = amplitude * (0.40 / guide.period).powf(0.65);
+        let timing = self.layout.timing();
+        let gain = amplitude * (0.40 / timing.0).powf(0.65);
         let input = |source, gain: f64| ResponseInput {
             source,
             gain: gain as f32,
@@ -318,7 +314,6 @@ impl Hair {
             };
         }
         let tangent = tangent(&mesh(model, &self.group)?.verts, points);
-        let (slower, looser) = out_of_step(column);
         let mut links = Vec::new();
         for link in 0..guide.links {
             let shape = shape(points, guide, &self.layout, link, self.face_width);
@@ -330,8 +325,7 @@ impl Hair {
             if bend.iter().all(|dx| dx.abs() < 0.002) {
                 continue;
             }
-            let (period, resistance) = response_at(guide, link);
-            let (period, resistance) = (slower * period, looser * resistance);
+            let (period, resistance) = response_at(timing, link);
             let name = format!("{prefix}_link_{}", link + 1);
             let outputs = [
                 ParamId::new(&name).map_err(ModelError::from)?,
@@ -678,44 +672,29 @@ mod tests {
     }
 
     #[test]
-    fn later_links_follow_quicker_and_calmer() {
+    fn every_lock_of_a_piece_keeps_one_timing() {
         let mut model = hair(0.1, 0.02).unwrap();
         let installed = install(&mut model, 5.0, 1.0).unwrap();
         let responses: BTreeMap<_, _> = hair_responses(&model)
             .into_iter()
             .map(|(_, param, response)| (param, response))
             .collect();
-        let chain = &installed[0].chains[0];
-        assert!(chain.links.len() > 2);
-        let (slower, looser) = out_of_step(chain.column);
-        let first = &responses[&chain.links[0].xy];
-        let first_period = f64::from(first.period_s);
-        assert!((first_period - slower * chain.guide.period).abs() < 1e-6);
-        for (k, link) in chain.links.iter().enumerate().skip(1) {
-            let (xy, z) = (&responses[&link.xy], &responses[&link.z]);
-            let quicker = first_period * 0.8_f64.powi(k as i32);
-            assert!((f64::from(xy.period_s) - quicker).abs() < 1e-6);
-            assert!((f64::from(xy.damping_ratio) - 0.5 * looser).abs() < 1e-6);
-            assert_eq!(z.damping_ratio, xy.damping_ratio);
-            assert!(z.period_s < xy.period_s);
-        }
-    }
-
-    #[test]
-    fn neighbouring_locks_swing_out_of_step() {
-        let mut model = hair(0.1, 0.02).unwrap();
-        let installed = install(&mut model, 5.0, 1.0).unwrap();
-        let responses: BTreeMap<_, _> = hair_responses(&model)
-            .into_iter()
-            .map(|(_, param, response)| (param, response))
-            .collect();
+        let (period, damping) = installed[0].layout.timing();
         let chains = &installed[0].chains;
-        for pair in chains.windows(2) {
-            let [a, b] = [&pair[0], &pair[1]].map(|chain| {
-                let first = &responses[&chain.links[0].xy];
-                f64::from(first.period_s) / chain.guide.period
-            });
-            assert!((a - b).abs() > 0.05, "{a} {b}");
+        assert!(chains.len() > 1 && chains.iter().all(|chain| chain.links.len() > 2));
+        for chain in chains {
+            for (k, link) in chain.links.iter().enumerate() {
+                let (xy, z) = (&responses[&link.xy], &responses[&link.z]);
+                let (quicker, calmer) = if k == 0 {
+                    (period, damping)
+                } else {
+                    (period * 0.8_f64.powi(k as i32), 0.5)
+                };
+                assert!((f64::from(xy.period_s) - quicker).abs() < 1e-6);
+                assert!((f64::from(xy.damping_ratio) - calmer).abs() < 1e-6);
+                assert!((f64::from(z.period_s) - 0.94 * quicker).abs() < 1e-6);
+                assert_eq!(z.damping_ratio, xy.damping_ratio);
+            }
         }
     }
 
