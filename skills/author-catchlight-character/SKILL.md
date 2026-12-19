@@ -205,14 +205,3 @@ quote it: "Shall I add 'Expressions read at a glance at stream size' to
 your taste note?" Run `taste add "<line>"` only after they say yes. A line
 says what they want, short and general enough for every character. Use
 `taste set` only when they ask for it.
-
-## References
-
-- [building.md](references/building.md): the character job, layers, paid
-  units within the budget, and rigging outside the Editor.
-- [clips.md](references/clips.md): the clip library, use and talk clips,
-  clips of your own, replays, review sheets and placing your comments.
-- [signatures.md](references/signatures.md): what the common failures look
-  like in a clip, and the check that finds each.
-- [playbooks.md](references/playbooks.md): the feedback people gave, most
-  frequent first, with the change that fixes each.

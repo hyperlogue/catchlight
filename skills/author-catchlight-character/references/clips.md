@@ -100,24 +100,7 @@ changed: a wave, a nod while talking, a tight span around one moment. Start
 from a library clip's JSON (`review clip get <id>`) and cut it down. The
 shape is `title`, `timestep` (seconds a frame, 1/60), `length` in frames,
 `lanes` and an optional `note` and `camera` (keys of `frame`, `center`,
-`height` in world units, straight between keys):
-
-```json
-{
-  "title": "Wave hello",
-  "timestep": 0.016666668,
-  "length": 180,
-  "note": "Left arm up, three waves at the elbow. Watch the sleeve at the elbow.",
-  "lanes": [
-    {"control": "shoulder_left_swing", "interpolation": "Cubic",
-     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": -0.9}, {"frame": 150, "value": -0.9}, {"frame": 179, "value": 0}]},
-    {"control": "elbow_left_bend", "interpolation": "Cubic",
-     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": -0.6}, {"frame": 60, "value": -1}, {"frame": 90, "value": -0.6}, {"frame": 179, "value": 0}]},
-    {"expression": "happy", "interpolation": "Linear",
-     "keyframes": [{"frame": 0, "value": 0}, {"frame": 30, "value": 0.8}, {"frame": 179, "value": 0.8}]}
-  ]
-}
-```
+`height` in world units, straight between keys).
 
 ```sh
 catchlight-editor-cli review clip put wave.json --key wave-1
@@ -167,12 +150,7 @@ cell's line names its camera, which turns a pixel into a world point.
 
 ## Placing your own comments
 
-Any comment can name a place in a clip: a moment `--clip <id> --at <t>`, a
-span `--from <t> --to <t>`, a spot in world units (`--spot x,y`, `--box
-x0,y0,x1,y1`) or as a pixel of the PNG the last `clip render` of that
-clip wrote (`--pixel x,y`, `--pixel-box x0,y0,x1,y1`: frame or whole sheet,
-the CLI keeps each render's cameras), and `--part <node>` for what it is
-about. A reply with `--version N --compare M` lets the person's Show play
-the clip on both versions side by side; `--option N` (repeated) makes the
+A reply with `--version N --compare M` lets the person's Show play the
+clip on both versions side by side; `--option N` (repeated) makes the
 comment a question, and the person's pick comes back as a reply pointing
 at one version.
