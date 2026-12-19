@@ -3166,6 +3166,11 @@ export type ControlMappingInfo = {
    * The param values the control's -1, 0 and +1 land on.
    */
   stops: [number, number, number],
+  /**
+   * The values every command takes for the control, as `[min, max]`;
+   * never the param's.
+   */
+  control_range: [number, number],
 };
 
 export type StandardControlInfo = {
@@ -3174,6 +3179,10 @@ export type StandardControlInfo = {
    * Runs 0..1 rather than -1..1.
    */
   one_sided: boolean,
+  /**
+   * The values every command takes for the control, as `[min, max]`.
+   */
+  control_range: [number, number],
 };
 
 /**

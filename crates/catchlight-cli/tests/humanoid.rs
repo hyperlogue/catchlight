@@ -57,8 +57,15 @@ fn controls_lists_the_standard_controls_without_a_file() {
     assert_eq!(code, 0, "{stderr}");
     let listed: Vec<Value> = serde_json::from_str(&stdout).unwrap();
     assert_eq!(listed.len(), CONTROLS.len());
-    assert_eq!(listed[0], json!({"name": "head_yaw", "one_sided": false}));
-    assert!(listed.contains(&json!({"name": "mouth_open", "one_sided": true})));
+    assert_eq!(
+        listed[0],
+        json!({"name": "head_yaw", "one_sided": false, "control_range": [-1.0, 1.0]})
+    );
+    assert!(
+        listed.contains(
+            &json!({"name": "mouth_open", "one_sided": true, "control_range": [0.0, 1.0]})
+        )
+    );
 }
 
 #[test]
@@ -101,8 +108,8 @@ fn map_replaces_and_list_reports_mappings_unmapped_and_warnings() {
     assert_eq!(
         listing["mappings"],
         json!([
-            {"control": "mouth_open", "param": "param-0", "stops": [-0.5, 0.0, 0.75]},
-            {"control": "mouth_smile", "param": "param-0", "stops": [0.0, 0.0, 1.0]},
+            {"control": "mouth_open", "param": "param-0", "stops": [-0.5, 0.0, 0.75], "control_range": [0.0, 1.0]},
+            {"control": "mouth_smile", "param": "param-0", "stops": [0.0, 0.0, 1.0], "control_range": [-1.0, 1.0]},
         ])
     );
     let unmapped = listing["unmapped"].as_array().unwrap();
@@ -169,7 +176,7 @@ fn unmapping_the_last_mapping_drops_the_extension() {
     let (removed, _) = ok(&["unmap", "head_yaw"], &path);
     assert_eq!(
         removed,
-        json!({"control": "head_yaw", "param": "param-1", "stops": [-2.0, -2.0, 2.0]})
+        json!({"control": "head_yaw", "param": "param-1", "stops": [-2.0, -2.0, 2.0], "control_range": [-1.0, 1.0]})
     );
     assert!(loaded(&path).extensions().contains_key(Humanoid::KEY));
     ok(&["unmap", "mouth_open"], &path);

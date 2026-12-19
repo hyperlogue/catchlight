@@ -6815,6 +6815,9 @@ class ControlMappingInfo:
     param: ParamId
     # The param values the control's -1, 0 and +1 land on.
     stops: tuple[float, float, float]
+    # The values every command takes for the control, as `[min, max]`;
+    # never the param's.
+    control_range: tuple[float, float]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -6822,6 +6825,8 @@ class StandardControlInfo:
     name: str
     # Runs 0..1 rather than -1..1.
     one_sided: bool
+    # The values every command takes for the control, as `[min, max]`.
+    control_range: tuple[float, float]
 
 
 @dataclass(frozen=True, kw_only=True)

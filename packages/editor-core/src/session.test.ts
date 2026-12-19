@@ -283,8 +283,8 @@ describe("live inputs and playback", () => {
     const opened = open();
     const doc = emptyDoc("rigged");
     doc.humanoid = [
-      { control: "mouth_open", param: "jaw", stops: [0, 0, 1] },
-      { control: "mouth_smile", param: "cheek", stops: [-1, 0, 1] },
+      { control: "mouth_open", param: "jaw", stops: [0, 0, 1], control_range: [0, 1] },
+      { control: "mouth_smile", param: "cheek", stops: [-1, 0, 1], control_range: [-1, 1] },
     ];
     doc.clips = [{ name: "wave", timestep: 0.1, length: 10, lead_in: null, lead_out: null, lanes: [] }];
     opened.replica.applyStructure(structureBytes(doc), 1);

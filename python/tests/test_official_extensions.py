@@ -40,7 +40,10 @@ def test_mapping_a_control_reads_back_and_unmapping_takes_it_away(either: Client
     session, jaw = rig(either)
     mapped = either.humanoid_map(session, "mouth_open", jaw)
     assert mapped.mapping == ControlMappingInfo(
-        control="mouth_open", param=jaw, stops=(0.2, 0.2, 1.0)
+        control="mouth_open",
+        param=jaw,
+        stops=(0.2, 0.2, 1.0),
+        control_range=(0.0, 1.0),
     )
     assert mapped.replaced is None
 

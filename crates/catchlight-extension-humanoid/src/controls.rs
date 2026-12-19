@@ -105,6 +105,12 @@ pub fn control(name: &str) -> Option<&'static Control> {
 /// The range a value for `name` is clamped to: the standard control's, or
 /// -1..1 for a name outside the standard list.
 #[must_use]
+pub fn control_range(name: &str) -> [f32; 2] {
+    control(name).map_or([-1.0, 1.0], |c| [c.min(), c.max()])
+}
+
+/// `value` within [`control_range`].
+#[must_use]
 pub fn clamp_control(name: &str, value: f32) -> f32 {
     match control(name) {
         Some(c) => c.clamp(value),

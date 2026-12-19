@@ -152,6 +152,9 @@ pub struct ControlMappingInfo {
     pub param: ParamId,
     /// The param values the control's -1, 0 and +1 land on.
     pub stops: [f32; 3],
+    /// The values every command takes for the control, as `[min, max]`;
+    /// never the param's.
+    pub control_range: [f32; 2],
 }
 
 /// A marked zone of `catchlight.humanoid`: it covers every part at or
@@ -184,12 +187,14 @@ pub struct LandmarkSlotInfo {
     pub vertex: Option<u32>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct StandardControlInfo {
     pub name: String,
     /// Runs 0..1 rather than -1..1.
     pub one_sided: bool,
+    /// The values every command takes for the control, as `[min, max]`.
+    pub control_range: [f32; 2],
 }
 
 /// One clip of `catchlight.animations`: an optional lead-in played once, then

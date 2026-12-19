@@ -12,7 +12,9 @@ use catchlight_extension_expressions::{
     EMOTIONS, Expression, Expressions, Group, Setting, Target, VISEMES,
 };
 use catchlight_extension_humanoid::authoring as humanoid;
-use catchlight_extension_humanoid::{CONTROLS, ControlMapping, Humanoid, Landmark, Zone};
+use catchlight_extension_humanoid::{
+    CONTROLS, ControlMapping, Humanoid, Landmark, Zone, control_range,
+};
 
 use crate::EditorError;
 
@@ -106,6 +108,7 @@ fn mapping_info(control: &str, mapping: ControlMapping) -> ControlMappingInfo {
         control: control.to_string(),
         param: mapping.param,
         stops: mapping.stops,
+        control_range: control_range(control),
     }
 }
 
@@ -351,6 +354,7 @@ pub fn humanoid_get(model: &Model) -> Result<ResponseBody, EditorError> {
             .map(|c| StandardControlInfo {
                 name: c.name.to_string(),
                 one_sided: c.one_sided,
+                control_range: [c.min(), c.max()],
             })
             .collect(),
     })

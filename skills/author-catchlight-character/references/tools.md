@@ -49,7 +49,10 @@ Nodes, params and textures are named by Id, the string the `.clm` stores.
 `--expression` and `--viseme`, draws only `--keep <node|zone,…>` (a group
 for every part under it, a zone for its parts), frames
 `--camera <centre x>,<centre y>,<height>` in world units, and draws a saved
-version with `--version N`. `structure get` prints the whole model as JSON
+version with `--version N`. A control takes the values of its
+`control_range` in `humanoid list`, never its param's stops, in `preview
+--control` and `--pose control:`, `expression set` and `viseme set
+--control`, and clip moments. `structure get` prints the whole model as JSON
 (`--node <id> --detail` for one subtree's vertices), and `geometry` posed
 vertices.
 

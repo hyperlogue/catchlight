@@ -209,7 +209,10 @@ fn the_extension_group_sets_lists_gets_and_deletes_vendor_values() {
 fn the_typed_commands_print_what_the_file_cli_prints() {
     let s = serve("typed");
     let controls: Value = serde_json::from_str(&s.ok(&["humanoid", "controls"])).unwrap();
-    assert_eq!(controls[0], json!({"name": "head_yaw", "one_sided": false}));
+    assert_eq!(
+        controls[0],
+        json!({"name": "head_yaw", "one_sided": false, "control_range": [-1.0, 1.0]})
+    );
 
     let mapped: Value =
         serde_json::from_str(&s.ok(&["humanoid", "map", "mouth_open", "jaw"])).unwrap();
@@ -256,7 +259,7 @@ fn the_typed_commands_print_what_the_file_cli_prints() {
     let removed: Value = serde_json::from_str(&s.ok(&["humanoid", "unmap", "head_yaw"])).unwrap();
     assert_eq!(
         removed,
-        json!({"control": "head_yaw", "param": "jaw", "stops": [1.0, 0.0, -1.0]})
+        json!({"control": "head_yaw", "param": "jaw", "stops": [1.0, 0.0, -1.0], "control_range": [-1.0, 1.0]})
     );
 
     let marked: Value =

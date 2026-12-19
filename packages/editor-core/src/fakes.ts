@@ -96,9 +96,9 @@ export interface FakeDoc {
 
 /** A few of the standard controls, enough to tell the two kinds apart. */
 export const FAKE_CONTROLS: StandardControlInfo[] = [
-  { name: "head_yaw", one_sided: false },
-  { name: "mouth_smile", one_sided: false },
-  { name: "mouth_open", one_sided: true },
+  { name: "head_yaw", one_sided: false, control_range: [-1, 1] },
+  { name: "mouth_smile", one_sided: false, control_range: [-1, 1] },
+  { name: "mouth_open", one_sided: true, control_range: [0, 1] },
 ];
 export const FAKE_ZONES = ["head", "face", "full_body"];
 export const FAKE_LANDMARKS = ["chest", "waist"];
@@ -434,7 +434,8 @@ export class FakeEditor implements WasmEditor {
           (standard?.one_sided
             ? [param.default, param.default, param.max]
             : [param.min, param.default, param.max]);
-        const mapping = { control: request.control, param: request.param, stops };
+        const control_range: [number, number] = standard?.one_sided ? [0, 1] : [-1, 1];
+        const mapping = { control: request.control, param: request.param, stops, control_range };
         const replaced = doc.humanoid.find((m) => m.control === request.control) ?? null;
         doc.humanoid = [...doc.humanoid.filter((m) => m.control !== request.control), mapping].sort(
           (a, b) => (a.control < b.control ? -1 : a.control > b.control ? 1 : 0),

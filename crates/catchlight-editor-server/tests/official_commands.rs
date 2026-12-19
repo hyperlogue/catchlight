@@ -200,6 +200,7 @@ fn mapping(control: &str, param: &str, stops: [f32; 3]) -> ControlMappingInfo {
         control: control.into(),
         param: pid(param),
         stops,
+        control_range: catchlight_extension_humanoid::control_range(control),
     }
 }
 
@@ -238,6 +239,45 @@ fn humanoid_map_is_one_undo_step_and_a_repeat_keeps_the_revision() {
     );
     f.undo();
     assert_eq!(f.humanoid().0, [mapped], "undo takes back one map");
+}
+
+#[test]
+fn each_mapping_and_standard_control_says_the_controls_own_range() {
+    let mut f = Fixture::new();
+    f.ok(f.map("head_yaw", "turn"));
+    f.ok(Command::HumanoidMap {
+        session: f.session,
+        control: "mouth_funnel".into(),
+        param: pid("jaw"),
+        stops: Some([0.0, 0.0, 2.0]),
+        nonstandard: false,
+    });
+    let ranges: Vec<(String, [f32; 3], [f32; 2])> = f
+        .humanoid()
+        .0
+        .into_iter()
+        .map(|m| (m.control, m.stops, m.control_range))
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            ("head_yaw".into(), [-2.0, -2.0, 2.0], [-1.0, 1.0]),
+            ("mouth_funnel".into(), [0.0, 0.0, 2.0], [0.0, 1.0]),
+        ],
+        "a control takes its own range, never its param's stops"
+    );
+    let ResponseBody::Humanoid { controls, .. } = f.ok(Command::HumanoidGet { session: f.session })
+    else {
+        panic!("not a humanoid reply");
+    };
+    for control in controls {
+        let range = if control.one_sided {
+            [0.0, 1.0]
+        } else {
+            [-1.0, 1.0]
+        };
+        assert_eq!(control.control_range, range, "{}", control.name);
+    }
 }
 
 #[test]

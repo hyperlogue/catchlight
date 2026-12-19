@@ -14,7 +14,8 @@ const ANIMATIONS: &str = "catchlight.animations";
 
 #[derive(Subcommand)]
 pub enum HumanoidCmd {
-    /// Print the standard controls, and whether each is one-sided, as JSON.
+    /// Print the standard controls, whether each is one-sided and the range
+    /// of values each takes, as JSON.
     Controls,
     /// Print the control mappings, zones and landmarks, the standard
     /// controls left unmapped, and the extension's warnings, as JSON.

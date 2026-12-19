@@ -7,15 +7,17 @@ use catchlight_core::extension::{Extension, Warning};
 use catchlight_core::formats::clm::ClmFile;
 use catchlight_core::{Model, NodeId, ParamId, SlotId};
 use catchlight_extension_humanoid::authoring::{self, AuthoringError, ControlNames, MarkKeys};
-use catchlight_extension_humanoid::{CONTROLS, Humanoid};
+use catchlight_extension_humanoid::{CONTROLS, Humanoid, control_range};
 use serde::Serialize;
 
 use crate::{Error, extension, file};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// `control_range` is the values the control takes, never its param's.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StandardControl {
     pub name: &'static str,
     pub one_sided: bool,
+    pub control_range: [f32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -23,6 +25,7 @@ pub struct Mapping {
     pub control: String,
     pub param: String,
     pub stops: [f32; 3],
+    pub control_range: [f32; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -119,6 +122,7 @@ pub fn controls() -> Vec<StandardControl> {
         .map(|c| StandardControl {
             name: c.name,
             one_sided: c.one_sided,
+            control_range: control_range(c.name),
         })
         .collect()
 }
@@ -132,6 +136,7 @@ pub fn list(path: &Path) -> Result<Listing, Error> {
             control: name.to_string(),
             param: m.param.to_string(),
             stops: m.stops,
+            control_range: control_range(name),
         })
         .collect();
     let unmapped = CONTROLS
@@ -194,6 +199,7 @@ pub fn map(
                 control: control_name.to_string(),
                 param: m.param.to_string(),
                 stops: m.stops,
+                control_range: control_range(control_name),
             }),
         },
         warnings,
@@ -212,6 +218,7 @@ pub fn unmap(path: &Path, control_name: &str) -> Result<Edited<Mapping>, Error> 
             control: control_name.to_string(),
             param: removed.param.to_string(),
             stops: removed.stops,
+            control_range: control_range(control_name),
         },
         warnings,
     })

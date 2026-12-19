@@ -30,7 +30,7 @@ mod keys;
 pub use arkit::{ARKIT_BLEND_SHAPES, controls_from_arkit};
 pub use blink::Blink;
 pub use body::{Band, Body, Landmark, Zone};
-pub use controls::{CONTROLS, Control, ControlValues, clamp_control, control};
+pub use controls::{CONTROLS, Control, ControlValues, clamp_control, control, control_range};
 pub use gaze::Gaze;
 pub use keys::{is_custom_key, is_well_formed_key};
 

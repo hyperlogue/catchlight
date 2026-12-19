@@ -55,7 +55,7 @@ describe("grouping the controls", () => {
         { name: "blush", one_sided: true },
         { name: "leg_left_swing", one_sided: false },
       ],
-      [{ control: "tail_wag", param: "p", stops: [0, 0, 1] }],
+      [{ control: "tail_wag", param: "p", stops: [0, 0, 1], control_range: [-1, 1] }],
     );
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.name)])).toEqual([
       ["Head", ["head_yaw"]],
@@ -109,7 +109,7 @@ describe("the controls panel", () => {
 
   test("editing a stop re-maps with all three stops", async () => {
     const { session, wasm, view } = await seeded((doc) => {
-      doc.humanoid = [{ control: "head_yaw", param: doc.params.find((p) => p.name === "Turn")!.id, stops: [-30, 0, 30] }];
+      doc.humanoid = [{ control: "head_yaw", param: doc.params.find((p) => p.name === "Turn")!.id, stops: [-30, 0, 30], control_range: [-1, 1] }];
     });
     const plus = card(view.container, "head_yaw").querySelector<HTMLInputElement>("[aria-label='head_yaw stop at +1']")!;
     await enter(plus, "20");
@@ -125,7 +125,7 @@ describe("the controls panel", () => {
 
   test("the slider gives a control a live value, and clearing it removes the value instead of setting 0", async () => {
     const { session, view } = await seeded((doc) => {
-      doc.humanoid = [{ control: "head_yaw", param: doc.params[1]!.id, stops: [-30, 0, 30] }];
+      doc.humanoid = [{ control: "head_yaw", param: doc.params[1]!.id, stops: [-30, 0, 30], control_range: [-1, 1] }];
     });
     const yaw = card(view.container, "head_yaw");
     const clear = yaw.querySelector<HTMLButtonElement>("[aria-label='Clear head_yaw live value']")!;
@@ -144,7 +144,7 @@ describe("the controls panel", () => {
 
   test("moving the mapped param's slider clears the control's live value", async () => {
     const { session, view } = await seeded((doc) => {
-      doc.humanoid = [{ control: "head_yaw", param: doc.params[1]!.id, stops: [-30, 0, 30] }];
+      doc.humanoid = [{ control: "head_yaw", param: doc.params[1]!.id, stops: [-30, 0, 30], control_range: [-1, 1] }];
     });
     await slide(card(view.container, "head_yaw").querySelector<HTMLInputElement>("[data-catchlight-control-slider]")!, -1);
     await run(() => session.setParam(paramId(session, "Turn"), 4));
@@ -154,7 +154,7 @@ describe("the controls panel", () => {
 
   test("Mapped only hides what is still to map", async () => {
     const { view } = await seeded((doc) => {
-      doc.humanoid = [{ control: "head_yaw", param: doc.params[1]!.id, stops: [-30, 0, 30] }];
+      doc.humanoid = [{ control: "head_yaw", param: doc.params[1]!.id, stops: [-30, 0, 30], control_range: [-1, 1] }];
     });
     const toggle = view.container.querySelector<HTMLInputElement>("[data-catchlight-toggle] input")!;
     expect(toggle.checked).toBe(false);
@@ -165,7 +165,7 @@ describe("the controls panel", () => {
 
   test("a control outside the standard is listed under Other and asks before re-mapping", async () => {
     const { session, wasm, view } = await seeded((doc) => {
-      doc.humanoid = [{ control: "tail_wag", param: doc.params[0]!.id, stops: [0, 0, 1] }];
+      doc.humanoid = [{ control: "tail_wag", param: doc.params[0]!.id, stops: [0, 0, 1], control_range: [-1, 1] }];
     });
     const other = view.container.querySelector("[data-catchlight-control-group][aria-label='Other']")!;
     expect(other.querySelector("[data-control='tail_wag']")?.hasAttribute("data-nonstandard")).toBe(true);
@@ -194,7 +194,7 @@ describe("the controls panel", () => {
 
   test("cancelling the nonstandard question sends nothing more", async () => {
     const { wasm, view } = await seeded((doc) => {
-      doc.humanoid = [{ control: "tail_wag", param: doc.params[0]!.id, stops: [0, 0, 1] }];
+      doc.humanoid = [{ control: "tail_wag", param: doc.params[0]!.id, stops: [0, 0, 1], control_range: [-1, 1] }];
     });
     await enter(card(view.container, "tail_wag").querySelector<HTMLInputElement>("[aria-label='tail_wag stop at +1']")!, "0.5");
     const sent = wasm.requests.length;
@@ -208,8 +208,8 @@ describe("the controls panel", () => {
     const { view } = await seeded((doc) => {
       const turn = doc.params[1]!.id;
       doc.humanoid = [
-        { control: "head_yaw", param: turn, stops: [-30, 0, 30] },
-        { control: "mouth_smile", param: turn, stops: [-30, 0, 30] },
+        { control: "head_yaw", param: turn, stops: [-30, 0, 30], control_range: [-1, 1] },
+        { control: "mouth_smile", param: turn, stops: [-30, 0, 30], control_range: [-1, 1] },
       ];
       doc.extensionWarnings = [
         {
