@@ -3,7 +3,9 @@
 
 use std::time::{Duration, SystemTime};
 
-use catchlight_editor_protocol::{ErrorCode, ExpressionArtKind, ImageService};
+use catchlight_editor_protocol::{
+    ErrorCode, ExpressionArtKind, HandEdit, HandEditKind, ImageService,
+};
 use catchlight_editor_server::Unit;
 use catchlight_editor_server::character_job::{
     CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, VersionOrigin,
@@ -369,9 +371,29 @@ pub fn ready(name: &str, talks: bool) -> String {
     format!("{name} is rigged. {next}")
 }
 
-/// What a re-rig set again of what was set by hand, as the host lists it.
-pub fn carried(carried: &[String]) -> String {
-    format!("Carried to the new rig: {}", carried.join("; "))
+/// What a re-rig set again of what was edited by hand, counted by kind.
+pub fn kept(kept: &[HandEdit]) -> String {
+    let mut counts: std::collections::BTreeMap<HandEditKind, usize> = Default::default();
+    for edit in kept {
+        *counts.entry(edit.kind).or_default() += 1;
+    }
+    let kinds: Vec<String> = counts
+        .into_iter()
+        .map(|(kind, count)| {
+            let (one, many) = kind.nouns();
+            format!("{count} {}", if count == 1 { one } else { many })
+        })
+        .collect();
+    format!("Kept from the edits made by hand: {}", kinds.join(", "))
+}
+
+/// An edit made by hand that a re-rig could not set again.
+pub fn not_kept(edit: &HandEdit) -> String {
+    let (noun, _) = edit.kind.nouns();
+    match &edit.why {
+        Some(why) => format!("Not kept by the new rig: the {noun} {}: {why}", edit.target),
+        None => format!("Not kept by the new rig: the {noun} {}", edit.target),
+    }
 }
 
 /// Told once a rig replaced a model that held hand edits.

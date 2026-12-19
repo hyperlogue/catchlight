@@ -142,7 +142,10 @@ pub enum EditOp {
         edit: MaskDeleteArgs,
     },
     /// Unlike [`Command::SlotAdd`], names the slot it adds.
-    SlotAdd { node: NodeId, slot: SlotId },
+    SlotAdd {
+        node: NodeId,
+        slot: SlotId,
+    },
     SlotFill {
         #[serde(flatten)]
         edit: SlotFillArgs,
@@ -162,6 +165,31 @@ pub enum EditOp {
     WeldDelete {
         #[serde(flatten)]
         edit: WeldDeleteArgs,
+    },
+    /// Deletes the node and its subtree.
+    NodeDelete {
+        node: NodeId,
+    },
+    MotionResponseSet {
+        node: NodeId,
+        response: MotionResponse,
+    },
+    /// Absent fields are left as they are.
+    ParamSet {
+        param: ParamId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<f32>,
+    },
+    /// Creates the clip, or replaces the one of the same name.
+    ClipSet {
+        clip: ClipData,
+    },
+    ClipRemove {
+        name: String,
     },
 }
 

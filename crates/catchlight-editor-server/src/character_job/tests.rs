@@ -2229,11 +2229,11 @@ fn a_rerig_keeps_a_texture_given_by_hand_where_the_rig_draws_the_part_as_before(
         let again = jobs.rig_with(&id, no_weights).unwrap();
         assert!(
             again
-                .carried
+                .kept
                 .iter()
-                .any(|w| w.starts_with("the texture given to")),
+                .any(|e| e.kind == HandEditKind::Texture && e.target == part.as_str()),
             "{:?}",
-            again.carried
+            again.kept
         );
         assert_eq!(held(), fixed);
     }
@@ -2336,17 +2336,24 @@ fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
     jobs.give_layers(&id, &given_face_with_a_new_mouth())
         .unwrap();
     let again = jobs.rig_with(&id, no_weights).unwrap();
-    let carried = again.carried.join("\n");
-    for line in [
-        format!("control {control}"),
-        "zone head".to_owned(),
-        "landmark chest".to_owned(),
-        "expression \"smirk\"".to_owned(),
+    for (kind, target) in [
+        (HandEditKind::Control, control.as_str()),
+        (HandEditKind::Zone, "head"),
+        (HandEditKind::Landmark, "chest"),
+        (HandEditKind::Expression, "smirk"),
     ] {
-        assert!(carried.contains(&line), "{line} in {carried}");
+        assert!(
+            has(&again.kept, kind, target),
+            "{kind:?} {target} in {:?}",
+            again.kept
+        );
     }
-    let lost = again.not_carried.join("\n");
-    assert!(lost.contains("by hand") && lost.contains("node"), "{lost}");
+    assert!(
+        has(&again.kept, HandEditKind::NodeAdded, ""),
+        "{:?}",
+        again.kept
+    );
+    assert!(again.not_kept.is_empty(), "{:?}", again.not_kept);
     let saved = again.saved.expect("the hand-edited model is kept");
     assert!(saved.automatic);
 
@@ -2363,9 +2370,9 @@ fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
     let third = jobs.rig_with(&id, no_weights).unwrap();
     assert!(third.saved.is_none(), "nothing changed since the last rig");
     assert!(
-        third.carried.join("\n").contains("expression \"smirk\""),
+        has(&third.kept, HandEditKind::Expression, "smirk"),
         "{:?}",
-        third.carried
+        third.kept
     );
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();
     assert!(
@@ -2380,7 +2387,7 @@ fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
         .jobs()
         .rig_from(id, no_weights, HandEdits::Replace)
         .unwrap();
-    assert!(clean.carried.is_empty() && clean.not_carried.is_empty());
+    assert!(clean.kept.is_empty() && clean.not_kept.is_empty());
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();
     assert!(
         model
@@ -2552,4 +2559,176 @@ fn a_repaint_takes_the_drawings_colour_where_a_layer_shows_and_a_preview_changes
         let message = repaint(keys, within, false).unwrap_err();
         assert!(message.contains(why), "{keys:?}: {message}");
     }
+}
+/// Whether `edits` hold one of `kind` on `target`, any target when empty.
+fn has(edits: &[HandEdit], kind: HandEditKind, target: &str) -> bool {
+    edits
+        .iter()
+        .any(|e| e.kind == kind && (target.is_empty() || e.target == target))
+}
+
+/// Edits by hand on the face's rig, away from its mouth: the eye white's
+/// draw order and tint, a mask on the face, a copy of the face under its
+/// own Id with a binding of its own, and a hidden iris. The model is
+/// edited directly, as any command would leave it.
+fn edit_the_face_by_hand(
+    jobs: &Jobs,
+    id: &SessionId,
+) -> (
+    catchlight_core::NodeId,
+    catchlight_core::NodeId,
+    catchlight_core::NodeId,
+) {
+    use catchlight_core::NodeId;
+    use catchlight_editor_protocol::{
+        BindingCellValue, BindingCellWrite, BindingCellsSetArgs, BindingParams, BindingTarget,
+        EditOp, MaskAddArgs, MaskMode, NodePatch,
+    };
+    let model = jobs.editor.with_model(*id, Clone::clone).unwrap();
+    let named = |name: &str| {
+        model
+            .node_ids()
+            .find(|n| {
+                model.node(n).is_some_and(|node| {
+                    matches!(node.kind, catchlight_core::ModelNodeKind::Part(_))
+                        && node
+                            .properties
+                            .name
+                            .to_string()
+                            .to_lowercase()
+                            .contains(name)
+                })
+            })
+            .unwrap_or_else(|| panic!("no part named {name}"))
+            .clone()
+    };
+    let (white, face, iris) = (named("eyewhite"), named("face"), named("iri"));
+    let param = model.param_ids()[0].clone();
+    let copy = NodeId::new("face-by-hand").unwrap();
+    jobs.editor
+        .with_session(*id, |s| {
+            s.model
+                .duplicate_subtree_as(
+                    &face,
+                    Some(copy.clone()),
+                    &mut catchlight_core::SeededHex::new(3),
+                )
+                .unwrap();
+            crate::edit::execute(
+                &mut s.model,
+                vec![
+                    EditOp::NodeSet {
+                        node: white.clone(),
+                        patch: NodePatch {
+                            z_order: Some(7.5),
+                            tint: Some([0.9, 0.8, 0.7]),
+                            ..NodePatch::default()
+                        },
+                    },
+                    EditOp::NodeSet {
+                        node: iris.clone(),
+                        patch: NodePatch {
+                            enabled: Some(false),
+                            ..NodePatch::default()
+                        },
+                    },
+                    EditOp::MaskAdd {
+                        edit: MaskAddArgs {
+                            node: face.clone(),
+                            source: white.clone(),
+                            mode: MaskMode::Dodge,
+                        },
+                    },
+                    EditOp::BindingCellsSet {
+                        params: BindingParams::one(param.clone()),
+                        edit: BindingCellsSetArgs {
+                            node: copy.clone(),
+                            target: BindingTarget::Opacity,
+                            cells: vec![BindingCellWrite {
+                                cell: [0, 0],
+                                value: BindingCellValue::Scalar(0.25),
+                            }],
+                        },
+                    },
+                ],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    (white, face, copy)
+}
+
+#[test]
+fn rigging_again_with_nothing_changed_leaves_the_model_as_it_was() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    jobs.rig_with(&id, no_weights).unwrap();
+    edit_the_face_by_hand(&jobs, &id);
+    let bytes = || {
+        jobs.editor
+            .with_model(id, |m| m.to_clm_bytes().unwrap())
+            .unwrap()
+    };
+    let before = bytes();
+    let again = jobs.rig_with(&id, no_weights).unwrap();
+    assert!(again.not_kept.is_empty(), "{:?}", again.not_kept);
+    assert_eq!(bytes(), before, "byte for byte");
+    for kind in [
+        HandEditKind::DrawOrder,
+        HandEditKind::Tint,
+        HandEditKind::Visibility,
+        HandEditKind::Masks,
+        HandEditKind::NodeAdded,
+    ] {
+        assert!(has(&again.kept, kind, ""), "{kind:?} in {:?}", again.kept);
+    }
+}
+
+#[test]
+fn a_rerig_over_a_new_layer_keeps_each_hand_edit_by_id_and_replacing_drops_them() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    jobs.rig_with(&id, no_weights).unwrap();
+    let (white, face, copy) = edit_the_face_by_hand(&jobs, &id);
+    let live = jobs.editor.with_model(id, Clone::clone).unwrap();
+
+    jobs.give_layers(&id, &given_face_with_a_new_mouth())
+        .unwrap();
+    let again = jobs.rig_with(&id, no_weights).unwrap();
+    assert!(again.not_kept.is_empty(), "{:?}", again.not_kept);
+    for (kind, target) in [
+        (HandEditKind::DrawOrder, white.as_str()),
+        (HandEditKind::Tint, white.as_str()),
+        (HandEditKind::Masks, face.as_str()),
+        (HandEditKind::NodeAdded, copy.as_str()),
+    ] {
+        assert!(
+            has(&again.kept, kind, target),
+            "{kind:?} {target} in {:?}",
+            again.kept
+        );
+    }
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    let node = |m: &Model, n: &catchlight_core::NodeId| m.node(n).cloned().unwrap();
+    assert_eq!(node(&model, &white).properties.z_order, 7.5);
+    let catchlight_core::ModelNodeKind::Part(part) = &node(&model, &face).kind else {
+        panic!("the face is a part");
+    };
+    assert_eq!(part.masks().len(), 1);
+    let bound = |m: &Model| m.bindings_of_node(&copy).count();
+    assert_eq!(bound(&model), bound(&live), "the copy with its bindings");
+    assert!(bound(&model) > 0);
+
+    let clean = jobs
+        .jobs()
+        .rig_from(id, no_weights, HandEdits::Replace)
+        .unwrap();
+    assert!(clean.kept.is_empty() && clean.not_kept.is_empty());
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    assert!(
+        model.node(&copy).is_none(),
+        "--replace-hand-edits starts clean"
+    );
+    assert_ne!(node(&model, &white).properties.z_order, 7.5);
 }

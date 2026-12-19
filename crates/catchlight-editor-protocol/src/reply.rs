@@ -372,15 +372,14 @@ pub enum ResponseBody {
         /// What did not stop the rig but went unused, such as a head graph
         /// that could not be read.
         warnings: Vec<String>,
-        /// What was set by hand since the last rig and set again on this
-        /// one, matched by name: tuning selections, control mappings,
-        /// zones, landmarks, expressions, visemes and textures.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        carried: Vec<String>,
-        /// What was set by hand since the last rig that this one could not
-        /// carry, such as a mesh edit, for the author to do again.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        not_carried: Vec<String>,
+        /// What was edited by hand since the last rig and set again on this
+        /// one, by Id or name.
+        #[serde(default)]
+        kept: Vec<HandEdit>,
+        /// What was edited by hand since the last rig that this one could
+        /// not keep, each with the batch that would redo it.
+        #[serde(default)]
+        not_kept: Vec<HandEdit>,
         /// What to know about the rig before working on it, such as how
         /// its arms are drawn.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

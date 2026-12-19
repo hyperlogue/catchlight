@@ -284,6 +284,7 @@ export type Command =
     "cmd": "node_duplicate",
     session: SessionId,
     node: NodeId,
+    copy?: NodeId | null,
   }
   | {
     "cmd": "id_rename",
@@ -1626,6 +1627,30 @@ export type EditOp =
     "op": "weld_delete",
     a: NodeId,
     b: NodeId,
+  }
+  | {
+    "op": "node_delete",
+    node: NodeId,
+  }
+  | {
+    "op": "motion_response_set",
+    node: NodeId,
+    response: MotionResponse,
+  }
+  | {
+    "op": "param_set",
+    param: ParamId,
+    min?: number | null,
+    max?: number | null,
+    default?: number | null,
+  }
+  | {
+    "op": "clip_set",
+    clip: ClipData,
+  }
+  | {
+    "op": "clip_remove",
+    name: string,
   };
 
 /**
@@ -3698,16 +3723,15 @@ export type ResponseBody =
      */
     warnings: Array<string>,
     /**
-     * What was set by hand since the last rig and set again on this
-     * one, matched by name: tuning selections, control mappings,
-     * zones, landmarks, expressions, visemes and textures.
+     * What was edited by hand since the last rig and set again on this
+     * one, by Id or name.
      */
-    carried?: Array<string>,
+    kept: Array<HandEdit>,
     /**
-     * What was set by hand since the last rig that this one could not
-     * carry, such as a mesh edit, for the author to do again.
+     * What was edited by hand since the last rig that this one could
+     * not keep, each with the batch that would redo it.
      */
-    not_carried?: Array<string>,
+    not_kept: Array<HandEdit>,
     /**
      * What to know about the rig before working on it, such as how
      * its arms are drawn.
@@ -4758,6 +4782,60 @@ export type JobResponseInfo = {
    * Sent with the job's own prompt rather than the default.
    */
   prompt_edited: boolean,
+};
+
+/**
+ * What a hand edit a re-rig met changed.
+ */
+export type HandEditKind =
+  | "node_added"
+  | "node_deleted"
+  | "draw_order"
+  | "tint"
+  | "opacity"
+  | "visibility"
+  | "masks"
+  | "motion_response"
+  | "node_field"
+  | "param_default"
+  | "param_range"
+  | "binding_added"
+  | "binding_removed"
+  | "binding_rekeyed"
+  | "deform_offsets"
+  | "mesh"
+  | "animation"
+  | "control"
+  | "zone"
+  | "landmark"
+  | "expression"
+  | "viseme"
+  | "tuning"
+  | "texture"
+  | "other";
+
+/**
+ * One edit made by hand since the last rig, as a re-rig kept it or not.
+ */
+export type HandEdit = {
+  kind: HandEditKind,
+  /**
+   * The node, param, binding, clip or name it is on.
+   */
+  target: string,
+  /**
+   * The batch that redoes it, as `edit` takes it; empty where no batch
+   * op says it, such as a zone or a tuning selection.
+   */
+  edit: Array<EditOp>,
+  /**
+   * Kept where the new rig had changed the same field: the hand edit won.
+   */
+  over_rig?: boolean,
+  /**
+   * Why it was not kept.
+   */
+  why?: string | null,
 };
 
 /**

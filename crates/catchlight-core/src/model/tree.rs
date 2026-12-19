@@ -207,6 +207,17 @@ impl Model {
         id: &NodeId,
         hex: &mut impl HexSource,
     ) -> Result<NodeId, ModelError> {
+        self.duplicate_subtree_as(id, None, hex)
+    }
+
+    /// [`Self::duplicate_subtree`], the copy's root taking the Id `root`
+    /// when given.
+    pub fn duplicate_subtree_as(
+        &mut self,
+        id: &NodeId,
+        root: Option<NodeId>,
+        hex: &mut impl HexSource,
+    ) -> Result<NodeId, ModelError> {
         if self.root() == Some(id) {
             return Err(ModelError::Root("duplicated"));
         }
@@ -236,6 +247,16 @@ impl Model {
                 .ok_or_else(|| ModelError::UnknownNode(old.clone()))?;
             let parent_id = node.parent().and_then(|p| map.get(p)).unwrap_or(&parent);
             let kind = node.kind.id_kind();
+            if old == id
+                && let Some(chosen) = &root
+            {
+                if self.nodes.contains_key(chosen) || self.resolves_response_node(chosen) {
+                    return Err(ModelError::DuplicateId(chosen.clone().into()));
+                }
+                reserved.insert(chosen.clone());
+                map.insert(old.clone(), chosen.clone());
+                continue;
+            }
             let new_id = self.mint(
                 |h| NodeId::generate(parent_id, kind, h),
                 |m, id| {

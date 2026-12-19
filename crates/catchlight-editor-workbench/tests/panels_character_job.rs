@@ -735,8 +735,7 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     );
     assert_eq!(view.rig.create.label, "Rig again");
 
-    // Edited by hand, the model is rigged again with what can be carried
-    // set again, and what cannot named.
+    // Edited by hand, the model is rigged again with every hand edit kept.
     let root = common::root(&panel.bench.workbench, id);
     panel.wb().send(common::add_group(id, root, "Hat")).unwrap();
     panel
@@ -764,7 +763,11 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     let wb = &panel.bench.workbench;
     assert_eq!(wb.tabs().len(), 1, "still no new tab");
     assert_eq!(wb.active(), Some(id));
-    assert_ne!(panel.model_bytes(id), edited, "rigged again");
+    assert_eq!(
+        panel.model_bytes(id),
+        edited,
+        "the same rig keeps the model as it was"
+    );
     assert_ne!(panel.job(id).rigged(), Some(rigged));
     let versions = panel.versions(id);
     assert_eq!(versions.len(), 1);
@@ -779,13 +782,13 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     assert!(
         notices
             .iter()
-            .any(|(_, text)| text == "Not carried to the new rig: added node Hat"),
+            .all(|(_, text)| !text.starts_with("Not kept")),
         "{notices:?}"
     );
     assert!(
-        notices.iter().any(|(_, text)| {
-            text.starts_with("Carried to the new rig: ") && text.contains("expression \"smirk\"")
-        }),
+        notices
+            .iter()
+            .any(|(_, text)| text == "Kept from the edits made by hand: 1 added node, 1 expression"),
         "{notices:?}"
     );
     let chips: Vec<u64> = panel

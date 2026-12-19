@@ -283,6 +283,8 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::JobProviderInfo,
         proto::JobSpentInfo,
         proto::JobResponseInfo,
+        proto::HandEditKind,
+        proto::HandEdit,
         proto::JobSettingBy,
     ]
 }

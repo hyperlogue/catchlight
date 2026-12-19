@@ -2588,8 +2588,8 @@ impl Workbench {
                         ResponseBody::CharacterJobRigged {
                             name,
                             warnings,
-                            carried,
-                            not_carried,
+                            kept,
+                            not_kept,
                             notes,
                             saved,
                         },
@@ -2600,8 +2600,8 @@ impl Workbench {
                     Box::new(Rigged {
                         name,
                         warnings,
-                        carried,
-                        not_carried,
+                        kept,
+                        not_kept,
                         notes,
                         saved,
                         rev,
@@ -2660,19 +2660,11 @@ impl Workbench {
             };
             self.notify(NoticeLevel::Warning, Some(session), text);
         }
-        if !rigged.carried.is_empty() {
-            self.notify(
-                NoticeLevel::Info,
-                Some(session),
-                words::carried(&rigged.carried),
-            );
+        if !rigged.kept.is_empty() {
+            self.notify(NoticeLevel::Info, Some(session), words::kept(&rigged.kept));
         }
-        for lost in rigged.not_carried {
-            self.notify(
-                NoticeLevel::Warning,
-                Some(session),
-                format!("Not carried to the new rig: {lost}"),
-            );
+        for lost in &rigged.not_kept {
+            self.notify(NoticeLevel::Warning, Some(session), words::not_kept(lost));
         }
         if let Some(saved) = rigged.saved {
             self.notify(

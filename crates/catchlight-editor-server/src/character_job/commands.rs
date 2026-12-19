@@ -189,8 +189,8 @@ impl CharacterJobs<'_> {
                     value: ResponseBody::CharacterJobRigged {
                         name: rigged.name,
                         warnings: rigged.warnings,
-                        carried: rigged.carried,
-                        not_carried: rigged.not_carried,
+                        kept: rigged.kept,
+                        not_kept: rigged.not_kept,
                         notes: rigged.notes,
                         saved: rigged.saved,
                     },

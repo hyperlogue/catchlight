@@ -971,7 +971,9 @@ class NodeReorder:
 
 @dataclass(frozen=True, kw_only=True)
 class NodeDuplicate:
-    """Deep-copy a node's subtree as its next sibling; copies get fresh Ids."""
+    """Deep-copy a node's subtree as its next sibling; copies get fresh Ids,
+    the copy's root `copy` when given.
+    """
 
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "node_duplicate"
@@ -980,6 +982,7 @@ class NodeDuplicate:
 
     session: SessionId
     node: NodeId
+    copy: NodeId | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -4760,6 +4763,76 @@ class EditOpWeldDelete:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class EditOpNodeDelete:
+    """Deletes the node and its subtree."""
+
+    TAG_FIELD: ClassVar[str] = "op"
+    TAG: ClassVar[str] = "node_delete"
+
+    node: NodeId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class EditOpMotionResponseSet:
+    TAG_FIELD: ClassVar[str] = "op"
+    TAG: ClassVar[str] = "motion_response_set"
+
+    node: NodeId
+    response: MotionResponse
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class EditOpParamSet:
+    """Absent fields are left as they are."""
+
+    TAG_FIELD: ClassVar[str] = "op"
+    TAG: ClassVar[str] = "param_set"
+
+    param: ParamId
+    min: float | None = None
+    max: float | None = None
+    default: float | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class EditOpClipSet:
+    """Creates the clip, or replaces the one of the same name."""
+
+    TAG_FIELD: ClassVar[str] = "op"
+    TAG: ClassVar[str] = "clip_set"
+
+    clip: ClipData
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class EditOpClipRemove:
+    TAG_FIELD: ClassVar[str] = "op"
+    TAG: ClassVar[str] = "clip_remove"
+
+    name: str
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 # Model edits accepted by an atomic batch. Created IDs are always explicit.
 EditOp = (
     EditOpNodeAdd
@@ -4783,6 +4856,11 @@ EditOp = (
     | EditOpSlotDelete
     | EditOpWeldSet
     | EditOpWeldDelete
+    | EditOpNodeDelete
+    | EditOpMotionResponseSet
+    | EditOpParamSet
+    | EditOpClipSet
+    | EditOpClipRemove
 )
 
 EDIT_OP_VARIANTS: dict[str, type[EditOp]] = {
@@ -4807,6 +4885,11 @@ EDIT_OP_VARIANTS: dict[str, type[EditOp]] = {
     "slot_delete": EditOpSlotDelete,
     "weld_set": EditOpWeldSet,
     "weld_delete": EditOpWeldDelete,
+    "node_delete": EditOpNodeDelete,
+    "motion_response_set": EditOpMotionResponseSet,
+    "param_set": EditOpParamSet,
+    "clip_set": EditOpClipSet,
+    "clip_remove": EditOpClipRemove,
 }
 
 
@@ -7707,13 +7790,12 @@ class ResponseBodyCharacterJobRigged:
     # What did not stop the rig but went unused, such as a head graph
     # that could not be read.
     warnings: list[str]
-    # What was set by hand since the last rig and set again on this
-    # one, matched by name: tuning selections, control mappings,
-    # zones, landmarks, expressions, visemes and textures.
-    carried: list[str] = field(default_factory=list)
-    # What was set by hand since the last rig that this one could not
-    # carry, such as a mesh edit, for the author to do again.
-    not_carried: list[str] = field(default_factory=list)
+    # What was edited by hand since the last rig and set again on this
+    # one, by Id or name.
+    kept: list[HandEdit] = field(default_factory=list)
+    # What was edited by hand since the last rig that this one could
+    # not keep, each with the batch that would redo it.
+    not_kept: list[HandEdit] = field(default_factory=list)
     # What to know about the rig before working on it, such as how
     # its arms are drawn.
     notes: list[str] = field(default_factory=list)
@@ -9495,6 +9577,56 @@ class JobResponseInfo:
     prompt_edited: bool
 
 
+class HandEditKind(StrEnum):
+    """What a hand edit a re-rig met changed."""
+
+    # A node added by hand, with its subtree, bindings and masks.
+    NODE_ADDED = "node_added"
+    NODE_DELETED = "node_deleted"
+    DRAW_ORDER = "draw_order"
+    TINT = "tint"
+    OPACITY = "opacity"
+    VISIBILITY = "visibility"
+    MASKS = "masks"
+    MOTION_RESPONSE = "motion_response"
+    # Any other field `node set` takes, or the node's parent.
+    NODE_FIELD = "node_field"
+    PARAM_DEFAULT = "param_default"
+    PARAM_RANGE = "param_range"
+    BINDING_ADDED = "binding_added"
+    BINDING_REMOVED = "binding_removed"
+    # Its key positions, interpolation or scalar values.
+    BINDING_REKEYED = "binding_rekeyed"
+    DEFORM_OFFSETS = "deform_offsets"
+    MESH = "mesh"
+    ANIMATION = "animation"
+    CONTROL = "control"
+    ZONE = "zone"
+    LANDMARK = "landmark"
+    EXPRESSION = "expression"
+    VISEME = "viseme"
+    TUNING = "tuning"
+    TEXTURE = "texture"
+    # What no other kind names, such as a weld.
+    OTHER = "other"
+
+
+@dataclass(frozen=True, kw_only=True)
+class HandEdit:
+    """One edit made by hand since the last rig, as a re-rig kept it or not."""
+
+    kind: HandEditKind
+    # The node, param, binding, clip or name it is on.
+    target: str
+    # The batch that redoes it, as `edit` takes it; empty where no batch
+    # op says it, such as a zone or a tuning selection.
+    edit: list[EditOp]
+    # Kept where the new rig had changed the same field: the hand edit won.
+    over_rig: bool = False
+    # Why it was not kept.
+    why: str | None = None
+
+
 @dataclass(frozen=True, kw_only=True)
 class JobSettingBy:
     """Who set one of a job's settings, while it holds other than the default."""
@@ -9720,6 +9852,11 @@ __all__ = [
     "EditOpSlotDelete",
     "EditOpWeldSet",
     "EditOpWeldDelete",
+    "EditOpNodeDelete",
+    "EditOpMotionResponseSet",
+    "EditOpParamSet",
+    "EditOpClipSet",
+    "EditOpClipRemove",
     "EditOp",
     "EDIT_OP_VARIANTS",
     "parse_edit_op",
@@ -10068,5 +10205,7 @@ __all__ = [
     "JobProviderInfo",
     "JobSpentInfo",
     "JobResponseInfo",
+    "HandEditKind",
+    "HandEdit",
     "JobSettingBy",
 ]

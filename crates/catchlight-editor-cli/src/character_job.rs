@@ -921,6 +921,24 @@ fn tuning_keys(keys: &[JobTuningInfo]) -> String {
     out
 }
 
+/// `heading:` and one line per kind with its count, or `heading: nothing`.
+fn hand_edits(heading: &str, edits: &[&HandEdit]) -> String {
+    let mut counts: std::collections::BTreeMap<HandEditKind, usize> = Default::default();
+    for edit in edits {
+        *counts.entry(edit.kind).or_default() += 1;
+    }
+    if counts.is_empty() {
+        return format!("{heading}: nothing\n");
+    }
+    let mut out = format!("{heading}:\n");
+    for (kind, count) in counts {
+        let (one, many) = kind.nouns();
+        let noun = if count == 1 { one } else { many };
+        let _ = writeln!(out, "  {count} {noun}");
+    }
+    out
+}
+
 /// A job reply as text.
 pub fn describe(body: &ResponseBody) -> String {
     match body {
@@ -952,8 +970,8 @@ pub fn describe(body: &ResponseBody) -> String {
         ResponseBody::CharacterJobRigged {
             name,
             warnings,
-            carried,
-            not_carried,
+            kept,
+            not_kept,
             notes,
             saved,
         } => {
@@ -965,15 +983,14 @@ pub fn describe(body: &ResponseBody) -> String {
                     saved.version
                 );
             }
-            for line in carried {
-                let _ = writeln!(out, "carried: {line}");
-            }
-            if !not_carried.is_empty() {
-                let _ = writeln!(out, "not carried, to do again:");
-            }
-            for line in not_carried {
-                let _ = writeln!(out, "  {line}");
-            }
+            let (over, by_hand): (Vec<&HandEdit>, Vec<&HandEdit>) =
+                kept.iter().partition(|e| e.over_rig);
+            out.push_str(&hand_edits("kept by hand", &by_hand));
+            out.push_str(&hand_edits("kept over the rig's own change", &over));
+            out.push_str(&hand_edits(
+                "not kept",
+                &not_kept.iter().collect::<Vec<_>>(),
+            ));
             for warning in warnings {
                 let _ = writeln!(out, "warning: {warning}");
             }

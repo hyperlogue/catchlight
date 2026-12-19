@@ -11,6 +11,7 @@ mod carry;
 mod commands;
 mod estimate;
 mod info;
+mod merge;
 mod record;
 mod repaint;
 mod run;
@@ -36,8 +37,8 @@ use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
 use catchlight_core::Model;
 use catchlight_editor_protocol::{
-    EditStamp, Event, ExpressionArtKind, ImageService, JobUnit, ReviewAuthor, SessionId,
-    VersionInfo,
+    EditStamp, Event, ExpressionArtKind, HandEdit, HandEditKind, ImageService, JobUnit,
+    ReviewAuthor, SessionId, VersionInfo,
 };
 
 use crate::editor::lock;
@@ -281,11 +282,11 @@ pub struct Rigged {
     /// What did not stop the rig but went unused, such as a head graph that
     /// could not be read.
     pub warnings: Vec<String>,
-    /// What was set by hand since the last rig and set again on this one.
-    pub carried: Vec<String>,
-    /// What was set by hand since the last rig that this one could not
-    /// carry, to do again.
-    pub not_carried: Vec<String>,
+    /// What was edited by hand since the last rig and set again on this one.
+    pub kept: Vec<HandEdit>,
+    /// What was edited by hand since the last rig that this one could not
+    /// keep, each with the batch that would redo it.
+    pub not_kept: Vec<HandEdit>,
     /// What to know about the rig, from [`catchlight_auto_rig::notes`].
     pub notes: Vec<String>,
     /// The version saved of the model it replaced, when that held anything.
@@ -885,9 +886,11 @@ fn carry_hand_textures(
         };
         let name = &part.properties.name;
         if now.get(*id) != Some(*was) {
-            out.not_carried.push(format!(
-                "the rig draws {name} anew, over the texture given to it by hand"
-            ));
+            out.lost(
+                HandEditKind::Texture,
+                id,
+                format!("the rig draws {name} anew, over the texture given to it by hand"),
+            );
             continue;
         }
         let drawn = albedo_of(rigged, &node);
@@ -895,8 +898,7 @@ fn carry_hand_textures(
         rigged
             .add_texture(&node, texture.clone(), &mut hex)
             .map_err(|e| bad(e.to_string()))?;
-        out.carried
-            .push(format!("the texture given to {name} by hand"));
+        out.kept(HandEditKind::Texture, id);
         let Some(drawn) = drawn else {
             continue;
         };
@@ -921,14 +923,16 @@ fn carry_hand_textures(
                     rigged
                         .add_texture(&other, rebuilt, &mut hex)
                         .map_err(|e| bad(e.to_string()))?;
-                    out.carried.push(format!(
-                        "{other_name}'s texture, rebuilt from the one given to {name} by hand"
-                    ));
+                    out.kept(HandEditKind::Texture, other.as_str());
                 }
-                Err(()) => out.not_carried.push(format!(
-                    "{other_name} draws the rig's copy of {name}'s old texture, which the \
-                     texture given by hand cannot replace at its size: give {other_name} one too"
-                )),
+                Err(()) => out.lost(
+                    HandEditKind::Texture,
+                    other.as_str(),
+                    format!(
+                        "{other_name} draws the rig's copy of {name}'s old texture, which the \
+                         texture given by hand cannot replace at its size: give {other_name} one too"
+                    ),
+                ),
             }
         }
     }
@@ -1601,8 +1605,8 @@ impl<'a> CharacterJobs<'a> {
         Ok(Rigged {
             name: job.name,
             warnings,
-            carried: carried.carried,
-            not_carried: carried.not_carried,
+            kept: carried.kept,
+            not_kept: carried.not_kept,
             notes,
             saved,
             rev: installed.rev,
@@ -1650,8 +1654,8 @@ impl<'a> CharacterJobs<'a> {
             };
             let mut rigged = model.clone();
             let mut carried = carry::Carried::default();
-            let mut selections = None;
-            if hand == HandEdits::Carry && !empty {
+            let carry = hand == HandEdits::Carry && !empty;
+            let made = if carry {
                 carry_hand_textures(
                     &before.model,
                     &mut rigged.model,
@@ -1659,30 +1663,20 @@ impl<'a> CharacterJobs<'a> {
                     &mut carried,
                 )?;
                 let made = record.rigged.as_ref().and_then(|r| last_made(s, r));
-                match &made {
-                    Some(made) => {
-                        carry::extensions(made, &before.model, &mut rigged.model, &mut carried);
-                    }
-                    None if !unchanged => carried.not_carried.push(
-                        "the last rig kept no copy of what it made, so the controls, zones, \
-                         landmarks and expressions set since were not carried"
+                if made.is_none() && !unchanged {
+                    carried.lost(
+                        HandEditKind::Other,
+                        "model",
+                        "the last rig kept no copy of what it made, so nothing edited by hand \
+                         since could be told apart from it"
                             .to_owned(),
-                    ),
-                    None => {}
+                    );
                 }
-                selections = Some(carry::Selections::of(&before, &*store));
-                if let Some(made) = &made {
-                    let mut defaults = before.clone();
-                    let reset =
-                        catchlight_project::tuning::apply(&mut defaults, &*store, BTreeMap::new());
-                    let compared = if reset.is_ok() {
-                        &defaults.model
-                    } else {
-                        &before.model
-                    };
-                    carried.not_carried.extend(carry::uncarried(made, compared));
-                }
-            }
+                made
+            } else {
+                None
+            };
+            let selections = carry.then(|| carry::Selections::of(&before, &*store));
             s.files.install_tuning(&rigged.files)?;
             s.model.replace_from(&rigged.model);
             if let Some(selections) = selections {
@@ -1696,9 +1690,42 @@ impl<'a> CharacterJobs<'a> {
                         s.model.replace_from(&held.model);
                         s.files.replace(held.files);
                     }
-                    Err(why) => carried.not_carried.push(format!(
-                        "the tuning selections could not be set again: {why}"
-                    )),
+                    Err(why) => carried.lost(
+                        HandEditKind::Tuning,
+                        "selections",
+                        format!("the tuning selections could not be set again: {why}"),
+                    ),
+                }
+            }
+            if let Some(made) = &made {
+                let base = carry::tuned(made, &before, &*store);
+                let mut ours = s.model.clone();
+                // A rig that made what the last one did leaves the model as
+                // it was: the merge where one side is unchanged is the other.
+                let same = record
+                    .rigged
+                    .as_ref()
+                    .and_then(|r| r.made.as_ref())
+                    .is_some_and(|m| m.sha256 == crate::lifecycle::sha256(&made_bytes))
+                    && ours.authored_eq(&base)?;
+                let mut merged = merge::merge(&base, &before.model, &mut ours);
+                carry::extensions(made, &before.model, &mut ours, &mut carried);
+                merge::uncarried(&base, &before.model, &ours, &mut merged);
+                carried
+                    .kept
+                    .extend(merged.kept.into_iter().map(|found| found.edit));
+                carried
+                    .not_kept
+                    .extend(merged.not_kept.into_iter().map(|found| found.edit));
+                if same {
+                    for mut edit in std::mem::take(&mut carried.not_kept) {
+                        edit.why = None;
+                        carried.kept.push(edit);
+                    }
+                    s.model.replace_from(&before.model);
+                    s.files.replace(before.files.clone());
+                } else {
+                    s.model.replace_from(&ours);
                 }
             }
             rigging.made = s

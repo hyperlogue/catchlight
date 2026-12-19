@@ -380,3 +380,91 @@ pub struct JobResponseInfo {
     /// Sent with the job's own prompt rather than the default.
     pub prompt_edited: bool,
 }
+
+/// What a hand edit a re-rig met changed.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum HandEditKind {
+    /// A node added by hand, with its subtree, bindings and masks.
+    NodeAdded,
+    NodeDeleted,
+    DrawOrder,
+    Tint,
+    Opacity,
+    Visibility,
+    Masks,
+    MotionResponse,
+    /// Any other field `node set` takes, or the node's parent.
+    NodeField,
+    ParamDefault,
+    ParamRange,
+    BindingAdded,
+    BindingRemoved,
+    /// Its key positions, interpolation or scalar values.
+    BindingRekeyed,
+    DeformOffsets,
+    Mesh,
+    Animation,
+    Control,
+    Zone,
+    Landmark,
+    Expression,
+    Viseme,
+    Tuning,
+    Texture,
+    /// What no other kind names, such as a weld.
+    Other,
+}
+
+impl HandEditKind {
+    /// What one, and several, are called in a sentence.
+    #[must_use]
+    pub const fn nouns(self) -> (&'static str, &'static str) {
+        match self {
+            Self::NodeAdded => ("added node", "added nodes"),
+            Self::NodeDeleted => ("deleted node", "deleted nodes"),
+            Self::DrawOrder => ("draw order", "draw orders"),
+            Self::Tint => ("tint", "tints"),
+            Self::Opacity => ("opacity", "opacities"),
+            Self::Visibility => ("visibility", "visibilities"),
+            Self::Masks => ("mask list", "mask lists"),
+            Self::MotionResponse => ("motion response", "motion responses"),
+            Self::NodeField => ("other node field", "other node fields"),
+            Self::ParamDefault => ("param default", "param defaults"),
+            Self::ParamRange => ("param range", "param ranges"),
+            Self::BindingAdded => ("added binding", "added bindings"),
+            Self::BindingRemoved => ("removed binding", "removed bindings"),
+            Self::BindingRekeyed => ("re-keyed binding", "re-keyed bindings"),
+            Self::DeformOffsets => ("binding of deform offsets", "bindings of deform offsets"),
+            Self::Mesh => ("mesh", "meshes"),
+            Self::Animation => ("animation", "animations"),
+            Self::Control => ("control mapping", "control mappings"),
+            Self::Zone => ("zone", "zones"),
+            Self::Landmark => ("landmark", "landmarks"),
+            Self::Expression => ("expression", "expressions"),
+            Self::Viseme => ("viseme", "visemes"),
+            Self::Tuning => ("tuning selection", "tuning selections"),
+            Self::Texture => ("texture", "textures"),
+            Self::Other => ("other change", "other changes"),
+        }
+    }
+}
+
+/// One edit made by hand since the last rig, as a re-rig kept it or not.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HandEdit {
+    pub kind: HandEditKind,
+    /// The node, param, binding, clip or name it is on.
+    pub target: String,
+    /// The batch that redoes it, as `edit` takes it; empty where no batch
+    /// op says it, such as a zone or a tuning selection.
+    pub edit: Vec<EditOp>,
+    /// Kept where the new rig had changed the same field: the hand edit won.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_rig: bool,
+    /// Why it was not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}

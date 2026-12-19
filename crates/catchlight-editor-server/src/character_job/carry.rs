@@ -6,26 +6,37 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use catchlight_core::geometry::EvaluatedGeometry;
 use catchlight_core::{Model, NodeId, Puppet, SlotId, Vec2};
+use catchlight_editor_protocol::{HandEdit, HandEditKind};
 use catchlight_extension_expressions::{Expressions, Group, Setting, Target};
 use catchlight_extension_humanoid::Humanoid;
 use catchlight_extension_humanoid::authoring::{self, ControlNames, MarkKeys};
 use catchlight_project::tuning::{self, Control, Sample, TuningDefinition, TuningValue};
 use catchlight_project::{ProjectModel, ProjectStore};
 
-/// What a re-rig carried, and what it could not, a line each.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// What a re-rig kept of the edits made by hand, and what it could not.
+#[derive(Debug, Default, Clone)]
 pub struct Carried {
-    pub carried: Vec<String>,
-    pub not_carried: Vec<String>,
+    pub kept: Vec<HandEdit>,
+    pub not_kept: Vec<HandEdit>,
 }
 
 impl Carried {
-    fn kept(&mut self, line: String) {
-        self.carried.push(line);
+    pub fn kept(&mut self, kind: HandEditKind, target: &str) {
+        self.kept.push(hand_edit(kind, target, None));
     }
 
-    fn lost(&mut self, line: String) {
-        self.not_carried.push(line);
+    pub fn lost(&mut self, kind: HandEditKind, target: &str, why: String) {
+        self.not_kept.push(hand_edit(kind, target, Some(why)));
+    }
+}
+
+fn hand_edit(kind: HandEditKind, target: &str, why: Option<String>) -> HandEdit {
+    HandEdit {
+        kind,
+        target: target.to_owned(),
+        edit: Vec::new(),
+        over_rig: false,
+        why,
     }
 }
 
@@ -61,7 +72,6 @@ fn controls(made: &Model, before: &Model, rigged: &mut Model, out: &mut Carried)
         }
         match held {
             Some(mapping) => {
-                let [low, mid, high] = mapping.stops;
                 match authoring::map(
                     rigged,
                     &name,
@@ -69,16 +79,13 @@ fn controls(made: &Model, before: &Model, rigged: &mut Model, out: &mut Carried)
                     Some(mapping.stops),
                     ControlNames::AllowNonstandard,
                 ) {
-                    Ok(_) => out.kept(format!(
-                        "control {name}: {} at {low}, {mid}, {high}",
-                        mapping.param
-                    )),
-                    Err(why) => out.lost(format!("control {name}: {why}")),
+                    Ok(_) => out.kept(HandEditKind::Control, &name),
+                    Err(why) => out.lost(HandEditKind::Control, &name, why.to_string()),
                 }
             }
             None => {
                 if authoring::unmap(rigged, &name).is_ok() {
-                    out.kept(format!("control {name}: left unmapped"));
+                    out.kept(HandEditKind::Control, &name);
                 }
             }
         }
@@ -102,7 +109,7 @@ fn zones(made: &Model, before: &Model, rigged: &mut Model, out: &mut Carried) {
         }
         let Some(nodes) = held else {
             if authoring::unmark_zone(rigged, &name).is_ok() {
-                out.kept(format!("zone {name}: left unmarked"));
+                out.kept(HandEditKind::Zone, &name);
             }
             continue;
         };
@@ -111,21 +118,26 @@ fn zones(made: &Model, before: &Model, rigged: &mut Model, out: &mut Carried) {
             .partition(|node| rigged.node(node).is_some());
         let missing: Vec<String> = missing.iter().map(ToString::to_string).collect();
         if found.is_empty() {
-            out.lost(format!(
-                "zone {name}: the new rig has none of its nodes ({})",
-                missing.join(", ")
-            ));
+            out.lost(
+                HandEditKind::Zone,
+                &name,
+                format!("the new rig has none of its nodes ({})", missing.join(", ")),
+            );
             continue;
         }
         match authoring::mark_zone(rigged, &name, &found, MarkKeys::AllowNonstandard) {
             Ok(_) if missing.is_empty() => {
-                out.kept(format!("zone {name}: {} node(s)", found.len()));
+                out.kept(HandEditKind::Zone, &name);
             }
-            Ok(_) => out.lost(format!(
-                "zone {name}: kept without {}, which the new rig lacks",
-                missing.join(", ")
-            )),
-            Err(why) => out.lost(format!("zone {name}: {why}")),
+            Ok(_) => out.lost(
+                HandEditKind::Zone,
+                &name,
+                format!(
+                    "kept without {}, which the new rig lacks",
+                    missing.join(", ")
+                ),
+            ),
+            Err(why) => out.lost(HandEditKind::Zone, &name, why.to_string()),
         }
     }
 }
@@ -206,12 +218,16 @@ fn landmarks(made: &Model, before: &Model, rigged: &mut Model, out: &mut Carried
         }
         let Some((part, at)) = held else {
             if authoring::unmark_landmark(rigged, &name).is_ok() {
-                out.kept(format!("landmark {name}: left unmarked"));
+                out.kept(HandEditKind::Landmark, &name);
             }
             continue;
         };
         let Some(at) = at else {
-            out.lost(format!("landmark {name}: its vertex on {part} was gone"));
+            out.lost(
+                HandEditKind::Landmark,
+                &name,
+                format!("its vertex on {part} was gone"),
+            );
             continue;
         };
         let rest = rigged_rest.get_or_insert_with(|| Rest::of(rigged));
@@ -221,8 +237,12 @@ fn landmarks(made: &Model, before: &Model, rigged: &mut Model, out: &mut Carried
             .enumerate()
             .map(|(i, p)| (i, p.distance(at)))
             .min_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((vertex, off)) = nearest else {
-            out.lost(format!("landmark {name}: the new rig has no part {part}"));
+        let Some((vertex, _)) = nearest else {
+            out.lost(
+                HandEditKind::Landmark,
+                &name,
+                format!("the new rig has no part {part}"),
+            );
             continue;
         };
         match authoring::mark_landmark_at(
@@ -232,11 +252,8 @@ fn landmarks(made: &Model, before: &Model, rigged: &mut Model, out: &mut Carried
             vertex as u32,
             MarkKeys::AllowNonstandard,
         ) {
-            Ok(_) => out.kept(format!(
-                "landmark {name}: on {part} at {:.1},{:.1}, the nearest vertex {off:.1} away",
-                at.x, at.y
-            )),
-            Err(why) => out.lost(format!("landmark {name}: {why}")),
+            Ok(_) => out.kept(HandEditKind::Landmark, &name),
+            Err(why) => out.lost(HandEditKind::Landmark, &name, why.to_string()),
         }
     }
 }
@@ -249,7 +266,10 @@ fn members(made: &Model, before: &Model, rigged: &mut Model, group: Group, out: 
         .flatten()
         .flat_map(|e| e.names(group).map(str::to_owned).collect::<Vec<_>>())
         .collect();
-    let noun = group.noun();
+    let kind = match group {
+        Group::Expression => HandEditKind::Expression,
+        Group::Viseme => HandEditKind::Viseme,
+    };
     for name in names {
         let (made_it, held) = (
             was.as_ref().and_then(|e| e.get(group, &name)),
@@ -260,7 +280,7 @@ fn members(made: &Model, before: &Model, rigged: &mut Model, group: Group, out: 
         }
         let Some(held) = held else {
             if catchlight_extension_expressions::authoring::remove(rigged, group, &name).is_ok() {
-                out.kept(format!("{noun} {name:?}: left out"));
+                out.kept(kind, &name);
             }
             continue;
         };
@@ -277,10 +297,14 @@ fn members(made: &Model, before: &Model, rigged: &mut Model, group: Group, out: 
             })
             .collect();
         if settings.is_empty() {
-            out.lost(format!(
-                "{noun} {name:?}: the new rig has none of its params ({})",
-                dropped.join(", ")
-            ));
+            out.lost(
+                kind,
+                &name,
+                format!(
+                    "the new rig has none of its params ({})",
+                    dropped.join(", ")
+                ),
+            );
             continue;
         }
         match catchlight_extension_expressions::authoring::set(
@@ -290,14 +314,36 @@ fn members(made: &Model, before: &Model, rigged: &mut Model, group: Group, out: 
             settings,
             ControlNames::AllowNonstandard,
         ) {
-            Ok(_) if dropped.is_empty() => out.kept(format!("{noun} {name:?}")),
-            Ok(_) => out.lost(format!(
-                "{noun} {name:?}: kept without params {}, which the new rig lacks",
-                dropped.join(", ")
-            )),
-            Err(why) => out.lost(format!("{noun} {name:?}: {why}")),
+            Ok(_) if dropped.is_empty() => out.kept(kind, &name),
+            Ok(_) => out.lost(
+                kind,
+                &name,
+                format!(
+                    "kept without params {}, which the new rig lacks",
+                    dropped.join(", ")
+                ),
+            ),
+            Err(why) => out.lost(kind, &name, why.to_string()),
         }
     }
+}
+
+/// `made` with the tuning selections `before` holds set on it by the
+/// definitions there, so what a selection wrote is not told as made by
+/// hand. A selection that cannot be read is left out.
+pub fn tuned(made: &Model, before: &ProjectModel, store: &dyn ProjectStore) -> Model {
+    let mut out = made.clone();
+    let Ok(Some(summary)) = tuning::read(before, store) else {
+        return out;
+    };
+    for (id, value) in &summary.selections {
+        if let Ok(definition) = tuning::definition(before, store, id)
+            && let Ok(patch) = tuning::evaluate(&definition, value)
+        {
+            let _ = patch.apply_to(&mut out);
+        }
+    }
+    out
 }
 
 /// The tuning selections `before` holds, each with its control's definition
@@ -338,7 +384,11 @@ impl Selections {
         let mut edit = tuning::TuningEdit::default();
         for (id, value, definition) in self.0 {
             let Some(descriptor) = controls.get(&id) else {
-                out.lost(format!("tuning {id}: the new rig has no such control"));
+                out.lost(
+                    HandEditKind::Tuning,
+                    &id,
+                    "the new rig has no such control".to_owned(),
+                );
                 continue;
             };
             let (chosen, line) = match (&descriptor.control, &value) {
@@ -349,13 +399,17 @@ impl Selections {
                         let new = tuning::definition(rigged, store, &id).ok();
                         let nearest = nearest_choice(definition.as_ref(), new.as_ref(), choice);
                         let Some(nearest) = nearest else {
-                            out.lost(format!(
-                                "tuning {id}: the new rig no longer offers {choice}, nor anything near it"
-                            ));
+                            out.lost(
+                                HandEditKind::Tuning,
+                                &id,
+                                format!(
+                                    "the new rig no longer offers {choice}, nor anything near it"
+                                ),
+                            );
                             continue;
                         };
                         let line = format!(
-                            "tuning {id}: the new rig no longer offers {choice}; chose {nearest}, the nearest"
+                            "the new rig no longer offers {choice}; chose {nearest}, the nearest"
                         );
                         (TuningValue::Choice(nearest), Some(line))
                     }
@@ -363,9 +417,8 @@ impl Selections {
                 (Control::Slider { keys, .. }, TuningValue::Slider(at)) => {
                     let (low, high) = span(keys);
                     let clamped = at.clamp(low, high);
-                    let line = (clamped != *at).then(|| {
-                        format!("tuning {id}: {at} is past the new rig's reach; set {clamped}")
-                    });
+                    let line = (clamped != *at)
+                        .then(|| format!("{at} is past the new rig's reach; set {clamped}"));
                     (TuningValue::Slider(clamped), line)
                 }
                 (Control::Grid { x_keys, y_keys, .. }, TuningValue::Grid([x, y])) => {
@@ -373,22 +426,24 @@ impl Selections {
                     let clamped = [x.clamp(x0, x1), y.clamp(y0, y1)];
                     let line = (clamped != [*x, *y]).then(|| {
                         format!(
-                            "tuning {id}: {x},{y} is past the new rig's reach; set {},{}",
+                            "{x},{y} is past the new rig's reach; set {},{}",
                             clamped[0], clamped[1]
                         )
                     });
                     (TuningValue::Grid(clamped), line)
                 }
                 _ => {
-                    out.lost(format!(
-                        "tuning {id}: the new rig's control takes another kind of value"
-                    ));
+                    out.lost(
+                        HandEditKind::Tuning,
+                        &id,
+                        "the new rig's control takes another kind of value".to_owned(),
+                    );
                     continue;
                 }
             };
             match line {
-                Some(line) => out.lost(line),
-                None => out.kept(format!("tuning {id}: {}", shown(&chosen))),
+                Some(line) => out.lost(HandEditKind::Tuning, &id, line),
+                None => out.kept(HandEditKind::Tuning, &id),
             }
             edit.selections.insert(id, Some(chosen));
         }
@@ -396,14 +451,6 @@ impl Selections {
             return Ok(());
         }
         tuning::update(rigged, store, edit)
-    }
-}
-
-fn shown(value: &TuningValue) -> String {
-    match value {
-        TuningValue::Choice(choice) => choice.clone(),
-        TuningValue::Slider(at) => at.to_string(),
-        TuningValue::Grid([x, y]) => format!("{x},{y}"),
     }
 }
 
@@ -515,36 +562,6 @@ fn distance(a: &BTreeMap<String, Vec<f64>>, b: &BTreeMap<String, Vec<f64>>) -> f
                 .sum::<f64>()
         })
         .sum()
-}
-
-/// What changed by hand between `made` and `before` that nothing here
-/// carries, a line each: meshes, nodes, bindings and the rest. `before`
-/// should have its tuning at its defaults, so what a selection writes is
-/// not counted.
-pub fn uncarried(made: &Model, before: &Model) -> Vec<String> {
-    use catchlight_diff::Kind;
-    let (Ok(a), Ok(b)) = (made.to_clm_file(), before.to_clm_file()) else {
-        return vec!["what was edited by hand could not be told".to_owned()];
-    };
-    let mut diff = catchlight_diff::files(&a, &b);
-    let carried_keys = [
-        <Humanoid as catchlight_core::extension::Extension>::KEY,
-        <Expressions as catchlight_core::extension::Extension>::KEY,
-    ];
-    diff.changes.retain(|change| match change.kind {
-        Kind::Texture | Kind::Expression | Kind::Viseme | Kind::Tuning => false,
-        Kind::Extension => !change
-            .item
-            .as_deref()
-            .is_some_and(|key| carried_keys.contains(&key)),
-        // A texture or landmark carried changes these, and nothing else.
-        Kind::Node => !change
-            .fields
-            .iter()
-            .all(|f| f.name == "albedo" || f.name == "slots"),
-        _ => true,
-    });
-    diff.summary()
 }
 
 #[cfg(test)]

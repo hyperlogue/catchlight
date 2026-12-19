@@ -278,6 +278,33 @@ pub fn apply(model: &mut Model, edit: EditOp) -> Result<ResponseBody, EditorErro
             }
             model.set_welds(welds)?;
         }
+        EditOp::NodeDelete { node } => {
+            let dropped = model.textures_dropped_by_deleting(&node);
+            model.delete_node(&node)?;
+            return Ok(ResponseBody::Node { node, dropped });
+        }
+        EditOp::MotionResponseSet { node, response } => {
+            model.set_motion_response(&node, response)?;
+        }
+        EditOp::ParamSet {
+            param,
+            min,
+            max,
+            default,
+        } => {
+            if min.is_some() || max.is_some() {
+                let p = model
+                    .param(&param)
+                    .ok_or_else(|| ModelError::UnknownParam(param.clone()))?;
+                let (min, max) = (min.unwrap_or(p.min), max.unwrap_or(p.max));
+                model.set_param_range(&param, min, max)?;
+            }
+            if let Some(default) = default {
+                model.set_param_default(&param, default)?;
+            }
+        }
+        EditOp::ClipSet { clip } => return crate::official::clip_set(model, &clip),
+        EditOp::ClipRemove { name } => return crate::official::clip_remove(model, &name),
     }
     Ok(ResponseBody::Empty)
 }

@@ -1027,7 +1027,10 @@ fn a_rig_by_command_is_one_undoable_edit_and_lists_hand_edits_it_cannot_carry() 
     });
     assert!(agent.job(session).rig.hand_edited);
     let ResponseBody::CharacterJobRigged {
-        saved, not_carried, ..
+        saved,
+        kept,
+        not_kept,
+        ..
     } = agent.ok(Command::CharacterJobRig {
         session,
         replace_hand_edits: false,
@@ -1038,12 +1041,18 @@ fn a_rig_by_command_is_one_undoable_edit_and_lists_hand_edits_it_cannot_carry() 
     let saved = saved.expect("the model as it was");
     assert_eq!(saved.label.as_deref(), Some(BEFORE_RERIG));
     assert!(saved.automatic);
-    assert_eq!(not_carried, ["added node by hand"], "a node is not carried");
-    let ResponseBody::CharacterJobRigged { not_carried, .. } = agent.ok(Command::CharacterJobRig {
-        session,
-        replace_hand_edits: true,
-    }) else {
+    assert!(not_kept.is_empty(), "{not_kept:?}");
+    assert!(
+        kept.iter().any(|e| e.kind == HandEditKind::NodeAdded),
+        "a node added by hand is added again: {kept:?}"
+    );
+    let ResponseBody::CharacterJobRigged { kept, not_kept, .. } =
+        agent.ok(Command::CharacterJobRig {
+            session,
+            replace_hand_edits: true,
+        })
+    else {
         panic!("not rigged");
     };
-    assert!(not_carried.is_empty(), "clean");
+    assert!(kept.is_empty() && not_kept.is_empty(), "clean");
 }

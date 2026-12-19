@@ -203,6 +203,31 @@ impl<'a> Names<'a> {
             EditOp::SlotDelete { edit } => out.push(self.on_node(&edit.node, "vertex slots")),
             EditOp::WeldSet { edit } => out.push(self.on_node(&edit.a, "welds")),
             EditOp::WeldDelete { edit } => out.push(self.on_node(&edit.a, "welds")),
+            EditOp::NodeDelete { node } => {
+                out.push(self.on_model(format!("deleted {}", self.node(node))));
+            }
+            EditOp::MotionResponseSet { node, .. } => {
+                out.push(self.on_node(node, "motion response"));
+            }
+            EditOp::ParamSet {
+                param,
+                min,
+                max,
+                default,
+            } => {
+                if min.is_some() || max.is_some() {
+                    out.push(self.on_param(param, "range"));
+                }
+                if default.is_some() {
+                    out.push(self.on_param(param, "default"));
+                }
+            }
+            EditOp::ClipSet { clip } => {
+                out.push(self.on_model(format!("set the clip {}", clip.name)))
+            }
+            EditOp::ClipRemove { name } => {
+                out.push(self.on_model(format!("removed the clip {name}")));
+            }
         }
     }
 
