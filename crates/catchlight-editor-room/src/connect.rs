@@ -76,9 +76,8 @@ pub fn prompt(title: Option<&str>) -> String {
     let name = title.unwrap_or("the character");
     format!(
         "Work on “{name}”, which is open in my Catchlight Editor. Run `catchlight-editor-cli \
-         guide` first and follow it, read the brief and my design preferences, then \
-         `catchlight-editor-cli review listen`. Show your work as rounds of review clips and act \
-         on the comments I send you."
+         guide` first and follow it. Show your work as rounds of review clips and act on the \
+         comments I send you."
     )
 }
 

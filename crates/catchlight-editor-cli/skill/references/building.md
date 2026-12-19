@@ -25,7 +25,8 @@ Layers cut by a mask alone carry no hidden paint and open holes in motion.
 
 - Layers in the brief: go on to the rig.
 - A drawing only: split it with the job's paid `body` and `face` units,
-  about four minutes:
+  about four minutes. A paid unit spends the person's money on their own
+  key; `character-job get` says what a run asks for.
 
   ```sh
   catchlight-editor-cli character-job run body face --wait

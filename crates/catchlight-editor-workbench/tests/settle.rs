@@ -470,15 +470,13 @@ fn the_card_shows_the_cli_bundled_beside_the_editor_and_the_prompt_runs_it_by_it
     assert_eq!(copy.copy, "Copy");
     let quoted = format!("'{}'", cli.display());
     let title = wb.tabs()[0].title.clone();
-    assert!(
-        card.prompt.text.starts_with(&format!(
+    assert_eq!(
+        card.prompt.text,
+        format!(
             "Work on “{title}”, which is open in my Catchlight Editor. Run `{quoted} guide` first \
-             and follow it, read the brief and my design preferences, then `{quoted} review \
-             listen`. Show your work as rounds of review clips and act on the comments I send \
-             you."
-        )),
-        "{}",
-        card.prompt.text
+             and follow it. Show your work as rounds of review clips and act on the comments I \
+             send you."
+        )
     );
 
     // On PATH it is the bare name, even with a copy beside the Editor.

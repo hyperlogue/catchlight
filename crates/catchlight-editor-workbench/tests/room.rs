@@ -566,7 +566,7 @@ fn the_connect_card_shows_how_to_attach_an_agent() {
     assert!(
         card.prompt
             .text
-            .contains("catchlight-editor-cli review listen")
+            .contains("Run `catchlight-editor-cli guide` first and follow it.")
     );
     let title = wb.tabs()[0].title.clone();
     assert!(card.prompt.text.contains(&title), "names the model on show");

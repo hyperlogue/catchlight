@@ -383,8 +383,7 @@ fn prompt(title: Option<&str>, cli: &str, door: Option<&DoorAddress>) -> String 
     let name = title.unwrap_or("the character");
     let mut text = format!(
         "Work on “{name}”, which is open in my Catchlight Editor. Run `{cli} guide` first and \
-         follow it, read the brief and my design preferences, then `{cli} review listen`. Show \
-         your work as rounds of review clips and act on the comments I send you."
+         follow it. Show your work as rounds of review clips and act on the comments I send you."
     );
     if let Some(door) = door.filter(|door| !door.found_by_default) {
         text.push_str(&format!(
