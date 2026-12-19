@@ -12,17 +12,19 @@ use std::time::{Duration, Instant};
 use catchlight_editor_protocol::{Command as Wire, Reply, Request};
 use catchlight_editor_server::{Editor, serve_unix};
 
-/// A new editor at `name`, holding its session 1.
-fn serve(dir: &Path, name: &str) {
+/// A new editor at `name`, holding sessions 1 to `sessions`.
+fn serve_with(dir: &Path, name: &str, sessions: u64) {
     let editor = Arc::new(Editor::new());
-    let opened = editor.handle(Request::new(
-        1,
-        Wire::SessionNew {
-            name: None,
-            source: None,
-        },
-    ));
-    assert!(matches!(opened, Reply::Ok { .. }), "{opened:?}");
+    for id in 1..=sessions {
+        let opened = editor.handle(Request::new(
+            id,
+            Wire::SessionNew {
+                name: None,
+                source: None,
+            },
+        ));
+        assert!(matches!(opened, Reply::Ok { .. }), "{opened:?}");
+    }
     let socket = dir.join(name);
     // A listener left behind keeps its thread, unreachable once its path is gone.
     let _ = std::fs::remove_file(&socket);
@@ -33,6 +35,12 @@ fn serve(dir: &Path, name: &str) {
         assert!(Instant::now() < deadline, "no editor at {name}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// A new editor at `name`, holding sessions 1 and 2, so that none is the
+/// only one open.
+fn serve(dir: &Path, name: &str) {
+    serve_with(dir, name, 2);
 }
 
 fn cli(dir: &Path, socket: &str, args: &[&str]) -> Output {
@@ -111,5 +119,19 @@ fn a_closed_remembered_session_says_so_and_names_the_open_ones() {
     );
     let out = cli(&dir, "c.sock", &["session", "list"]);
     assert!(out.status.success(), "listing needs no session: {out:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn with_none_remembered_the_one_session_open_is_the_session() {
+    let dir = std::env::temp_dir().join(format!("cl-only-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    serve_with(&dir, "d.sock", 1);
+    assert!(selected(&dir, "d.sock"), "the only session open");
+    let out = cli(&dir, "d.sock", &["session", "new"]);
+    assert!(out.status.success(), "{out:?}");
+    std::fs::remove_dir_all(dir.join("cache")).ok();
+    assert!(!selected(&dir, "d.sock"), "two open: which is not said");
     std::fs::remove_dir_all(&dir).ok();
 }

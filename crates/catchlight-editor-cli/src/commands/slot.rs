@@ -138,7 +138,7 @@ fn unfilled(cli: &Cli, stream: &mut Transport) -> Result<i32> {
     }
     let revision = remote.guard()?;
     if cli.json {
-        println!("{}", serde_json::json!({"rev": revision, "slots": slots}));
+        crate::print::emit(&serde_json::json!({"rev": revision, "body": {"slots": slots}}));
     } else if slots.is_empty() {
         println!("every vertex slot is filled");
     } else {

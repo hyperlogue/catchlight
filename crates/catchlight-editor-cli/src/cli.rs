@@ -12,7 +12,7 @@ use crate::commands::{
     node::NodeCmd, param::ParamCmd, presence::PresenceCmd, rename::RenameCmd, session::SessionCmd,
     slot::SlotCmd, texture::TextureCmd, tuning::TuningCmd, weld::WeldCmd,
 };
-use crate::{brief, character_job, extension, official, review, version};
+use crate::{brief, character_job, extension, official, review, round, version};
 
 #[derive(Subcommand)]
 pub enum SceneCmd {
@@ -126,9 +126,13 @@ through the connection file it writes; --server/--token name one explicitly.";
     after_long_help = format!("{ID_HELP}\n\n{AGENT_HELP}")
 )]
 pub struct Cli {
-    /// Print the raw reply JSON instead of a friendly summary.
+    /// Print the raw reply JSON instead of a friendly summary: the result
+    /// is under `body`.
     #[arg(long, global = true)]
     pub(crate) json: bool,
+    /// Print only this field of the `--json` reply, such as `body.node`.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub(crate) get: Option<String>,
     /// Target session id (defaults to the remembered current session).
     #[arg(long, global = true)]
     pub(crate) session: Option<u64>,
@@ -308,6 +312,13 @@ pub enum Cmd {
     /// Saved versions: numbered snapshots of the model to compare, restore or
     /// point a reply at.
     Version(version::VersionArgs),
+    /// A round in two commands: `prepare` saves the version, writes its
+    /// clips, checks them and draws their sheets; `present` posts the
+    /// round's comment and the replies, and sets the status line.
+    Round {
+        #[command(subcommand)]
+        action: round::RoundCmd,
+    },
     /// The session's brief: the art the person handed over and their words.
     /// Read it at the start of work on a character.
     Brief(brief::BriefArgs),

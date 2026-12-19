@@ -24,7 +24,7 @@ pub fn show(json: bool) -> Result<i32> {
         Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
     };
     if json {
-        println!("{}", serde_json::to_string_pretty(&usage)?);
+        crate::print::emit_body(&usage);
         return Ok(0);
     }
     print!("{}", text(&usage, &path.display().to_string()));

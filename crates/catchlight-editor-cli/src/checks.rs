@@ -3,14 +3,18 @@
 
 use std::fmt::Write as _;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use catchlight_editor_protocol::*;
 use clap::{Args, Subcommand};
 use serde_json::json;
 
 use crate::args::absolute;
-use crate::cli::resolve_session;
+use crate::cli::{Cli, resolve_session};
+use crate::clip_ref::{self, ClipRef};
+use crate::compose::CapturedClient;
+use crate::print::print_reply;
 use crate::route::{Call, Route};
+use crate::{timing, transport};
 
 #[derive(Subcommand)]
 pub enum CheckCmd {
@@ -37,7 +41,8 @@ pub enum CheckCmd {
         sheet: CheckSheet,
     },
     /// Jitter, motion that never settles and parts that jump over a review
-    /// clip or animation, held at its end for three seconds.
+    /// clip or animation, held at its end for three seconds; with neither,
+    /// over the newest round's clips.
     Motion {
         #[command(flatten)]
         model: CheckModel,
@@ -49,14 +54,16 @@ pub enum CheckCmd {
     /// Every check. With `--version`, what it finds is kept beside that
     /// version and shown on the person's round card. Without `--clip`, it
     /// plays the review clips written for that version, or for the newest
-    /// version when it checks the live model, and says why when it played
-    /// none. Each problem names the clip it is in.
+    /// version when it checks the live model; for a version none are
+    /// written for, the round's before it, and says so. Each problem names
+    /// the clip it is in. First says how long the last one took on this
+    /// model, then each stage as it begins.
     All {
         #[command(flatten)]
         model: CheckModel,
-        /// A review clip; repeatable.
-        #[arg(long = "clip")]
-        clips: Vec<u64>,
+        /// A review clip, by Id or name; repeatable.
+        #[arg(long = "clip", value_parser = clip_ref::parse)]
+        clips: Vec<ClipRef>,
         /// One of the model's animations; repeatable.
         #[arg(long = "animation")]
         animations: Vec<String>,
@@ -100,9 +107,9 @@ pub struct CheckDrawing {
 
 #[derive(Args)]
 pub struct CheckClip {
-    /// A review clip's id.
-    #[arg(long, conflicts_with = "animation")]
-    clip: Option<u64>,
+    /// A review clip, by Id or by name such as `head`.
+    #[arg(long, conflicts_with = "animation", value_parser = clip_ref::parse)]
+    clip: Option<ClipRef>,
     /// One of the model's animations.
     #[arg(long)]
     animation: Option<String>,
@@ -134,7 +141,98 @@ fn with_files(mut call: Call, drawing: Option<&CheckDrawing>, sheet: &CheckSheet
     Ok(call)
 }
 
+/// The Id `clip` names, read through `remote` when it is a name.
+fn clip_id(remote: &mut CapturedClient<'_>, clip: Option<&ClipRef>) -> Result<Option<u64>> {
+    let Some(clip) = clip else {
+        return Ok(None);
+    };
+    let session = remote.session;
+    let id = clip.resolve(session, &mut |command| {
+        remote.send(command, serde_json::Map::new())
+    })?;
+    Ok(Some(id))
+}
+
+/// `check all`: said how long the last took, then each stage, then what
+/// it found; the exit code.
+pub fn all(cli: &Cli, what: &CheckCmd, stream: &mut transport::Transport) -> Result<i32> {
+    let CheckCmd::All {
+        model,
+        clips,
+        animations,
+        drawing,
+        sheet,
+    } = what
+    else {
+        bail!("not check all");
+    };
+    let session = resolve_session(cli)?;
+    let mut send = |command| stream.call(Request::new(1, command), serde_json::Map::new());
+    let clips = clips
+        .iter()
+        .map(|clip| clip.resolve(session, &mut send))
+        .collect::<Result<Vec<_>>>()?;
+    let call = with_files(
+        Call::from(Command::CheckAll {
+            session,
+            version: model.version,
+            clips,
+            animations: animations.clone(),
+            image: drawing.image.is_some(),
+            rect: drawing.rect,
+            sheet: sheet.sheet.is_some(),
+        }),
+        Some(drawing),
+        sheet,
+    )?;
+    let timed = timing::begin(cli, stream, session, "check all");
+    let reply = stream.call(Request::new(1, call.command), call.siblings);
+    let failed = !matches!(reply, Ok(Reply::Ok { .. }));
+    timed.end(stream, !failed)?;
+    let reply = reply?;
+    print_reply(cli, &reply);
+    Ok(i32::from(failed))
+}
+
 pub fn route(what: &CheckCmd) -> Route<'_> {
+    match what {
+        CheckCmd::All { .. } => {
+            return Route::typed(move |cli, stream, _| all(cli, what, stream));
+        }
+        CheckCmd::Seams { model, clip, sheet } => {
+            return Route::composed(move |remote| {
+                let id = clip_id(remote, clip.clip.as_ref())?;
+                with_files(
+                    Call::from(Command::CheckSeams {
+                        session: remote.session,
+                        version: model.version,
+                        clip: id,
+                        animation: clip.animation.clone(),
+                        sheet: sheet.sheet.is_some(),
+                    }),
+                    None,
+                    sheet,
+                )
+            });
+        }
+        CheckCmd::Motion { model, clip, sheet } => {
+            return Route::composed(move |remote| {
+                let id = clip_id(remote, clip.clip.as_ref())?;
+                with_files(
+                    Call::from(Command::CheckMotion {
+                        session: remote.session,
+                        version: model.version,
+                        clip: id,
+                        animation: clip.animation.clone(),
+                        sheet: sheet.sheet.is_some(),
+                    }),
+                    None,
+                    sheet,
+                )
+            });
+        }
+        CheckCmd::Rest { .. } | CheckCmd::Show { .. } => {}
+    }
     Route::plain(move |cli| {
         let session = resolve_session(cli)?;
         match what {
@@ -153,51 +251,13 @@ pub fn route(what: &CheckCmd) -> Route<'_> {
                 Some(drawing),
                 sheet,
             ),
-            CheckCmd::Seams { model, clip, sheet } => with_files(
-                Call::from(Command::CheckSeams {
-                    session,
-                    version: model.version,
-                    clip: clip.clip,
-                    animation: clip.animation.clone(),
-                    sheet: sheet.sheet.is_some(),
-                }),
-                None,
-                sheet,
-            ),
-            CheckCmd::Motion { model, clip, sheet } => with_files(
-                Call::from(Command::CheckMotion {
-                    session,
-                    version: model.version,
-                    clip: clip.clip,
-                    animation: clip.animation.clone(),
-                    sheet: sheet.sheet.is_some(),
-                }),
-                None,
-                sheet,
-            ),
-            CheckCmd::All {
-                model,
-                clips,
-                animations,
-                drawing,
-                sheet,
-            } => with_files(
-                Call::from(Command::CheckAll {
-                    session,
-                    version: model.version,
-                    clips: clips.clone(),
-                    animations: animations.clone(),
-                    image: drawing.image.is_some(),
-                    rect: drawing.rect,
-                    sheet: sheet.sheet.is_some(),
-                }),
-                Some(drawing),
-                sheet,
-            ),
             CheckCmd::Show { version } => Ok(Call::from(Command::CheckGet {
                 session,
                 version: *version,
             })),
+            CheckCmd::Seams { .. } | CheckCmd::Motion { .. } | CheckCmd::All { .. } => {
+                bail!("routed above")
+            }
         }
     })
 }
@@ -336,6 +396,13 @@ pub fn describe(body: &ResponseBody) -> Option<String> {
                 (None, None) => "the live model".to_owned(),
             };
             let _ = writeln!(text, "checks of {at}: {} ({})", run.line, level(run.level));
+            if let (Some(version), Some(from)) = (run.version, run.clips_from) {
+                let _ = writeln!(
+                    text,
+                    "no review clips are written for version {version}: played version \
+                     {from}'s, the round's before it"
+                );
+            }
             match (&run.rest, &run.rest_skipped) {
                 (Some(check), _) => rest(&mut text, check),
                 (None, Some(why)) => {
@@ -387,7 +454,7 @@ mod tests {
         };
         assert!(matches!(
             cli.cmd,
-            Cmd::Check { what: Some(CheckCmd::All { ref clips, .. }) } if clips == &[1, 2]
+            Cmd::Check { what: Some(CheckCmd::All { ref clips, .. }) } if clips == &[crate::clip_ref::ClipRef::Id(1), crate::clip_ref::ClipRef::Id(2)]
         ));
         assert!(
             Cli::try_parse_from(["cli", "check", "rest", "--rect", "0,0,1,1"]).is_err(),

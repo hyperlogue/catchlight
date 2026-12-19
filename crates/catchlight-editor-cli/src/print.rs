@@ -1,15 +1,94 @@
-//! Friendly summaries of replies, and the raw JSON under `--json`.
+//! Friendly summaries of replies, and the raw JSON under `--json`: every
+//! JSON reply puts its result under `body`, and `--get PATH` prints one
+//! field of it.
 
+use std::sync::OnceLock;
+
+use anyhow::{Result, anyhow};
 use catchlight_editor_protocol::*;
+use serde_json::Value;
 
 use crate::cli::Cli;
 use crate::{brief, changes, character_job, official, review};
 
+/// `--get`'s path, set once the command line is read.
+static GET: OnceLock<Option<String>> = OnceLock::new();
+
+pub fn set_get(path: Option<String>) {
+    let _ = GET.set(path);
+}
+
+/// The field at `path`, such as `body.node` or `body.clips.0.clip`: a
+/// string bare, any other scalar as JSON, and an object or array as one
+/// line of JSON.
+pub fn field(value: &Value, path: &str) -> Result<String> {
+    let mut at = value;
+    let mut walked = Vec::new();
+    for step in path.split('.') {
+        let next = match at {
+            Value::Object(fields) => fields.get(step),
+            Value::Array(items) => step.parse::<usize>().ok().and_then(|i| items.get(i)),
+            _ => None,
+        };
+        let Some(next) = next else {
+            let here = if walked.is_empty() {
+                "the reply".to_owned()
+            } else {
+                walked.join(".")
+            };
+            let has = match at {
+                Value::Object(fields) => {
+                    let keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+                    format!("its fields are {}", keys.join(", "))
+                }
+                Value::Array(items) => format!("it is a list of {}", items.len()),
+                other => format!("it is {other}"),
+            };
+            return Err(anyhow!("--get {path}: {here} has no {step:?}; {has}"));
+        };
+        walked.push(step);
+        at = next;
+    }
+    Ok(match at {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    })
+}
+
+/// Prints `value` as one line of JSON, or the field `--get` names. Written
+/// out before it is read back, so an `f32` keeps its shortest digits.
+pub fn emit(value: &impl serde::Serialize) {
+    let Ok(text) = serde_json::to_string(value) else {
+        return;
+    };
+    let Some(path) = GET.get().and_then(Option::as_deref) else {
+        println!("{text}");
+        return;
+    };
+    let found = serde_json::from_str::<Value>(&text)
+        .map_err(anyhow::Error::from)
+        .and_then(|value| field(&value, path));
+    match found {
+        Ok(text) => println!("{text}"),
+        Err(error) => {
+            eprintln!("error: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `body` as a `--json` reply has it.
+pub fn emit_body(body: impl serde::Serialize) {
+    #[derive(serde::Serialize)]
+    struct Body<T> {
+        body: T,
+    }
+    emit(&Body { body });
+}
+
 pub fn print_reply(cli: &Cli, reply: &Reply) {
     if cli.json {
-        if let Ok(s) = serde_json::to_string(reply) {
-            println!("{s}");
-        }
+        emit(reply);
         return;
     }
     match reply {
@@ -54,7 +133,8 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::VisemesAdded { .. }
         | ResponseBody::Clips { .. }
         | ResponseBody::ClipSet { .. }
-        | ResponseBody::ClipRemoved { .. } => {
+        | ResponseBody::ClipRemoved { .. }
+        | ResponseBody::Progress { .. } => {
             println!("{}", serde_json::to_string_pretty(body).unwrap_or_default());
         }
         ResponseBody::Brief { .. }

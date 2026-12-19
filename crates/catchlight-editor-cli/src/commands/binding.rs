@@ -10,8 +10,91 @@ use catchlight_editor_protocol::{
 use clap::Subcommand;
 
 use crate::args::{parse_cell, wire_enum};
-use crate::cli::resolve_session;
+use crate::cli::{Cli, resolve_session};
+use crate::print::{print_body, print_reply};
 use crate::route::Route;
+use crate::transport;
+
+/// Refuses a cell `binding` has not, naming the ones it has.
+fn cell_in(binding: &BindingInfo, [x, y]: [u32; 2], node: &NodeId) -> Result<()> {
+    if x < binding.width && y < binding.height {
+        return Ok(());
+    }
+    let params = match &binding.param_y {
+        Some(param_y) => format!("{} x {param_y}", binding.param),
+        None => binding.param.to_string(),
+    };
+    bail!(
+        "binding {} on {node} by {params} has cells 0,0 to {},{} ({} by {}): there is no cell \
+         {x},{y}; `binding key-insert` adds a key position",
+        binding.target,
+        binding.width - 1,
+        binding.height.max(1) - 1,
+        binding.width,
+        binding.height
+    )
+}
+
+/// The Id of every node under `node`, itself first.
+fn every(node: &catchlight_editor_protocol::TreeNode, out: &mut Vec<NodeId>) {
+    out.push(node.id.clone());
+    for child in &node.children {
+        every(child, out);
+    }
+}
+
+/// `binding list` without `--node`: each node's bindings under its Id.
+fn list_all(cli: &Cli, stream: &mut transport::Transport) -> Result<i32> {
+    use catchlight_editor_protocol::{Reply, Request, ResponseBody};
+    let session = resolve_session(cli)?;
+    let mut ask = |command| stream.call(Request::new(1, command), serde_json::Map::new());
+    let root = match ask(Command::NodeTree { session })? {
+        Reply::Ok {
+            body: ResponseBody::Tree { root },
+            ..
+        } => root,
+        other => {
+            print_reply(cli, &other);
+            return Ok(1);
+        }
+    };
+    let mut nodes = Vec::new();
+    every(&root, &mut nodes);
+    let mut all = Vec::new();
+    for node in nodes {
+        let reply = ask(Command::BindingList {
+            session,
+            node: node.clone(),
+        })?;
+        match reply {
+            Reply::Ok {
+                body: ResponseBody::Bindings { bindings },
+                ..
+            } if !bindings.is_empty() => all.push((node, bindings)),
+            Reply::Ok { .. } => {}
+            other => {
+                print_reply(cli, &other);
+                return Ok(1);
+            }
+        }
+    }
+    if cli.json {
+        let nodes: Vec<_> = all
+            .iter()
+            .map(|(node, bindings)| serde_json::json!({ "node": node, "bindings": bindings }))
+            .collect();
+        crate::print::emit_body(serde_json::json!({ "nodes": nodes }));
+        return Ok(0);
+    }
+    if all.is_empty() {
+        println!("(no bindings)");
+    }
+    for (node, bindings) in all {
+        println!("node {node}");
+        print_body(&ResponseBody::Bindings { bindings });
+    }
+    Ok(0)
+}
 
 #[derive(clap::Args)]
 pub struct BindingParamsArg {
@@ -157,10 +240,11 @@ pub enum BindingCmd {
         #[arg(long, value_parser = wire_enum::<BindingTarget>)]
         target: BindingTarget,
     },
-    /// List a node's bindings, each with its authored key grid.
+    /// List a node's bindings, each with its authored key grid; without
+    /// `--node`, every node's.
     List {
         #[arg(long)]
-        node: NodeId,
+        node: Option<NodeId>,
     },
     /// Copy an authored cell verbatim; use --derived to accept a derived hole.
     CopyKey {
@@ -267,6 +351,11 @@ pub fn route(action: &BindingCmd) -> Route<'_> {
             cell,
             value,
         } => Route::composed(move |remote| {
+            let wire = params.wire();
+            let target_wire: BindingTarget = (*target).into();
+            if let Ok(existing) = remote.binding(node, &wire, target_wire) {
+                cell_in(&existing, *cell, node)?;
+            }
             remote.batch(vec![cell_write(
                 node,
                 params.wire(),
@@ -379,10 +468,15 @@ pub fn route(action: &BindingCmd) -> Route<'_> {
             };
             remote.batch(edits)
         }),
-        BindingCmd::List { node } => Route::on_session(move |session| Command::BindingList {
-            session,
-            node: node.clone(),
-        }),
+        BindingCmd::List { node: Some(node) } => {
+            Route::on_session(move |session| Command::BindingList {
+                session,
+                node: node.clone(),
+            })
+        }
+        BindingCmd::List { node: None } => {
+            Route::typed(move |cli, stream, _| list_all(cli, stream))
+        }
         BindingCmd::CopyKey {
             params,
             node,

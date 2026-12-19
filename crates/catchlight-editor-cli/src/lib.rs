@@ -10,6 +10,7 @@ mod changes;
 mod character_job;
 mod checks;
 mod cli;
+mod clip_ref;
 mod clips;
 mod commands;
 mod compose;
@@ -24,7 +25,9 @@ mod preview;
 mod print;
 mod renders;
 mod review;
+mod round;
 mod route;
+mod timing;
 mod transport;
 mod usage;
 mod version;
@@ -37,6 +40,7 @@ use clap::{ArgMatches, Subcommand};
 
 use args::{MAX_COMMAND_BYTES, absolute, parse_floats, parse_vec2};
 use cli::{Cli, Cmd, resolve_session};
+use clip_ref::ClipRef;
 use commands::{
     binding, deform, mask, mesh, model, node, param, presence, rename, session, slot, texture,
     tuning, weld,
@@ -72,6 +76,8 @@ where
         .bin_name(name)
         .get_matches_from(args);
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    cli.json |= cli.get.is_some();
+    print::set_get(cli.get.clone());
 
     let code = match route(&cli.cmd, &matches) {
         Route::Local(local) => local(&cli)?,
@@ -160,6 +166,9 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         Cmd::Presence { action } => presence::route(action),
         Cmd::Review(args) => review::route(args),
         Cmd::Version(args) => Route::typed(move |cli, stream, _| version::run(cli, args, stream)),
+        Cmd::Round { action } => {
+            Route::typed(move |cli, stream, _| round::run(cli, action, stream))
+        }
         Cmd::Brief(args) => Route::typed(move |cli, stream, _| brief::run(cli, args, stream)),
         Cmd::Usage { action } => match action {
             usage::UsageCmd::Show => Route::local(|cli| usage::show(cli.json)),
@@ -310,8 +319,9 @@ fn stamp(cli: &Cli) -> EditStamp {
     }
 }
 
-/// `--session`, else the session remembered for the editor reached; with
-/// neither, why, when the remembered one has been closed.
+/// `--session`, else the session remembered for the editor reached, else
+/// the one session open there; with none, why, when the remembered one has
+/// been closed.
 fn targeted(
     session: Option<u64>,
     transport: &mut transport::Transport,
@@ -321,7 +331,8 @@ fn targeted(
         return Ok((session, None));
     }
     Ok(match current::remembered(transport, endpoint)? {
-        Ok(session) => (session.map(|s| s.0), None),
+        Ok(Some(session)) => (Some(session.0), None),
+        Ok(None) => (current::only_open(transport)?.map(|s| s.0), None),
         Err(closed) => (None, Some(closed)),
     })
 }

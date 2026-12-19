@@ -111,10 +111,15 @@ enum ReviewCmd {
     /// them. Exits 0 once they are delivered, 3 if `--timeout` passes first,
     /// 4 if they changed before the acknowledgment (fetch again), 1 if they
     /// could not be saved, printed or acknowledged (they stay pending).
+    /// With `--human`, wait as the person: until an agent presents a round
+    /// or replies after the person's last comment, then print those threads.
     Watch {
         /// Give up after this many seconds; without it, wait indefinitely.
         #[arg(long)]
         timeout: Option<u64>,
+        /// Wait for an agent's round or reply, as the person reviewing.
+        #[arg(long, conflicts_with = "attachments_dir")]
+        human: bool,
         /// Save the threads' images here and print each one's path.
         #[arg(long, value_name = "DIR")]
         attachments_dir: Option<PathBuf>,
@@ -139,7 +144,10 @@ enum ReviewCmd {
         attachments_dir: Option<PathBuf>,
     },
     /// Reply on a thread. The message is read from stdin when `-m` is absent
-    /// and nothing is attached.
+    /// and nothing is attached. With no version, place or option given, an
+    /// agent's reply points as `round present --reply` does: at the round's
+    /// version, beside the one the person commented on, at the replay of
+    /// the clip and moment they commented on.
     Reply {
         thread: u64,
         #[arg(short, long)]
@@ -302,7 +310,6 @@ struct KeyArg {
 
 // The saved version a comment points at, such as the one holding the fix.
 #[derive(clap::Args)]
-#[group(multiple = false)]
 struct VersionRef {
     /// Point at this saved version; the person can open it from the comment.
     #[arg(long, value_name = "N")]
@@ -326,6 +333,13 @@ impl VersionRef {
         let Some(label) = &self.save_version else {
             return Ok(Ok(self.version));
         };
+        if let Some(version) = self.version {
+            bail!(
+                "--save-version saves the model as a new version and points at it, and \
+                 --version {version} points at one saved already: drop --version {version} to \
+                 point at the new one, or drop --save-version to point at version {version}"
+            );
+        }
         let reply = client.send(Command::VersionSave {
             session,
             label: Some(label.clone()).filter(|l| !l.trim().is_empty()),
@@ -346,10 +360,10 @@ impl VersionRef {
 // Where in a review clip, and at what spot, a comment is.
 #[derive(clap::Args)]
 struct PlaceArgs {
-    /// The review clip the comment is about: a moment with `--at`, or a span
-    /// with `--from` and `--to`.
-    #[arg(long, value_name = "ID")]
-    clip: Option<u64>,
+    /// The review clip the comment is about, by Id or by name such as
+    /// `head`: a moment with `--at`, or a span with `--from` and `--to`.
+    #[arg(long, value_name = "ID|NAME", value_parser = clip_ref::parse)]
+    clip: Option<ClipRef>,
     /// Seconds from the clip's start.
     #[arg(long, value_name = "T", requires = "clip", conflicts_with = "from")]
     at: Option<f32>,
@@ -429,7 +443,11 @@ impl PlaceArgs {
         client: &mut Client,
         session: SessionId,
     ) -> Result<std::result::Result<Option<ReviewPlace>, Reply>> {
-        let moment = match (self.clip, self.at, self.from) {
+        let clip = match &self.clip {
+            Some(clip) => Some(clip.resolve(session, &mut |command| client.send(command))?),
+            None => None,
+        };
+        let moment = match (clip, self.at, self.from) {
             (None, ..) => None,
             (Some(_), None, None) => bail!("--clip needs --at T, or --from T --to T"),
             (Some(clip), at, from) => {
@@ -454,7 +472,7 @@ impl PlaceArgs {
             }
         };
         let pixels = self.pixel.map(|[x, y]| [x, y, x, y]).or(self.pixel_box);
-        let rendered = self.clip.and_then(|clip| renders::recall(session, clip));
+        let rendered = clip.and_then(|clip| renders::recall(session, clip));
         let mut camera = self.camera;
         let world = match pixels {
             None => None,
@@ -478,7 +496,7 @@ impl PlaceArgs {
                             .ok_or_else(|| {
                                 anyhow!(
                                     "pixel {x0},{y0} is in no frame of the last render of clip {}",
-                                    self.clip.unwrap_or_default()
+                                    clip.unwrap_or_default()
                                 )
                             })?;
                         camera = Some(cell);
@@ -577,6 +595,12 @@ impl TargetArg {
 pub struct Client<'a> {
     stream: &'a mut transport::Transport,
     next_id: u64,
+}
+
+impl<'a> Client<'a> {
+    pub(crate) const fn new(stream: &'a mut transport::Transport) -> Self {
+        Self { stream, next_id: 1 }
+    }
 }
 
 impl Client<'_> {
@@ -764,7 +788,13 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
         }),
         ReviewCmd::Watch {
             timeout,
+            human: true,
+            ..
+        } => remote(args, move |review, _| review.watch_as_person(*timeout)),
+        ReviewCmd::Watch {
+            timeout,
             attachments_dir,
+            human: false,
         } => remote(args, move |review, _| {
             review.watch(*timeout, attachments_dir)
         }),
@@ -820,11 +850,11 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
         } => remote(args, move |review, _| {
             let body = message(text, attach)?;
             let author = author(&review.who, *human);
-            let place = match place.place(&mut review.client, review.session)? {
+            let mut place = match place.place(&mut review.client, review.session)? {
                 Ok(place) => place,
                 Err(refused) => return Ok(finish(review.cli, &refused, true, None)),
             };
-            let version = match version.resolve(
+            let mut version = match version.resolve(
                 &mut review.client,
                 review.session,
                 &author,
@@ -833,6 +863,15 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
                 Ok(version) => version,
                 Err(refused) => return Ok(finish(review.cli, &refused, true, None)),
             };
+            if !*human && version.is_none() && place.is_none() && options.is_empty() {
+                let rounds = round::Rounds::read(&mut review.client, review.session)?;
+                if let (Some((round, _)), Some(found)) =
+                    (rounds.current(), rounds.thread(ThreadId(*thread)))
+                {
+                    place = rounds.reply_place(found, round);
+                    version = Some(round);
+                }
+            }
             let images = match review.client.upload(review.session, attach)? {
                 Ok(images) => images,
                 Err(refused) => return Ok(finish(review.cli, &refused, true, None)),
@@ -1043,7 +1082,7 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
                 None => Vec::new(),
             };
             if review.cli.json {
-                println!("{}", serde_json::to_string(&reply)?);
+                print::emit(&reply);
             } else {
                 print!("{}", describe_nudge_render(render, thread, out, &written));
             }
@@ -1233,7 +1272,7 @@ impl Reviewer<'_> {
             .transpose()?;
         let body = ResponseBody::ReviewThread { thread: found };
         if self.cli.json {
-            println!("{}", serde_json::to_string(&body)?);
+            print::emit_body(&body);
         } else {
             print!(
                 "{}",
@@ -1273,6 +1312,45 @@ impl Reviewer<'_> {
             _ => None,
         };
         Ok(finish(self.cli, &reply, all, saved.as_ref()))
+    }
+
+    /// Waits as the person for an agent's comment after their own last
+    /// one, such as a round presented or a reply; prints its threads.
+    fn watch_as_person(&mut self, timeout: Option<u64>) -> Result<i32> {
+        let deadline = timeout.map(|s| Instant::now() + Duration::from_secs(s));
+        let mut seen: Option<usize> = None;
+        loop {
+            let review = match self.read()? {
+                Ok(review) => review,
+                Err(refused) => return Ok(finish(self.cli, &refused, true, None)),
+            };
+            let answered = answered_since_person(&review);
+            let count: usize = answered.iter().map(|(_, new)| *new).sum();
+            // A round's comment and its replies are posted one by one:
+            // print once a poll finds no more than the last.
+            if count > 0 && seen == Some(count) {
+                for (thread, _) in answered {
+                    let body = ResponseBody::ReviewThread {
+                        thread: thread.clone(),
+                    };
+                    if self.cli.json {
+                        print::emit_body(&body);
+                    } else {
+                        print!("{}", describe(&body, true, None).unwrap_or_default());
+                    }
+                }
+                return Ok(0);
+            }
+            seen = Some(count);
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                eprintln!(
+                    "no agent presented a round or replied before the timeout; run `review watch \
+                     --human` again to keep waiting"
+                );
+                return Ok(TIMED_OUT);
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
     }
 
     fn watch(&mut self, timeout: Option<u64>, attachments_dir: &Option<PathBuf>) -> Result<i32> {
@@ -1411,6 +1489,30 @@ fn deliver(
             bail!("acknowledging: an unexpected reply; the comments stay pending: fetch again")
         }
     }))
+}
+
+/// Each thread with an agent's comments after the person's last comment
+/// anywhere, and how many.
+fn answered_since_person(review: &Review) -> Vec<(&ReviewThread, usize)> {
+    let comments = || review.threads.iter().flat_map(|t| &t.comments);
+    let person = comments()
+        .filter(|c| matches!(c.author, ReviewAuthor::Human { .. }))
+        .map(|c| c.comment)
+        .max()
+        .unwrap_or(0);
+    review
+        .threads
+        .iter()
+        .map(|thread| {
+            let new = thread
+                .comments
+                .iter()
+                .filter(|c| matches!(c.author, ReviewAuthor::Agent { .. }) && c.comment > person)
+                .count();
+            (thread, new)
+        })
+        .filter(|(_, new)| *new > 0)
+        .collect()
 }
 
 /// The threads [`describe`] prints for `body`.
@@ -2250,7 +2352,12 @@ mod tests {
         };
         assert_eq!(
             (place.clip, place.from, place.to, place.area),
-            (Some(4), Some(1.2), Some(1.8), Some([0.0, 0.0, 10.0, 20.0]))
+            (
+                Some(ClipRef::Id(4)),
+                Some(1.2),
+                Some(1.8),
+                Some([0.0, 0.0, 10.0, 20.0])
+            )
         );
         assert_eq!(options, [3, 5]);
         assert_eq!(place.compare, Some(2));

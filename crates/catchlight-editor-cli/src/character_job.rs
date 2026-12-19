@@ -154,7 +154,8 @@ pub enum JobCmd {
     /// nearest vertex of the same part), expressions, visemes and textures
     /// given to parts, with the copies the rig derives from them. The reply
     /// lists what was carried and what was not, such as a mesh edit, to do
-    /// again.
+    /// again. First says how long the last rig took on this model, then
+    /// each stage as it begins.
     Rig {
         /// Carry nothing set by hand: start clean.
         #[arg(long = "replace-hand-edits")]
@@ -524,7 +525,15 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
     if !files.is_empty() {
         siblings.insert("files".into(), files.into());
     }
-    let reply = stream.call(Request::new(1, command), siblings)?;
+    let timed = match action {
+        JobCmd::Rig { .. } => Some(timing::begin(cli, stream, session()?, "rig")),
+        _ => None,
+    };
+    let reply = stream.call(Request::new(1, command), siblings);
+    if let Some(timed) = timed {
+        timed.end(stream, matches!(reply, Ok(Reply::Ok { .. })))?;
+    }
+    let reply = reply?;
     let failed = matches!(reply, Reply::Err { .. });
     match (action, &reply) {
         (JobCmd::Copy { out, .. } | JobCmd::Draw { out, .. }, Reply::Ok { .. }) if !cli.json => {
@@ -607,7 +616,7 @@ fn wait(cli: &Cli, session: SessionId, stream: &mut transport::Transport) -> Res
         }
         if !run.going {
             if cli.json {
-                println!("{}", serde_json::to_string(&job)?);
+                print::emit_body(&job);
             } else {
                 print!("{}", ended(&job, run));
             }

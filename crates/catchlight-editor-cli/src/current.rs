@@ -95,6 +95,20 @@ pub fn remembered(
     Ok(Err(closed(session, &sessions)))
 }
 
+/// The one session open, not counting versions opened to look at; `None`
+/// with none or several.
+pub fn only_open(transport: &mut transport::Transport) -> Result<Option<SessionId>> {
+    Ok(the_only(&listing(transport)?.1))
+}
+
+fn the_only(sessions: &[SessionInfo]) -> Option<SessionId> {
+    let mut editable = sessions.iter().filter(|s| s.viewing.is_none());
+    match (editable.next(), editable.next()) {
+        (Some(only), None) => Some(only.session),
+        _ => None,
+    }
+}
+
 fn closed(session: SessionId, open: &[SessionInfo]) -> String {
     let gone = format!(
         "session {}, the one `session use` remembered, is closed",

@@ -18,13 +18,17 @@ pub enum ReviewClipCmd {
         /// The JSON file; `-` or nothing reads stdin.
         #[arg(default_value = "-")]
         file: String,
-        /// Replace this clip rather than write a new one.
-        #[arg(long, value_name = "ID")]
-        clip: Option<u64>,
+        /// Replace this clip, by Id or name, rather than write a new one.
+        /// It keeps its sound unless `--sound` or `--no-sound` says else.
+        #[arg(long, value_name = "ID|NAME", value_parser = clip_ref::parse)]
+        clip: Option<ClipRef>,
         /// A WAV file to play with it, its lip sync moving the mouth: 16-bit
         /// or float PCM, mono or stereo.
         #[arg(long, value_name = "FILE.wav")]
         sound: Option<PathBuf>,
+        /// Drop the sound of the clip `--clip` replaces.
+        #[arg(long, requires = "clip", conflicts_with = "sound")]
+        no_sound: bool,
         /// Repeating the put with the same key writes nothing new and prints
         /// the clip it wrote; the same key with other content is refused.
         #[arg(long, value_name = "KEY")]
@@ -147,8 +151,9 @@ pub enum ReviewClipCmd {
     /// again on what it framed, as the new version's model has it. A clip
     /// already replayed for the version is skipped.
     Replay {
-        /// Clip ids to put again.
-        clips: Vec<u64>,
+        /// Clips to put again, by Id or name.
+        #[arg(value_parser = clip_ref::parse)]
+        clips: Vec<ClipRef>,
         /// Also each clip the person commented on at a moment, in a thread
         /// still open.
         #[arg(long, required_unless_present_any = ["clips", "all"])]
@@ -161,22 +166,23 @@ pub enum ReviewClipCmd {
     },
 }
 
-/// A review clip's id, given bare or as `--clip`, as `clip render` takes it.
+/// A review clip, by Id or by name such as `head` or `use`, given bare or
+/// as `--clip`, as `clip render` takes it.
 #[derive(clap::Args)]
 #[group(required = true, multiple = false)]
 pub struct ClipId {
-    #[arg(value_name = "ID")]
-    id: Option<u64>,
-    #[arg(long = "clip", value_name = "ID")]
-    flag: Option<u64>,
+    #[arg(value_name = "ID|NAME", value_parser = clip_ref::parse)]
+    id: Option<ClipRef>,
+    #[arg(long = "clip", value_name = "ID|NAME", value_parser = clip_ref::parse)]
+    flag: Option<ClipRef>,
 }
 
 impl ClipId {
-    const fn get(&self) -> u64 {
-        match (self.id, self.flag) {
-            (Some(id), _) | (None, Some(id)) => id,
-            (None, None) => 0,
-        }
+    fn get(&self) -> ClipRef {
+        self.id
+            .clone()
+            .or_else(|| self.flag.clone())
+            .unwrap_or(ClipRef::Id(0))
     }
 }
 
@@ -220,6 +226,7 @@ fn make_command(
     session: SessionId,
     author: ReviewAuthor,
     action: &ReviewClipCmd,
+    replayed: Vec<u64>,
 ) -> Option<(Command, Option<(&'static str, &PathBuf)>)> {
     let (recipe, sound, made) = match action {
         ReviewClipCmd::Standard { only, made } => {
@@ -276,13 +283,13 @@ fn make_command(
             made,
         } => (ClipRecipe::Use { seconds: *seconds }, sound.as_ref(), made),
         ReviewClipCmd::Replay {
-            clips,
             commented,
             all,
             made,
+            ..
         } => (
             ClipRecipe::Replay {
-                clips: clips.clone(),
+                clips: replayed,
                 commented: *commented,
                 all: *all,
             },
@@ -330,9 +337,12 @@ struct ClipFile {
     /// A put is never a replay, so what `get` printed of one is dropped.
     #[serde(default, rename = "replays")]
     _replays: Option<Value>,
+    /// The editor keeps the name of a clip a put replaces.
+    #[serde(default, rename = "name")]
+    _name: Option<Value>,
 }
 
-fn files(name: &str, path: &std::path::Path) -> Result<Value> {
+pub fn files(name: &str, path: &std::path::Path) -> Result<Value> {
     let path = path
         .to_str()
         .ok_or_else(|| anyhow!("{}: not a UTF-8 path", path.display()))?;
@@ -348,6 +358,7 @@ fn put_command(
     clip: Option<u64>,
     author: ReviewAuthor,
     key: Option<String>,
+    no_sound: bool,
 ) -> Result<Command> {
     let file: ClipFile = serde_json::from_str(json).context("reading the clip's JSON")?;
     Ok(Command::ReviewClipPut {
@@ -362,6 +373,7 @@ fn put_command(
         version: file.version,
         note: file.note,
         key,
+        no_sound,
     })
 }
 
@@ -372,12 +384,28 @@ pub fn review_clip(
     author: ReviewAuthor,
     action: &ReviewClipCmd,
 ) -> Result<i32> {
+    let mut send = |command: Command| client.send(command);
+    let mut resolve = |clip: &ClipRef| clip.resolve(session, &mut send);
+    let replayed = match action {
+        ReviewClipCmd::Replay { clips, .. } => {
+            clips.iter().map(&mut resolve).collect::<Result<Vec<_>>>()?
+        }
+        _ => Vec::new(),
+    };
+    let named = match action {
+        ReviewClipCmd::Get { clip, .. }
+        | ReviewClipCmd::Remove { clip }
+        | ReviewClipCmd::Sound { clip, .. } => Some(resolve(&clip.get())?),
+        ReviewClipCmd::Put { clip, .. } => clip.as_ref().map(&mut resolve).transpose()?,
+        _ => None,
+    };
+    let id = named.unwrap_or_default();
     let reply = match action {
         ReviewClipCmd::Standard { .. }
         | ReviewClipCmd::Talk { .. }
         | ReviewClipCmd::Use { .. }
         | ReviewClipCmd::Video { .. }
-        | ReviewClipCmd::Replay { .. } => match make_command(session, author, action) {
+        | ReviewClipCmd::Replay { .. } => match make_command(session, author, action, replayed) {
             Some((command, Some((name, path)))) => {
                 client.send_with(command, "files", files(name, path)?)?
             }
@@ -386,32 +414,29 @@ pub fn review_clip(
         },
         ReviewClipCmd::Put {
             file,
-            clip,
             sound,
             key,
+            no_sound,
+            ..
         } => {
             let json = args::read_json(file)?;
-            let command = put_command(session, &json, *clip, author, key.clone())?;
+            let command = put_command(session, &json, named, author, key.clone(), *no_sound)?;
             match sound {
                 Some(path) => client.send_with(command, "files", files("sound", path)?)?,
                 None => client.send(command)?,
             }
         }
-        ReviewClipCmd::Get { clip, revision } => client.send(Command::ReviewClipGet {
+        ReviewClipCmd::Get { revision, .. } => client.send(Command::ReviewClipGet {
             session,
-            clip: clip.get(),
+            clip: id,
             revision: *revision,
         })?,
         ReviewClipCmd::List => client.send(Command::ReviewClipList { session })?,
-        ReviewClipCmd::Remove { clip } => client.send(Command::ReviewClipRemove {
-            session,
-            clip: clip.get(),
-        })?,
-        ReviewClipCmd::Sound { clip, out } => client.send_with(
-            Command::ReviewClipSoundGet {
-                session,
-                clip: clip.get(),
-            },
+        ReviewClipCmd::Remove { .. } => {
+            client.send(Command::ReviewClipRemove { session, clip: id })?
+        }
+        ReviewClipCmd::Sound { out, .. } => client.send_with(
+            Command::ReviewClipSoundGet { session, clip: id },
             "out",
             Value::String(absolute(out)?),
         )?,
@@ -646,11 +671,12 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
 #[group(id = "clip_render_source", required = true, multiple = false)]
 pub struct RenderSource {
     /// A review clip, as `--clip` or bare, as `review clip get` takes it.
-    #[arg(value_name = "ID")]
-    id: Option<u64>,
-    /// A review clip.
-    #[arg(long, value_name = "ID")]
-    clip: Option<u64>,
+    #[arg(value_name = "ID|NAME", value_parser = clip_ref::parse)]
+    id: Option<ClipRef>,
+    /// A review clip, by Id or by name such as `head` or `use`: the newest
+    /// round's of that name.
+    #[arg(long, value_name = "ID|NAME", value_parser = clip_ref::parse)]
+    clip: Option<ClipRef>,
     /// One of the model's own animations, by name.
     #[arg(long, value_name = "NAME")]
     animation: Option<String>,
@@ -768,12 +794,16 @@ impl RenderArgs {
         }
     }
 
-    fn command(&self, session: SessionId) -> Command {
+    fn clip(&self) -> Option<&ClipRef> {
+        self.source.clip.as_ref().or(self.source.id.as_ref())
+    }
+
+    fn command(&self, session: SessionId, clip: Option<u64>) -> Command {
         let sheet =
             self.at.is_none() && (self.times.len() > 1 || self.frames.is_some_and(|n| n > 1));
         Command::ClipRender {
             session,
-            clip: self.source.clip.or(self.source.id),
+            clip,
             animation: self.source.animation.clone(),
             frames: self.frames(),
             version: self.version,
@@ -799,7 +829,13 @@ pub fn render(cli: &Cli, args: &RenderArgs, stream: &mut transport::Transport) -
     let session = resolve_session(cli)?;
     let mut siblings = Map::new();
     siblings.insert("out".into(), Value::String(absolute(&args.out)?));
-    let command = args.command(session);
+    let clip = match args.clip() {
+        Some(clip) => Some(clip.resolve(session, &mut |command| {
+            stream.call(Request::new(1, command), Map::new())
+        })?),
+        None => None,
+    };
+    let command = args.command(session, clip);
     let reply = stream.call(Request::new(1, command.clone()), siblings)?;
     if let (
         Command::ClipRender {
@@ -840,7 +876,10 @@ mod tests {
         match parse(&full)? {
             Cmd::Clip {
                 action: official::ClipCmd::Render(args),
-            } => Ok(args.command(SessionId(1))),
+            } => {
+                let clip = args.clip().map(|c| c.among(&[]).unwrap_or_default());
+                Ok(args.command(SessionId(1), clip))
+            }
             _ => panic!("parsed as something else"),
         }
     }
@@ -990,6 +1029,7 @@ mod tests {
                 clip: 2,
                 revision: 1,
             }),
+            name: Some("head".into()),
         };
         let printed = describe(&ResponseBody::ReviewClip { clip }, None).unwrap();
         let human = ReviewAuthor::Human {
@@ -1002,16 +1042,16 @@ mod tests {
             version: Some(3),
             camera,
             ..
-        }) = put_command(SessionId(1), &printed, None, human.clone(), None)
+        }) = put_command(SessionId(1), &printed, None, human.clone(), None, false)
         else {
             panic!("what get prints is put back");
         };
         assert_eq!(camera.len(), 1);
         assert!(matches!(
-            put_command(SessionId(1), &printed, Some(9), human.clone(), None),
+            put_command(SessionId(1), &printed, Some(9), human.clone(), None, false),
             Ok(Command::ReviewClipPut { clip: Some(9), .. })
         ));
-        assert!(put_command(SessionId(1), r#"{"title":"x"}"#, None, human, None).is_err());
+        assert!(put_command(SessionId(1), r#"{"title":"x"}"#, None, human, None, false).is_err());
         assert!(matches!(
             parse(&[
                 "review", "clip", "put", "c.json", "--sound", "v.wav", "--key", "k"
@@ -1035,7 +1075,13 @@ mod tests {
             id: None,
             name: None,
         };
-        Ok(make_command(SessionId(1), author, &action)
+        let replayed = match &action {
+            ReviewClipCmd::Replay { clips, .. } => {
+                clips.iter().map(|c| c.among(&[]).unwrap()).collect()
+            }
+            _ => Vec::new(),
+        };
+        Ok(make_command(SessionId(1), author, &action, replayed)
             .expect("a clip library command")
             .0)
     }
@@ -1149,7 +1195,7 @@ mod tests {
             id: None,
             name: None,
         };
-        let (command, attached) = make_command(SessionId(1), author, &action).unwrap();
+        let (command, attached) = make_command(SessionId(1), author, &action, Vec::new()).unwrap();
         assert_eq!(attached, Some(("video", &PathBuf::from("ref.mp4"))));
         assert!(matches!(
             command,
@@ -1204,6 +1250,7 @@ mod listed {
             version,
             note: None,
             replays: None,
+            name: None,
         }
     }
 

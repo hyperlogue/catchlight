@@ -2,13 +2,19 @@
 
 use catchlight_editor_protocol::{
     BlendMode, Command, EditOp, NodeId, NodeKindArg, NodePatch, NodeReorderArgs, NodeReparentArgs,
-    TexId,
+    Reply, Request, ResponseBody, TexId,
 };
 use clap::Subcommand;
 
 use crate::args::{parse_kind, parse_vec2, parse_vec3, read_json, wire_enum};
 use crate::cli::resolve_session;
+use crate::print::print_reply;
 use crate::route::Route;
+
+/// What `node duplicate` says: the copy's Id alone on the last line.
+fn duplicated(node: &NodeId, copy: &NodeId) -> String {
+    format!("copied {node} and everything under it as a new sibling; the copy's Id:\n{copy}\n")
+}
 
 #[derive(Subcommand)]
 pub enum NodeCmd {
@@ -91,6 +97,7 @@ pub enum NodeCmd {
         index: u32,
     },
     /// Deep-copy a node's subtree as its next sibling, with fresh Ids.
+    /// Prints the copy's Id alone on its last line.
     Duplicate { node: NodeId },
     /// Delete a node and its subtree.
     Delete { node: NodeId },
@@ -205,9 +212,20 @@ pub fn route(action: &NodeCmd) -> Route<'_> {
                 },
             ])
         }),
-        NodeCmd::Duplicate { node } => Route::on_session(move |session| Command::NodeDuplicate {
-            session,
-            node: node.clone(),
+        NodeCmd::Duplicate { node } => Route::typed(move |cli, stream, _| {
+            let command = Command::NodeDuplicate {
+                session: resolve_session(cli)?,
+                node: node.clone(),
+            };
+            let reply = stream.call(Request::new(1, command), serde_json::Map::new())?;
+            match &reply {
+                Reply::Ok {
+                    body: ResponseBody::Node { node: copy, .. },
+                    ..
+                } if !cli.json => print!("{}", duplicated(node, copy)),
+                _ => print_reply(cli, &reply),
+            }
+            Ok(i32::from(matches!(reply, Reply::Err { .. })))
         }),
         NodeCmd::Delete { node } => Route::on_session(move |session| Command::NodeDelete {
             session,
@@ -229,6 +247,12 @@ mod tests {
 
     fn id(value: &str) -> NodeId {
         NodeId::new(value).unwrap()
+    }
+
+    #[test]
+    fn a_duplicate_ends_with_the_copys_id_alone() {
+        let said = duplicated(&id("hair-front"), &id("hair-front-2"));
+        assert_eq!(said.lines().last(), Some("hair-front-2"));
     }
 
     #[test]

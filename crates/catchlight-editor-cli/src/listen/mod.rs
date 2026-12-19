@@ -175,9 +175,7 @@ pub fn listen(how: &Listening, stream: &mut Transport) -> Result<i32> {
     }
 
     if how.json {
-        println!(
-            "{}",
-            json!({
+        crate::print::emit_body(json!({
                 "listening": true,
                 "session": how.session.0,
                 "model": info.title,
@@ -186,8 +184,7 @@ pub fn listen(how: &Listening, stream: &mut Transport) -> Result<i32> {
                 "tracked": reg.owner.is_some(),
                 "pending": pending,
                 "fetch": reg.fetch,
-            })
-        );
+        }));
         return Ok(0);
     }
     println!(
@@ -241,7 +238,7 @@ pub fn unlisten(
         was
     };
     if json {
-        println!("{}", json!({ "listening": false, "was": was }));
+        crate::print::emit_body(json!({ "listening": false, "was": was }));
     } else if was {
         println!("stopped listening on session {}", session.0);
     } else {
