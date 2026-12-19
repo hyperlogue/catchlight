@@ -331,3 +331,45 @@ fn a_long_summary_says_how_much_it_left_out() {
     assert_eq!(summary[0], "added param P");
     assert_eq!(summary[19], "and 11 more changes");
 }
+
+#[test]
+fn a_rebuild_is_summed_up_by_kind_with_each_tuning_change_in_full() {
+    let base = file(&model());
+    let mut rebuilt = model();
+    for i in 0..30 {
+        rebuilt
+            .add_param_with_id(
+                ParamId::new(format!("p{i:02}")).unwrap(),
+                ModelParam {
+                    name: Name::truncated("P"),
+                    min: 0.0,
+                    max: 1.0,
+                    default: 0.0,
+                },
+            )
+            .unwrap();
+    }
+    let mut changed = file(&rebuilt);
+    let body = changed
+        .doc
+        .nodes
+        .iter_mut()
+        .find(|n| n.id.as_str() == "body")
+        .unwrap();
+    let ClmNodeKind::Part(part) = &mut body.kind else {
+        panic!("body is a part");
+    };
+    part.mesh.verts = vec![0.0; 8];
+    let diff = files(&base, &changed).and(tuning(Some(&sway(Some(0.6))), Some(&sway(Some(0.25)))));
+    assert_eq!(
+        diff.rebuilt_summary("rig rebuilt"),
+        [
+            "rig rebuilt: 1 parts' meshes, 30 params",
+            "Hair sway: tuning value 0.6 → 0.25",
+        ]
+    );
+    assert_eq!(
+        files(&base, &base).rebuilt_summary("rig rebuilt"),
+        ["rig rebuilt, the same as before"]
+    );
+}

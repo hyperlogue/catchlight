@@ -33,6 +33,60 @@ impl Diff {
         lines
     }
 
+    /// [`Self::summary`] of a diff across a rebuild, such as a re-rig,
+    /// where most meshes, bindings and textures change at once: one line,
+    /// `what` and how many of each kind changed, then each tuning,
+    /// expression and viseme change in full, as a person chose those.
+    #[must_use]
+    pub fn rebuilt_summary(&self, what: &str) -> Vec<String> {
+        let chosen = |kind: Kind| matches!(kind, Kind::Tuning | Kind::Expression | Kind::Viseme);
+        let mut counts: Vec<(&'static str, usize)> = Vec::new();
+        for change in &self.changes {
+            if chosen(change.kind) || self.said_by_items(change) {
+                continue;
+            }
+            let noun = match (change.kind, change.what) {
+                (Kind::Mesh, _) => "parts' meshes",
+                (Kind::Node, What::Added) => "nodes added",
+                (Kind::Node, What::Removed) => "nodes removed",
+                (Kind::Node, _) => "nodes",
+                (Kind::MotionResponse, _) => "motion responses",
+                (Kind::Param, _) => "params",
+                (Kind::Texture, _) => "textures",
+                (Kind::Binding, _) => "bindings",
+                (Kind::Weld, _) => "welds",
+                (Kind::Animation, _) => "animations",
+                (Kind::Extension, _) => "extensions",
+                (Kind::Model | Kind::Tuning | Kind::Expression | Kind::Viseme, _) => "other",
+            };
+            match counts.iter_mut().find(|(n, _)| *n == noun) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((noun, 1)),
+            }
+        }
+        let counted: Vec<String> = counts
+            .iter()
+            .map(|(noun, count)| format!("{count} {noun}"))
+            .collect();
+        let mut lines = vec![if counted.is_empty() {
+            format!("{what}, the same as before")
+        } else {
+            format!("{what}: {}", counted.join(", "))
+        }];
+        lines.extend(
+            self.changes
+                .iter()
+                .filter(|c| chosen(c.kind))
+                .flat_map(describe),
+        );
+        if lines.len() > MOST_LINES {
+            let more = lines.len() - (MOST_LINES - 1);
+            lines.truncate(MOST_LINES - 1);
+            lines.push(format!("and {more} more changes"));
+        }
+        lines
+    }
+
     fn said_by_items(&self, change: &Change) -> bool {
         let Some(key) = change.item.as_deref() else {
             return false;
