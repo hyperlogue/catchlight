@@ -4348,10 +4348,31 @@ export type RepaintedLayer = {
    */
   changed: number,
   /**
+   * Texels that would show but were left as they are, because another
+   * part paints over them at rest: a layer above, or a part the rig
+   * paints itself.
+   */
+  left: number,
+  /**
+   * The parts over the texels left, most texels first.
+   */
+  under?: Array<LeftUnder>,
+  /**
    * The layer's version now current; absent for a preview, or when
    * nothing changed.
    */
   version?: number | null,
+};
+
+/**
+ * Texels a repaint left under one part.
+ */
+export type LeftUnder = {
+  /**
+   * A layer's tag, or a model part's Id.
+   */
+  part: string,
+  texels: number,
 };
 
 /**

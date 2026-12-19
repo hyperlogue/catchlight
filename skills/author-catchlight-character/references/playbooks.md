@@ -198,8 +198,8 @@ Side by side with the drawing, the eyes are rounder, the whites flat and
 bright, the lash line thinner or lighter, the irises another shape. The
 person reads it as another character. `check rest` counts pixels, and the
 eyes are few of them, so it can pass while the face is wrong. Repaint the
-eye layers in the job from the drawing, keeping what they hide at rest,
-then rig (building.md, "Fixing a layer"):
+eye layers in the job from the drawing, then rig; it leaves what a lid,
+lash or shadow paints over at rest (building.md, "Fixing a layer"):
 
 ```sh
 catchlight-editor-cli character-job repaint "layers/eyelash-l" "layers/irides-l" --erode 0
@@ -223,9 +223,8 @@ the `head` clip's `head_pitch +1` and both corners, and `check seams`.
 After the eyes or face were repainted from the drawing: a grey ghost ring
 of the iris left in the white at full gaze, the iris cut on a straight
 edge, a jagged band or a skin patch over the fringe when the lid closes,
-broken seam lines along the lids on a head turn. Repaint in the job, take
-only what shows at rest, keep the white plain under the iris and the lash
-solid, and draw the `eyes` and `head` clips on the version before and the
+broken seam lines along the lids on a head turn. Repaint in the job, keep
+the white plain under the iris, and draw the `eyes` and `head` clips on the version before and the
 live model (`clip render --version`). To go back, make the layer's earlier
 version current and rig: `character-job select "layers/<tag>" <version>`
 (`get` lists them).

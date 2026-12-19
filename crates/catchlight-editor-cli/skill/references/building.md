@@ -83,8 +83,9 @@ catchlight-editor-cli character-job repaint "layers/eyelash-l" --rig
 ```
 
 `character-job repaint` gives each texel a layer shows at rest the
-drawing's colour, keeps the hidden ones, and makes the result the layer's
-current version; `--preview` only draws before and after, `--box
+drawing's colour and makes the result the layer's current version. It
+leaves hidden texels, and those another part paints over at rest (a layer
+above, even a soft edge, or a rig shadow), which its reply names; `--preview` only draws before and after, `--box
 x0,y0,x1,y1` limits it to part of the canvas. For any other fix, copy the
 layer (`character-job copy "layers/<tag>" --out layer.png`), edit it, give
 it back (`character-job give "layers/<tag>=layer.png" --rig`). `give

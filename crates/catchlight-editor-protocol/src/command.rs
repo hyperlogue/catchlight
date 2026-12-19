@@ -299,7 +299,9 @@ pub enum Command {
     },
     /// Repaint each layer `keys` names (`layers/<tag>`) with the job
     /// drawing's colour wherever it shows at rest, as the current layer
-    /// set puts it together, and give the result as that layer's new
+    /// set puts it together, and no other part paints over it at rest: no
+    /// layer above it, and none of the parts the rig paints itself, such
+    /// as its shadows. Give the result as that layer's new
     /// current version. With `preview`, change nothing and answer with a
     /// PNG of each layer before and after.
     #[serde(rename = "character_job_repaint")]

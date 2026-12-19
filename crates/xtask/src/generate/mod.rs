@@ -259,6 +259,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::PreviewPanel,
         proto::PreviewDiffers,
         proto::RepaintedLayer,
+        proto::LeftUnder,
         proto::ApiKeySource,
         proto::ImageService,
         proto::JobUnit,

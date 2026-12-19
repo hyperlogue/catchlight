@@ -448,6 +448,47 @@ pub(super) fn composed(
     set: &Set,
     max_side: usize,
 ) -> Result<Rgba8, EditorError> {
+    shown(files, set)?.composed(max_side)
+}
+
+/// A layer as it paints over those behind it.
+pub(super) struct Painting {
+    pub name: String,
+    pub xyxy: [i64; 4],
+    pub png: Vec<u8>,
+    pub blend: Blend,
+}
+
+/// `set`'s layers as [`effective`] reads them, less a layer folder's
+/// layers that are wholly clear: every layer that paints, blended or not,
+/// back to front.
+pub(super) fn painting(files: &KeptFiles, set: &Set) -> Result<Vec<Painting>, EditorError> {
+    let mut blends = BTreeMap::new();
+    if let Some(stack) = &set.stack {
+        let read = Manifest::read(&content(files, &stack.manifest)?)?;
+        for layer in read.layers {
+            let blend = (layer.opacity != Some(0.0)).then(|| layer.blend.unwrap_or(Blend::Normal));
+            blends.insert(layer.name, blend);
+        }
+    }
+    Ok(effective(files, set)?
+        .parts
+        .into_iter()
+        .filter_map(|(name, xyxy, _, png)| {
+            let blend = blends.get(&name).copied().unwrap_or(Some(Blend::Normal))?;
+            Some(Painting {
+                name,
+                xyxy,
+                png,
+                blend,
+            })
+        })
+        .collect())
+}
+
+/// `set`'s layers as [`effective`] reads them, less those a plain composite
+/// would misdraw: the layers that show in [`composed`], back to front.
+fn shown(files: &KeptFiles, set: &Set) -> Result<Effective, EditorError> {
     let mut effective = effective(files, set)?;
     let info = set
         .info
@@ -457,7 +498,7 @@ pub(super) fn composed(
     effective
         .parts
         .retain(|(name, ..)| !info.parts.get(name).is_some_and(|part| part.hidden));
-    effective.composed(max_side)
+    Ok(effective)
 }
 
 const fn size([x0, y0, x1, y1]: [i64; 4]) -> (i64, i64) {

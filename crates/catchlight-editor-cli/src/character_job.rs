@@ -116,8 +116,11 @@ pub enum JobCmd {
     },
     /// Repaint layers from the drawing: each texel a layer shows at rest,
     /// as the current layer set puts it together, takes the drawing's
-    /// colour, and every hidden texel stays as it is. Each result becomes
-    /// that layer's current version; prints the texels changed per layer.
+    /// colour, and every hidden texel stays as it is. So does a texel
+    /// another part paints over at rest: a layer above, even its soft edge,
+    /// or a shadow the rig draws. Each result becomes that layer's current
+    /// version; prints the texels changed per layer and the parts over
+    /// those left.
     Repaint {
         /// The layers, as `layers/<tag>`.
         #[arg(required = true, value_name = "KEY")]
@@ -1098,6 +1101,20 @@ pub fn describe(body: &ResponseBody) -> String {
                     Some(version) => writeln!(out, "; version {version} is current"),
                     None => writeln!(out),
                 };
+                if layer.left > 0 {
+                    let under: Vec<&str> = layer
+                        .under
+                        .iter()
+                        .take(3)
+                        .map(|u| u.part.as_str())
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "  left {} texels under {}",
+                        layer.left,
+                        under.join(", ")
+                    );
+                }
             }
             out
         }

@@ -573,7 +573,9 @@ class CharacterJobFileGet:
 class CharacterJobRepaint:
     """Repaint each layer `keys` names (`layers/<tag>`) with the job
     drawing's colour wherever it shows at rest, as the current layer
-    set puts it together, and give the result as that layer's new
+    set puts it together, and no other part paints over it at rest: no
+    layer above it, and none of the parts the rig paints itself, such
+    as its shadows. Give the result as that layer's new
     current version. With `preview`, change nothing and answer with a
     PNG of each layer before and after.
     """
@@ -9103,9 +9105,24 @@ class RepaintedLayer:
     shown: int
     # Of those, the ones whose colour changed.
     changed: int
+    # Texels that would show but were left as they are, because another
+    # part paints over them at rest: a layer above, or a part the rig
+    # paints itself.
+    left: int = 0
+    # The parts over the texels left, most texels first.
+    under: list[LeftUnder] = field(default_factory=list)
     # The layer's version now current; absent for a preview, or when
     # nothing changed.
     version: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class LeftUnder:
+    """Texels a repaint left under one part."""
+
+    # A layer's tag, or a model part's Id.
+    part: str
+    texels: int
 
 
 class ApiKeySource(StrEnum):
@@ -10168,6 +10185,7 @@ __all__ = [
     "PreviewPanel",
     "PreviewDiffers",
     "RepaintedLayer",
+    "LeftUnder",
     "ApiKeySource",
     "ImageService",
     "JobUnit",

@@ -103,6 +103,31 @@ pub fn garment_shadow(tag: &str) -> Option<&str> {
         .filter(|garment| is_garment(garment))
 }
 
+/// Of [`GENERATED`], the pieces the rig cuts from a layer rather than
+/// paints itself.
+const CUT: [&str; 7] = [
+    "trouser-l",
+    "trouser-r",
+    "eyelash-bottom-l",
+    "eyelash-bottom-r",
+    "mouth-upper",
+    "mouth-lower",
+    "mouth-rim",
+];
+
+/// Whether the rig paints a part named `name` itself, cut from no layer:
+/// a shadow, gloss, blush, crease or the mouth's inside, or a copy of one
+/// named after it, such as `face-shadow-chest`.
+#[must_use]
+pub fn is_painted_by_rig(name: &str) -> bool {
+    let painted = |name: &str| {
+        let tag = norm(name);
+        (GENERATED.contains(&tag.as_str()) && !CUT.contains(&tag.as_str()))
+            || garment_shadow(&tag).is_some()
+    };
+    painted(name) || name.match_indices('-').any(|(at, _)| painted(&name[..at]))
+}
+
 pub(crate) fn fold(name: &str) -> String {
     name.split(|c: char| matches!(c, '-' | '_') || c.is_whitespace())
         .filter(|word| !word.is_empty())
@@ -128,6 +153,21 @@ pub fn norm(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rig_paints_shadows_and_their_copies_and_cuts_the_rest() {
+        for name in [
+            "face-shadow",
+            "face-shadow-chest",
+            "topwear-cast-shadow-front-l",
+            "front-hair-gloss",
+        ] {
+            assert!(is_painted_by_rig(name), "{name}");
+        }
+        for name in ["face", "neck", "mouth-upper", "trouser-l", "hand-l-front"] {
+            assert!(!is_painted_by_rig(name), "{name}");
+        }
+    }
 
     #[test]
     fn names_fold_to_their_tag() {

@@ -993,10 +993,27 @@ pub struct RepaintedLayer {
     pub shown: u64,
     /// Of those, the ones whose colour changed.
     pub changed: u64,
+    /// Texels that would show but were left as they are, because another
+    /// part paints over them at rest: a layer above, or a part the rig
+    /// paints itself.
+    #[serde(default)]
+    pub left: u64,
+    /// The parts over the texels left, most texels first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<LeftUnder>,
     /// The layer's version now current; absent for a preview, or when
     /// nothing changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
+}
+
+/// Texels a repaint left under one part.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LeftUnder {
+    /// A layer's tag, or a model part's Id.
+    pub part: String,
+    pub texels: u64,
 }
 
 /// A labelled picture within a preview's PNG.
