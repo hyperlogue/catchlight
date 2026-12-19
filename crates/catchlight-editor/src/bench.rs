@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use catchlight_editor_server::Editor;
 use catchlight_editor_workbench::{Grants, SystemClock, Workbench};
-use catchlight_ui::gpui::{App, AppContext as _, Context, Entity, SystemNotification, Task};
+use catchlight_ui::gpui::{
+    App, AppContext as _, Context, Entity, ScrollHandle, SystemNotification, Task,
+};
 
 use crate::wake::WakeTimer;
 use crate::watch::Shown;
@@ -22,6 +24,9 @@ pub struct Bench {
     timer_task: Option<Task<()>>,
     shown: Shown,
     sound: crate::sound::Sound,
+    /// The right panel's scrolling, which the Review panel moves to bring
+    /// a comment form into view.
+    side_scroll: ScrollHandle,
     _waking: Task<()>,
 }
 
@@ -80,6 +85,7 @@ impl Bench {
                 timer_task: None,
                 shown: Shown::default(),
                 sound: crate::sound::Sound::default(),
+                side_scroll: ScrollHandle::new(),
                 _waking: waking,
             }
         })
@@ -104,6 +110,11 @@ impl Bench {
         let result = action(&mut self.workbench);
         self.pump(cx);
         result
+    }
+
+    #[must_use]
+    pub fn side_scroll(&self) -> ScrollHandle {
+        self.side_scroll.clone()
     }
 
     /// The panel views the window shows, shared by the window and the

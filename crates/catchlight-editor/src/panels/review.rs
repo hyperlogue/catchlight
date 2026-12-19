@@ -2,7 +2,7 @@
 //! resolved threads with their comments and replies, the composer with its
 //! images, and the markup editor over an image being attached.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -63,6 +63,10 @@ pub struct View {
     /// Where the image being marked up was last laid out, in the window.
     markup_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     marking: bool,
+    /// Where each comment form was last laid out, in the window.
+    forms: Rc<RefCell<HashMap<DraftAt, Bounds<Pixels>>>>,
+    /// The last form opened that was brought into view.
+    revealed: u64,
     watch: super::Watch<Shown>,
 }
 
@@ -84,6 +88,8 @@ impl View {
             sizes: HashMap::new(),
             markup_at: Rc::default(),
             marking: false,
+            forms: Rc::default(),
+            revealed: 0,
         }
     }
 
@@ -111,6 +117,52 @@ impl View {
         let focus = field.clone();
         cx.defer_in(window, move |_, window, cx| focus.focus(window, cx));
         field
+    }
+
+    /// Keeps where the form `at` is laid out, for [`Self::reveal`].
+    fn placed(&self, at: DraftAt) -> impl IntoElement {
+        let forms = self.forms.clone();
+        canvas(
+            move |bounds, _, _| {
+                forms.borrow_mut().insert(at, bounds);
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// Scrolls the right panel, once the form `at` is laid out, the least
+    /// that shows it whole, its top first when it is taller than the
+    /// panel; and focuses its field.
+    fn reveal(&self, at: DraftAt, field: Option<TextAreaState>, window: &mut Window) {
+        let (forms, bench) = (self.forms.clone(), self.bench.clone());
+        window.on_next_frame(move |window, cx| {
+            if let Some(form) = forms.borrow().get(&at).copied() {
+                let scroll = bench.read(cx).side_scroll();
+                let shown = scroll.bounds();
+                let offset = scroll.offset();
+                let mut y = offset.y;
+                let below = form.bottom() - shown.bottom();
+                if below > px(0.0) {
+                    y -= below;
+                }
+                let above = shown.top() - (form.top() + (y - offset.y));
+                if above > px(0.0) {
+                    y += above;
+                }
+                let y = y.clamp(-scroll.max_offset().y, px(0.0));
+                if y != offset.y {
+                    scroll.set_offset(point(offset.x, y));
+                }
+            }
+            if let Some(field) = field {
+                field.focus(window, cx);
+            }
+            window.refresh();
+        });
     }
 
     fn header(&self, panel: &ReviewPanel, cx: &mut Context<Self>) -> Div {
@@ -330,7 +382,9 @@ impl View {
         };
         let can_submit = composer.attachments.can_submit(&field.value(cx));
         column()
+            .relative()
             .gap(px(8.0))
+            .child(self.placed(DraftAt::Composer))
             .child(targets)
             .children(
                 composer
@@ -1080,7 +1134,9 @@ impl View {
                     .clone();
                 let can_submit = reply.attachments.can_submit(&field.value(cx));
                 column()
+                    .relative()
                     .gap(px(6.0))
+                    .child(self.placed(DraftAt::Reply(thread)))
                     .child(Label::new(reply.field.clone()).small(true).color(t.text_secondary))
                     .child(TextArea::new(&field).on_submit(cx.listener(
                         move |this, text: &SharedString, window, cx| {
@@ -1467,6 +1523,16 @@ impl Render for View {
         }
         if let Some((image, view)) = &markup {
             body = body.child(self.markup(image, view, &mut seen, window, cx));
+        }
+        if let Some(reveal) = panel.reveal
+            && reveal.count > self.revealed
+        {
+            self.revealed = reveal.count;
+            let field = match reveal.at {
+                DraftAt::Composer => self.composer.clone(),
+                DraftAt::Reply(thread) => self.replies.get(&thread).cloned(),
+            };
+            self.reveal(reveal.at, field, window);
         }
         let gone: Vec<PictureKey> = self
             .pictures

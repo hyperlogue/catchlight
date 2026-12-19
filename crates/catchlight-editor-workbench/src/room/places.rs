@@ -233,6 +233,7 @@ impl Workbench {
             .panels_mut()
             .review;
         state.placing = Some(place);
+        state.reveal(crate::panels::review::DraftAt::Composer);
         self.follow_spots();
         Ok(())
     }

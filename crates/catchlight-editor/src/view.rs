@@ -550,11 +550,12 @@ impl Shell {
             window,
             cx,
         );
-        let mut body = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(ScrollArea::new("right-scroll").size_full().child(view));
+        let mut body = div().relative().flex_1().min_h_0().child(
+            ScrollArea::new("right-scroll")
+                .handle(self.bench.read(cx).side_scroll())
+                .size_full()
+                .child(view),
+        );
         if shown.workspace.side_inert {
             // A saved version on show holds the panel: it shows, and takes
             // nothing.

@@ -2070,3 +2070,45 @@ fn a_threads_box_is_drawn_where_show_plays_a_reply_on_a_replay() {
         assert_eq!(spots, [want], "drawn on {which:?} of the compare");
     }
 }
+
+#[test]
+fn whatever_opens_a_comment_form_asks_the_panel_to_bring_it_into_view() {
+    use catchlight_editor_workbench::panels::review::DraftAt;
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    let reveal = |wb: &Workbench| wb.review_panel(session).unwrap().reveal;
+    assert_eq!(reveal(wb), None);
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+
+    // "Comment at", again while it is open, then a press.
+    wb.comment_at_playhead(session).unwrap();
+    let first = reveal(wb).unwrap();
+    assert_eq!(first.at, DraftAt::Composer);
+    wb.comment_at_playhead(session).unwrap();
+    let again = reveal(wb).unwrap();
+    assert!(again.count > first.count, "the same composer again");
+    let at = middle(wb, session);
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    let pressed = reveal(wb).unwrap();
+    assert!(pressed.count > again.count, "a press");
+
+    // Choosing another target in the open composer moves nothing.
+    wb.compose(session, Some(ReviewTarget::Model)).unwrap();
+    assert_eq!(reveal(wb), Some(pressed));
+
+    // "Comment on …", once closed.
+    wb.compose(session, None).unwrap();
+    wb.comment_on_selection(session).unwrap();
+    let commented = reveal(wb).unwrap();
+    assert!(commented.count > pressed.count, "Comment on");
+    let thread = wb.submit_comment(session, "Here").unwrap();
+
+    wb.open_reply(session, thread).unwrap();
+    let reply = reveal(wb).unwrap();
+    assert_eq!(reply.at, DraftAt::Reply(thread));
+    assert!(reply.count > commented.count);
+}

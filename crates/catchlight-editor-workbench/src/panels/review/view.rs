@@ -458,6 +458,9 @@ pub struct ReviewPanel {
     /// While the composer is closed.
     pub new_comment: Option<NewComment>,
     pub composer: Option<ComposerView>,
+    /// The comment form opened last, to scroll into view whole with its
+    /// field focused.
+    pub reveal: Option<super::Reveal>,
     /// The tab's threads, most recently commented first.
     pub threads: Vec<ThreadCard>,
     pub empty: Option<&'static str>,
@@ -817,6 +820,7 @@ impl Workbench {
                     .is_none_or(|place| place.nudge.is_none());
                 view
             }),
+            reveal: state.reveal,
             empty: (threads.is_empty() && state.composing.is_none()).then_some(
                 if state.tab == ThreadStatus::Open {
                     "Select anything in the model and leave a comment. Send them together when \

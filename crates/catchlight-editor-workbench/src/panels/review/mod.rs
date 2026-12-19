@@ -70,6 +70,15 @@ pub enum DraftAt {
     Reply(ThreadId),
 }
 
+/// A comment form just opened, for the panel to bring into view with its
+/// field focused; `count` moves each time one opens, the same form again
+/// too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reveal {
+    pub at: DraftAt,
+    pub count: u64,
+}
+
 /// A comment image's bytes, fetched from the host on a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageState {
@@ -100,6 +109,8 @@ pub struct State {
     pub(crate) replies: Vec<(ThreadId, Draft)>,
     pub(crate) marking: Option<Marking>,
     pub(crate) images: HashMap<u64, ImageState>,
+    /// The form opened last, to bring into view.
+    pub(crate) reveal: Option<Reveal>,
 }
 
 impl Default for State {
@@ -115,6 +126,7 @@ impl Default for State {
             replies: Vec::new(),
             marking: None,
             images: HashMap::new(),
+            reveal: None,
         }
     }
 }
@@ -160,6 +172,12 @@ impl State {
                 .find(|(t, _)| *t == thread)
                 .map(|(_, d)| d),
         }
+    }
+
+    /// `at` just opened: the panel brings it into view.
+    pub(crate) fn reveal(&mut self, at: DraftAt) {
+        let count = self.reveal.map_or(1, |r| r.count + 1);
+        self.reveal = Some(Reveal { at, count });
     }
 
     /// Closes a comment being written, and its markup.
@@ -356,7 +374,10 @@ impl Workbench {
         match target {
             Some(target) => match &mut state.composing {
                 Some((aim, _)) => *aim = target,
-                None => state.composing = Some((target, Draft::default())),
+                None => {
+                    state.composing = Some((target, Draft::default()));
+                    state.reveal(DraftAt::Composer);
+                }
             },
             None => {
                 state.close(DraftAt::Composer);
@@ -379,7 +400,9 @@ impl Workbench {
             return self.comment_at_playhead(session);
         }
         let target = self.shown_target(session);
-        self.compose(session, Some(target))
+        self.compose(session, Some(target))?;
+        self.review_state(session)?.reveal(DraftAt::Composer);
+        Ok(())
     }
 
     /// Shows the open or the resolved threads.
@@ -540,6 +563,7 @@ impl Workbench {
         if !state.replies.iter().any(|(t, _)| *t == thread) {
             state.replies.push((thread, Draft::default()));
         }
+        state.reveal(DraftAt::Reply(thread));
         Ok(())
     }
 
