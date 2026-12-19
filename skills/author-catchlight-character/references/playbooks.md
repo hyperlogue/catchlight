@@ -121,8 +121,7 @@ Brows under an opaque fringe leave angry and sad to the lids; brows over
 it read as bars painted on the hair. Keep the brows where the drawing puts
 them. When the drawing shows them through the fringe, or the person asks
 for brows that show, draw a copy of each over the fringe while it moves.
-Otherwise offer it as an option, one version with and one without. Keep
-the copy in `after-rig.sh` (SKILL.md step 6), since a rig drops it.
+Otherwise offer it as an option, one version with and one without.
 
 The copy draws the brow's own paint, so its strength is the opacity `A`
 it is keyed to: start at 0.85 under dark hair, 0.5 under light hair, and
@@ -131,7 +130,8 @@ through the fringe. A `--tint` below 1 darkens it into a bar.
 
 ```sh
 A=0.85                                                      # 0.5 under light hair
-N=$(catchlight-editor-cli node duplicate eyebrow-l | awk '{print $2}')
+N=eyebrow-l-over
+catchlight-editor-cli node duplicate eyebrow-l --as $N
 catchlight-editor-cli node set $N --z-order 0.5             # above every hair part's z in `node tree`
 catchlight-editor-cli mask delete $N --index 0              # the copy keeps the brow's face mask
 catchlight-editor-cli binding add --param brow_left_inner_height --node $N --target opacity --keys '[[0,0.5,1]]'
@@ -165,15 +165,11 @@ catchlight-editor-cli --note "livelier hair for the brief" tuning update hair.js
 ```
 
 For one group (a fringe, a ponytail), change its strands' motion
-responses: each strand's first bend, `motion/<group>_strand_<n>_bend_1`
-(`node tree | grep motion_response` lists them), takes the inputs. Read
-it, scale it, set it back:
+responses, `motion/<group>_strand_<n>_bend_<m>`, all at once: `xF`
+multiplies, `+=F` and `-=F` add, and `--dry-run` lists without changing:
 
 ```sh
-catchlight-editor-cli node info motion/front_hair_strand_2_bend_1 --json > bend.json
-# save its body.node.motion_response as response.json, with inputs[].gain,
-# period_s and damping_ratio changed
-catchlight-editor-cli --note "livelier fringe" node response motion/front_hair_strand_2_bend_1 response.json
+catchlight-editor-cli --note "livelier fringe" node response 'motion/front_hair_strand_*' --gain x1.7 --period x1.15 --damping -=0.13
 ```
 
 Gain is how far it swings, the period how slowly, and a lower damping
@@ -181,8 +177,7 @@ ratio lets it overshoot more. What worked: a fringe at gain x1.7, period
 x1.15, damping -0.13; a ponytail at gain x4, period x1.5, damping 0.35.
 For noodly hair go the other way. Hair that should swing on its own but
 has no strands (a ponytail painted into the back hair, an ahoge) needs
-its own layer in the job; the rig then gives it strands. A rig carries the
-tuning choice but not response edits. Check: the `motion` clip's lagging
+its own layer in the job; the rig then gives it strands. Check: the `motion` clip's lagging
 moments with and without `--still`, and `check motion` for jitter and hair
 that never settles.
 
@@ -250,9 +245,8 @@ garment. Give the job layers with the arm cut into upper arm, forearm
 and hand on each side, with the joints, then rig again:
 
 ```sh
-catchlight-editor-cli character-job give layers/ arm-layers   # a layer folder with layers.json
-catchlight-editor-cli character-job rig
+catchlight-editor-cli character-job give layers/=arm-layers --rig   # a layer folder with layers.json
 ```
 
-The paid `body` and `face` units split the drawing into such pieces. The rig carries your zones, landmarks, limits, tuning and
-expressions onto the new pieces; redo what its reply lists as not carried.
+The paid `body` and `face` units split the drawing into such pieces. The rig keeps your edits on the new pieces by Id; redo what its reply
+lists as not kept.

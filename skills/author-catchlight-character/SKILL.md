@@ -146,11 +146,12 @@ question you will ask.
 ### 6. Fix
 
 Fix layers first, all of a round's in one rig, then tuning, then edits by
-hand. The rig's reply lists what it carried and what it did not. Keep each
-edit it does not carry (a node copy and its bindings, a hair response, a
-deform edit, a param default) as a command in `after-rig.sh`, and run that
-after every rig. A tuning choice the new rig no longer offers becomes the
-nearest it does; say so if the person chose it. `--replace-hand-edits`
+hand. `character-job give "layers/<tag>=PATH" … --rig` gives the layers,
+rigs and checks the rest pose. A rig keeps every edit made by hand, by Id;
+its reply counts what it kept and lists what it could not keep, and
+`--json` gives each of those with an `edit` batch that redoes it. A tuning
+choice the new rig no longer offers becomes the nearest it does; say so if
+the person chose it. `--replace-hand-edits`
 starts clean. Give every edit a `--note`: the person
 reads the notes as what changed.
 

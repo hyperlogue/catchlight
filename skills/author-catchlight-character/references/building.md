@@ -73,8 +73,8 @@ drawing's colour, keeps the hidden ones, and makes the result the layer's
 current version; `--preview` only draws before and after, `--box
 x0,y0,x1,y1` limits it to part of the canvas. For any other fix, copy the
 layer (`character-job copy "layers/<tag>" --out layer.png`), edit it, give
-it back (`character-job give "layers/<tag>" layer.png`) and rig. `give
-layers/ <folder>` replaces the whole set with a PSD, a See-through folder
+it back (`character-job give "layers/<tag>=layer.png" --rig`). `give
+layers/=<folder>` replaces the whole set with a PSD, a See-through folder
 or a layer folder. A texture you gave a part in the model (`texture add`)
 survives a re-rig while the rig draws that part as before, and the copies
 the rig cuts from it (an arm's reach and front pieces) are rebuilt from
@@ -87,7 +87,7 @@ into lips with a cavity, teeth and tongue; without closed eyes it closes
 the drawn lids. For drawn art, run the paid units `mouth_sheet`,
 `closed_eyes` and `head_graph` (the head's turn and nod fitted to a drawn
 grid of head poses), or give pictures the person has: `character-job give
-mouth_sheet mouths.png`. Fitting a head graph needs a 39 MB face landmark
+mouth_sheet=mouths.png`. Fitting a head graph needs a 39 MB face landmark
 model: the editor asks the person before downloading it, so an unattended
 run needs it cached, or a local copy named by `CATCHLIGHT_HRNETV2`.
 

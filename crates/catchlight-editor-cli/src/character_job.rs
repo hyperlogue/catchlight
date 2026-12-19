@@ -152,15 +152,14 @@ pub enum JobCmd {
     /// undoable edit. Layers are enough: without mouth shapes or closed
     /// eyes the rig opens the drawn mouth and closes the drawn lids. A
     /// model with anything in it is first saved as an automatic version,
-    /// unless one holds it already. What was set by hand since the last rig
-    /// is set again on the new one, by name: tuning selections (a choice
-    /// the rig no longer offers becomes the nearest it does), control
-    /// mappings and their stops, zones, landmarks (pinned again to the
-    /// nearest vertex of the same part), expressions, visemes and textures
-    /// given to parts, with the copies the rig derives from them. The reply
-    /// lists what was carried and what was not, such as a mesh edit, to do
-    /// again. First says how long the last rig took on this model, then
-    /// each stage as it begins.
+    /// unless one holds it already. Every edit made by hand since the last
+    /// rig is set again on the new one where its target is there by Id; a
+    /// hand edit wins over the rig's own change to the same field. Deform
+    /// offsets and mesh edits are kept only where the rig made the same
+    /// mesh. The reply counts what was kept and what was not; `--json`
+    /// gives each with the `edit` batch that redoes it. Rigging again with
+    /// nothing changed leaves the model as it was. First says how long the
+    /// last rig took on this model, then each stage as it begins.
     Rig {
         /// Carry nothing set by hand: start clean.
         #[arg(long = "replace-hand-edits")]
