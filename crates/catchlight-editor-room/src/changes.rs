@@ -2,7 +2,7 @@
 //! its version and the round before, from the versions' diff and the notes
 //! of the edits between them.
 
-use catchlight_editor_protocol::{EditHistoryEntry, ReviewAuthor, VersionInfo};
+use catchlight_editor_protocol::{EditHistoryEntry, ReviewAuthor};
 use serde::Serialize;
 
 use super::{Facts, Viewer};
@@ -65,18 +65,14 @@ pub fn author_name(author: Option<&ReviewAuthor>, viewer: Option<&Viewer>) -> St
 /// saved on its own are no rounds.
 #[must_use]
 pub fn round_pair(facts: &Facts<'_>) -> Option<(u64, u64)> {
-    pair_of(&facts.rounds())
-}
-
-fn pair_of(rounds: &[&VersionInfo]) -> Option<(u64, u64)> {
-    let round = rounds
-        .iter()
-        .rev()
-        .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))?;
-    let older = || rounds.iter().rev().filter(|v| v.version < round.version);
-    let previous = older()
-        .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))
-        .or_else(|| older().next())?;
+    let round = facts.round_card_version()?;
+    let previous = facts.presented_before(Some(round.version)).or_else(|| {
+        facts
+            .rounds()
+            .into_iter()
+            .rev()
+            .find(|v| v.version < round.version)
+    })?;
     Some((previous.version, round.version))
 }
 

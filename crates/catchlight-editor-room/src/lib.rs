@@ -62,13 +62,33 @@ impl<'a> Facts<'a> {
             .collect()
     }
 
-    /// The newest round an agent saved: the one the round card shows.
+    /// The newest round an agent saved: the one the round card shows. Once
+    /// any round has review clips, only one with clips of its own counts,
+    /// so the takes an agent saves to offer as options, or a fix it saves
+    /// before replaying its clips, leave the card on the round it presented.
     #[must_use]
     pub fn round_card_version(&self) -> Option<&'a VersionInfo> {
-        self.rounds()
+        self.presented_before(None)
+    }
+
+    /// As [`Self::round_card_version`], among the versions older than
+    /// `version` when given.
+    #[must_use]
+    pub fn presented_before(&self, version: Option<u64>) -> Option<&'a VersionInfo> {
+        let by_agent: Vec<&'a VersionInfo> = self
+            .rounds()
             .into_iter()
+            .filter(|v| version.is_none_or(|newer| v.version < newer))
+            .filter(|v| matches!(v.author, ReviewAuthor::Agent { .. }))
+            .collect();
+        let with_clips =
+            |v: &&&'a VersionInfo| self.clips.iter().any(|c| c.version == Some(v.version));
+        by_agent
+            .iter()
             .rev()
-            .find(|v| matches!(v.author, ReviewAuthor::Agent { .. }))
+            .find(with_clips)
+            .or_else(|| by_agent.last())
+            .copied()
     }
 
     #[must_use]

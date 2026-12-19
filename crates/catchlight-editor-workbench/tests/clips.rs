@@ -1055,6 +1055,56 @@ fn show_with_a_version_to_compare_plays_the_span_on_both_in_step() {
 }
 
 #[test]
+fn takes_saved_to_offer_as_options_leave_the_card_on_the_round() {
+    let (mut bench, session, _dir) = lan();
+    let round = save_version(&mut bench, session, "first pass");
+    let a = save_version(&mut bench, session, "take A");
+    assert_eq!(
+        bench.workbench.round_card(session).unwrap().version,
+        a,
+        "with no clips anywhere, the newest saved is the round"
+    );
+    put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(round),
+        None,
+        Vec::new(),
+    );
+    let b = save_version(&mut bench, session, "take B");
+    body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: claude(),
+        body: "Which swing?".into(),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version: None,
+        place: None,
+        options: vec![a, b],
+    }));
+    bench.workbench.pump();
+    let card = bench.workbench.round_card(session).unwrap();
+    assert_eq!(card.version, round);
+    assert_eq!(card.questions.len(), 1);
+
+    let next = save_version(&mut bench, session, "round 2");
+    assert_eq!(bench.workbench.round_card(session).unwrap().version, round);
+    put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(next),
+        None,
+        Vec::new(),
+    );
+    bench.workbench.pump();
+    assert_eq!(bench.workbench.round_card(session).unwrap().version, next);
+}
+
+#[test]
 fn choosing_an_option_shows_it_against_the_other_before_a_pick() {
     let (mut bench, session, _dir) = lan();
     bench.workbench.place_viewport([800, 600], 1.0);
