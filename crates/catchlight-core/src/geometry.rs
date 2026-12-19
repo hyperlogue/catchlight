@@ -54,6 +54,13 @@ impl<'a> EvaluatedGeometry<'a> {
             .is_some_and(|idx| self.puppet.is_visible(idx))
     }
 
+    /// The opacity a part or composite is drawn with in this frame; `None`
+    /// for any other node.
+    #[must_use]
+    pub fn opacity(&self, node: &NodeId) -> Option<f32> {
+        self.puppet.opacity(self.puppet.node_idx(node)?)
+    }
+
     /// Empty meshes are valid.
     pub fn mesh(&self, node: &NodeId) -> Result<EvaluatedMesh<'a>, GeometryError> {
         let idx = self

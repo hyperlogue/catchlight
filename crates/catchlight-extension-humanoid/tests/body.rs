@@ -122,6 +122,25 @@ fn a_marked_head_follows_the_pose() {
 }
 
 #[test]
+fn a_part_drawn_fully_transparent_widens_no_zone() {
+    let mut model = figure();
+    let mut mask = ModelPart::new(rect([-4.0, 6.0], [4.0, 12.0]));
+    mask.opacity = 0.0;
+    model
+        .add_node_with_id(
+            nid("mask"),
+            &nid("top"),
+            ModelNode::new("mask", ModelNodeKind::Part(mask)),
+        )
+        .unwrap();
+    authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("top")], KNOWN).unwrap();
+    assert_eq!(
+        Body::at_rest(&model).unwrap().head,
+        Some(b([-1.0, 8.0], [1.0, 11.0]))
+    );
+}
+
+#[test]
 fn a_marked_group_covers_every_part_under_it_and_a_list_covers_them_all() {
     let mut model = figure();
     authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("top")], KNOWN).unwrap();

@@ -318,14 +318,15 @@ fn parts_under(model: &Model, nodes: &[NodeId]) -> Vec<NodeId> {
 }
 
 /// The world positions of the vertices a triangle of `parts` draws, as in
-/// a mesh's own bounds; non-finite ones are skipped.
+/// a mesh's own bounds; non-finite ones are skipped, as is a part drawn
+/// fully transparent, such as a mask.
 fn drawn_points<'a>(
     geometry: &'a EvaluatedGeometry,
     parts: &[NodeId],
 ) -> Result<impl Iterator<Item = Vec2> + 'a, GeometryError> {
     let mut points = Vec::new();
     for id in parts {
-        if !geometry.is_visible(id) {
+        if !geometry.is_visible(id) || geometry.opacity(id).is_some_and(|o| o <= 0.0) {
             continue;
         }
         let mesh = geometry.mesh(id)?;

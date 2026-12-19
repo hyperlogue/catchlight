@@ -253,7 +253,10 @@ fn drawn(model: &Model, geometry: &EvaluatedGeometry, nodes: &[NodeId]) -> Optio
             continue;
         };
         stack.extend(node.children().iter().cloned());
-        if !matches!(node.kind, ModelNodeKind::Part(_)) || !geometry.is_visible(&id) {
+        if !matches!(node.kind, ModelNodeKind::Part(_))
+            || !geometry.is_visible(&id)
+            || geometry.opacity(&id).is_some_and(|o| o <= 0.0)
+        {
             continue;
         }
         let Ok(mesh) = geometry.mesh(&id) else {
