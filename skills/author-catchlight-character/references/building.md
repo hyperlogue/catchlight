@@ -53,7 +53,7 @@ full format. A See-through export paints each arm whole, sleeve to
 fingertips, on its `handwear` layer; the rig cuts it into upper arm,
 forearm and hand itself. When the rig's reply has a note that an arm is
 only a hand, give a layer folder with the arm pieces cut apart
-(signatures.md, "The arms do not move").
+(playbooks.md, "The arms do not move").
 
 ## Fixing a layer
 

@@ -30,7 +30,7 @@ its mapping reaches; what the model lacks is left out.
 | `motion` | quick steps, each left to settle | hair and clothes lag, swing and settle without jitter |
 | `idle` | the model's `idle` animation, or breathing, blinking and glancing | alive without drifting |
 
-signatures.md says which moment of which clip shows each common failure.
+playbooks.md says which moment of which clip shows each common fault.
 
 ## The use clip and talk clips
 
