@@ -64,28 +64,46 @@ catchlight-editor-cli check rest --sheet rest.png
 catchlight-editor-cli check seams --sheet seams.png
 ```
 
-Then save the round and write its clips, as
-[clips.md](references/clips.md) describes:
+Your image reader shrinks a large picture, and a lash line, a seam or a
+hole in a layer is lost: keep every picture you open near a megapixel,
+four cells of 512 at most.
+
+**Rest, tile by tile.**
+
+```sh
+uv run scripts/rest_tiles.py --out tiles
+```
+
+(`uv` fetches its Pillow and NumPy; without `uv`, install those and run
+it with `python`.) It copies the drawing, draws the rest pose on its canvas
+and cuts both into tiles: the drawing, the model and their difference at the drawing's
+size, most different first. Open every tile. Every line `check rest`
+prints is a place to look, warn or pass. Fix each difference in the job
+(building.md, "Fixing a layer"), all in one rig.
+
+**Motion, in close-up.** Save a draft (`version save -l draft`) and run
+`review clip standard`, which prints each clip's moments. Draw them four
+to a sheet on the live model (`clip render --clip <id> --times a,b,c,d
+--size 512x512`), with `--focus face` for the eyes, visemes and
+expressions clips, `--focus head` for the head sweep, and each lagging
+moment of `motion` with and without `--still`. Open every sheet beside
+[playbooks.md](references/playbooks.md) and apply the fix for each fault
+it names.
+
+Then remove the draft's clips (`review clip remove <id>`) and save the
+round, with its clips as [clips.md](references/clips.md) describes:
 
 ```sh
 catchlight-editor-cli version save -l "Round 1" -m "<one line>" --key round-1
 catchlight-editor-cli review clip standard
 catchlight-editor-cli review clip use --sound line.wav
-catchlight-editor-cli check all --version 1 --sheet checks.png
+catchlight-editor-cli check all --version <N> --sheet checks.png
 ```
 
-`line.wav` is a line the character might say in its use; clips.md says how
-to make one. `check all` runs every check over every frame of the
-version's clips and keeps what it finds on the round card; each problem
-names its clip, and a check it skipped says why. `check rest` judges the
-face, eyes, brows and mouth alone as well as the whole body: a fail there
-is a redrawn feature, however small its share of the body. Meanwhile draw each clip's review
-sheet with the `clip render` line `standard` printed, and look at every
-cell against [signatures.md](references/signatures.md), the failures people
-named most. For a fail, or a signature you see, fix it, save the next
-version, `review clip replay <clip>...` and check again. Done when `check
-all` shows no fail, every warn has a reason you will give, and you have
-looked at every clip.
+`line.wav` is a line the character might say in its use; clips.md says
+how to make one. Done when you have opened every tile and every close-up
+of the model as it now stands, each fault you saw is fixed or written down
+with what you tried, and `check all` shows no fail.
 
 ### 4. Present
 
