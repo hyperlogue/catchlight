@@ -223,7 +223,7 @@ impl<'a> Names<'a> {
                 }
             }
             EditOp::ClipSet { clip } => {
-                out.push(self.on_model(format!("set the clip {}", clip.name)))
+                out.push(self.on_model(format!("set the clip {}", clip.name)));
             }
             EditOp::ClipRemove { name } => {
                 out.push(self.on_model(format!("removed the clip {name}")));

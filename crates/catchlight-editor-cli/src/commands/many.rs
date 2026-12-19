@@ -507,7 +507,7 @@ pub fn tree_get(cli: &Cli, stream: &mut Transport, parts: bool, fields: &[String
 /// several requests.
 #[cfg(test)]
 #[cfg(unix)]
-pub(crate) mod fake {
+pub mod fake {
     use std::io::{BufRead, BufReader, Write};
 
     use catchlight_editor_protocol::{Command, Request, ResponseBody};
@@ -519,7 +519,7 @@ pub(crate) mod fake {
 
     /// Runs the CLI with `args` against an editor answering each command
     /// with `answer`; the exit code and the commands it received.
-    pub(crate) fn run(
+    pub fn run(
         args: &[&str],
         mut answer: impl FnMut(&Command) -> ResponseBody + Send + 'static,
     ) -> (i32, Vec<Command>) {

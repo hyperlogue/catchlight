@@ -204,6 +204,8 @@ mod tests {
     use catchlight_editor_protocol::{Command, NodeId};
     use clap::Parser;
 
+    use crate::commands::many::Amount;
+
     #[test]
     fn command_json_stops_reading_at_the_input_limit() {
         let mut source = std::io::repeat(b' ').take(u64::MAX);
@@ -565,6 +567,12 @@ mod tests {
         if let Ok(Some(v)) = matches.try_get_one::<[f32; 4]>(id) {
             return v.to_vec();
         }
+        if let Ok(Some(v)) = matches.try_get_one::<[Amount; 2]>(id) {
+            return v.iter().map(|a| a.of(0.0)).collect();
+        }
+        if let Ok(Some(v)) = matches.try_get_one::<[Amount; 3]>(id) {
+            return v.iter().map(|a| a.of(0.0)).collect();
+        }
         if let Ok(Some(c)) = matches.try_get_one::<Camera>(id) {
             return vec![c.center[0], c.center[1], c.height];
         }
@@ -600,6 +608,8 @@ mod tests {
                 TypeId::of::<[f32; 3]>(),
                 TypeId::of::<[f32; 4]>(),
                 TypeId::of::<Camera>(),
+                TypeId::of::<[Amount; 2]>(),
+                TypeId::of::<[Amount; 3]>(),
             ];
             for arg in command.get_arguments() {
                 let name = format!("{} --{}", path.join(" "), arg.get_id());
