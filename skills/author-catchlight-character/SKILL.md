@@ -68,18 +68,12 @@ Your image reader shrinks a large picture, and a lash line, a seam or a
 hole in a layer is lost: keep every picture you open near a megapixel,
 four cells of 512 at most.
 
-**Rest, tile by tile.**
-
-```sh
-uv run scripts/rest_tiles.py --out tiles
-```
-
-(`uv` fetches its Pillow and NumPy; without `uv`, install those and run
-it with `python`.) It copies the drawing, draws the rest pose on its
-canvas and cuts both into tiles: the drawing, the model and their
-difference at the drawing's size, most different first. Open every tile. Every line `check rest`
-prints is a place to look, warn or pass. Fix each difference in the job
-(building.md, "Fixing a layer"), all in one rig.
+**Rest, tile by tile.** `uv run scripts/rest_tiles.py --out tiles`
+copies the drawing, draws the rest pose on its canvas and cuts both into
+tiles: the drawing, the model and their difference at the drawing's size,
+most different first. Open every tile. Every line `check rest` prints is a
+place to look, warn or pass. Fix each difference in the job (building.md,
+"Fixing a layer"), all in one rig.
 
 **Motion, in close-up.** Save a draft (`version save -l draft`) and run
 `review clip standard`, which prints each clip's moments. Draw them four
