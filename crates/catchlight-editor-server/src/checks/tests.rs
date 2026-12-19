@@ -277,6 +277,38 @@ fn a_join_that_opens_is_a_tear_between_its_parts() {
 }
 
 #[test]
+fn an_arm_moving_off_the_body_warns_where_any_other_part_fails() {
+    catchlight_core::extension::register_official::<catchlight_extension_humanoid::Humanoid>().ok();
+    let parted = |arm: bool| {
+        let editor = Editor::new();
+        let mut doll = Doll::new();
+        doll.quad("body", [-200.0, -400.0, 0.0, 400.0], 0.0, None);
+        // Held out from the body's side and turned about where it meets it:
+        // its far end swings 10 units, and a crack opens along the side.
+        let held = doll.quad("held", [0.0, 0.0, 400.0, 100.0], 1.0, None);
+        let swing = doll.param("swing");
+        doll.slide(&swing, &held, ScalarTarget::Rz, 0.025);
+        if arm {
+            catchlight_extension_humanoid::authoring::map(
+                &mut doll.model,
+                "shoulder_left_swing",
+                &swing,
+                None,
+                catchlight_extension_humanoid::authoring::ControlNames::StandardOnly,
+            )
+            .expect("map the shoulder");
+        }
+        let session = doll.open(&editor);
+        seams(&editor, session)
+    };
+    let other = parted(false);
+    assert_eq!(other.level, CheckLevel::Fail, "{:?}", other.problems);
+    let arm = parted(true);
+    assert_eq!(arm.level, CheckLevel::Warn, "{:?}", arm.problems);
+    assert_eq!(arm.problems[0].kind, CheckProblemKind::Tear);
+}
+
+#[test]
 fn a_tear_beside_hair_is_not_told_and_one_between_locks_only_warns() {
     let tear = |both_sway: bool| {
         let editor = Editor::new();

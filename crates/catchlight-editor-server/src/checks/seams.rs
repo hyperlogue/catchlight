@@ -509,6 +509,7 @@ fn level_of(subject: &Subject, found: &Found, unit: f32) -> Option<CheckLevel> {
             found.width >= tuning.seam_fail_width * unit
                 && found.area >= tuning.seam_fail_area * unit * unit
                 && found.length >= found.width
+                && !arm_off(subject, found)
         }
     };
     Some(if plain {
@@ -516,6 +517,18 @@ fn level_of(subject: &Subject, found: &Found, unit: f32) -> Option<CheckLevel> {
     } else {
         CheckLevel::Warn
     })
+}
+
+/// Whether `found` lies between an arm and what its shoulder does not
+/// carry. An arm moving off the torso or legs it hung beside shows the
+/// background between them, as any drawing of an arm held out does, so it
+/// warns: whether the edge it bares was drawn is for a person to judge.
+/// Legs share a garment at the crotch, and a crack between them fails.
+fn arm_off(subject: &Subject, found: &Found) -> bool {
+    let arms: Vec<Option<u8>> = found.parts.iter().map(|&slot| subject.arm(slot)).collect();
+    arms.iter()
+        .flatten()
+        .any(|&arm| arms.iter().any(|other| *other != Some(arm)))
 }
 
 /// One problem over the frames it shows in.

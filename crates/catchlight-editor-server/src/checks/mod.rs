@@ -54,6 +54,9 @@ pub struct Subject {
     /// By puppet slot: a motion response moves the part, as it does hair,
     /// so it may part from what it lay against.
     free: Vec<bool>,
+    /// By puppet slot: the arm, 0 left or 1 right, whose shoulder swing
+    /// carries the part.
+    arms: Vec<Option<u8>>,
     pub tuning: Tuning,
 }
 
@@ -69,15 +72,23 @@ impl Subject {
             .collect();
         let free = free_slots(&model, &names);
         let paint = Paint::new(&model, DETAIL);
-        Ok(Self {
+        let mut subject = Self {
             model,
             paint,
             rest_min: bounds.min,
             rest_max: bounds.max,
             names,
             free,
+            arms: Vec::new(),
             tuning: Tuning::default(),
-        })
+        };
+        subject.arms = arm_slots(&subject.model, subject.names.len(), subject.unit());
+        Ok(subject)
+    }
+
+    /// The arm whose shoulder swing carries the part in `slot`, if any.
+    pub fn arm(&self, slot: u32) -> Option<u8> {
+        self.arms.get(slot as usize).copied().flatten()
     }
 
     /// Whether a motion response moves the part in `slot`.
@@ -130,6 +141,43 @@ fn free_slots(model: &Model, names: &[Option<NodeId>]) -> Vec<bool> {
         })
         .collect()
 }
+
+/// By puppet slot, the arm whose shoulder swing carries the part: moves
+/// some point of it at least [`CARRIED`] at either end, as it moves the
+/// upper arm's elbow end, the forearm and the hand, and not the torso the
+/// arm hangs beside.
+fn arm_slots(model: &Model, slots: usize, unit: f32) -> Vec<Option<u8>> {
+    const SAMPLES: usize = 16;
+    let posed = |pose: &StandardPose| {
+        let mut puppet = Puppet::new(model);
+        pose.pose(model, &mut puppet);
+        catchlight_player::part_points(model, &puppet, SAMPLES)
+    };
+    let was = posed(&StandardPose::rest());
+    let mut arms = vec![None; slots];
+    for (arm, control) in [(0, "shoulder_left_swing"), (1, "shoulder_right_swing")] {
+        for value in [-1.0, 1.0] {
+            for part in posed(&StandardPose::of_controls(&[(control, value)])) {
+                let Some(before) = was.iter().find(|w| w.slot == part.slot) else {
+                    continue;
+                };
+                let carried = part
+                    .points
+                    .iter()
+                    .zip(&before.points)
+                    .any(|(now, then)| now.distance(*then) >= CARRIED * unit);
+                if carried && let Some(slot) = arms.get_mut(part.slot as usize) {
+                    *slot = Some(arm);
+                }
+            }
+        }
+    }
+    arms
+}
+
+/// How far, in thousandths of the character's height, a shoulder swing at
+/// its end moves a point of a part it carries.
+const CARRIED: f32 = 10.0;
 
 /// A clip, or the standard poses, a check plays a model through.
 pub enum Played {

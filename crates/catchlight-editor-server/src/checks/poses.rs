@@ -27,7 +27,7 @@ impl StandardPose {
         }
     }
 
-    fn of_controls(controls: &[(&str, f32)]) -> Self {
+    pub fn of_controls(controls: &[(&str, f32)]) -> Self {
         Self {
             controls: controls
                 .iter()
