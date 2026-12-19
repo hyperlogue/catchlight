@@ -113,11 +113,17 @@ set` writes the model's animation from the same lanes, under a `name`.
 ## Replays
 
 `review clip replay --commented` puts each clip the person commented on in
-an open thread again, as it is, for the newest version; `replay <id>...`
-names clips. The person sees the old and the new side by side, and their
-comments keep naming the old one. A replay keeps the old clip's camera: if
-a re-rig moved or rescaled the character, write that standard clip again
-for the new version instead.
+an open thread again for the newest version; `replay <id>...` names clips,
+and `--all` puts every clip of the round before again. The person sees the
+old and the new side by side, and their comments keep naming the old one.
+Each replay's camera is framed again on what it framed, so a re-rig that
+moved or rescaled the character keeps the shot. `review clip put --clip`
+on a replay keeps it a replay.
+
+Replay `--all` after a re-rig, after a repaint of anything on the face, and
+before you present a round that changed more than the comments asked: the
+person then sees on every clip that nothing else moved. With only the
+commented clips replayed, a regression elsewhere goes unseen.
 
 ## Looking at clips
 
@@ -135,15 +141,18 @@ catchlight-editor-cli clip render --clip 7 --clip-revision 1 --version 1 --at 1.
 `--version` draws a saved version (the live model without it),
 `--clip-revision` the revision a comment was made on, `--focus head` or
 `full_body` frames a marked zone, `--still` holds hair and cloth still, and
-`--camera-center`/`--camera-height` replace the camera. Each cell's line
-names its camera, which turns a pixel into a world point.
+`--camera-center`/`--camera-height` replace the camera. A clip that moves
+only the face is framed on the `head` zone by itself. Cells are 768 pixels
+by default, and a sheet's rows are full. Each cell's line names its
+camera, which turns a pixel into a world point.
 
 ## Placing your own comments
 
 Any comment can name a place in a clip: a moment `--clip <id> --at <t>`, a
 span `--from <t> --to <t>`, a spot in world units (`--spot x,y`, `--box
-x0,y0,x1,y1`) or as a pixel of a rendered cell (`--pixel x,y` with that
-cell's `--camera` and `--frame-size`), and `--part <node>` for what it is
+x0,y0,x1,y1`) or as a pixel of the PNG the last `clip render` of that
+clip wrote (`--pixel x,y`, `--pixel-box x0,y0,x1,y1`: frame or whole sheet,
+the CLI keeps each render's cameras), and `--part <node>` for what it is
 about. A reply with `--version N --compare M` lets the person's Show play
 the clip on both versions side by side; `--option N` (repeated) makes the
 comment a question, and the person's pick comes back as a reply pointing

@@ -70,7 +70,9 @@ catchlight-editor-cli character-job give "layers/eyelash-l" fixed/eyelash-l.png
 shows at rest with the drawing's pixels and keeps the hidden ones. `give
 layers/ <folder>` replaces the whole set with a PSD, a See-through folder
 or a layer folder. A texture you gave a part in the model (`texture add`)
-survives a re-rig only while the rig draws that part as before.
+survives a re-rig while the rig draws that part as before, and the copies
+the rig cuts from it (an arm's reach and front pieces) are rebuilt from
+yours.
 
 ## Mouth shapes and closed eyes
 

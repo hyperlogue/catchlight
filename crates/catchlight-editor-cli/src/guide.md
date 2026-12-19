@@ -83,12 +83,15 @@ stops it and keeps what was paid for.
 `image-model` says which model draws and where its key comes from; `draw`
 makes one picture outside any job.
 
-`rig` replaces the model as one undoable edit, after saving it as a
-version when that is needed. It replaces tuning selections and every edit
-since the last rig, so make job changes before edits. While the model holds
-edits since its last rig it is refused with `hand_edited`; rig with
-`--replace-hand-edits` only when `history` shows they are all yours, or the
-person agrees. Without a window, `catchlight-editor split` and
+`rig` replaces the model as one undoable edit, after saving it as an
+automatic version when that is needed (`version list --all` shows those).
+What was set by hand since the last rig is set again on the new one by
+name: tuning selections (a choice it no longer offers becomes the nearest
+it does), control mappings and their stops, zones, landmarks (pinned to
+the nearest vertex of the same part), expressions, visemes and textures
+given to parts, with the copies the rig cuts from them. The reply lists
+what it carried and what it could not, such as a mesh edit: redo those.
+`--replace-hand-edits` starts clean. Without a window, `catchlight-editor split` and
 `catchlight-editor rig` (each with `--help`) write a project to open.
 
 ## 4. Read and look
@@ -106,7 +109,8 @@ catchlight-editor-cli texture get <texture> --out t.png
 
 Nodes, params and textures are named by Id, the string the `.clm` stores.
 `preview` changes nothing: it poses with `--param`, `--control`,
-`--expression` and `--viseme`, draws only `--keep <part,…>`, frames
+`--expression` and `--viseme`, draws only `--keep <node|zone,…>` (a group
+for every part under it, a zone for its parts), frames
 `--camera <centre x>,<centre y>,<height>` in world units, and draws a saved
 version with `--version N`. `structure get` prints the whole model as JSON
 (`--node <id> --detail` for one subtree's vertices), and `geometry` posed
@@ -153,7 +157,7 @@ catchlight-editor-cli review clip standard                 # rest, head, eyes, v
 catchlight-editor-cli review clip use --sound line.wav     # the brief's use
 catchlight-editor-cli review clip talk --sound line.wav --text "<what it says>"
 catchlight-editor-cli review clip video --file ref.mp4 --from 2 --to 8 --sound   # "move like this"
-catchlight-editor-cli review clip replay --commented       # later rounds
+catchlight-editor-cli review clip replay --commented       # later rounds; --all for every clip
 catchlight-editor-cli check all --version 1 --sheet checks.png
 catchlight-editor-cli review open --model --version 1 --key round-1 -m "<what you built, the clips, what to look at>"
 catchlight-editor-cli review status "Round 1 ready"
@@ -172,12 +176,16 @@ those lanes yourself.
 
 `clip render` draws a clip at `--at <t>` or as a review sheet (`--frames
 N`, `--times`, `--from`/`--to`), on a saved `--version`, at an earlier
-`--clip-revision`, framed on a zone with `--focus head`, or with hair held
-`--still`. Look at every clip before you present it.
+`--clip-revision`, framed on a zone with `--focus head` (a clip that moves
+only the face is framed on the head by itself), or with hair held
+`--still`. Look at every clip before you present it. A replay frames its
+camera again on the new version's character.
 
-`check all` checks the rest pose against the drawing, seams over every
-frame of the version's clips and the standard poses, and motion, and keeps
-the result on the person's round card; it takes minutes. `check rest`,
+`check all` checks the rest pose against the drawing (the whole body, and
+the face, eyes, brows and mouth alone), seams over every frame of the
+version's clips and the standard poses, and motion, and keeps the result on
+the person's round card; each problem names its clip, and a check it
+skipped says why. `check rest`,
 `check seams` and `check motion` run alone on the live model. A fail is one
 a person would name: fix it first. A warning may be one they never notice:
 look at it in `--sheet` and say why you left it.
@@ -242,8 +250,8 @@ send`.
 ## 8. Versions, accept and export
 
 ```sh
-catchlight-editor-cli version list              # newest first; marks the accepted one
-catchlight-editor-cli diff --from v1 --to v2    # what changed, in the person's terms
+catchlight-editor-cli version list              # newest first; marks the accepted one; --all adds automatic ones
+catchlight-editor-cli diff --from v1 --to v2    # what changed, in the person's terms; a re-rig in one line
 catchlight-editor-cli version open 3            # read-only, to inspect or preview
 catchlight-editor-cli version restore 3         # one undoable edit, only when asked
 catchlight-editor-cli export character.clm      # the model for a player, when asked

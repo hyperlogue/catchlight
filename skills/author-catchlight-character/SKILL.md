@@ -76,8 +76,10 @@ catchlight-editor-cli check all --version 1 --sheet checks.png
 
 `line.wav` is a line the character might say in its use; clips.md says how
 to make one. `check all` runs every check over every frame of the
-version's clips and keeps what it finds on the round card. Ten clips take
-about four minutes, so run it in the background. Meanwhile draw each clip's review
+version's clips and keeps what it finds on the round card; each problem
+names its clip, and a check it skipped says why. `check rest` judges the
+face, eyes, brows and mouth alone as well as the whole body: a fail there
+is a redrawn feature, however small its share of the body. Meanwhile draw each clip's review
 sheet with the `clip render` line `standard` printed, and look at every
 cell against [signatures.md](references/signatures.md), the failures people
 named most. For a fail, or a signature you see, fix it, save the next
@@ -139,13 +141,15 @@ question you will ask.
 
 ### 6. Fix
 
-Order the round's fixes by what a rig replaces. Changes to the job come
-first (layers, rig settings, rig tuning keys), then `character-job rig`,
-then tuning selections, then edits. A rig replaces the tuning selections
-and every edit since the last rig, so keep your edits as `edit` batches or
-a script you can apply again. Rig with `--replace-hand-edits` only when
-`history` shows that every edit since the last rig is yours; otherwise ask.
-Give every edit a `--note`: the person reads the notes as what changed.
+Change the job (layers, rig settings, rig tuning keys) and rig again
+whenever a layer needs fixing: the rig carries what was set by hand since
+the last rig onto the new one by name (tuning selections, control limits,
+zones, landmarks, expressions, visemes, textures given to parts) and its
+reply lists what it carried and what it could not, such as a mesh edit.
+Redo only what it lists as not carried. A tuning choice the new rig no
+longer offers becomes the nearest it does; say so if the person chose it.
+`--replace-hand-edits` starts clean. Give every edit a `--note`: the person
+reads the notes as what changed.
 
 After each fix, render the commented moment again on the live model. After
 repainting anything on the face, also render the head sweep's extremes and
@@ -157,13 +161,15 @@ moment renders right, and `check rest` and `check seams` fail nothing new.
 
 ```sh
 catchlight-editor-cli version save -l "Round 2" -m "<one line>" --key round-2
-catchlight-editor-cli review clip replay --commented
+catchlight-editor-cli review clip replay --commented    # --all after a re-rig or a face repaint
 catchlight-editor-cli check all --version 2
 catchlight-editor-cli review reply <thread> --version 2 --compare 1 --clip <replay> --at <t> --key r2-<thread> -m "<what changed>"
 ```
 
 Answer every thread you were given at the replay's moment or span: what
 changed, in the person's terms, or your question, or "not done, because…".
+`diff --from v1 --to v2` says what changed between the rounds, a re-rig as
+one line with the tuning it changed.
 Write new clips only for what changed beyond the comments. Never resolve a
 thread. Done when every thread you were given has your reply, pointing at
 the new version.

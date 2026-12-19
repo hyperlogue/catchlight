@@ -202,8 +202,9 @@ forearm and hand on each side, with the joints, then rig again:
 
 ```sh
 catchlight-editor-cli character-job give layers/ arm-layers   # a layer folder with layers.json
-catchlight-editor-cli character-job rig --replace-hand-edits   # only when every edit since the last rig is yours
+catchlight-editor-cli character-job rig
 ```
 
 When the budget allows, the paid `body` and `face` units split the drawing
-into such pieces. After the rig, mark the zones again (building.md).
+into such pieces. The rig carries your zones, landmarks, limits, tuning and
+expressions onto the new pieces; redo what its reply lists as not carried.
