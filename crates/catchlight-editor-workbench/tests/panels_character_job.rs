@@ -25,7 +25,8 @@ use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
 use catchlight_auto_rig::{RigError, ServiceFailure};
 use catchlight_editor_protocol::{
-    Command, ErrorCode, ImageService, ResponseBody, ReviewAuthor, SessionId, VersionInfo,
+    Command, ErrorCode, ExpressionGroup, ExpressionSetting, ImageService, ResponseBody,
+    ReviewAuthor, SessionId, VersionInfo,
 };
 use catchlight_editor_server::character_job::{
     CharacterJob, DRAWING, FileState, Hired, ImageServices, MOUTH_SHEET,
@@ -738,6 +739,20 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     // set again, and what cannot named.
     let root = common::root(&panel.bench.workbench, id);
     panel.wb().send(common::add_group(id, root, "Hat")).unwrap();
+    panel
+        .wb()
+        .send(Command::ExpressionSet {
+            session: id,
+            group: ExpressionGroup::Expression,
+            name: "smirk".to_owned(),
+            settings: vec![ExpressionSetting {
+                control: Some("mouth_open".to_owned()),
+                param: None,
+                value: 0.4,
+            }],
+            nonstandard: false,
+        })
+        .unwrap();
     panel.bench.settle();
     let edited = panel.model_bytes(id);
     panel.wb().create_character().unwrap();
@@ -766,6 +781,25 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
             .iter()
             .any(|(_, text)| text == "Not carried to the new rig: added node Hat"),
         "{notices:?}"
+    );
+    assert!(
+        notices.iter().any(|(_, text)| {
+            text.starts_with("Carried to the new rig: ") && text.contains("expression \"smirk\"")
+        }),
+        "{notices:?}"
+    );
+    let chips: Vec<u64> = panel
+        .bench
+        .workbench
+        .rounds_strip(id)
+        .unwrap()
+        .chips
+        .iter()
+        .map(|c| c.version)
+        .collect();
+    assert!(
+        !chips.contains(&versions[0].version),
+        "the version saved before the re-rig is no round"
     );
     assert_eq!(panel.services.splits() + panel.services.drawings(), 0);
 }

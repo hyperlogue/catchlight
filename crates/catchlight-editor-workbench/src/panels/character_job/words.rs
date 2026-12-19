@@ -369,6 +369,11 @@ pub fn ready(name: &str, talks: bool) -> String {
     format!("{name} is rigged. {next}")
 }
 
+/// What a re-rig set again of what was set by hand, as the host lists it.
+pub fn carried(carried: &[String]) -> String {
+    format!("Carried to the new rig: {}", carried.join("; "))
+}
+
 /// Told once a rig replaced a model that held hand edits.
 pub fn saved_before_rig(version: u64) -> String {
     format!("The model as it was before this rig is saved as version {version}.")

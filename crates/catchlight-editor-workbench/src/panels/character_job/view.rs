@@ -575,18 +575,6 @@ impl Footer {
     }
 }
 
-/// Rigging again over hand edits waits for this:
-/// [`Workbench::confirm_character_rig`] or
-/// [`Workbench::cancel_character_rig`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfirmView {
-    pub title: String,
-    pub text: String,
-    pub warning: Option<&'static str>,
-    pub cancel: &'static str,
-    pub confirm: &'static str,
-}
-
 /// The whole panel: the steps of one job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobPanelView {
@@ -610,7 +598,6 @@ pub struct JobPanelView {
     pub assets: AssetsView,
     pub rig: RigView,
     pub footer: Footer,
-    pub confirm: Option<ConfirmView>,
 }
 
 /// A hidden run, in the window's top bar; clicking it is
@@ -1718,26 +1705,6 @@ impl JobPanel {
         }
     }
 
-    fn confirm_view(&self) -> Option<ConfirmView> {
-        if !self.confirm_rig {
-            return None;
-        }
-        let name = self
-            .loaded_job()
-            .map_or("this character", |loaded| loaded.job.name());
-        Some(ConfirmView {
-            title: format!("Rig {name} again?"),
-            text: format!(
-                "{name} has changes made by hand since it was last rigged. Rigging again \
-                 replaces the model and those changes with it. The model as it is now is \
-                 saved as a version first, so it can be brought back."
-            ),
-            warning: None,
-            cancel: "Keep the model",
-            confirm: "Rig again",
-        })
-    }
-
     /// What the panel shows now, with times as of `now` and dates as of
     /// `wall`.
     #[must_use]
@@ -1761,7 +1728,6 @@ impl JobPanel {
             footer: self.footer(&assets, &rig),
             assets,
             rig,
-            confirm: self.confirm_view(),
         }
     }
 

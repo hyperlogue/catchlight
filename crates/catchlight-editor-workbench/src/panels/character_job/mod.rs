@@ -849,7 +849,6 @@ pub struct JobPanel {
     error: Option<String>,
     /// Rigging again waits for the person to say the hand edits it
     /// replaces may go.
-    confirm_rig: bool,
     /// When the views were last told a run's time moved.
     ticked: Option<Instant>,
     /// The host told the shown job changed, so the snapshot is read again.
@@ -891,7 +890,6 @@ impl Default for JobPanel {
             checked_for: None,
             loads: 0,
             error: None,
-            confirm_rig: false,
             ticked: None,
             stale: false,
             keys_read: false,
@@ -1325,7 +1323,6 @@ impl Workbench {
         let panel = self.panel();
         panel.open = true;
         panel.recent_open = false;
-        panel.confirm_rig = false;
         match bound {
             Some(job) => {
                 if panel.selected() != Some(&job) {
@@ -1411,7 +1408,6 @@ impl Workbench {
     pub fn close_character_jobs(&mut self) {
         let panel = self.panel();
         panel.open = false;
-        panel.confirm_rig = false;
     }
 
     /// Runs `change` on the jobs on a job, then reads the snapshot again:
@@ -1710,7 +1706,6 @@ impl Workbench {
     /// Shows the job, with the first file it still needs selected.
     pub fn select_character_job(&mut self, id: &CharacterJobId) {
         let panel = self.panel();
-        panel.confirm_rig = false;
         if panel.selected() == Some(id) {
             return;
         }
@@ -1812,7 +1807,6 @@ impl Workbench {
         let panel = self.panel();
         panel.open = false;
         panel.recent_open = true;
-        panel.confirm_rig = false;
         panel.error = None;
         self.reload_jobs();
     }
@@ -2321,7 +2315,6 @@ impl Workbench {
             panel.job = None;
             panel.target = None;
             panel.content = None;
-            panel.confirm_rig = false;
             if panel.open && panel.run.is_none() {
                 self.new_character_job();
             }
@@ -2560,22 +2553,6 @@ impl Workbench {
     /// the last rig is set again on the new one, and what could not be is
     /// told in a notice each.
     pub fn create_character(&mut self) -> Result<JobId, Refusal> {
-        self.rig_character(false)
-    }
-
-    /// Rigs again from a clean start, carrying nothing set by hand; the
-    /// model as it was is saved as a version first.
-    pub fn confirm_character_rig(&mut self) -> Result<JobId, Refusal> {
-        self.panel().confirm_rig = false;
-        self.rig_character(true)
-    }
-
-    /// Leaves the model as it is.
-    pub fn cancel_character_rig(&mut self) {
-        self.panel().confirm_rig = false;
-    }
-
-    fn rig_character(&mut self, over_hand_edits: bool) -> Result<JobId, Refusal> {
         if let Some(why) = self.character_jobs.rig_blocked() {
             return Err(Refusal::new(ErrorCode::BadRequest, why));
         }
@@ -2603,7 +2580,7 @@ impl Workbench {
             ask(host, command)?;
             let command = Command::CharacterJobRig {
                 session: id,
-                replace_hand_edits: over_hand_edits,
+                replace_hand_edits: false,
             };
             match host.handle(crate::host::by_person(0, command)) {
                 Reply::Ok {
@@ -2617,7 +2594,7 @@ impl Workbench {
                         },
                     rev,
                     ..
-                } => Ok(Rig::Done(
+                } => Ok((
                     id,
                     Box::new(Rigged {
                         name,
@@ -2628,10 +2605,6 @@ impl Workbench {
                         rev,
                     }),
                 )),
-                Reply::Err {
-                    code: ErrorCode::HandEdited,
-                    ..
-                } => Ok(Rig::Ask),
                 Reply::Err { message, .. } => Err(message),
                 other => Err(format!("the host answered {other:?}")),
             }
@@ -2642,7 +2615,7 @@ impl Workbench {
     fn start_rig(
         &mut self,
         label: String,
-        rig: impl FnOnce(&Editor) -> Result<Rig, String> + Send + 'static,
+        rig: impl FnOnce(&Editor) -> Result<(SessionId, Box<Rigged>), String> + Send + 'static,
     ) -> JobId {
         self.spawn_job_or(
             JobKind::CharacterJob,
@@ -2654,11 +2627,10 @@ impl Workbench {
         )
     }
 
-    fn rigged(&mut self, rigged: Result<Rig, String>) {
+    fn rigged(&mut self, rigged: Result<(SessionId, Box<Rigged>), String>) {
         self.panel().form.rigging = false;
         match rigged {
-            Ok(Rig::Ask) => self.panel().confirm_rig = true,
-            Ok(Rig::Done(session, rigged)) => {
+            Ok((session, rigged)) => {
                 self.panel().open = false;
                 self.character_rigged(session, *rigged);
             }
@@ -2685,6 +2657,13 @@ impl Workbench {
                 warning
             };
             self.notify(NoticeLevel::Warning, Some(session), text);
+        }
+        if !rigged.carried.is_empty() {
+            self.notify(
+                NoticeLevel::Info,
+                Some(session),
+                words::carried(&rigged.carried),
+            );
         }
         for lost in rigged.not_carried {
             self.notify(
@@ -2717,14 +2696,6 @@ impl Workbench {
             words::ready(&rigged.name, true),
         );
     }
-}
-
-/// How a rig ended.
-#[derive(Debug)]
-enum Rig {
-    /// The model holds hand edits; the person is asked first.
-    Ask,
-    Done(SessionId, Box<Rigged>),
 }
 
 /// Starts the character `start` gives in a new session titled `title`,

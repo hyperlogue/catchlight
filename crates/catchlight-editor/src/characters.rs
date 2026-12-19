@@ -10,11 +10,11 @@ use catchlight_editor_protocol::ImageService;
 use catchlight_editor_server::character_job::DRAWING;
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::character_job::{
-    Button as JobButton, ConfirmView, Content, DropView, FileMark, FileRow, FileState, FileView,
-    Footer, FooterAction, GenerateView, JobChip, JobPanelView, JobStep, KeyCard, KeyState,
-    LayersView, MarkKind, PickButton, Picture, PreviewBody, ProjectCard, PromptEditor,
-    RecentProjectsView, RigView, RowState, RunView, ServicePick, StepView, Target, TuningRow,
-    UnitRow, UseShown, Want as Pick,
+    Button as JobButton, Content, DropView, FileMark, FileRow, FileState, FileView, Footer,
+    FooterAction, GenerateView, JobChip, JobPanelView, JobStep, KeyCard, KeyState, LayersView,
+    MarkKind, PickButton, Picture, PreviewBody, ProjectCard, PromptEditor, RecentProjectsView,
+    RigView, RowState, RunView, ServicePick, StepView, Target, TuningRow, UnitRow, UseShown,
+    Want as Pick,
 };
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
@@ -394,11 +394,7 @@ impl Shell {
         for part in self.footer(&view.footer, cx) {
             modal = modal.footer(part);
         }
-        let mut shown = vec![modal.into_any_element()];
-        if let Some(confirm) = &view.confirm {
-            shown.push(Self::confirm(confirm, cx).into_any_element());
-        }
-        shown
+        vec![modal.into_any_element()]
     }
 
     /// `content` in a scrolling area that fills what is left of the step.
@@ -469,33 +465,6 @@ impl Shell {
             );
         }
         parts
-    }
-
-    fn confirm(confirm: &ConfirmView, cx: &mut Context<Self>) -> Modal {
-        Modal::new("jobs-confirm", confirm.title.clone())
-            .on_close(cx.listener(|this, _, _, cx| {
-                this.on_jobs(cx, Workbench::cancel_character_rig);
-            }))
-            .on_external_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
-                let paths = dropped.paths().to_vec();
-                this.on_jobs(cx, |wb| wb.drop_on_job_panel(paths));
-            }))
-            .child(
-                column()
-                    .gap(px(8.0))
-                    .child(Label::new(confirm.text.clone()))
-                    .children(confirm.warning.map(Label::warning)),
-            )
-            .footer(Button::new("jobs-confirm-cancel", confirm.cancel).on_click(
-                cx.listener(|this, _, _, cx| this.on_jobs(cx, Workbench::cancel_character_rig)),
-            ))
-            .footer(
-                Button::new("jobs-confirm-rig", confirm.confirm)
-                    .variant(ButtonVariant::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.on_jobs(cx, |wb| drop(wb.confirm_character_rig()));
-                    })),
-            )
     }
 
     /// The recent projects' own dialog, while it is open.
