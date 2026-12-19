@@ -201,7 +201,10 @@ fn a_version_is_saved_listed_shown_and_restored() {
     assert!(shown.trigger.showing);
     assert!(shown.rows[1].selected && !shown.current.selected);
     let banner = shown.banner.unwrap();
-    assert_eq!(banner.name, "v1 · before the arm");
+    assert_eq!(
+        (banner.tag.as_str(), banner.label.as_deref()),
+        ("v1", Some("before the arm"))
+    );
     assert!(banner.restore_enabled);
 
     // Restoring it is one undoable edit, and shows the live model again.

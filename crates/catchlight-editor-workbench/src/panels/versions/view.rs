@@ -84,9 +84,11 @@ pub struct SaveForm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
     pub version: u64,
-    /// "v3 · label".
-    pub name: String,
-    /// " · read-only".
+    /// "v3", which always shows.
+    pub tag: String,
+    /// The version's label, cut short before the tag is.
+    pub label: Option<String>,
+    /// "read-only", the first of the words to give way.
     pub note: &'static str,
     /// "Go back to v3": restores it into the live session.
     pub restore: String,
@@ -279,8 +281,9 @@ impl Workbench {
             busy: state.busy(),
             banner: shown.map(|v| Banner {
                 version: v.version,
-                name: version_name(v),
-                note: " · read-only",
+                tag: format!("v{}", v.version),
+                label: v.label.clone(),
+                note: "read-only",
                 restore: format!("Go back to v{}", v.version),
                 restore_enabled: !state.busy(),
                 accept: if list.accepted == Some(v.version) {

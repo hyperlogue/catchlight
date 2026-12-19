@@ -328,8 +328,10 @@ impl Render for Menu {
     }
 }
 
-/// The bar atop the viewport while a saved version is held: its name,
-/// read-only, then back to Live, accept and go back to it.
+/// The bar atop the viewport while a saved version is held: its tag and
+/// label, read-only, then back to Live, accept and go back to it. Narrowed,
+/// "read-only" goes first, then the label is cut short; the tag and the
+/// buttons keep their width.
 pub fn banner(
     banner: &Banner,
     bench: &Entity<Bench>,
@@ -339,10 +341,37 @@ pub fn banner(
     let t = &TOKENS;
     let (back, restore, accept) = (bench.clone(), bench.clone(), bench.clone());
     let (version, accepted) = (banner.version, banner.accept.accepted);
+    let label = banner.label.as_ref().map(|label| {
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_color(t.text)
+            .child(format!("· {label}"))
+    });
+    // Too narrow for the whole note, it wraps past the bar's one line,
+    // where nothing shows, rather than show cut short.
+    let mut note = div()
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .h(px(18.0))
+        .overflow_hidden()
+        .text_color(t.text_dim)
+        .child(div().w(px(0.0)).h(px(18.0)))
+        .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .child(format!("· {}", banner.note)),
+        );
+    note.style().flex_shrink = Some(1000.0);
+    let fixed = |button: Button| div().flex_none().child(button);
     row()
         .id("version-banner")
-        .flex_none()
-        .gap(px(8.0))
+        .min_w_0()
+        .gap(px(6.0))
         .h(px(32.0))
         .pl(px(10.0))
         .pr(px(3.0))
@@ -351,14 +380,21 @@ pub fn banner(
         .border_color(t.accent)
         .occlude()
         .on_drop(dropped)
-        .child(Icon::History.sized(px(14.0)).text_color(t.accent))
         .child(
-            row()
-                .whitespace_nowrap()
-                .child(div().text_color(t.text).child(banner.name.clone()))
-                .child(div().text_color(t.text_dim).child(banner.note)),
+            div()
+                .flex_none()
+                .child(Icon::History.sized(px(14.0)).text_color(t.accent)),
         )
         .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(t.text)
+                .child(banner.tag.clone()),
+        )
+        .children(label)
+        .child(note)
+        .child(fixed(
             Button::new("version back", banner.back)
                 .compact(true)
                 .on_click(move |_, _, cx| {
@@ -366,8 +402,8 @@ pub fn banner(
                         bench.act(cx, |workbench| drop(workbench.back_to_current(session)));
                     });
                 }),
-        )
-        .child(
+        ))
+        .child(fixed(
             Button::new("version accept", banner.accept.label.clone())
                 .compact(true)
                 .icon(Icon::Check)
@@ -380,8 +416,8 @@ pub fn banner(
                         });
                     });
                 }),
-        )
-        .child(
+        ))
+        .child(fixed(
             Button::new("version restore", banner.restore.clone())
                 .compact(true)
                 .variant(ButtonVariant::Primary)
@@ -391,6 +427,6 @@ pub fn banner(
                         bench.act(cx, |workbench| drop(workbench.restore_version(session)));
                     });
                 }),
-        )
+        ))
         .into_any_element()
 }
