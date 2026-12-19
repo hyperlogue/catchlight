@@ -264,6 +264,7 @@ describe("zones", () => {
     const rows = [...view.container.querySelectorAll("[data-catchlight-zones] [data-catchlight-body-mark]")];
     expect(rows.map((r) => r.querySelector("[data-catchlight-body-mark-name]")?.textContent)).toEqual([
       "Head",
+      "Face",
       "Full body",
     ]);
     expect(row(view.container, "head").textContent).toContain("Not marked");

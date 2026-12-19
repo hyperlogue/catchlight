@@ -56,7 +56,7 @@ def test_marking_a_zone_reads_back_and_unmarking_takes_it_away(either: Client) -
     session, _ = rig(either)
     listed = either.humanoid(session)
     assert listed.zones == []
-    assert listed.standard_zones == ["head", "full_body"]
+    assert listed.standard_zones == ["head", "face", "full_body"]
 
     marked = either.humanoid_mark_zone(session, "full_body", ["root"])
     assert marked.marked == ZoneInfo(zone="full_body", nodes=["root"])

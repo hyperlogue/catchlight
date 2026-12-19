@@ -442,7 +442,7 @@ describe("reads", () => {
     expect(session.query({ cmd: "humanoid_get" })).toMatchObject({
       result: "humanoid",
       zones: [marked],
-      standard_zones: ["head", "full_body"],
+      standard_zones: ["head", "face", "full_body"],
       landmarks: [chest],
       standard_landmarks: ["chest", "waist"],
     });

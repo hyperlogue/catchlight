@@ -98,7 +98,7 @@ export const FAKE_CONTROLS: StandardControlInfo[] = [
   { name: "mouth_smile", one_sided: false },
   { name: "mouth_open", one_sided: true },
 ];
-export const FAKE_ZONES = ["head", "full_body"];
+export const FAKE_ZONES = ["head", "face", "full_body"];
 export const FAKE_LANDMARKS = ["chest", "waist"];
 export const FAKE_EMOTIONS = ["happy", "angry", "sad", "relaxed", "surprised"];
 export const FAKE_VISEMES = ["aa", "ee", "oh"];
