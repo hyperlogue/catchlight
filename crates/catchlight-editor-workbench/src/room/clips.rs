@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{Command, ResponseBody, ReviewClipInfo, SessionId};
+use catchlight_editor_room::clips::{self, Animation, HeldClip, Playhead, Settings};
 use catchlight_editor_server::lanes_of;
-use catchlight_editor_view::room::clips::{self, Animation, HeldClip, Playhead, Settings};
 use catchlight_extension_animations::{Animations, Clip};
 pub use catchlight_player::Voice;
 use catchlight_player::read_wav;
@@ -20,9 +20,9 @@ use crate::replica::Replica;
 use crate::room::view::Which;
 use crate::scene::{SceneHandle, TimeLink};
 use crate::workbench::{Refusal, Workbench};
-use catchlight_editor_view::clip_play::{ClipAt, Played};
+use catchlight_editor_room::clip_play::{ClipAt, Played};
 
-pub use catchlight_editor_view::room::clips::{
+pub use catchlight_editor_room::clips::{
     CameraToggle, ClipCamera, ClipGroup, ClipItem, ClipList, ClipRef, LoopChip, Looping, Marker,
     MarkerState, NO_CLIPS, PICK_A_CLIP, SILENT_SLOWED, SpanView, Speed, SpeedChip, Tick, Timeline,
     Transport, TransportButton,
@@ -122,7 +122,7 @@ impl Replica {
 
     fn change_clip<R>(
         &mut self,
-        change: impl FnOnce(&mut catchlight_editor_view::clip_play::ClipPlay) -> R,
+        change: impl FnOnce(&mut catchlight_editor_room::clip_play::ClipPlay) -> R,
     ) -> Option<R> {
         self.with_scene(|scene| scene.change_clip(change))
     }
@@ -394,7 +394,7 @@ impl Workbench {
     fn change_held(
         &mut self,
         session: SessionId,
-        change: impl Fn(&mut catchlight_editor_view::clip_play::ClipPlay),
+        change: impl Fn(&mut catchlight_editor_room::clip_play::ClipPlay),
     ) -> Result<(), Refusal> {
         let mut changed = false;
         self.each_clip_side(session, |replica| {

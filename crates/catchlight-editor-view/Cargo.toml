@@ -5,16 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "What an editor UI holds beside the editor host: the posed model with scratch, picking, gesture maths, draft setup and the review room's rules"
+description = "What an editor UI holds beside the editor host: the posed model with scratch, picking, gesture maths, draft setup"
 publish = false
 
 [dependencies]
 catchlight-core.workspace = true
 catchlight-editor-core.workspace = true
-catchlight-editor-protocol.workspace = true
-catchlight-extension-animations.workspace = true
 catchlight-player.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 
 [lints]

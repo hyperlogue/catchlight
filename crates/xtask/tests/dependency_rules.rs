@@ -39,6 +39,18 @@ const NEVER_IN_THE_VIEW: [&str; 6] = [
     "catchlight-ui",
 ];
 
+const ROOM: &str = "catchlight-editor-room";
+
+/// The review room's rules reach the browser through wasm, so they read the
+/// host's wire types but never the host itself, a binding or a renderer.
+const NEVER_IN_THE_ROOM: [&str; 5] = [
+    "catchlight-editor-server",
+    "catchlight-editor-wasm",
+    "catchlight-player-wasm",
+    "catchlight-wgpu",
+    "catchlight-ui",
+];
+
 const WORKBENCH: &str = "catchlight-editor-workbench";
 
 /// The native Editor's behaviour is tested by plain `cargo test`, so no UI
@@ -138,6 +150,11 @@ fn the_player_never_depends_on_anything_that_edits() {
 #[test]
 fn the_editor_view_never_depends_on_the_host_a_browser_or_a_renderer() {
     never_depends(VIEW, &NEVER_IN_THE_VIEW);
+}
+
+#[test]
+fn the_review_room_never_depends_on_the_host_a_browser_or_a_renderer() {
+    never_depends(ROOM, &NEVER_IN_THE_ROOM);
 }
 
 #[test]

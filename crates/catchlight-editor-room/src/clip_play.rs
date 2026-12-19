@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use crate::EditorView;
 use catchlight_core::Puppet;
 use catchlight_editor_protocol::{Camera, CameraKey, camera_at};
+use catchlight_editor_view::EditorView;
 use catchlight_extension_animations::Clip;
 use catchlight_player::{ClipSeek, Voice};
 

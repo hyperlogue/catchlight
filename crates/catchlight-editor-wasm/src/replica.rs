@@ -15,9 +15,9 @@ use catchlight_core::formats::clm::{
 };
 use catchlight_core::{ExtensionKey, LoadError, ModelTexture, TexId};
 use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId, SessionId};
+use catchlight_editor_room::clip_play::{ClipAt, ClipPlay, Played};
 use catchlight_editor_server::{Editor, replica_reply};
 use catchlight_editor_view::EditorView;
-use catchlight_editor_view::clip_play::{ClipAt, ClipPlay, Played};
 use serde::{Deserialize, Serialize};
 
 use crate::clip::{ClipStatus, animation_played, review_played};
@@ -403,8 +403,8 @@ pub mod browser {
 
     use catchlight_core::{NodeId, ParamId, TexId, Vec2};
     use catchlight_editor_protocol::SessionId;
+    use catchlight_editor_room::clip_play::ClipPlay;
     use catchlight_editor_view::TextureImage;
-    use catchlight_editor_view::clip_play::ClipPlay;
     use catchlight_player_wasm::{Drawn, Player};
     use wasm_bindgen::prelude::*;
 

@@ -4,9 +4,11 @@
 //! native window and the browser say the same thing in the same states.
 //! Nothing here asks the host for anything; the caller reads it and passes
 //! it in. Everything shown serializes, for front ends across a boundary.
+//! [`clip_play`] plays a review clip on a view the same way everywhere.
 
 pub mod changes;
 pub mod checks;
+pub mod clip_play;
 pub mod clips;
 pub mod connect;
 pub mod places;

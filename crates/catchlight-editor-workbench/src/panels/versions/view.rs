@@ -108,7 +108,7 @@ pub struct VersionsView {
     pub banner: Option<Banner>,
 }
 
-pub use catchlight_editor_view::room::version_name;
+pub use catchlight_editor_room::version_name;
 
 /// Coarse and short: "just now", "5 min ago", "3 h ago", "2 d ago", else
 /// the date as `YYYY-MM-DD`. Times in milliseconds since the Unix epoch; no

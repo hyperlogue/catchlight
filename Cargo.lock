@@ -2057,6 +2057,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-editor-room"
+version = "0.13.0"
+dependencies = [
+ "catchlight-core",
+ "catchlight-editor-protocol",
+ "catchlight-editor-view",
+ "catchlight-extension-animations",
+ "catchlight-player",
+ "serde",
+]
+
+[[package]]
 name = "catchlight-editor-server"
 version = "0.13.0"
 dependencies = [
@@ -2101,10 +2113,7 @@ version = "0.13.0"
 dependencies = [
  "catchlight-core",
  "catchlight-editor-core",
- "catchlight-editor-protocol",
- "catchlight-extension-animations",
  "catchlight-player",
- "serde",
  "thiserror 2.0.21",
 ]
 
@@ -2116,6 +2125,7 @@ dependencies = [
  "catchlight-core",
  "catchlight-editor-core",
  "catchlight-editor-protocol",
+ "catchlight-editor-room",
  "catchlight-editor-server",
  "catchlight-editor-view",
  "catchlight-extension-animations",
@@ -2141,6 +2151,7 @@ dependencies = [
  "catchlight-core",
  "catchlight-editor-core",
  "catchlight-editor-protocol",
+ "catchlight-editor-room",
  "catchlight-editor-server",
  "catchlight-editor-view",
  "catchlight-extension-animations",

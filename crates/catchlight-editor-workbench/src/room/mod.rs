@@ -23,7 +23,7 @@ pub mod usage;
 pub mod view;
 
 use catchlight_editor_protocol::{ErrorCode, Review, ReviewClipInfo, SessionId};
-use catchlight_editor_view::room::Facts;
+use catchlight_editor_room::Facts;
 
 use crate::chrome::WindowAction;
 use crate::modes::Mode;
