@@ -160,8 +160,11 @@ export interface RoomState {
   /** The camera of a placed comment, asked to be put on the view. */
   cameraAsk: { camera: Camera; n: number } | undefined;
 
-  /** Draws the frames every unsent comment at a place names and attaches them. */
-  attachFrames(session: Session, viewport: [number, number]): Promise<void>;
+  /**
+   * Draws the frames every unsent comment at a place names and attaches
+   * them; `capture` stands in for a host that draws none.
+   */
+  attachFrames(session: Session, viewport: [number, number], capture?: () => Promise<Blob>): Promise<void>;
 }
 
 const RoomContext = createContext<RoomState | undefined>(undefined);
@@ -365,6 +368,8 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
   // A held clip follows the views shown: a version held, Live back, or a
   // compare's sides as they open take it where it was, playing on if it played.
   const holding = useRef<Session[]>([]);
+  // Where the clip was when no view held it, as while a compare's versions open.
+  const parked = useRef<ClipAt | undefined>(undefined);
   useEffect(() => {
     const clip = held;
     const was = holding.current;
@@ -375,7 +380,10 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
     }
     const same = was.length === targets.length && was.every((s) => targets.includes(s));
     if (same) return;
-    const from = was.map((s) => s.clipAt()).find((a) => a?.held === clip.holds);
+    const from =
+      was.map((s) => s.clipAt()).find((a) => a?.held === clip.holds) ??
+      (parked.current?.held === clip.holds ? parked.current : undefined);
+    parked.current = from;
     for (const session of was) if (!targets.includes(session)) session.releaseClip();
     for (const session of targets) {
       if (was.includes(session)) continue;
@@ -1083,14 +1091,14 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
       setWipe: (share) => setCompare((was) => (was ? { ...was, wipe: Math.min(1, Math.max(0, share)) } : was)),
       focusSide: (which) => setCompare((was) => (was && was.focus !== which ? { ...was, focus: which } : was)),
       cameraAsk,
-      async attachFrames(session, viewport) {
+      async attachFrames(session, viewport, captureHere) {
         const asks = editor.room.frames(knownNow.current, session.id, viewport);
         const problems: string[] = [];
         for (const { ask, draws } of asks) {
           try {
             const images: number[] = [];
             for (const draw of draws) {
-              const png = await drawFrame(session, draw.command, draw.fallback, capture);
+              const png = await drawFrame(session, draw.command, draw.fallback, captureHere ?? capture);
               images.push((await session.addReviewImage(png)).image);
             }
             const kept = knownNow.current.review.threads

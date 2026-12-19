@@ -76,7 +76,7 @@ export function ReviewRoom({ live, title, agentConnect, onManual, onError, befor
     beforeSend.current = (session) => {
       const box = canvas.current;
       const size: [number, number] = [box?.clientWidth || 640, box?.clientHeight || 480];
-      return room.attachFrames(session, size);
+      return room.attachFrames(session, size, () => captureCanvas(canvas.current));
     };
     return () => {
       beforeSend.current = undefined;

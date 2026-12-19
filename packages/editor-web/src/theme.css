@@ -5007,10 +5007,12 @@
     border-inline: 1px solid var(--cl-accent);
     pointer-events: none;
   }
-  .catchlight [data-catchlight-marker] {
+  .catchlight [data-catchlight-track] > [data-catchlight-marker] {
     position: absolute;
     top: 3px;
-    height: 10px;
+    height: 8px;
+    min-height: 0;
+    line-height: 0;
     min-width: 10px;
     margin-left: -5px;
     border: 0;
@@ -5132,16 +5134,27 @@
     padding-left: 18px;
     color: var(--cl-text-secondary);
   }
+  .catchlight [data-catchlight-round-clips] {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+  }
   .catchlight [data-catchlight-round-clip] {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: 6px;
     padding: 4px 0;
     border-top: 1px solid var(--cl-divider);
   }
   .catchlight [data-catchlight-round-clip] > :first-child {
-    flex: 1;
+    flex: 1 1 100%;
     min-width: 0;
+  }
+  .catchlight [data-catchlight-round-play] small {
+    margin-left: auto;
+    color: var(--cl-text-dim);
   }
   .catchlight [data-catchlight-round-play] {
     display: inline-flex;
