@@ -179,8 +179,12 @@ export interface RoomState {
   flip(): void;
   setWipe(share: number): void;
   focusSide(which: Which): void;
-  /** The camera of a placed comment, asked to be put on the view. */
-  cameraAsk: { camera: Camera; n: number } | undefined;
+  /**
+   * The camera of a placed comment, asked to be put on the view; `keep`
+   * holds it over the fit of a side that opens after it, as the drawing's
+   * own size does.
+   */
+  cameraAsk: { camera: Camera; n: number; keep?: boolean } | undefined;
 
   /**
    * Draws the frames every unsent comment at a place names and attaches
@@ -261,7 +265,7 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
   const [stageHeight, setStageHeight] = useState(0);
   const [pending, setPending] = useState(0);
   const [connecting, setConnecting] = useState(false);
-  const [cameraAsk, setCameraAsk] = useState<{ camera: Camera; n: number }>();
+  const [cameraAsk, setCameraAsk] = useState<{ camera: Camera; n: number; keep?: boolean }>();
   const holds = useRef(0);
   const dragStart = useRef<number | undefined>(undefined);
   const loaded = useRef(new Map<string, { clip: ReviewClip; sound: Uint8Array | undefined }>());
@@ -1146,7 +1150,8 @@ export function RoomProvider({ live, reviewer, manual = false, onError, capture,
           const center = editor.room.restCenter(run);
           // One drawing pixel to a pixel of the screen.
           const height = stageHeight > 0 ? stageHeight : 1024;
-          setCameraAsk((was) => ({ camera: { center, height }, n: (was?.n ?? 0) + 1 }));
+          setCameraAsk((was) => ({ camera: { center, height }, n: (was?.n ?? 0) + 1, keep: true }));
+
         }),
       setStageHeight,
 

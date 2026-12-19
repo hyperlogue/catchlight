@@ -102,6 +102,7 @@ function Pane({
   label,
   canvas,
   onError,
+  refit,
 }: {
   pane: RoomPane;
   view: ViewportCamera;
@@ -109,6 +110,8 @@ function Pane({
   label: string | undefined;
   canvas?: RefObject<HTMLCanvasElement | null> | undefined;
   onError: (cause: unknown) => void;
+  /** Puts back a camera asked for before this pane's model fitted the view. */
+  refit?: (() => void) | undefined;
 }) {
   const room = useRoom();
   const spots = useSpots();
@@ -134,7 +137,10 @@ function Pane({
         session={session}
         camera={view.camera}
         onCameraChange={view.onCameraChange}
-        onFit={view.onFit}
+        onFit={(fit, bounds) => {
+          view.onFit(fit, bounds);
+          refit?.();
+        }}
         onResize={resized}
         onError={onError}
         tabIndex={0}
@@ -197,6 +203,14 @@ export function RoomStage({ canvas, onError, onCameras }: RoomStageProps) {
     a.setCamera(ask.camera);
     b.setCamera(ask.camera);
   }, [ask?.n]);
+  const kept =
+    ask?.keep && compare && (compare.a === "drawing" || compare.b === "drawing") ? ask.camera : undefined;
+  const refit = kept
+    ? () => {
+        a.setCamera(kept);
+        b.setCamera(kept);
+      }
+    : undefined;
   // Unlinking starts B where A is.
   useEffect(() => {
     if (!linked) b.setCamera(a.camera);
@@ -248,7 +262,9 @@ export function RoomStage({ canvas, onError, onCameras }: RoomStageProps) {
             label={labelOf(pane.which)}
             canvas={at === 0 ? canvas : undefined}
             onError={onError}
+            refit={refit}
           />
+
         ),
       )}
       {layout === "wipe" && room.show.compare?.divider && (

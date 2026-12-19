@@ -5129,7 +5129,20 @@
     gap: 6px;
     font-weight: 600;
   }
+  .catchlight [data-catchlight-round-changed] h4 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 0 2px;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-round-note] {
+    margin: 2px 0;
+    color: var(--cl-text-secondary);
+    font-size: 12px;
+  }
   .catchlight :is([data-catchlight-round-changed], [data-catchlight-round-checks]) ul {
+
     margin: 4px 0;
     padding-left: 18px;
     color: var(--cl-text-secondary);
@@ -5242,6 +5255,12 @@
     margin: 2px 0;
     padding-left: 8px;
   }
+  .catchlight [data-catchlight-check-group] [data-catchlight-link] {
+    display: block;
+    max-width: 100%;
+    white-space: normal;
+  }
+
   .catchlight [data-catchlight-round-detail] {
     margin-top: 4px;
   }
