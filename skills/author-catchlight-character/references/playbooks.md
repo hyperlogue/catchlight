@@ -17,32 +17,45 @@ brows moved under the fringe. The rig now opens, squints and slants the
 lids and doubles the brows' travel, which reads in most faces; the person
 often still wants more, and a brief may ask for big expressions.
 
-Set each weak expression with stronger values for the controls `humanoid
-list` maps. These read on a fringed face at stream size:
+Name each expression from its close-up with the label covered. One you
+cannot name, or two you cannot tell apart, does not read. What read in the
+last runs, as values for `expression set <name> --control …` (both sides
+where a control has `*`):
+
+- happy changes the eyes, not only the mouth: `mouth_smile=1
+  cheek_*_raise=0.9 eye_*_squint=0.6 blush=0.6`. With an open mouth keep
+  `mouth_smile` under 0.5, or the corners hook.
+- angry keeps the eyes open: `brow_*_inner_height=-1 brow_*_height=-0.7
+  eye_*_squint=0.35 mouth_smile=-0.5 mouth_press=0.8`. Past 0.5 the squint
+  reads as sleepy wherever a fringe hides the brows.
+- sad: `brow_*_inner_height=1 brow_*_height=-0.3 eye_*_open=-0.35
+  mouth_smile=-0.8 mouth_press=0.2`. Angry presses the mouth flat, sad
+  turns its corners down.
+- relaxed: `eye_*_open=-0.45 mouth_smile=0.5 cheek_*_raise=0.3`.
+- surprised: `brow_*_height=1 eye_*_open=0.6 mouth_open=0.7
+  mouth_funnel=0.6`. Open the eyes further only while the white stays
+  inside the lash line.
+
+Brows the fringe hides: when the drawing shows them through the fringe, or
+the person asks for brows that show, draw a copy of each over the fringe
+while it moves. Otherwise offer it as an option, one version with and one
+without. Keep the copy in `after-rig.sh` (SKILL.md step 6), since a rig
+drops it:
 
 ```sh
-catchlight-editor-cli --note "stronger angry" expression set angry --control brow_left_inner_height=-1 --control brow_right_inner_height=-1 --control brow_left_height=-0.4 --control brow_right_height=-0.4 --control eye_left_squint=0.75 --control eye_right_squint=0.75 --control mouth_smile=-0.6 --control mouth_press=0.5
-catchlight-editor-cli --note "stronger sad" expression set sad --control brow_left_inner_height=1 --control brow_right_inner_height=1 --control brow_left_height=-0.3 --control brow_right_height=-0.3 --control eye_left_open=-0.35 --control eye_right_open=-0.35 --control mouth_smile=-0.8 --control mouth_press=0.2
-catchlight-editor-cli --note "surprised widens the eyes" expression set surprised --control brow_left_height=1 --control brow_right_height=1 --control eye_left_open=1 --control eye_right_open=1 --control mouth_open=0.7 --control mouth_funnel=0.6
+N=$(catchlight-editor-cli node duplicate eyebrow-l | awk '{print $2}')
+catchlight-editor-cli node set $N --z-order 0.5 --tint 0.6,0.55,0.55   # above every hair part's z in `node tree`; darker
+catchlight-editor-cli mask delete $N --index 0                         # the copy keeps the brow's face mask
+catchlight-editor-cli binding add --param brow_left_inner_height --node $N --target opacity --keys '[[0,0.5,1]]'
+catchlight-editor-cli binding key --param brow_left_inner_height --node $N --target opacity --cell 0,0 --value 0.85
+catchlight-editor-cli binding key --param brow_left_inner_height --node $N --target opacity --cell 1,0 --value 0
+catchlight-editor-cli binding key --param brow_left_inner_height --node $N --target opacity --cell 2,0 --value 0.85
 ```
 
-`expression set` replaces the whole expression: list it first (`expression
-list`) and keep what worked. For more brow travel everywhere, `character-job
-set --tune brow_scale=1.5` before the next rig. When an opaque fringe still
-hides the brows, draw a copy of each brow over the fringe that shows only
-while the brow moves:
-
-```sh
-catchlight-editor-cli node duplicate eyebrow-l                    # prints the copy's Id
-catchlight-editor-cli node set <copy> --z-order 0.5               # above the fringe's z
-catchlight-editor-cli binding add --param brow_left_inner_height --node <copy> --target opacity --keys '[[0,0.5,1]]'
-catchlight-editor-cli binding key --param brow_left_inner_height --node <copy> --target opacity --cell 0,0 --value 0.85
-catchlight-editor-cli binding key --param brow_left_inner_height --node <copy> --target opacity --cell 1,0 --value 0
-catchlight-editor-cli binding key --param brow_left_inner_height --node <copy> --target opacity --cell 2,0 --value 0.85
-```
-
-Then the same for `eyebrow-r` with `brow_right_inner_height`. Check: the
-`expressions` clip, each at the use clip's size, and the rest hold unchanged.
+Then the same for `eyebrow-r` with `brow_right_inner_height`. For more
+brow travel everywhere, `character-job set --tune brow_scale=1.5` before
+the next rig. Check: the `expressions` clip in a `--focus face` close-up,
+and the rest hold unchanged.
 
 ## 2. "The eyes are the split's redraw" (14 of 16)
 
@@ -120,25 +133,25 @@ catchlight-editor-cli tuning preview hair.json
 catchlight-editor-cli --note "livelier hair for the brief" tuning update hair.json
 ```
 
-For one group (a fringe, a ponytail), change its chains' motion responses:
-each chain's first link `motion/<group>_chain_<n>_link_1` takes the
-inputs. Read it, scale it, set it back:
+For one group (a fringe, a ponytail), change its strands' motion
+responses: each strand's first bend, `motion/<group>_strand_<n>_bend_1`
+(`node tree | grep motion_response` lists them), takes the inputs. Read
+it, scale it, set it back:
 
 ```sh
-catchlight-editor-cli node info motion/front_hair_chain_2_link_1 --json > link.json
+catchlight-editor-cli node info motion/front_hair_strand_2_bend_1 --json > bend.json
 # save its body.node.motion_response as response.json, with inputs[].gain,
 # period_s and damping_ratio changed
-catchlight-editor-cli --note "livelier fringe" node response motion/front_hair_chain_2_link_1 response.json
+catchlight-editor-cli --note "livelier fringe" node response motion/front_hair_strand_2_bend_1 response.json
 ```
 
 Gain is how far it swings, the period how slowly, and a lower damping
 ratio lets it overshoot more. What worked: a fringe at gain x1.7, period
 x1.15, damping -0.13; a ponytail at gain x4, period x1.5, damping 0.35.
 For noodly hair go the other way. Hair that should swing on its own but
-has no chain (a ponytail painted into the back hair, an ahoge) needs its
-own layer in the job; the rig then gives it chains. A rig replaces tuning
-selections and response edits: apply them again after one. Check: the
-`motion` clip's lagging moments with and without `--still`, and `check
+has no strands (a ponytail painted into the back hair, an ahoge) needs
+its own layer in the job; the rig then gives it strands. A rig carries the
+tuning choice but not response edits. Check: the `motion` clip's lagging moments with and without `--still`, and `check
 motion` for jitter and hair that never settles.
 
 ## 7. "A white wedge at the crotch" (9 of 16)
@@ -156,12 +169,30 @@ pucker off beyond the lips, spreads the lower lip along the opening and
 keeps pursed lips full, so a rounded viseme no longer drags the lower lip
 into a point. A model rigged before that pinches: rig it again.
 
-For look-alike shapes, set the visemes apart with `viseme set <name>
---control mouth_open=… --control mouth_width=… --control mouth_funnel=…`
-(wide and slit for `iy`, `ss`; tall for `aa`; small and round for `uw`,
-`ow`). Drawn mouth shapes give the most distinct mouths: the paid
-`mouth_sheet` unit, or a sheet the person gives. Check: the `visemes`
-clip's held moments.
+The rig's rounded visemes come out as one dark oval with no lips: they
+hold the params `teeth_upper_raise` at 1 and `lip_lower_drop` near -0.4,
+and its `iy` is as narrow as they are. `viseme set` replaces the whole
+viseme (`viseme list` prints what each holds), so give each row's values
+with `lip_lower_drop=-0.1` and `speech_weight=1`:
+
+```sh
+catchlight-editor-cli viseme set uw --control mouth_open=0.2 --control mouth_width=-0.8 --control mouth_funnel=0.6 --param teeth_upper_raise=0.1 --param lip_lower_drop=-0.1 --param speech_weight=1
+```
+
+| Viseme | `mouth_open` | `mouth_width` | `mouth_funnel` | `teeth_upper_raise` |
+|---|---|---|---|---|
+| `uw` | 0.2 | -0.8 | 0.6 | 0.1 |
+| `ow`, `oy` | 0.3 | -0.5 | 0.4 | 0.1 |
+| `ao` | 0.42 | -0.25 | 0.2 | 0.1 |
+| `sh` | 0.15 | -0.5 | 0.5 | -0.8 |
+| `rr` | 0.15 | -0.5 | 0.3 | -0.4 |
+| `iy` | 0.15 | 0.5 | 0 | -0.6 |
+| `ss` | 0.08 | 0.4, `mouth_smile=0.2` | 0 | -0.9 |
+
+Drawn mouth shapes give the most distinct mouths: the paid `mouth_sheet`
+unit, or a sheet the person gives. Check: in a `--focus face` close-up of
+the `visemes` clip's held moments, each row of the table looks unlike the
+others.
 
 ## 9. "A sleeve lump when both arms bend" (8 of 16)
 
