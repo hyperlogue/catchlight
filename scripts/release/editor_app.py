@@ -163,7 +163,7 @@ def smoke(bin_dir, arch=None):
             print(version)
             if 'usage' not in run(binary, '--help').lower():
                 raise SystemExit(f'{binary} --help printed no usage')
-        if 'catchlight-editor-cli session list' not in run(client, 'guide'):
+        if 'catchlight-editor-cli guide author' not in run(client, 'guide'):
             raise SystemExit('the client carries no guide')
         if 'OpenAI API key: not set' not in run(app, 'config'):
             raise SystemExit('the app did not read its settings')

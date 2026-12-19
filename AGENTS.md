@@ -62,6 +62,9 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
   `cargo xtask generate` and commit the results when the protocol changes.
   `cargo test -p xtask -- --skip fixtures::` checks generation and command
   classification.
+- `crates/catchlight-editor-cli/skill/` is a copy of
+  `skills/author-catchlight-character/` that the CLI's `guide` prints; edit
+  the skill, never the copy, and run `cargo xtask generate skill`.
 
 ## Development and validation
 

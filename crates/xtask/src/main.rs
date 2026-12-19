@@ -10,7 +10,7 @@
 //! cargo xtask gen-fixture <name>
 //! cargo xtask build-wasm [--debug]
 //! cargo xtask tyrano-model
-//! cargo xtask generate [typescript|python]
+//! cargo xtask generate [typescript|python|skill]
 //! cargo xtask obs-plugin [--install]
 //! ```
 
@@ -54,12 +54,14 @@ fn print_usage() {
     eprintln!("      Build @catchlight/wasm into packages/wasm/ (generated, not committed).");
     eprintln!("  tyrano-model");
     eprintln!("      Build a smaller Lan for the Tyrano demo in packages/tyrano/dist/.");
-    eprintln!("  generate [typescript|python]");
+    eprintln!("  generate [typescript|python|skill]");
     eprintln!("      Write the editor protocol out in the languages that speak it:");
     eprintln!("      packages/editor-core/src/protocol.gen.ts and");
     eprintln!("      python/catchlight/protocol_gen.py. Both are committed, and");
-    eprintln!("      `cargo test -p xtask` fails if either is stale. No target");
-    eprintln!("      writes both.");
+    eprintln!("      `cargo test -p xtask` fails if either is stale. `skill` copies");
+    eprintln!("      skills/author-catchlight-character into");
+    eprintln!("      crates/catchlight-editor-cli/skill/, which its guide prints.");
+    eprintln!("      No target writes all three.");
     eprintln!("  obs-plugin [--install]");
     eprintln!("      Build the Catchlight OBS plugin into target/obs-plugin/, laid out as");
     eprintln!("      OBS loads it, and with --install copy it into the user's OBS plugins.");

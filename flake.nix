@@ -57,7 +57,8 @@
 
         # Keep shaders, crate Markdown embedded by rustdoc, the render
         # schema's JSON example, the Project store's conformance cases, the
-        # lip-sync shape network and the native icons. Git LFS model fixtures stay out, so a plain clone is enough
+        # lip-sync shape network, the native icons and the editor CLI's copy of
+        # the authoring skill's scripts. Git LFS model fixtures stay out, so a plain clone is enough
         # to build the binaries. A listed file that moves fails evaluation.
         src = lib.fileset.toSource {
           root = ./.;
@@ -72,6 +73,7 @@
             ./crates/catchlight-importer/src/livliv/model-v4.json
             ./crates/catchlight-importer/src/livliv/keyforms-v1.json
             (lib.fileset.fileFilter (file: file.hasExt "svg") ./crates/catchlight-ui/icons)
+            (lib.fileset.fileFilter (file: file.hasExt "py") ./crates/catchlight-editor-cli/skill)
           ];
         };
 

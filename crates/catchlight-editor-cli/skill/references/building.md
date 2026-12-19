@@ -1,0 +1,154 @@
+# Building the first model
+
+A character the person starts from a brief comes with its character job:
+the drawing or layers they handed over, kept in the project with every
+later version, picture and paid reply. Build in the job, so every re-rig
+starts from what it keeps.
+
+```sh
+catchlight-editor-cli character-job get
+```
+
+It lists the job's files and their versions, the layer sets, each paid
+unit with its price, what a run of the whole job would ask for, the rig
+settings and who set them. A session with no job yet needs a project
+first: `save /absolute/path/character.clp`, then `character-job create
+--drawing portrait.png` or `--layers <PSD, See-through folder or layer
+folder>`. `image-model` says which model draws and where its key comes
+from; `draw` makes one picture outside any job.
+
+## Layers
+
+The rig needs one layer for each part that moves on its own, with the paint
+it hides filled in (the face under the fringe, the body under an arm).
+Layers cut by a mask alone carry no hidden paint and open holes in motion.
+
+- Layers in the brief: go on to the rig.
+- A drawing only: split it with the job's paid `body` and `face` units,
+  about four minutes:
+
+  ```sh
+  catchlight-editor-cli character-job run body face --wait
+  ```
+
+  `run` answers at once unless `--wait`; `cancel` stops it and keeps what
+  was paid for.
+
+Look at the layers before you rig: `character-job copy layers/ --out
+composite.png` puts them together, and `copy "layers/<tag>" --out x.png`
+writes one on the canvas (tags are the names after `layers/` in `get`).
+Done when every part that should move alone is on its own layer.
+
+A layer folder, as `catchlight-editor rig` reads it, is `layers.json` with
+`world` [width, height] and `layers` back to front, each with a unique
+`name`, a `file` and a `place` of [left, top, width, height] in drawing
+pixels, beside `drawing.png` and the PNGs. Name pieces `torso`, `pelvis`,
+and `upper-arm`, `forearm`, `hand`, `thigh`, `shin`, `foot` with `-l` and
+`-r`; `joints` may give `shoulder-l`, `elbow-l`, `wrist-l`, `hip-l`,
+`knee-l`, `ankle-l` and the right ones as [x, y]. Keep `front hair`, `back
+hair`, `fringe`, `ponytail`, `side-hair-l` and `side-hair-r` apart. The
+[auto-rig README](../../../crates/catchlight-auto-rig/README.md) has the
+full format. A See-through export paints the sleeves into `topwear`, so its
+arms cannot swing or bend: give a layer folder with the arm pieces cut
+apart instead (signatures.md, "The arms do not move").
+
+## Fixing a layer
+
+Fix a wrong layer in the job, not in the model, so every later rig starts
+from the fix: copy it, edit it, give it back, rig.
+
+```sh
+catchlight-editor-cli character-job copy drawing --out drawing.png
+catchlight-editor-cli character-job copy layers/ --out composite.png
+catchlight-editor-cli character-job copy "layers/eyelash-l" --out eyelash-l.png
+python scripts/from_drawing.py --drawing drawing.png --composite composite.png --out fixed eyelash-l.png
+catchlight-editor-cli character-job give "layers/eyelash-l" fixed/eyelash-l.png
+```
+
+`scripts/from_drawing.py` (Pillow and NumPy) repaints the texels a layer
+shows at rest with the drawing's pixels and keeps the hidden ones. `give
+layers/ <folder>` replaces the whole set with a PSD, a See-through folder
+or a layer folder. A texture you gave a part in the model (`texture add`)
+survives a re-rig while the rig draws that part as before, and the copies
+the rig cuts from it (an arm's reach and front pieces) are rebuilt from
+yours.
+
+## Mouth shapes and closed eyes
+
+Layers are enough. Without a mouth sheet the rig parts the drawn mouth line
+into lips with a cavity, teeth and tongue; without closed eyes it closes
+the drawn lids. For drawn art, run the paid units `mouth_sheet`,
+`closed_eyes` and `head_graph` (the head's turn and nod fitted to a drawn
+grid of head poses), or give pictures the person has: `character-job give
+mouth_sheet mouths.png`. Fitting a head graph needs a 39 MB face landmark
+model: the editor asks the person before downloading it, so an unattended
+run needs it cached, or a local copy named by `CATCHLIGHT_HRNETV2`.
+
+## Rig settings
+
+`character-job set` changes what the next rig does: `--blush`,
+`--hair-shadow`, `--clothing-shadows` and `--tune-hair` (each `on|off`),
+and `--tune KEY=VALUE` (`KEY=default` drops one). `get --tuning` lists
+every tuning key with its range and what it does. The ones playbooks.md
+uses: `brow_scale`, `gaze_x`, `gaze_y`, `turn_degrees`, `nod_degrees`,
+`roll_degrees`, `body_turn_degrees`, `body_roll_degrees` and
+`headwear_follow`.
+
+## Rig and mark the zones
+
+```sh
+catchlight-editor-cli character-job rig --note "first rig from the brief's layers"
+catchlight-editor-cli humanoid list
+catchlight-editor-cli humanoid mark-zone head mg-face mg-ear-l mg-ear-r
+catchlight-editor-cli humanoid mark-zone full_body mg-body
+```
+
+A rig takes about half a minute and is one undoable edit, made after
+saving the model as an automatic version when that is needed (`version
+list --all` shows those). The zones frame
+the face and body clips and `clip render --focus`; the Ids are the
+auto-rig's groups (`node tree`). `mg-head` holds the hair too, so long hair
+would widen every close-up. The shoulder, elbow, wrist, knee and ankle
+controls warn as nonstandard; that is expected.
+
+## Outside the Editor
+
+The app splits and rigs without a window, for a standalone project to
+open in the Editor afterwards:
+
+```sh
+catchlight-editor split portrait.png -o portrait-layers   # two paid Gemini requests
+catchlight-editor rig portrait-layers -o character.clp
+catchlight-editor-cli session open /absolute/path/character.clp
+```
+
+`catchlight-editor rig --help` and `split --help` list the options. If
+`catchlight-editor` is not on `PATH`, use `npx --yes
+@catchlight/editor@latest` in its place. Only the person sets a key (`catchlight-editor
+config set-key [--gemini]`); never ask for the key itself.
+
+## Ming-Image-0.2-Design-Layer
+
+[Ming-Image](https://github.com/inclusionAI/Ming-Image) decomposes a
+drawing into the layers a prompt names; its validated setup is one 80 GB
+GPU. The repository and the model card of
+`inclusionAI/Ming-Image-0.2-Design-Layer` cover installation and serving.
+
+1. Write the prompt from the drawing, starting from the repository's
+   `assets/layer_rigging_rewriter_system_prompt.txt`, one line per layer
+   front to back: `Layer N: <name>. <one sentence>`, with the piece names
+   above. Split eye whites, irises and lashes apart where the drawing's
+   size allows. A layer named `Background` is dropped.
+2. Run the repository's `infer.py --task layer-decompose` with the drawing
+   and the prompt.
+3. Package the output, in the Ming environment, then give the folder as
+   `layers/` or rig it:
+
+   ```sh
+   python scripts/ming_layers.py --drawing portrait.png --prompt prompt.txt \
+     --layers out --out portrait-layers
+   ```
+
+When the layers are right and the rig still handles them badly, tell the
+person which layers fail and how, so it can be reported at
+<https://github.com/hyperlogue/catchlight/issues>.

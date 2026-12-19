@@ -16,6 +16,7 @@ mod compose;
 mod current;
 mod discovery;
 mod extension;
+mod guide;
 #[cfg(unix)]
 mod listen;
 mod official;
@@ -45,9 +46,6 @@ use route::{Reached, Route};
 pub use discovery::default_connection_path;
 #[cfg(unix)]
 pub use discovery::default_socket_path;
-
-/// Shipped in the binary so it always matches the commands it names.
-const GUIDE: &str = include_str!("guide.md");
 
 #[must_use]
 pub fn command_names() -> Vec<String> {
@@ -115,10 +113,9 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
             .and_then(|m| m.subcommand_matches("set"))
     };
     match cmd {
-        Cmd::Guide => Route::local(|_| {
-            print!("{GUIDE}");
-            Ok(0)
-        }),
+        Cmd::Guide { topic, write } => {
+            Route::local(move |_| guide::run(topic.as_deref(), write.as_deref()))
+        }
         Cmd::Request {
             file,
             attachments,
@@ -395,53 +392,5 @@ mod tests {
         editor.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(code, ExitCode::FAILURE);
-    }
-}
-
-/// Otherwise the guide teaches an agent to fail.
-#[cfg(test)]
-mod guide_tests {
-    use super::*;
-
-    /// The word after each `program ` in the guide, unless it is a flag or
-    /// a path.
-    fn named(program: &str) -> Vec<String> {
-        let mut words = Vec::new();
-        for line in GUIDE.lines() {
-            for (index, _) in line.match_indices(program) {
-                let rest = &line[index + program.len()..];
-                let word: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-                    .collect();
-                if !word.is_empty() && !word.starts_with('-') && !rest.starts_with('/') {
-                    words.push(word);
-                }
-            }
-        }
-        words
-    }
-
-    #[test]
-    fn the_guide_names_only_real_commands() {
-        let commands = command_names();
-        let client = named("catchlight-editor-cli ");
-        for word in &client {
-            assert!(
-                commands.contains(word) || word == "help",
-                "the guide names `catchlight-editor-cli {word}`, which is no command"
-            );
-        }
-        assert!(
-            client.len() > 10,
-            "only {} commands in the guide",
-            client.len()
-        );
-        for word in named("catchlight-editor ") {
-            assert!(
-                matches!(word.as_str(), "split" | "rig" | "config" | "gc"),
-                "the guide names `catchlight-editor {word}`, which the app has not"
-            );
-        }
     }
 }

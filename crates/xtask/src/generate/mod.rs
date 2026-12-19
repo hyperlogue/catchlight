@@ -1,8 +1,9 @@
-//! Writes the editor protocol out as TypeScript and Python.
+//! Writes the editor protocol out as TypeScript and Python, and copies the
+//! authoring skill into the editor CLI.
 //!
 //! Generated files are committed and byte-compared by tests in each emitter,
 //! so a stale file fails `cargo test`. `cargo xtask generate` with no target
-//! writes both.
+//! writes all three.
 //!
 //! `u64` renders as a plain number rather than `bigint`: the wire is JSON, and
 //! session ids and revisions will not reach 2^53.
@@ -14,6 +15,7 @@
 //! `deserialize_with` while building with `ts` are expected and harmless.
 
 pub mod python;
+pub mod skill;
 pub mod source;
 pub mod typescript;
 
@@ -31,15 +33,19 @@ pub fn run(args: &[String]) -> Result<()> {
         [one] => Some(one.as_str()),
         [_, other, ..] => bail!("unexpected argument: {other}"),
     };
+    if target == Some("skill") {
+        return skill::write();
+    }
     let protocol = Protocol::load()?;
     match target {
         None => {
             typescript::write(&protocol)?;
             python::write(&protocol)?;
+            skill::write()?;
         }
         Some("typescript") => typescript::write(&protocol)?,
         Some("python") => python::write(&protocol)?,
-        Some(other) => bail!("unknown generate target: {other} (want typescript or python)"),
+        Some(other) => bail!("unknown generate target: {other} (want typescript, python or skill)"),
     }
     Ok(())
 }

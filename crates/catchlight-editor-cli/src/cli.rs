@@ -167,8 +167,16 @@ pub struct Cli {
 #[derive(Subcommand)]
 #[command(defer = true)]
 pub enum Cmd {
-    /// Print how to work in the editor. Agents: read it once per session.
-    Guide,
+    /// Print how to author a character in the Editor: an index, or one of
+    /// its topics. Agents: start here.
+    Guide {
+        /// A topic the index names, such as `author`; the index without one.
+        topic: Option<String>,
+        /// With `scripts`: write the scripts into this folder, replacing
+        /// files of the same name.
+        #[arg(long, value_name = "DIR")]
+        write: Option<PathBuf>,
+    },
     /// Send any typed protocol command from JSON; use `-` for stdin.
     Request {
         file: String,
