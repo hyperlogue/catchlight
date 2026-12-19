@@ -1159,7 +1159,12 @@ fn choosing_an_option_shows_it_against_the_other_before_a_pick() {
         (asked.pick.label.as_str(), asked.pick.version),
         ("Pick", None)
     );
-    assert!(asked.options.iter().all(|o| !o.looking && !o.picked));
+    assert!(
+        asked
+            .options
+            .iter()
+            .all(|o| !o.looking && !o.picked && !o.ticked)
+    );
 
     wb.look_at_option(session, comment, v2).unwrap();
     assert_eq!(
@@ -1169,6 +1174,10 @@ fn choosing_an_option_shows_it_against_the_other_before_a_pick() {
     );
     let asked = &wb.round_card(session).unwrap().questions[0];
     assert!(asked.options[1].looking && !asked.options[0].looking);
+    assert!(
+        asked.options[1].ticked && !asked.options[0].ticked,
+        "ticked as it is chosen, before Pick"
+    );
     assert_eq!(asked.pick.version, Some(v2));
     assert_eq!(asked.pick.label, format!("Pick B · v{v2}"));
     assert!(asked.picked.is_none(), "choosing shows; it picks nothing");
@@ -1213,6 +1222,10 @@ fn choosing_an_option_shows_it_against_the_other_before_a_pick() {
     wb.look_at_option(session, comment, v2).unwrap();
     let asked = &wb.round_card(session).unwrap().questions[0];
     assert_eq!(asked.pick.version, Some(v2), "a change of mind");
+    assert!(
+        asked.options[1].ticked && !asked.options[0].ticked,
+        "one tick, on the option chosen"
+    );
 }
 
 #[test]

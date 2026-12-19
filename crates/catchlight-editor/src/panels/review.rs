@@ -716,7 +716,7 @@ impl View {
                         drop(workbench.look_at_option(session, asked, version));
                     });
                 }));
-                if option.picked {
+                if option.ticked {
                     chip = chip.icon(Icon::Check);
                 }
                 options = options.child(chip);

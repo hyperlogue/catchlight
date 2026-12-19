@@ -96,6 +96,9 @@ pub struct OptionButton {
     /// It shows in Compare now.
     pub looking: bool,
     pub picked: bool,
+    /// Ticked: the option on show, else the one picked last, so a choice
+    /// is ticked before Pick answers with it.
+    pub ticked: bool,
 }
 
 /// The button that answers a question with the option on show.
@@ -440,6 +443,7 @@ pub fn card(
                     title: format!("See v{version} beside the other option"),
                     looking: shown == Some(version),
                     picked: picked == Some(version),
+                    ticked: shown.or(picked) == Some(version),
                 })
                 .collect();
             let plays = comment.place.as_ref().and_then(|p| p.moment).and_then(|m| {

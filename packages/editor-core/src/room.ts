@@ -228,6 +228,7 @@ export interface OptionButton {
   title: string;
   looking: boolean;
   picked: boolean;
+  ticked: boolean;
 }
 
 export interface QuestionView {
