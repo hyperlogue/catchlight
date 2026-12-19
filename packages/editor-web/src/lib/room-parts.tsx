@@ -633,8 +633,8 @@ export function ConnectCard({
         <IconButton icon="close" label={card.close} onClick={onClose} />
       </header>
       <p>{card.text}</p>
-      <CopyBlock block={card.skill} />
       <CopyBlock block={card.prompt} />
+      <CopyBlock block={card.skill} />
       {children}
       {card.door.length > 0 && (
         <dl data-catchlight-connect-door="">
@@ -646,11 +646,11 @@ export function ConnectCard({
           ))}
         </dl>
       )}
-      {card.taste && (
-        <div data-catchlight-taste="">
-          <h4>{card.taste.heading}</h4>
-          <p>{card.taste.text || card.taste.empty}</p>
-          <small>{card.taste.hint}</small>
+      {card.preferences && (
+        <div data-catchlight-preferences="">
+          <h4>{card.preferences.heading}</h4>
+          <p>{card.preferences.text || card.preferences.empty}</p>
+          <small>{card.preferences.hint}</small>
         </div>
       )}
       <small data-catchlight-connect-footnote="">{card.footnote}</small>
@@ -685,16 +685,6 @@ export function BriefCard({ brief }: { brief: BriefInfo }) {
             <dd>{brief.art_name}</dd>
           </>
         )}
-        {brief.purpose && (
-          <>
-            <dt>For</dt>
-            <dd>{String(brief.purpose).replaceAll("_", " ")}</dd>
-          </>
-        )}
-        <dt>Image requests</dt>
-        <dd>
-          {brief.spent} of {brief.budget}
-        </dd>
       </dl>
     </section>
   );

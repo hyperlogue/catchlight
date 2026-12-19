@@ -169,7 +169,7 @@ enum Ask {
     },
     Connect {
         title: Option<String>,
-        taste: Option<String>,
+        preferences: Option<String>,
     },
     /// The reply that picks `version` of a question's options.
     Pick {
@@ -357,84 +357,83 @@ fn show(known: &Known, working: &Working) -> Show {
 /// Answers one JSON ask with JSON, or says why it could not.
 pub fn room(request: &str) -> Result<String, String> {
     let ask: Ask = serde_json::from_str(request).map_err(|e| format!("a room ask: {e}"))?;
-    let answer = match ask {
-        Ask::Show { known, working } => serde_json::to_value(show(&known, &working)),
-        Ask::Frames {
-            known,
-            session,
-            viewport,
-        } => serde_json::to_value(
-            places::frames_to_send(&known.facts(), viewport, MAX_COMMENT_IMAGES)
-                .into_iter()
-                .map(|ask| Frames {
-                    draws: ask.draws(session),
-                    problem: ask.problem_lead(),
-                    ask,
-                })
-                .collect::<Vec<_>>(),
-        ),
-        Ask::Verdict {
-            known,
-            clip,
-            verdict,
-        } => serde_json::to_value(
-            round::verdict_write(&known.facts(), clip, verdict).ok_or(round::NO_SUCH_CLIP)?,
-        ),
-        Ask::Option {
-            options,
-            version,
-            before,
-        } => {
-            if !options.contains(&version) {
-                return Err(round::not_offered(version));
+    let answer =
+        match ask {
+            Ask::Show { known, working } => serde_json::to_value(show(&known, &working)),
+            Ask::Frames {
+                known,
+                session,
+                viewport,
+            } => serde_json::to_value(
+                places::frames_to_send(&known.facts(), viewport, MAX_COMMENT_IMAGES)
+                    .into_iter()
+                    .map(|ask| Frames {
+                        draws: ask.draws(session),
+                        problem: ask.problem_lead(),
+                        ask,
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Ask::Verdict {
+                known,
+                clip,
+                verdict,
+            } => serde_json::to_value(
+                round::verdict_write(&known.facts(), clip, verdict).ok_or(round::NO_SUCH_CLIP)?,
+            ),
+            Ask::Option {
+                options,
+                version,
+                before,
+            } => {
+                if !options.contains(&version) {
+                    return Err(round::not_offered(version));
+                }
+                serde_json::to_value(round::option_sides(&options, version, before))
             }
-            serde_json::to_value(round::option_sides(&options, version, before))
-        }
-        Ask::Notes { entries, from, to } => {
-            serde_json::to_value(changes::notes_between(&entries, from, to))
-        }
-        Ask::EditsSince {
-            entries,
-            current,
-            rev,
-        } => serde_json::to_value(view::edits_since(&entries, current, rev)),
-        Ask::CompareDefault { known, unchanged } => {
-            serde_json::to_value(view::compare_default(&known.facts(), unchanged))
-        }
-        Ask::LoopRange { settings, end } => serde_json::to_value(settings.loop_range(end)),
-        Ask::PlayFrom {
-            time,
-            looping,
-            end,
-            timestep,
-        } => serde_json::to_value(clips::play_from(time, looping, end, timestep)),
-        Ask::DraggedSpan {
-            start,
-            seconds,
-            end,
-            timestep,
-        } => serde_json::to_value(clips::dragged_span(start, seconds, end, timestep)),
-        Ask::Pick { version } => serde_json::to_value(round::pick_body(version)),
-        Ask::InOrder { one, other } => serde_json::to_value(view::in_order(one, other)),
-        Ask::Check { run, index } => {
-            let problem =
-                checks::problem(&run, index).ok_or("The checks found no such problem.")?;
-            serde_json::to_value(CheckShown {
-                problem,
-                clip: checks::clip_of(problem),
-                camera: checks::framing(problem),
-            })
-        }
-        Ask::RestCenter { run } => serde_json::to_value(
-            run.and_then(|run| checks::rest_center(&run))
-                .unwrap_or([0.0, 0.0]),
-        ),
-        Ask::Connect { title, taste } => serde_json::to_value::<ConnectCard>(connect::card(
-            title.as_deref(),
-            None,
-            taste.as_deref(),
-        )),
-    };
+            Ask::Notes { entries, from, to } => {
+                serde_json::to_value(changes::notes_between(&entries, from, to))
+            }
+            Ask::EditsSince {
+                entries,
+                current,
+                rev,
+            } => serde_json::to_value(view::edits_since(&entries, current, rev)),
+            Ask::CompareDefault { known, unchanged } => {
+                serde_json::to_value(view::compare_default(&known.facts(), unchanged))
+            }
+            Ask::LoopRange { settings, end } => serde_json::to_value(settings.loop_range(end)),
+            Ask::PlayFrom {
+                time,
+                looping,
+                end,
+                timestep,
+            } => serde_json::to_value(clips::play_from(time, looping, end, timestep)),
+            Ask::DraggedSpan {
+                start,
+                seconds,
+                end,
+                timestep,
+            } => serde_json::to_value(clips::dragged_span(start, seconds, end, timestep)),
+            Ask::Pick { version } => serde_json::to_value(round::pick_body(version)),
+            Ask::InOrder { one, other } => serde_json::to_value(view::in_order(one, other)),
+            Ask::Check { run, index } => {
+                let problem =
+                    checks::problem(&run, index).ok_or("The checks found no such problem.")?;
+                serde_json::to_value(CheckShown {
+                    problem,
+                    clip: checks::clip_of(problem),
+                    camera: checks::framing(problem),
+                })
+            }
+            Ask::RestCenter { run } => serde_json::to_value(
+                run.and_then(|run| checks::rest_center(&run))
+                    .unwrap_or([0.0, 0.0]),
+            ),
+            Ask::Connect { title, preferences } => serde_json::to_value::<ConnectCard>(
+                connect::card(title.as_deref(), None, preferences.as_deref()),
+            ),
+        };
     answer
         .map(|value| value.to_string())
         .map_err(|e| format!("a room answer: {e}"))

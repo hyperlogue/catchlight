@@ -208,7 +208,7 @@ export function caption(beat: Beat, names: Names): string {
   const count = beat.events.length;
   switch (beat.kind) {
     case "brief":
-      return `You brief the agent: ${quote(String(command.words ?? ""))}, for ${String(command.purpose ?? "your use")}.`;
+      return `You brief the agent: ${quote(String(command.words ?? ""))}.`;
     case "save": {
       const version = firstId(first!.ids, "version");
       const label = command.label ? ` “${String(command.label)}”` : "";

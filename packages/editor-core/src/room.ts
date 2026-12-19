@@ -410,12 +410,12 @@ export type VerdictWrite =
 export interface ConnectCard {
   title: string;
   text: string;
-  skill: { heading: string; text: string; copy: string };
   prompt: { heading: string; text: string; copy: string };
+  skill: { heading: string; text: string; copy: string };
   door_heading: string;
   door: Array<[string, string]>;
   door_closed: string | null;
-  taste: { heading: string; text: string; empty: string; hint: string } | null;
+  preferences: { heading: string; text: string; empty: string; hint: string } | null;
   footnote: string;
   close: string;
 }
@@ -499,8 +499,8 @@ export class RoomRules {
     return this.#ask({ want: "rest_center", run });
   }
 
-  connect(title: string | undefined, taste: string | undefined): ConnectCard {
-    return this.#ask({ want: "connect", title: title ?? null, taste: taste ?? null });
+  connect(title: string | undefined, preferences: string | undefined): ConnectCard {
+    return this.#ask({ want: "connect", title: title ?? null, preferences: preferences ?? null });
   }
 }
 
