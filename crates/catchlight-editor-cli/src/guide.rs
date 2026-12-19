@@ -184,9 +184,11 @@ fn render(topic: &Topic) -> String {
 fn scripts() -> String {
     let mut out = format!("{SCRIPTS_GOAL}. Each needs Python 3.\n\n");
     for script in &SCRIPTS {
-        let about = script
+        let docstring = script
             .text
-            .trim_start_matches("\"\"\"")
+            .find("\"\"\"")
+            .map_or("", |at| &script.text[at + 3..]);
+        let about = docstring
             .split("\n\n")
             .next()
             .unwrap_or_default()
@@ -288,6 +290,10 @@ mod tests {
                 .any(|script| script.path == file && scripts.contains(&format!("{file}: ")));
             assert!(reached, "{file} is in the skill, but no guide prints it");
         }
+        assert!(
+            !scripts.contains("# ///"),
+            "a script is summed up by its docstring, not its header: {scripts}"
+        );
     }
 
     #[test]
