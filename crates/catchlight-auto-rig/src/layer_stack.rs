@@ -15,7 +15,8 @@ use crate::ops::label::label;
 use crate::ops::pil;
 use crate::repair::neck_shadow_split;
 use crate::rig::layers::{Layer, Stack};
-use crate::{Character, ExpressionPictures, MouthName, Result, RigError};
+use crate::rig::whole_limb;
+use crate::{Character, ExpressionPictures, MouthName, Result, RigError, parts};
 
 #[derive(Deserialize)]
 struct Layout {
@@ -154,14 +155,20 @@ impl Character {
             }
             layers.push(layer);
         }
+        parts::check(&layers)?;
+        let mut joints = BTreeMap::new();
         for (joint, [x, y]) in layout.joints {
-            let layer = crate::rig::limbs::piece(&joint)
-                .and_then(|name| layers.iter_mut().find(|l| l.name == name))
-                .ok_or_else(|| RigError::Source(format!("no matching layer for joint {joint}")))?;
             if !(0.0..=w as f64).contains(&x) || !(0.0..=h as f64).contains(&y) {
                 return Err(RigError::Source(format!("joint {joint} outside drawing")));
             }
-            layer.pivot = Some(dvec2(x, y));
+            joints.insert(joint, dvec2(x, y));
+        }
+        whole_limb::separate(&mut layers, &mut originals, &joints)?;
+        for (joint, at) in joints {
+            let layer = crate::rig::limbs::piece(&joint)
+                .and_then(|name| layers.iter_mut().find(|l| l.name == name))
+                .ok_or_else(|| RigError::Source(format!("no matching layer for joint {joint}")))?;
+            layer.pivot = Some(at);
         }
         // The head's cast never shows past the neck that receives it.
         if layers.iter().any(|layer| layer.name == "neck")
@@ -508,32 +515,34 @@ mod tests {
     use super::*;
     use crate::ExpressionArt;
     use crate::grid::{Rgb8, Rgba8};
+    use crate::parts::tests::complete;
     use crate::rig::fixture::{node, param};
     use crate::rigmeasure::{geometry, textured};
     use serde_json::json;
 
     #[test]
     fn rejects_combined_garments_and_misplaced_joints() {
-        let drawing = pil::encode_rgb_png(&Rgb8::new(40, 30, [255; 3])).unwrap();
-        let textures = BTreeMap::from([(
-            "piece".to_owned(),
-            pil::encode_png(&Rgba8::new(20, 10, [255; 4])).unwrap(),
-        )]);
+        let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         for (name, joints, problem) in [
             ("legwear", json!({}), "legwear"),
             ("topwear", json!({}), "topwear"),
             ("thigh-r", json!({"elbow-r":[2,7]}), "elbow-r"),
-            ("thigh-r", json!({"hip-r":[31,7]}), "hip-r"),
+            ("thigh-r", json!({"hip-r":[301,7]}), "hip-r"),
         ] {
-            let doc = json!({"world":[30,40],"layers":[{"name":name,"file":"piece","place":[0,0,10,20]}],"joints":joints});
-            let err = Character::from_layer_stack(
-                &serde_json::to_vec(&doc).unwrap(),
-                &textures,
-                &drawing,
-                false,
-            )
-            .unwrap_err();
-            assert!(err.to_string().contains(problem), "{err}");
+            let mut textures = BTreeMap::new();
+            let mut layers = Vec::new();
+            let mut parts = complete(crate::rig::frame::tests::portrait().layers);
+            let image = Rgba8::new(20, 10, [255; 4]);
+            parts.push(Layer::new(name, [0., 0., 10., 20.], image));
+            for layer in parts {
+                textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
+                layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+            }
+            let doc = json!({"world":[300,400],"layers":layers,"joints":joints}).to_string();
+            let err = Character::from_layer_stack(doc.as_bytes(), &textures, &drawing, false)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(problem) && !err.contains("missing"), "{err}");
         }
     }
 
@@ -542,7 +551,7 @@ mod tests {
         let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let mut textures = BTreeMap::new();
         let mut layers = Vec::new();
-        for layer in crate::rig::frame::tests::portrait().layers {
+        for layer in complete(crate::rig::frame::tests::portrait().layers) {
             textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
             layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
         }
@@ -609,7 +618,7 @@ mod tests {
             Layer::new("neck-shadow", [137., 158., 26., 14.], skin(14, 26, 120)),
         );
         portrait.push(Layer::new("torso", [90., 170., 120., 110.], torso));
-        for layer in portrait {
+        for layer in complete(portrait) {
             textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
             layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
         }
@@ -654,7 +663,7 @@ mod tests {
         let mut page = Rgb8::new(400, 300, [255; 3]);
         let mut textures = BTreeMap::new();
         let mut layers = Vec::new();
-        for layer in &portrait {
+        for layer in &complete(portrait) {
             let [x, y, _, _] = layer.place.map(|v| v as usize);
             for (row, column, &[r, g, b, a]) in layer.image.cells() {
                 if a > 127 {
@@ -725,7 +734,7 @@ mod tests {
             _ => [0; 4],
         });
         portrait.insert(1, Layer::new("neck", [88., 85., 124., 105.], neck));
-        for layer in portrait {
+        for layer in complete(portrait) {
             textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
             layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
         }
@@ -802,6 +811,63 @@ mod tests {
     }
 
     #[test]
+    fn an_arm_in_one_or_two_pieces_bends_like_three_but_less_at_its_cuts() {
+        let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
+        let joints = json!({"shoulder-l":[222,190],"elbow-l":[222,235],"wrist-l":[222,275]});
+        let controls = ["shoulder_left_swing", "elbow_left_bend", "wrist_left_bend"];
+        let turned = |arm: &[(&str, [f64; 4])]| {
+            let mut textures = BTreeMap::new();
+            let mut layers = Vec::new();
+            let mut parts = complete(crate::rig::frame::tests::portrait().layers);
+            for &(name, place) in arm {
+                let image = Rgba8::new(place[3] as usize, place[2] as usize, [90, 80, 70, 255]);
+                parts.insert(0, Layer::new(name, place, image));
+            }
+            for layer in parts {
+                textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
+                layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+            }
+            let layout = json!({"world":[300,400],"layers":layers,"joints":joints}).to_string();
+            let model = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+                .unwrap()
+                .build(&ExpressionArt::default())
+                .unwrap();
+            let hand = node("hand-l").unwrap();
+            let rest = geometry(&model, &[], [&hand]).unwrap();
+            let tip = (0..rest[&hand].len())
+                .min_by(|&a, &b| rest[&hand][a].y.total_cmp(&rest[&hand][b].y))
+                .unwrap();
+            controls.map(|control| {
+                let pose = [(&param(control).unwrap(), 1.0)];
+                let posed = geometry(&model, &pose, [&hand]).unwrap();
+                posed[&hand][tip].distance(rest[&hand][tip])
+            })
+        };
+        let hand = ("hand-l", [212., 275., 20., 25.]);
+        let three = turned(&[
+            ("upper-arm-l", [212., 180., 20., 55.]),
+            ("forearm-l", [212., 235., 20., 40.]),
+            hand,
+        ]);
+        let two = turned(&[("arm-l", [212., 180., 20., 95.]), hand]);
+        let one = turned(&[("arm-l", [212., 180., 20., 120.])]);
+        let alike = |a: f64, b: f64| (a - b).abs() < 0.15 * a;
+        let slight = |a: f64, b: f64| b > 0.2 * a && b < 0.5 * a;
+        assert!(
+            alike(three[0], two[0]) && alike(three[0], one[0]),
+            "{three:?} {two:?} {one:?}"
+        );
+        assert!(
+            slight(three[1], two[1]) && slight(three[1], one[1]),
+            "{three:?} {two:?} {one:?}"
+        );
+        assert!(
+            alike(three[2], two[2]) && slight(three[2], one[2]),
+            "{three:?} {two:?} {one:?}"
+        );
+    }
+
+    #[test]
     fn joints_carry_their_children_and_each_hair_piece_has_its_own_response() {
         let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let cloth = pil::encode_png(&Rgba8::new(50, 20, [35, 30, 50, 250])).unwrap();
@@ -817,7 +883,7 @@ mod tests {
         });
         textures.insert("shin".into(), pil::encode_png(&shin).unwrap());
         let mut layers = Vec::new();
-        for layer in crate::rig::frame::tests::portrait().layers {
+        for layer in complete(crate::rig::frame::tests::portrait().layers) {
             if layer.tag == "topwear" {
                 continue;
             }

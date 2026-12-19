@@ -452,11 +452,12 @@ mod tests {
                 let at = match layer {
                     0 => window(0, side, 0, side),
                     SKIN => window(unit, 7 * unit, 2 * unit, 6 * unit),
-                    // The lower lashes: one under each eye.
-                    5 => {
+                    // A pair of eyes, the lower lashes under each.
+                    3..=6 => {
+                        let row = if layer == 5 { 4 } else { 3 };
                         return Grid::from_fn(side, side, |y, x| {
-                            let lash = y / unit == 4 && (x / unit == 2 || x / unit == 5);
-                            if lash { [9, 9, 9, 255] } else { [0; 4] }
+                            let eye = y / unit == row && (x / unit == 2 || x / unit == 5);
+                            if eye { [9, 9, 9, 255] } else { [0; 4] }
                         });
                     }
                     _ => window(3 * unit, 4 * unit, 3 * unit, 5 * unit),

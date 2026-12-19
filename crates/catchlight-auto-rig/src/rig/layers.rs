@@ -161,27 +161,6 @@ impl HairPiece {
     }
 }
 
-/// The tag a piece named `name` takes when none is given: the garment a
-/// named piece is cut from, or the name itself.
-#[must_use]
-pub fn default_tag(name: &str) -> &str {
-    match name {
-        "fringe" | "front-hair" => "front hair",
-        "ponytail" | "back-hair" => "back hair",
-        "side-hair-l" | "side-hair-r" => "side hair",
-        "torso" | "upper-arm-r" | "upper-arm-l" | "forearm-l" | "forearm-r" => "topwear",
-        "pelvis" => "bottomwear",
-        "neck-shadow" => "face-shadow",
-        "hand-l" => "handwear-l",
-        "hand-r" => "handwear-r",
-        "thigh-l" | "shin-l" => "trouser-l",
-        "thigh-r" | "shin-r" => "trouser-r",
-        "foot-l" => "footwear-l",
-        "foot-r" => "footwear-r",
-        _ => name,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
     pub name: String,
@@ -189,6 +168,8 @@ pub struct Layer {
     pub rank: usize,
     /// Proximal joint in drawing pixels, when measured.
     pub pivot: Option<DVec2>,
+    /// Cut out of a larger piece at its joint, with little paint hidden there.
+    pub cut: bool,
     pub place: Place,
     pub opacity: f64,
     pub blend: Blend,
@@ -202,10 +183,11 @@ impl Layer {
     pub fn new(name: impl Into<String>, place: Place, image: Rgba8) -> Self {
         let name = name.into();
         Self {
-            tag: default_tag(&name).to_owned(),
+            tag: crate::parts::default_tag(&name),
             name,
             rank: 0,
             pivot: None,
+            cut: false,
             place,
             opacity: 1.0,
             blend: Blend::Normal,

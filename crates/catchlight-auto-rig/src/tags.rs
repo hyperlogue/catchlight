@@ -82,6 +82,11 @@ const GENERATED: [&str; 29] = [
 
 const CAST_SHADOW: &str = "-cast-shadow";
 
+/// Every tag but a garment's cast shadow.
+pub(crate) fn standard() -> impl Iterator<Item = &'static str> {
+    CANONICAL.into_iter().chain(GENERATED)
+}
+
 #[must_use]
 pub fn is_garment(tag: &str) -> bool {
     matches!(tag, "trouser-l" | "trouser-r") || (tag.contains("wear") && CANONICAL.contains(&tag))
@@ -98,7 +103,7 @@ pub fn garment_shadow(tag: &str) -> Option<&str> {
         .filter(|garment| is_garment(garment))
 }
 
-fn fold(name: &str) -> String {
+pub(crate) fn fold(name: &str) -> String {
     name.split(|c: char| matches!(c, '-' | '_') || c.is_whitespace())
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
@@ -109,18 +114,11 @@ fn fold(name: &str) -> String {
 #[must_use]
 pub fn norm(name: &str) -> String {
     let folded = fold(name);
-    if let Some(tag) = CANONICAL
-        .iter()
-        .chain(&GENERATED)
-        .find(|tag| fold(tag) == folded)
-    {
-        return (*tag).to_owned();
+    if let Some(tag) = standard().find(|tag| fold(tag) == folded) {
+        return tag.to_owned();
     }
     if let Some(garment) = folded.strip_suffix(" cast shadow")
-        && let Some(tag) = CANONICAL
-            .iter()
-            .chain(&GENERATED)
-            .find(|tag| is_garment(tag) && fold(tag) == garment)
+        && let Some(tag) = standard().find(|tag| is_garment(tag) && fold(tag) == garment)
     {
         return format!("{tag}{CAST_SHADOW}");
     }

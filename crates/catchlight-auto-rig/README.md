@@ -59,16 +59,45 @@ paint order. Each layer has a unique `name`, a `file` key, `place` in drawing
 pixels (left, top, width, height), and optional `tag`, `opacity`, `blend` and
 `masks` naming other layers. A cleaned garment may supply `drawn`, the key of
 its original PNG with the same dimensions and alpha. A hair layer may supply
-`hair_depth`, described above. Several pieces can share a
-rig tag. For example,
-`fringe` uses `front hair`, `ponytail` uses `back hair`, and `side-hair-l` and
-`side-hair-r` use
-`side hair`. On each side (`l` or `r`), `upper-arm-l` and `forearm-l` use
-`topwear` alongside `torso`, `hand-l` uses `handwear-l`, `thigh-l` and `shin-l`
-use `trouser-l`, and `foot-l` uses `footwear-l`. For these joint pieces the
-importer makes near-opaque interiors solid and extends touching sleeves
-slightly under the torso to keep seams closed when scaled down. Where an upper
-arm overlaps the torso, from the shoulder down to the armpit, the rig welds the
+`hair_depth`, described above.
+
+Name the pieces from this list, where `*` is `l` or `r`, the character's own
+left or right:
+
+| | Pieces |
+|---|---|
+| Required | `face`, `neck`, `torso`, `mouth`, `eyewhite-*`, `irides-*`, `eyelash-*` |
+| Hair | `front hair` or `front-hair`, `back hair` or `back-hair`, `fringe`, `ponytail`, `side-hair-*`, `side hair`, `hair` |
+| Face | `eyebrow-*`, `nose`, `ears-*`, `eyelash-bottom-*`, `eyelid-crease-*`, `eye-gloss-*`, `blush-*`, `blush-deep-*` |
+| Body | `pelvis`, each arm and each leg |
+| Worn or held | `headwear`, `eyewear`, `earwear`, `neckwear`, `collar-back`, `tail`, `wings`, `objects` |
+| Shading | `neck-shadow` or `face-shadow`, `hair-shadow`, `eyelash-shadow-*`, `bottomwear-shadow`, `front-hair-gloss`, `side-hair-gloss`, `back-hair-gloss`, `hair-gloss`, and a garment's tag with `-cast-shadow` |
+| Finer cuts | `head`, `eye-aperture-*`, `eye-close-*`, `eyelid-top-*`, `eyelid-bottom-*`, `eyelid-bottom2-*`, `mouth-cavity`, `mouth-rim`, `mouth-teeth`, `mouth-tongue`, `mouth-upper`, `mouth-lower`, `mouth-under-shadow`, `mouth-contact-stroke` |
+
+Each limb comes in one, two or three pieces, and the two sides may differ:
+
+| | Arm | Leg |
+|---|---|---|
+| One | `arm-*` | `leg-*` |
+| Two | `arm-*`, `hand-*` | `leg-*`, `foot-*` |
+| Three | `upper-arm-*`, `forearm-*`, `hand-*` | `thigh-*`, `shin-*`, `foot-*` |
+
+The rig cuts a limb given in one or two pieces at its joints, so every choice
+has the same controls. Little paint is hidden under such a cut, so that joint
+bends only slightly. Mark the `joints` of a limb drawn bent.
+
+A missing required piece, an unknown name or paint given twice, such as
+`arm-l` beside `forearm-l`, is refused. `Character::notes` says what the
+optional pieces left out would have moved.
+
+A piece with a name of its own needs a `tag`: a hair, face, worn or shading
+name above, or a garment. `torso` and the arms are `topwear`, hands are
+`handwear-*`, `pelvis` is `bottomwear`, legs are `trouser-*` and feet are
+`footwear-*`.
+
+For joint pieces the importer makes near-opaque interiors solid and extends
+touching sleeves slightly under the torso to keep seams closed when scaled
+down. Where an upper arm overlaps the torso, from the shoulder down to the armpit, the rig welds the
 two and holds that part of the sleeve on the body, so the rest stretches from
 it when the shoulder turns. A `neck-shadow` layer with no `masks` is clipped to
 `neck` and follows the jaw. Without one, a chin shadow painted on `neck` is

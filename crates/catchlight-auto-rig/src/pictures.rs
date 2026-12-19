@@ -423,7 +423,7 @@ mod tests {
         let drawing_png = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let mut textures = BTreeMap::new();
         let mut layers = Vec::new();
-        for layer in character().layers {
+        for layer in crate::parts::tests::complete(character().layers) {
             layers
                 .push(serde_json::json!({"name":layer.name,"file":layer.name,"place":layer.place}));
             textures.insert(layer.name, pil::encode_png(&layer.image).unwrap());

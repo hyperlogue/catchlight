@@ -165,6 +165,9 @@ impl Rig {
         let mut character = Character::read_layer_stack(&self.source, !self.no_hair_tuning)
             .with_context(|| self.source.display().to_string())?
             .with_tuning(self.tuning.clone());
+        for note in character.notes() {
+            eprintln!("{note}");
+        }
         let supplied = (art.mouth_sheet.is_some() || character.has_picture(Drawing::MouthSheet))
             && (art.closed_eyes.is_some() || character.has_picture(Drawing::ClosedEyes))
             && (given || self.no_head_graph);

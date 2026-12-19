@@ -1938,7 +1938,15 @@ fn the_brief_takes_a_layer_folder_as_the_host_does() {
     }
     .write_stack(&folder)
     .unwrap();
-    assert!(folder.join("layers.json").exists());
+    let path = folder.join("layers.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let layers = manifest["layers"].as_array_mut().unwrap();
+    let file = layers[0]["file"].clone();
+    for (name, place) in [("neck", [120, 200, 60, 40]), ("torso", [60, 230, 180, 30])] {
+        layers.push(serde_json::json!({"name": name, "file": file, "place": place}));
+    }
+    std::fs::write(&path, manifest.to_string()).unwrap();
 
     panel.wb().set_manual_mode(false).unwrap();
     panel.wb().open_new_brief();

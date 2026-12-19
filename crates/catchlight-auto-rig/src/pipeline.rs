@@ -84,7 +84,7 @@ impl Character {
                 layer.name
             )));
         }
-        let stack = crate::rig::whole_arm::split(stack);
+        let stack = crate::rig::whole_limb::split_hands(stack);
         let anchors = frame::measure(&stack)?;
         Ok(Self {
             picture,
@@ -97,6 +97,12 @@ impl Character {
             pictures: ExpressionPictures::default(),
             clothing: crate::Clothing::new(),
         })
+    }
+
+    /// One line for each thing the given parts keep the rig from doing.
+    #[must_use]
+    pub fn notes(&self) -> Vec<String> {
+        crate::parts::notes(&self.stack.layers)
     }
 
     /// Original and cleaned textures keyed by the receiving layer's name.

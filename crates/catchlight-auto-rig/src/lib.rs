@@ -21,6 +21,7 @@ mod mouthsheet;
 mod notes;
 pub mod ops;
 pub mod paint;
+pub mod parts;
 mod pictures;
 mod pipeline;
 pub use pictures::ExpressionPictures;

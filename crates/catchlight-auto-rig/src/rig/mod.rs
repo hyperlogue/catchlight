@@ -43,4 +43,4 @@ pub mod sheet;
 pub mod speech;
 pub mod strand;
 pub mod tree;
-pub mod whole_arm;
+pub mod whole_limb;

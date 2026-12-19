@@ -13,6 +13,9 @@ struct Segment {
     name: &'static str,
     joint: &'static str,
     degrees: f64,
+    /// The same where the joint was cut out of a larger piece: a wider bend
+    /// would show the cut.
+    cut_degrees: f64,
 }
 
 const ARM: [Segment; 3] = [
@@ -20,16 +23,19 @@ const ARM: [Segment; 3] = [
         name: "upper-arm",
         joint: "shoulder",
         degrees: 20.0,
+        cut_degrees: 20.0,
     },
     Segment {
         name: "forearm",
         joint: "elbow",
         degrees: 35.0,
+        cut_degrees: 12.0,
     },
     Segment {
         name: "hand",
         joint: "wrist",
         degrees: 18.0,
+        cut_degrees: 6.0,
     },
 ];
 const LEG: [Segment; 3] = [
@@ -37,28 +43,45 @@ const LEG: [Segment; 3] = [
         name: "thigh",
         joint: "hip",
         degrees: 0.0,
+        cut_degrees: 0.0,
     },
     Segment {
         name: "shin",
         joint: "knee",
         degrees: 20.0,
+        cut_degrees: 8.0,
     },
     Segment {
         name: "foot",
         joint: "ankle",
         degrees: 12.0,
+        cut_degrees: 5.0,
     },
 ];
 
-impl Segment {
-    fn control(self, side: &str) -> String {
-        let side = if side == "l" { "left" } else { "right" };
-        match self.joint {
-            "hip" => format!("leg_{side}_swing"),
-            "shoulder" => format!("shoulder_{side}_swing"),
-            joint => format!("{joint}_{side}_bend"),
-        }
+/// The standard control that turns `joint`.
+pub fn control(joint: &str, side: &str) -> String {
+    let side = if side == "l" { "left" } else { "right" };
+    match joint {
+        "hip" => format!("leg_{side}_swing"),
+        "shoulder" => format!("shoulder_{side}_swing"),
+        joint => format!("{joint}_{side}_bend"),
     }
+}
+
+/// `limb` as far as each of its joints may bend on the given art.
+fn bendable(stack: &Stack, side: &str, limb: [Segment; 3]) -> [Segment; 3] {
+    limb.map(|segment| {
+        let piece = stack.piece(&format!("{}-{side}", segment.name));
+        Segment {
+            degrees: if piece.is_some_and(|piece| piece.cut) {
+                segment.cut_degrees
+            } else {
+                segment.degrees
+            },
+            ..segment
+        }
+    })
 }
 
 /// Every arm piece's side and layer name.
@@ -134,7 +157,7 @@ struct Fold {
 }
 
 impl Fold {
-    fn measure(stack: &Stack, side: &str) -> Option<Self> {
+    fn measure(stack: &Stack, side: &str, arm: &[Segment; 3]) -> Option<Self> {
         let [shoulder, elbow] = [0, 1].map(|i| pivot(stack, side, &ARM, i));
         let [l, r] = SIDES.map(|side| pivot(stack, side, &ARM, 0));
         let middle = f64::midpoint(l?.x, r?.x);
@@ -153,7 +176,7 @@ impl Fold {
             elbow: elbow?,
             tip,
             middle,
-            travel: [ARM[0], ARM[1]].map(|segment| travel(segment, side)),
+            travel: [arm[0], arm[1]].map(|segment| travel(segment, side)),
         })
     }
 
@@ -220,7 +243,7 @@ fn pivot(stack: &Stack, side: &str, segments: &[Segment; 3], i: usize) -> Option
 
 fn axis(segment: Segment, side: &str, keys: impl Into<Vec<f64>>) -> Axis {
     let param = Param {
-        id: segment.control(side).into(),
+        id: control(segment.joint, side).into(),
         min: -1.,
         max: 1.,
         default: 0.,
@@ -322,8 +345,9 @@ fn chain<'a>(
     stance: Option<Stance>,
     seam: Option<&'a Seam>,
 ) -> Vec<Node<'a>> {
+    let segments = bendable(stack, side, segments);
     let fold = (segments[0].joint == ARM[0].joint)
-        .then(|| Fold::measure(stack, side))
+        .then(|| Fold::measure(stack, side, &segments))
         .flatten();
     let mut children = Vec::new();
     for (i, segment) in segments.iter().enumerate().rev() {
@@ -353,10 +377,11 @@ fn chain<'a>(
         if let Some(pivot) = pivot {
             // Keep the buried cap in the upper piece. Rotating it past
             // the outline exposes the straight edge of the cut.
-            let blend = if i == 1
-                && stack
-                    .piece(&format!("{}-{side}", segments[0].name))
-                    .is_some()
+            let blend = if layer.cut
+                || i == 1
+                    && stack
+                        .piece(&format!("{}-{side}", segments[0].name))
+                        .is_some()
             {
                 layer.place[2].min(0.4 * layer.place[3])
             } else if segment.joint == "hip" {
@@ -429,7 +454,7 @@ mod tests {
     fn every_joint_drives_a_standard_control() {
         for segment in ARM.into_iter().chain(LEG) {
             for side in SIDES {
-                let name = segment.control(side);
+                let name = control(segment.joint, side);
                 assert!(
                     catchlight_extension_humanoid::control(&name).is_some(),
                     "{name}"
@@ -457,7 +482,7 @@ mod tests {
                 ]
             });
         let stack = Stack::new(dvec2(300.0, 300.0), layers.collect());
-        let [left, right] = SIDES.map(|side| Fold::measure(&stack, side).unwrap());
+        let [left, right] = SIDES.map(|side| Fold::measure(&stack, side, &ARM).unwrap());
         let full = |v: [f64; 2]| [0, 1].map(|i| left.travel[i] * v[i]);
         // Either joint alone carries the hand past the middle, the
         // shoulder furthest.

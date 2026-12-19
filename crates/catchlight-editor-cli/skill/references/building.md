@@ -43,13 +43,26 @@ Done when every part that should move alone is on its own layer.
 A layer folder, as `catchlight-editor rig` reads it, is `layers.json` with
 `world` [width, height] and `layers` back to front, each with a unique
 `name`, a `file` and a `place` of [left, top, width, height] in drawing
-pixels, beside `drawing.png` and the PNGs. Name pieces `torso`, `pelvis`,
-and `upper-arm`, `forearm`, `hand`, `thigh`, `shin`, `foot` with `-l` and
-`-r`; `joints` may give `shoulder-l`, `elbow-l`, `wrist-l`, `hip-l`,
-`knee-l`, `ankle-l` and the right ones as [x, y]. Keep `front hair`, `back
-hair`, `fringe`, `ponytail`, `side-hair-l` and `side-hair-r` apart. Leave the
-chin's shadow painted on `neck`: the rig lifts it onto a `neck-shadow` part
-that follows the jaw. The
+pixels, beside `drawing.png` and the PNGs. With `-l` and `-r` for each
+side:
+
+- Required: `face`, `neck`, `torso`, `mouth`, `eyewhite`, `irides` and
+  `eyelash`. The rig refuses a folder without them, or with a name it does
+  not know.
+- Each arm is one piece (`arm`), two (`arm`, `hand`) or three (`upper-arm`,
+  `forearm`, `hand`), as the person likes; each leg is `leg`, `leg` and
+  `foot`, or `thigh`, `shin` and `foot`. The rig cuts a whole limb at its
+  joints, which then bend only slightly: use three pieces, with the hidden
+  paint under each joint drawn, where an arm has to gesture.
+- `joints` may give `shoulder-l`, `elbow-l`, `wrist-l`, `hip-l`, `knee-l`,
+  `ankle-l` and the right ones as [x, y]. Mark them on a limb drawn bent.
+- `pelvis`, `eyebrow`, `ears` and `nose` where the drawing has them, and
+  `front hair`, `back hair`, `fringe`, `ponytail`, `side-hair-l` and
+  `side-hair-r` apart.
+- Anything else under a name of its own, with a `tag` such as `objects`.
+
+Leave the chin's shadow painted on `neck`: the rig lifts it onto a
+`neck-shadow` part that follows the jaw. The
 [auto-rig README](../../../crates/catchlight-auto-rig/README.md) has the
 full format. A See-through export paints each arm whole, sleeve to
 fingertips, on its `handwear` layer; the rig cuts it into upper arm,

@@ -1581,13 +1581,10 @@ impl<'a> CharacterJobs<'a> {
         let tuning = tuning_overrides(&record.rig.tuning).map_err(bad)?;
         let options = crate::see_through::rig_options(record.rig.options);
         tracker.stage("rigging the layers");
-        let (model, warnings) = crate::see_through::rig_source(
-            source.character(options)?,
-            &art,
-            graph.as_deref(),
-            tuning,
-            landmarker,
-        )?;
+        let character = source.character(options)?;
+        let mut notes = character.notes();
+        let (model, warnings) =
+            crate::see_through::rig_source(character, &art, graph.as_deref(), tuning, landmarker)?;
         let rigging = Rigging {
             at: self.now(),
             set,
@@ -1597,7 +1594,7 @@ impl<'a> CharacterJobs<'a> {
             textures: part_textures(&model.model),
             made: None,
         };
-        let notes = catchlight_auto_rig::notes(&model.model);
+        notes.extend(catchlight_auto_rig::notes(&model.model));
         tracker.stage("installing the model and carrying the hand edits");
         let installed = self.install(session, &model, rigging, hand)?;
         let (saved, carried) = installed.value;

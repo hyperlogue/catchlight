@@ -900,13 +900,23 @@ fn a_layer_stack_takes_its_closed_mouth_from_the_neutral_art() {
     let mut source = with(see_through_export());
     let face = source.take("texture:face").unwrap();
     let mouth = source.take("texture:mouth").unwrap();
-    let layers = serde_json::json!({
-        "world":[300,260],
-        "layers":[
-            {"name":"face","place":[0,0,300,260],"file":"face.png"},
-            {"name":"mouth","place":[0,0,300,260],"file":"neutral.png"}
-        ]
-    });
+    let mut pieces = vec![
+        serde_json::json!({"name":"neck","place":[120,200,60,40],"file":"face.png"}),
+        serde_json::json!({"name":"torso","place":[60,230,180,30],"file":"face.png"}),
+        serde_json::json!({"name":"face","place":[0,0,300,260],"file":"face.png"}),
+        serde_json::json!({"name":"mouth","place":[0,0,300,260],"file":"neutral.png"}),
+    ];
+    for (side, x) in [("l", 177), ("r", 67)] {
+        for (part, place) in [
+            ("eyewhite", [x, 96, 56, 24]),
+            ("irides", [x + 18, 97, 20, 22]),
+            ("eyelash", [x, 92, 56, 6]),
+        ] {
+            let name = format!("{part}-{side}");
+            pieces.push(serde_json::json!({"name":name,"place":place,"file":"face.png"}));
+        }
+    }
+    let layers = serde_json::json!({"world":[300,260],"layers":pieces});
     let opened = image::RgbaImage::from_fn(51, 31, |x, y| {
         let a = (x as f32 - 25.0) / 22.0;
         let b = (y as f32 - 15.0) / 13.0;
