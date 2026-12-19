@@ -43,12 +43,21 @@ pub struct Scene {
     sweep: Option<Sweep>,
     /// A clip holding the puppet, in place of posing.
     clip: Option<ClipPlay>,
-    /// Spots on show, each its two corners in world units; a point has
-    /// them equal.
-    spots: Vec<[Vec2; 2]>,
+    spots: Vec<Spot>,
     /// Boxes round problems a check found, in world units.
     marks: Vec<[Vec2; 2]>,
     nudge: NudgeMarks,
+}
+
+/// A spot on show over a clip's frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    /// Its two corners in world units; a point has them equal.
+    pub corners: [Vec2; 2],
+    /// Seconds into the held clip it was left at: it is drawn only while
+    /// the clip is within half a frame of them. `None` draws it at every
+    /// time.
+    pub at: Option<f32>,
 }
 
 /// What the overlay draws of a nudge.
@@ -395,9 +404,26 @@ impl Scene {
         Some(result)
     }
 
-    /// The spots drawn over the frame, each its two corners in world
+    /// The spots drawn over the frame now, each its two corners in world
     /// units; a point has them equal.
-    pub fn spots(&self) -> &[[Vec2; 2]] {
+    #[must_use]
+    pub fn spots(&self) -> Vec<[Vec2; 2]> {
+        let now = self
+            .clip
+            .as_ref()
+            .map(|clip| (clip.at().time, clip.played().clip.timestep));
+        self.spots
+            .iter()
+            .filter(|spot| match (spot.at, now) {
+                (None, _) => true,
+                (Some(at), Some((time, step))) => (time - at).abs() <= step / 2.0 + 1e-4,
+                (Some(_), None) => false,
+            })
+            .map(|spot| spot.corners)
+            .collect()
+    }
+
+    pub(crate) fn kept_spots(&self) -> &[Spot] {
         &self.spots
     }
 
@@ -413,7 +439,7 @@ impl Scene {
         }
     }
 
-    pub(crate) fn set_spots(&mut self, spots: Vec<[Vec2; 2]>) {
+    pub(crate) fn set_spots(&mut self, spots: Vec<Spot>) {
         if self.spots != spots {
             self.spots = spots;
             self.frame_wanted = true;

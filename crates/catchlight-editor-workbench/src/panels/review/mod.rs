@@ -511,6 +511,12 @@ impl Workbench {
         let ResponseBody::ReviewThread { thread } = done.body else {
             return Err(self.refuse(session, "the host did not answer with a thread"));
         };
+        let spot = thread
+            .comments
+            .first()
+            .and_then(|c| c.place.as_ref())
+            .and_then(|place| place.spot.as_ref());
+        self.spot_posted(session, spot);
         if thread
             .comments
             .first()

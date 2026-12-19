@@ -1815,3 +1815,258 @@ fn manual_mode_keeps_the_selection_and_the_held_clip_both_ways() {
     assert!(wb.holds_clip(session));
     assert_eq!(wb.shown(session).unwrap().selection(), Some(&node));
 }
+
+/// The person's composer's place line.
+fn composer_place(wb: &Workbench, session: SessionId) -> Option<String> {
+    wb.review_panel(session)?
+        .composer?
+        .place
+        .map(|place| place.label)
+}
+
+#[test]
+fn comment_at_the_playhead_keeps_the_spot_left_on_that_moment() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    let at = middle(wb, session);
+
+    // The press opens the composer; "Comment at" opens it again, the spot
+    // kept.
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    wb.comment_at_playhead(session).unwrap();
+    let label = composer_place(wb, session).unwrap();
+    assert!(label.contains(" · spot on "), "{label}");
+
+    // Cancelled, then opened from "Comment at": still the spot's.
+    wb.compose(session, None).unwrap();
+    wb.pump();
+    wb.comment_at_playhead(session).unwrap();
+    let label = composer_place(wb, session).unwrap();
+    assert!(label.contains(" · spot on "), "{label}");
+    let thread = wb.submit_comment(session, "This ear").unwrap();
+    let posted = wb
+        .review_panel(session)
+        .unwrap()
+        .threads
+        .into_iter()
+        .find(|t| t.thread == thread)
+        .unwrap();
+    assert!(
+        posted.comments[0]
+            .place
+            .as_ref()
+            .is_some_and(|place| place.label.contains(" · spot on ")),
+        "the posted comment carries it"
+    );
+
+    // Spent: the next comment at the same moment has none.
+    wb.comment_at_playhead(session).unwrap();
+    let label = composer_place(wb, session).unwrap();
+    assert!(!label.contains("spot"), "{label}");
+    wb.compose(session, None).unwrap();
+
+    // A box, the same way, aimed at the whole model as its press is.
+    drag(
+        wb,
+        session,
+        at - Vec2::new(40.0, 30.0),
+        at + Vec2::new(40.0, 30.0),
+    );
+    wb.compose(session, None).unwrap();
+    wb.pump();
+    wb.comment_at_playhead(session).unwrap();
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    assert!(
+        composer.place.unwrap().label.ends_with(" · box"),
+        "the box goes with it"
+    );
+    assert_eq!(composer.target, ReviewTarget::Model);
+}
+
+#[test]
+fn a_drafts_spot_is_drawn_only_on_its_own_moment() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    let other = put(&bench, session, "Nod", None, None, Vec::new());
+    bench.workbench.pump();
+    let spots = |wb: &Workbench| wb.shown(session).unwrap().scene().lock().spots();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    let at = middle(wb, session);
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    assert_eq!(spots(wb).len(), 1);
+
+    // The composer keeps it while the playhead is elsewhere; it is drawn
+    // on its own frame alone.
+    wb.seek_clip(session, 1.5).unwrap();
+    wb.pump();
+    assert!(spots(wb).is_empty(), "hidden off its moment");
+    assert!(composer_place(wb, session).unwrap().contains(" · spot on "));
+    wb.seek_clip(session, 0.75).unwrap();
+    wb.pump();
+    assert_eq!(spots(wb).len(), 1, "drawn again back on it");
+    wb.play_clip(session).unwrap();
+    frame(&mut bench, session, 0);
+    frame(&mut bench, session, 500);
+    let wb = &mut bench.workbench;
+    assert!(spots(wb).is_empty(), "not over the clip playing");
+    wb.pause_clip(session).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    wb.pump();
+    assert_eq!(spots(wb).len(), 1, "still the composer's");
+
+    // With no composer, playing drops it.
+    wb.compose(session, None).unwrap();
+    wb.pump();
+    assert_eq!(spots(wb).len(), 1, "left, waiting for a composer");
+    wb.play_clip(session).unwrap();
+    wb.pump();
+    wb.pause_clip(session).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    wb.pump();
+    assert!(spots(wb).is_empty(), "playing dropped it");
+    wb.comment_at_playhead(session).unwrap();
+    assert!(!composer_place(wb, session).unwrap().contains("spot"));
+    wb.compose(session, None).unwrap();
+
+    // Moving the playhead drops it too, and so does another clip.
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    wb.compose(session, None).unwrap();
+    wb.step_clip(session, 1).unwrap();
+    wb.pump();
+    wb.step_clip(session, -1).unwrap();
+    wb.pump();
+    assert!(spots(wb).is_empty(), "a step dropped it");
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    wb.compose(session, None).unwrap();
+    wb.hold_clip(session, ClipRef::Review(other)).unwrap();
+    wb.pump();
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    wb.pump();
+    assert!(spots(wb).is_empty(), "another clip dropped it");
+}
+
+#[test]
+fn a_threads_box_is_drawn_where_show_plays_a_reply_on_a_replay() {
+    let (mut bench, session, _dir) = lan();
+    bench.workbench.place_viewport([800, 600], 1.0);
+    let v1 = save_version(&mut bench, session, "before");
+    let clip = put(&bench, session, "Hair", Some(v1), None, Vec::new());
+    let boxed = catchlight_editor_protocol::ReviewSpot {
+        min: [-50.0, 900.0],
+        max: [50.0, 1100.0],
+        parts: Vec::new(),
+    };
+    let moment = |clip| ClipMoment {
+        clip,
+        revision: 1,
+        from: 1.0,
+        to: None,
+    };
+    let ResponseBody::ReviewThread { thread } = body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: ReviewAuthor::Human {
+            id: Some("u1".into()),
+            name: Some("Ana".into()),
+        },
+        body: "A pale line here".into(),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version: Some(v1),
+        place: Some(ReviewPlace {
+            moment: Some(moment(clip)),
+            camera: None,
+            spot: Some(boxed),
+            parts: Vec::new(),
+            compare: None,
+            nudge: None,
+        }),
+        options: Vec::new(),
+    })) else {
+        panic!()
+    };
+    let v2 = save_version(&mut bench, session, "after");
+    let ResponseBody::ReviewClipsMade { clips, .. } = body(bench.agent(Command::ReviewClipMake {
+        session,
+        recipe: catchlight_editor_protocol::ClipRecipe::Replay {
+            clips: vec![clip],
+            commented: false,
+            all: false,
+        },
+        author: claude(),
+        version: Some(v2),
+        dry_run: false,
+    })) else {
+        panic!()
+    };
+    let replay = clips[0].clip.unwrap();
+    assert_ne!(replay, clip);
+    let reply = |compare| {
+        body(bench.agent(Command::ReviewCommentAdd {
+            session,
+            thread: thread.thread,
+            author: claude(),
+            body: "Closed.".into(),
+            images: Vec::new(),
+            key: None,
+            version: Some(v2),
+            place: Some(ReviewPlace {
+                moment: Some(moment(replay)),
+                camera: None,
+                spot: None,
+                parts: Vec::new(),
+                compare,
+                nudge: None,
+            }),
+            options: Vec::new(),
+        }))
+    };
+    let comment = |done| match done {
+        ResponseBody::ReviewThread { thread } => thread.comments.last().unwrap().comment,
+        other => panic!("{other:?}"),
+    };
+    let plain = comment(reply(None));
+    let beside = comment(reply(Some(v1)));
+    bench.workbench.pump();
+    let want = [Vec2::new(-50.0, 900.0), Vec2::new(50.0, 1100.0)];
+
+    bench
+        .workbench
+        .show_place(session, thread.thread, plain)
+        .unwrap();
+    bench.settle();
+    let wb = &bench.workbench;
+    assert_eq!(
+        wb.shown(session).unwrap().scene().lock().spots(),
+        [want],
+        "drawn on the replay the reply plays"
+    );
+
+    bench
+        .workbench
+        .show_place(session, thread.thread, beside)
+        .unwrap();
+    bench.settle();
+    let wb = &bench.workbench;
+    for which in [Which::A, Which::B] {
+        let spots = wb
+            .side_replica(session, which)
+            .unwrap()
+            .scene()
+            .lock()
+            .spots();
+        assert_eq!(spots, [want], "drawn on {which:?} of the compare");
+    }
+}

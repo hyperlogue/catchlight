@@ -17,6 +17,7 @@ use super::clips::ClipRef;
 use super::view::{CompareLayout, Side};
 use crate::panels::official::no_session;
 use crate::replica::Replica;
+use crate::scene::Spot;
 use crate::workbench::{Refusal, Workbench};
 
 pub use catchlight_editor_room::places::{NO_CLIP_HELD, PlaceChip, SHEET_FRAMES};
@@ -36,6 +37,26 @@ pub(crate) struct Spotting {
     from: Vec2,
     to: Vec2,
     moved: bool,
+}
+
+/// A spot the person left on a paused frame of a review clip. It belongs
+/// to the composer that opens next at that clip and time; with no
+/// composer holding it, playing, moving the playhead or another clip
+/// drops it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LeftSpot {
+    clip: u64,
+    /// Seconds into the clip, and its frame's length.
+    time: f32,
+    step: f32,
+    spot: ReviewSpot,
+}
+
+impl LeftSpot {
+    /// Within half a frame of `time` on `clip`.
+    fn at(&self, clip: u64, time: f32) -> bool {
+        self.clip == clip && (time - self.time).abs() <= self.step / 2.0 + 1e-4
+    }
 }
 
 impl Replica {
@@ -130,9 +151,73 @@ impl Workbench {
         {
             self.pause_clip(session)?;
         }
-        let place = self.place_now(session)?;
-        let target = self.shown_target(session);
+        let mut place = self.place_now(session)?;
+        let mut target = self.shown_target(session);
+        if let Some(spot) = self.spot_left_here(session) {
+            if spot.min != spot.max {
+                target = ReviewTarget::Model;
+            }
+            place.spot = Some(spot);
+        }
         self.open_placed(session, target, place)
+    }
+
+    /// The spot left on the frame shown, while the held review clip is
+    /// within half a frame of where it was left.
+    fn spot_left_here(&self, session: SessionId) -> Option<ReviewSpot> {
+        let replica = self.replica(session)?;
+        let timeline = &replica.panels.timeline;
+        let ClipRef::Review(clip) = timeline.held.as_ref()?.clip else {
+            return None;
+        };
+        let at = self.shown(session)?.clip_at()?;
+        timeline
+            .left
+            .as_ref()
+            .filter(|left| left.at(clip, at.time))
+            .map(|left| left.spot.clone())
+    }
+
+    /// Drops the spot left once no composer holds it and the clip held
+    /// plays, moves off its frame or is another.
+    fn drop_spot_left_behind(&mut self, session: SessionId) {
+        let Some(replica) = self.replica(session) else {
+            return;
+        };
+        let Some(left) = &replica.panels.timeline.left else {
+            return;
+        };
+        let composing = replica
+            .panels
+            .review
+            .placing
+            .as_ref()
+            .and_then(|place| place.spot.as_ref())
+            .is_some_and(|spot| *spot == left.spot);
+        let still = match (&replica.panels.timeline.held, self.shown(session)) {
+            (Some(held), Some(shown)) => {
+                let at = shown.clip_at().filter(|at| at.held == held.held);
+                held.clip == ClipRef::Review(left.clip)
+                    && at.is_some_and(|at| !at.playing && left.at(left.clip, at.time))
+            }
+            _ => false,
+        };
+        if !composing
+            && !still
+            && let Some(replica) = self.replica_mut(session)
+        {
+            replica.panels_mut().timeline.left = None;
+        }
+    }
+
+    /// A comment carrying the spot left was written: it is spent.
+    pub(crate) fn spot_posted(&mut self, session: SessionId, spot: Option<&ReviewSpot>) {
+        if let Some(replica) = self.replica_mut(session)
+            && spot.is_some()
+            && replica.panels.timeline.left.as_ref().map(|l| &l.spot) == spot
+        {
+            replica.panels_mut().timeline.left = None;
+        }
     }
 
     pub(super) fn open_placed(
@@ -239,6 +324,9 @@ impl Workbench {
 
     fn leave_spot(&mut self, session: SessionId, spotting: Spotting) -> Result<(), Refusal> {
         let shown = self.shown(session).ok_or_else(|| no_session(session))?;
+        let at = shown
+            .clip_at()
+            .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, NO_CLIP_HELD))?;
         let spot = if spotting.moved {
             let (a, b) = (shown.world_at(spotting.from), shown.world_at(spotting.to));
             ReviewSpot {
@@ -251,6 +339,25 @@ impl Workbench {
             places::spot_at(world.into(), shown.parts_at(world))
         };
         let mut place = self.place_now(session)?;
+        let left = |spot: &ReviewSpot| {
+            let replica = self.replica(session)?;
+            let held = replica.panels.timeline.held.as_ref()?;
+            let ClipRef::Review(clip) = held.clip else {
+                return None;
+            };
+            Some(LeftSpot {
+                clip,
+                time: at.time,
+                step: held.played.clip.timestep,
+                spot: spot.clone(),
+            })
+        };
+        if !spot.parts.is_empty() || spotting.moved {
+            let left = left(&spot);
+            if let Some(replica) = self.replica_mut(session) {
+                replica.panels_mut().timeline.left = left;
+            }
+        }
         if spotting.moved {
             // A box is about a place rather than one part: the comment is on
             // the whole model, its spot keeping the parts under it. The
@@ -368,11 +475,14 @@ impl Workbench {
     }
 
     /// The spots to draw on every view the held clip plays on: the one
-    /// being pressed, the one the composer holds, and those of the thread
-    /// being read on that clip.
+    /// being pressed; the one left, and the composer's, on their own
+    /// moment alone; and those of the thread being read, on its clip or a
+    /// replay of it. A spot left that no composer holds is dropped once
+    /// the clip plays, moves or changes.
     pub(crate) fn follow_spots(&mut self) {
         let sessions: Vec<SessionId> = self.replicas.keys().copied().collect();
         for session in sessions {
+            self.drop_spot_left_behind(session);
             let Some(replica) = self.replica(session) else {
                 continue;
             };
@@ -385,23 +495,38 @@ impl Workbench {
                     ClipRef::Review(clip) => Some(clip),
                     ClipRef::Animation(_) => None,
                 });
-            let corners = |spot: &ReviewSpot| [Vec2::from(spot.min), Vec2::from(spot.max)];
-            let mut spots: Vec<[Vec2; 2]> = Vec::new();
+            let drawn = |spot: &ReviewSpot, at: Option<f32>| Spot {
+                corners: [Vec2::from(spot.min), Vec2::from(spot.max)],
+                at,
+            };
+            let mut spots: Vec<Spot> = Vec::new();
             if let Some(held) = held {
                 let review = &replica.panels.review;
-                if let Some(spotting) = replica.panels.timeline.spotting
+                let timeline = &replica.panels.timeline;
+                if let Some(spotting) = timeline.spotting
                     && spotting.moved
                     && let Some(shown) = self.shown(session)
                 {
                     let (a, b) = (shown.world_at(spotting.from), shown.world_at(spotting.to));
-                    spots.push([a.min(b), a.max(b)]);
+                    spots.push(Spot {
+                        corners: [a.min(b), a.max(b)],
+                        at: None,
+                    });
+                }
+                let left = timeline.left.as_ref().filter(|left| left.clip == held);
+                if let Some(left) = left {
+                    spots.push(drawn(&left.spot, Some(left.time)));
                 }
                 if let Some(place) = &review.placing
                     && let Some(spot) = &place.spot
+                    && left.is_none_or(|left| left.spot != *spot)
+                    && let Some(moment) = place.moment.filter(|m| m.clip == held)
                 {
-                    spots.push(corners(spot));
+                    spots.push(drawn(spot, moment.to.is_none().then_some(moment.from)));
                 }
                 if let Some(focused) = review.focused {
+                    let clips = self.review_clips(session);
+                    let origin = places::replayed_from(&clips, held);
                     let read = self.review_of(session);
                     if let Some(thread) = read.threads.iter().find(|t| t.thread == focused) {
                         spots.extend(
@@ -409,9 +534,13 @@ impl Workbench {
                                 .comments
                                 .iter()
                                 .filter_map(|c| c.place.as_ref())
-                                .filter(|p| p.moment.is_some_and(|m| m.clip == held))
+                                .filter(|p| {
+                                    p.moment.is_some_and(|m| {
+                                        places::replayed_from(&clips, m.clip) == origin
+                                    })
+                                })
                                 .filter_map(|p| p.spot.as_ref())
-                                .map(corners),
+                                .map(|spot| drawn(spot, None)),
                         );
                     }
                 }
@@ -434,7 +563,7 @@ impl Workbench {
                 };
                 let changed = {
                     let held = scene.lock();
-                    held.spots() != spots.as_slice() || held.marks() != marks.as_slice()
+                    held.kept_spots() != spots.as_slice() || held.marks() != marks.as_slice()
                 };
                 if changed {
                     let spots = spots.clone();
@@ -447,7 +576,7 @@ impl Workbench {
             }
             if let Some(live) = self.replica(session).map(|r| r.scene().clone())
                 && !scenes.iter().any(|scene| scene.same(&live))
-                && !live.lock().spots().is_empty()
+                && !live.lock().kept_spots().is_empty()
             {
                 live.change(|scene| scene.set_spots(Vec::new()));
                 stale = true;

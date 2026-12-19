@@ -5,8 +5,8 @@
 //! besides. "Show" on an agent's comment plays its place.
 
 use catchlight_editor_protocol::{
-    Camera, ClipFrames, ClipMoment, Command, NodeId, ReviewPlace, ReviewSpot, SessionId, ThreadId,
-    ThreadStatus,
+    Camera, ClipFrames, ClipMoment, Command, NodeId, ReviewClipInfo, ReviewPlace, ReviewSpot,
+    SessionId, ThreadId, ThreadStatus,
 };
 use serde::Serialize;
 
@@ -115,6 +115,22 @@ pub fn chip(
         // A nudge shows again for whoever made it.
         show: (agent || place.nudge.is_some()).then_some("Show"),
     })
+}
+
+/// The clip `clip` replays, followed back to the first. A replay plays
+/// the same moments on another version, so a place on one is a place on
+/// each.
+#[must_use]
+pub fn replayed_from(clips: &[ReviewClipInfo], clip: u64) -> u64 {
+    let mut at = clip;
+    // Bounded, so a cycle in a broken project cannot hang.
+    for _ in 0..clips.len() {
+        match clips.iter().find(|c| c.clip == at).and_then(|c| c.replays) {
+            Some(replay) if replay.clip != at => at = replay.clip,
+            _ => break,
+        }
+    }
+    at
 }
 
 /// A spot left at `world` with the parts under it, front to back.

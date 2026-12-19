@@ -43,6 +43,9 @@ pub struct State {
     drag: Option<f32>,
     /// A press on the paused frame, until it is let go.
     pub(crate) spotting: Option<super::places::Spotting>,
+    /// The spot last left on the paused frame, for the composer that
+    /// opens next at its clip and time.
+    pub(crate) left: Option<super::places::LeftSpot>,
     holds: u64,
     /// Moves whenever playing starts, seeks or changes speed or loop, which
     /// the sound follows.

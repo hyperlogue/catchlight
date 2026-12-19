@@ -101,7 +101,7 @@ fn marks(scene: &Scene, out: &mut Vec<Primitive>) {
 fn spots(scene: &Scene, out: &mut Vec<Primitive>) {
     let style = scene.style();
     let (camera, size) = (scene.camera(), scene.logical_size());
-    for &[min, max] in scene.spots() {
+    for [min, max] in scene.spots() {
         if min != max {
             let a = crate::camera::screen_at(camera, size, min);
             let b = crate::camera::screen_at(camera, size, max);
