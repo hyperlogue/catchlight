@@ -64,11 +64,12 @@ pub struct RoundsStrip {
 /// Why going back waits: there is nothing saved to go back to.
 pub const NO_VERSION: &str = "There is no saved version to go back to yet.";
 
-/// The labels the host gives versions it saves on its own.
+/// The labels the host gave versions it saved on its own before it
+/// marked them, for projects saved then.
 const AUTOMATIC_LABELS: &[&str] = &[catchlight_editor_server::character_job::BEFORE_RERIG];
 
-/// A version the host saved on its own, as before a re-rig, which nothing
-/// in the review points at: no clip was written for it, no comment points
+/// A version the host saved on its own, as before a re-rig, by its mark or
+/// in an older project by its label, which nothing in the review points at: no clip was written for it, no comment points
 /// at it or offers it, and the person did not accept it. The rounds strip,
 /// the round card and Compare leave these out.
 pub(crate) fn automatic(
@@ -89,7 +90,7 @@ pub(crate) fn automatic(
             .iter()
             .flat_map(|t| &t.comments)
             .any(|c| c.version == Some(v) || c.options.contains(&v));
-    labelled && !pointed
+    (version.automatic || labelled) && !pointed
 }
 
 fn go_back_label(version: u64) -> String {
