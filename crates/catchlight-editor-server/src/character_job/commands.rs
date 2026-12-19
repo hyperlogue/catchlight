@@ -168,11 +168,13 @@ impl CharacterJobs<'_> {
                 session,
                 replace_hand_edits,
             } => {
-                let rigged = self.rig_unless_hand_edited(session, replace_hand_edits)?;
+                let rigged = self.rig_as_asked(session, replace_hand_edits)?;
                 return Ok(Captured {
                     value: ResponseBody::CharacterJobRigged {
                         name: rigged.name,
                         warnings: rigged.warnings,
+                        carried: rigged.carried,
+                        not_carried: rigged.not_carried,
                         saved: rigged.saved,
                     },
                     rev: rigged.rev,

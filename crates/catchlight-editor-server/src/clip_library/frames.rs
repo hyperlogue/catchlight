@@ -29,6 +29,17 @@ pub enum Shot {
 }
 
 impl Shot {
+    pub const ALL: [Self; 8] = [
+        Self::Face,
+        Self::Head,
+        Self::Neck,
+        Self::Bust,
+        Self::WaistUp,
+        Self::FullBody,
+        Self::Body,
+        Self::Motion,
+    ];
+
     /// The share of the subject the frame's height takes, so a turning head
     /// or a swinging arm stays in it.
     const fn room(self) -> f32 {
@@ -71,7 +82,7 @@ pub struct Frames {
 }
 
 /// The pixels a review sheet's cell is tall; its width follows the subject.
-const CELL_HEIGHT: f32 = 480.0;
+const CELL_HEIGHT: f32 = 768.0;
 
 /// A vertex moves with the head when a head control carries it at least
 /// this share of the farthest any vertex goes.
@@ -206,6 +217,35 @@ impl Frames {
         };
         let width = (CELL_HEIGHT * aspect / 16.0).round() * 16.0;
         [width as u32, CELL_HEIGHT as u32]
+    }
+
+    /// `camera`, which looked at `old`'s subjects, moved and scaled as the
+    /// shot it frames most nearly moved and grew from `old` to these.
+    #[must_use]
+    pub fn refit(&self, old: &Self, camera: Camera) -> Camera {
+        let off = |shot: Shot| {
+            let at = old.camera(shot);
+            let dx = (camera.center[0] - at.center[0]) / at.height;
+            let dy = (camera.center[1] - at.center[1]) / at.height;
+            (dx.hypot(dy) + (camera.height / at.height).ln().abs(), shot)
+        };
+        let Some((_, shot)) = Shot::ALL
+            .into_iter()
+            .map(off)
+            .filter(|(score, _)| score.is_finite())
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        else {
+            return camera;
+        };
+        let (was, now) = (old.camera(shot), self.camera(shot));
+        let scale = now.height / was.height;
+        Camera {
+            center: [
+                now.center[0] + (camera.center[0] - was.center[0]) * scale,
+                now.center[1] + (camera.center[1] - was.center[1]) * scale,
+            ],
+            height: camera.height * scale,
+        }
     }
 
     /// A camera with all of `shot` in a square frame, and room around it.
@@ -442,4 +482,56 @@ fn band(points: &[Vec2], head: Bounds2, heads: f32, full_body: Bounds2) -> Bound
         min: Vec2::new(across.min.x, bottom.min(head.min.y)),
         max: Vec2::new(across.max.x, top),
     }
+}
+
+/// The share of a feature's box it is grown by on each side, so the art
+/// round what its controls move is judged with it.
+const FEATURE_ROOM: f32 = 1.3;
+
+/// Where the eyes, brows and mouth lie at rest, each the art its controls
+/// carry when posed to their ends, and the face round all three. A feature
+/// whose controls the model maps none of, or that move nothing, is left out.
+#[must_use]
+pub fn features(model: &Model) -> Vec<(&'static str, Bounds2)> {
+    let Ok(humanoid) = model.extension::<Humanoid>() else {
+        return Vec::new();
+    };
+    let rest = still(model, Some(humanoid), &ControlValues::new());
+    let Ok(geometry) = EvaluatedGeometry::new(model, &rest) else {
+        return Vec::new();
+    };
+    let parts = parts(model);
+    let mut found = Vec::new();
+    for (name, prefixes) in [
+        (
+            "eyes",
+            &[
+                "eye_left_open",
+                "eye_right_open",
+                "eye_left_gaze",
+                "eye_right_gaze",
+            ][..],
+        ),
+        ("brows", &["brow_"][..]),
+        ("mouth", &["mouth_", "lip_", "teeth_", "tongue_"][..]),
+    ] {
+        let poses: Vec<Puppet> = humanoid
+            .mappings()
+            .filter(|(control, _)| prefixes.iter().any(|p| control.starts_with(p)))
+            .flat_map(|(control, _)| {
+                [-1.0, 1.0].map(|value| posed(model, Some(humanoid), &[(control, value)]))
+            })
+            .collect();
+        if poses.is_empty() {
+            continue;
+        }
+        if let Some(moved) = moved(model, &geometry, &parts, poses, CARRIED) {
+            found.push((name, grown(moved, FEATURE_ROOM)));
+        }
+    }
+    let face = found.iter().map(|(_, b)| *b).reduce(Bounds2::union);
+    if let Some(face) = face {
+        found.insert(0, ("face", grown(face, FEATURE_ROOM)));
+    }
+    found
 }

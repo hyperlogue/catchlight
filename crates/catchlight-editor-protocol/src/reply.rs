@@ -190,7 +190,8 @@ pub enum ErrorCode {
     /// again later may work.
     ImageBusy,
     /// Rigging again would replace changes made to the model by hand since
-    /// its last rig; the command takes `replace_hand_edits` to rig anyway.
+    /// its last rig. Rigs no longer send it: they carry what was set by
+    /// hand.
     HandEdited,
     /// A character job's run asks for more paid image requests than its
     /// brief's budget leaves, so nothing was asked for. The person raises
@@ -366,6 +367,15 @@ pub enum ResponseBody {
         /// What did not stop the rig but went unused, such as a head graph
         /// that could not be read.
         warnings: Vec<String>,
+        /// What was set by hand since the last rig and set again on this
+        /// one, matched by name: tuning selections, control mappings,
+        /// zones, landmarks, expressions, visemes and textures.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        carried: Vec<String>,
+        /// What was set by hand since the last rig that this one could not
+        /// carry, such as a mesh edit, for the author to do again.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        not_carried: Vec<String>,
         /// The version the model was saved as first, when it held anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved: Option<VersionInfo>,

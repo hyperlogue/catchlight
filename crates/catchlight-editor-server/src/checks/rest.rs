@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{
-    Camera, CheckLevel, CheckProblemKind, RestCheck, RestReference, SessionId,
+    Camera, CheckLevel, CheckProblemKind, RestCheck, RestReference, RestRegion, SessionId,
 };
 use catchlight_player::{Coverage, Raster};
 use image::{Rgba, RgbaImage};
@@ -186,14 +186,20 @@ impl Editor {
         };
         let differs = percent(shifted);
         let findings = by_part(subject, drawing, &verdicts, character);
+        let tuning = &subject.tuning;
+        let regions: Vec<RestRegion> = crate::clip_library::features(&subject.model)
+            .into_iter()
+            .filter_map(|(name, bounds)| region(name, bounds, drawing.raster(), &verdicts, tuning))
+            .collect();
+        let whole = if differs <= tuning.rest_warn {
+            CheckLevel::Pass
+        } else if differs <= tuning.rest_fail {
+            CheckLevel::Warn
+        } else {
+            CheckLevel::Fail
+        };
         let check = RestCheck {
-            level: if differs <= subject.tuning.rest_warn {
-                CheckLevel::Pass
-            } else if differs <= subject.tuning.rest_fail {
-                CheckLevel::Warn
-            } else {
-                CheckLevel::Fail
-            },
+            level: super::worst(std::iter::once(whole).chain(regions.iter().map(|r| r.level))),
             against: drawing.against,
             differs,
             differs_unshifted: percent(unshifted),
@@ -201,6 +207,7 @@ impl Editor {
             differing_pixels: shifted,
             scale: drawing.raster().scale,
             problems: findings.iter().map(|f| super::told(f, &[])).collect(),
+            regions,
         };
         let picture = if sheet {
             Some(trio(drawing, &rest, &verdicts, &findings)?)
@@ -209,6 +216,48 @@ impl Editor {
         };
         Ok((check, findings, picture))
     }
+}
+
+/// The rest check over the pixels whose centres lie in `bounds` alone;
+/// `None` when the character draws none there.
+fn region(
+    name: &str,
+    bounds: catchlight_core::geometry::Bounds2,
+    raster: Raster,
+    verdicts: &[Verdict],
+    tuning: &super::Tuning,
+) -> Option<RestRegion> {
+    let (mut character, mut differing) = (0u64, 0u64);
+    for (i, verdict) in verdicts.iter().enumerate() {
+        if *verdict == Verdict::Outside {
+            continue;
+        }
+        let at = super::centre_of(raster, i);
+        if at.cmplt(bounds.min).any() || at.cmpgt(bounds.max).any() {
+            continue;
+        }
+        character += 1;
+        differing += u64::from(*verdict == Verdict::Differs);
+    }
+    if character == 0 {
+        return None;
+    }
+    let differs = (differing as f64 * 100.0 / character as f64) as f32;
+    Some(RestRegion {
+        name: name.to_owned(),
+        level: if differs <= tuning.face_warn {
+            CheckLevel::Pass
+        } else if differs <= tuning.face_fail {
+            CheckLevel::Warn
+        } else {
+            CheckLevel::Fail
+        },
+        differs,
+        character_pixels: character,
+        differing_pixels: differing,
+        min: bounds.min.into(),
+        max: bounds.max.into(),
+    })
 }
 
 /// The differing pixels grouped by the part in front at each, at rest.

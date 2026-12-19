@@ -2083,8 +2083,10 @@ class Client:
         self, session: SessionId, *, replace_hand_edits: bool = False
     ) -> ResponseBodyCharacterJobRigged:
         """Rigs the model from the job's current files and settings, as one
-        undoable edit. A model changed by hand since its last rig is refused
-        unless `replace_hand_edits`, which saves it as a version first."""
+        undoable edit, after saving the model as an automatic version. What
+        was set by hand since the last rig is carried onto the new one, and
+        the reply lists what was and was not; `replace_hand_edits` starts
+        clean."""
         return self._expect(
             CharacterJobRig(session=session, replace_hand_edits=replace_hand_edits),
             ResponseBodyCharacterJobRigged,

@@ -571,8 +571,10 @@ class CharacterJobFileGet:
 class CharacterJobRig:
     """Rig the job's current files with its settings into the session's
     model, as one undoable edit. A model that held anything is saved as
-    a version first. A model changed by hand since its last rig is
-    [`ErrorCode::HandEdited`] unless `replace_hand_edits`.
+    an automatic version first. What was set by hand since the last rig
+    is set again on the new one where it has what it names, and the
+    reply lists what was and was not carried; `replace_hand_edits`
+    starts clean.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -5245,6 +5247,10 @@ class VersionInfo:
     byte_length: int
     # Lowercase hex of the `.clm` bytes' SHA-256.
     sha256: str
+    # Saved by the editor on its own rather than by someone, such as the
+    # model as it was before a re-rig: not a round, so the round strip and
+    # `version list` leave it out unless asked.
+    automatic: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5549,6 +5555,29 @@ class RestCheck:
     scale: float
     # The differing pixels grouped by the part that draws them, most first.
     problems: list[CheckProblem]
+    # The face, and its eyes, brows and mouth, each judged alone, so a
+    # redrawn feature cannot hide in a small share of the whole body.
+    # Absent for a model that maps none of their controls.
+    regions: list[RestRegion] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class RestRegion:
+    """One region of the rest pose against the drawing, as [`RestCheck`]
+    counts the whole.
+    """
+
+    # `face`, `eyes`, `brows` or `mouth`.
+    name: str
+    level: CheckLevel
+    # Percent of the region's character pixels that differ after the 1 px
+    # allowance.
+    differs: float
+    character_pixels: int
+    differing_pixels: int
+    # Its box, in world units with Y up.
+    min: tuple[float, float]
+    max: tuple[float, float]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5602,6 +5631,9 @@ class CheckRun:
     seams: SeamsCheck
     # Absent when no clip was checked.
     motion: MotionCheck | None = None
+    # Why there is no motion check, such as a version with no review
+    # clips written for it.
+    motion_skipped: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5975,10 +6007,12 @@ class ClipRecipeVideo:
 
 @dataclass(frozen=True, kw_only=True)
 class ClipRecipeReplay:
-    """Each clip in `clips`, and with `commented` each clip the person
-    commented on in an open thread, put again as it is for the version,
-    naming the clip it replays. A clip already written for the version,
-    or already replayed for it, is skipped.
+    """Each clip in `clips`, with `commented` each clip the person
+    commented on in an open thread, and with `all` every clip written
+    for the newest version before this one, put again for the version
+    naming the clip it replays, its camera framed again on the same
+    subject of the new version's model. A clip already written for the
+    version, or already replayed for it, is skipped.
     """
 
     TAG_FIELD: ClassVar[str] = "kind"
@@ -5986,6 +6020,7 @@ class ClipRecipeReplay:
 
     clips: list[int] = field(default_factory=list)
     commented: bool = False
+    all: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -6280,6 +6315,9 @@ class ClipRenderInfo:
     cell: tuple[int, int]
     # The review clip's revision drawn; absent for an animation.
     revision: int | None = None
+    # The zone every frame was framed on: the one asked for, or `head`
+    # for a clip that moves only the face through a wider camera.
+    focus: str | None = None
     # In reading order.
     cells: list[SheetCell]
 
@@ -6947,7 +6985,8 @@ class ErrorCode(StrEnum):
     # again later may work.
     IMAGE_BUSY = "image_busy"
     # Rigging again would replace changes made to the model by hand since
-    # its last rig; the command takes `replace_hand_edits` to rig anyway.
+    # its last rig. Rigs no longer send it: they carry what was set by
+    # hand.
     HAND_EDITED = "hand_edited"
     # A character job's run asks for more paid image requests than its
     # brief's budget leaves, so nothing was asked for. The person raises
@@ -7407,6 +7446,13 @@ class ResponseBodyCharacterJobRigged:
     # What did not stop the rig but went unused, such as a head graph
     # that could not be read.
     warnings: list[str]
+    # What was set by hand since the last rig and set again on this
+    # one, matched by name: tuning selections, control mappings,
+    # zones, landmarks, expressions, visemes and textures.
+    carried: list[str] = field(default_factory=list)
+    # What was set by hand since the last rig that this one could not
+    # carry, such as a mesh edit, for the author to do again.
+    not_carried: list[str] = field(default_factory=list)
     # The version the model was saved as first, when it held anything.
     saved: VersionInfo | None = None
 
@@ -9417,6 +9463,7 @@ __all__ = [
     "CheckedRun",
     "RestReference",
     "RestCheck",
+    "RestRegion",
     "SeamsCheck",
     "MotionCheck",
     "CheckRun",

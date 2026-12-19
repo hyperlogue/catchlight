@@ -36,8 +36,13 @@ enum VersionCmd {
         #[arg(long, value_name = "KEY")]
         key: Option<String>,
     },
-    /// Print the session's versions, newest first.
-    List,
+    /// Print the session's versions, newest first. Versions the editor
+    /// saved on its own, such as the model before a re-rig, are left out
+    /// unless `--all`.
+    List {
+        #[arg(long)]
+        all: bool,
+    },
     /// Replace the model with a version's, as one undoable edit.
     Restore { version: u64 },
     /// Write a version's `.clm`, byte for byte as it was saved.
@@ -93,7 +98,7 @@ pub fn run(cli: &Cli, args: &VersionArgs, stream: &mut transport::Transport) -> 
             author: author(args.name.as_deref(), *human),
             key: key.clone(),
         },
-        VersionCmd::List => Command::VersionList { session },
+        VersionCmd::List { .. } => Command::VersionList { session },
         VersionCmd::Restore { version } => Command::VersionRestore {
             session,
             version: *version,
@@ -221,10 +226,12 @@ fn describe(action: &VersionCmd, body: &ResponseBody, rev: Option<u64>) -> Strin
                     );
                 }
             }
+            let all = matches!(action, VersionCmd::List { all: true });
+            let hidden = versions.iter().filter(|v| v.automatic && !all).count();
             if versions.is_empty() {
                 let _ = writeln!(out, "(no versions)");
             }
-            for version in versions.iter().rev() {
+            for version in versions.iter().rev().filter(|v| all || !v.automatic) {
                 let mark = if *accepted == Some(version.version) {
                     "  (accepted)"
                 } else {
@@ -234,6 +241,12 @@ fn describe(action: &VersionCmd, body: &ResponseBody, rev: Option<u64>) -> Strin
                 if let Some(summary) = &version.summary {
                     let _ = writeln!(out, "  {summary}");
                 }
+            }
+            if hidden > 0 {
+                let _ = writeln!(
+                    out,
+                    "({hidden} saved by the editor on its own, such as before a re-rig; `--all` lists them)"
+                );
             }
         }
         (_, body) => {
@@ -260,6 +273,9 @@ fn line(version: &VersionInfo) -> String {
         ReviewAuthor::Agent { name, .. } => format!("agent {name}"),
     };
     let _ = write!(out, "  by {who}  at rev {}", version.rev);
+    if version.automatic {
+        out.push_str("  (automatic)");
+    }
     if version.time > 0 {
         let _ = write!(out, "  {}", utc(version.time));
     }
@@ -304,6 +320,7 @@ mod tests {
             rev: 7,
             byte_length: 3,
             sha256: String::new(),
+            automatic: false,
         }
     }
 
@@ -312,7 +329,7 @@ mod tests {
         assert_eq!(utc(0), "1970-01-01 00:00Z");
         assert_eq!(utc(1_764_072_000_000), "2025-11-25 12:00Z");
         let listed = describe(
-            &VersionCmd::List,
+            &VersionCmd::List { all: false },
             &ResponseBody::Versions {
                 versions: vec![version(1, Some("baseline")), version(2, None)],
                 kept: Kept::Unsaved,
@@ -346,6 +363,30 @@ mod tests {
             assert!(summary.starts_with(' '), "{summary:?}");
             assert_eq!(summary.trim(), "tidied the hair");
         }
+    }
+
+    #[test]
+    fn a_list_leaves_out_what_the_editor_saved_on_its_own_unless_all() {
+        let mut before = version(2, Some("Before re-rig"));
+        before.automatic = true;
+        let versions = ResponseBody::Versions {
+            versions: vec![version(1, Some("Round 1")), before, version(3, None)],
+            kept: Kept::Stored,
+            kept_problem: None,
+            accepted: None,
+        };
+        let short = describe(&VersionCmd::List { all: false }, &versions, None);
+        assert!(!short.contains("version 2"), "{short}");
+        assert!(
+            short.contains("1 saved by the editor on its own"),
+            "{short}"
+        );
+        let all = describe(&VersionCmd::List { all: true }, &versions, None);
+        assert!(
+            all.contains("version 2 \"Before re-rig\"") && all.contains("(automatic)"),
+            "{all}"
+        );
+        assert!(!all.contains("on its own"), "{all}");
     }
 
     #[test]

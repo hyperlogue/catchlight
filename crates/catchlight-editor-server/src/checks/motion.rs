@@ -26,13 +26,28 @@ struct Track {
 }
 
 pub fn check(subject: &Subject, runs: &mut [Played]) -> (MotionCheck, Vec<Finding>) {
+    let followed = runs
+        .iter_mut()
+        .map(|played| played.each(&subject.model, |_, puppet| points(subject, puppet)))
+        .collect();
+    judge(subject, runs, followed)
+}
+
+/// Where each part's followed points are in one posed frame.
+pub fn points(subject: &Subject, puppet: &catchlight_core::Puppet) -> Vec<PartPoints> {
+    part_points(&subject.model, puppet, SAMPLES)
+}
+
+/// The motion of `runs` from each run's [`points`], frame by frame.
+pub fn judge(
+    subject: &Subject,
+    runs: &[Played],
+    followed: Vec<Vec<Vec<PartPoints>>>,
+) -> (MotionCheck, Vec<Finding>) {
     let unit = subject.unit();
     let mut findings = Vec::new();
     let mut checked = Vec::new();
-    for (run, played) in runs.iter_mut().enumerate() {
-        let frames = played.each(&subject.model, |puppet| {
-            part_points(&subject.model, puppet, SAMPLES)
-        });
+    for (run, (played, frames)) in runs.iter().zip(followed).enumerate() {
         checked.push(CheckedRun {
             source: played.source(),
             frames: played.own_len(),

@@ -83,15 +83,11 @@ impl Still {
             expressions: named(&options.expressions).collect::<Weights>(),
             visemes: named(&options.visemes).collect::<Weights>(),
         };
-        if let Some(keep) = &options.keep {
-            for node in keep {
-                match model.node(node).map(|n| &n.kind) {
-                    Some(ModelNodeKind::Part(_)) => {}
-                    Some(_) => return Err(EditorError::NotAPart(node.clone())),
-                    None => return Err(EditorError::NoNode(node.clone())),
-                }
-            }
-        }
+        let keep = options
+            .keep
+            .as_ref()
+            .map(|keep| kept_parts(model, keep))
+            .transpose()?;
         let background = match options.background {
             Some(background) => {
                 let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
@@ -118,10 +114,7 @@ impl Still {
                 .map(|p| (p.param.clone(), p.value))
                 .collect(),
             inputs,
-            look: Look {
-                background,
-                keep: options.keep.clone(),
-            },
+            look: Look { background, keep },
         })
     }
 
@@ -187,4 +180,43 @@ impl Editor {
         puppet.set_motion_responses_enabled(false);
         self.render_still(session, model, &mut puppet, &still)
     }
+}
+
+/// The parts `keep` names: a part itself, any other node every part under
+/// it, and a humanoid zone's name the parts it marks, as `humanoid list`
+/// shows them.
+fn kept_parts(
+    model: &Model,
+    keep: &[catchlight_core::NodeId],
+) -> Result<Vec<catchlight_core::NodeId>, EditorError> {
+    let mut parts = Vec::new();
+    for named in keep {
+        let roots = if model.node(named).is_some() {
+            vec![named.clone()]
+        } else {
+            model
+                .extension::<catchlight_extension_humanoid::Humanoid>()
+                .ok()
+                .and_then(|h| h.zone(named.as_str()))
+                .ok_or_else(|| EditorError::NoNode(named.clone()))?
+        };
+        for root in roots {
+            let mut stack = vec![root];
+            while let Some(id) = stack.pop() {
+                let Some(node) = model.node(&id) else {
+                    continue;
+                };
+                if matches!(node.kind, ModelNodeKind::Part(_)) && !parts.contains(&id) {
+                    parts.push(id.clone());
+                }
+                stack.extend(node.children().iter().cloned());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(EditorError::BadRequest(
+            "--keep names nodes with no parts under them".into(),
+        ));
+    }
+    Ok(parts)
 }

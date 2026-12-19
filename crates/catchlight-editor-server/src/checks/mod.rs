@@ -135,6 +135,8 @@ fn free_slots(model: &Model, names: &[Option<NodeId>]) -> Vec<bool> {
 pub enum Played {
     Clip {
         source: CheckSource,
+        /// What a person calls it: a review clip's title, an animation's name.
+        title: String,
         seek: Box<ClipSeek>,
         /// Frames after the clip's own, held on its last values.
         held: u32,
@@ -202,7 +204,11 @@ impl Played {
 
     /// `each` of every frame, in order, worked out on every core while this
     /// thread plays the frames.
-    pub fn each<T: Send>(&mut self, model: &Model, each: impl Fn(&Puppet) -> T + Sync) -> Vec<T> {
+    pub fn each<T: Send>(
+        &mut self,
+        model: &Model,
+        each: impl Fn(u32, &Puppet) -> T + Sync,
+    ) -> Vec<T> {
         self.every(model, 1, each)
             .into_iter()
             .map(|(_, done)| done)
@@ -215,7 +221,7 @@ impl Played {
         &mut self,
         model: &Model,
         step: u32,
-        each: impl Fn(&Puppet) -> T + Sync,
+        each: impl Fn(u32, &Puppet) -> T + Sync,
     ) -> Vec<(u32, T)> {
         let step = step.max(1);
         let threads = std::thread::available_parallelism()
@@ -234,7 +240,7 @@ impl Played {
                             let Ok((frame, puppet)) = next else {
                                 break;
                             };
-                            done.push((frame, each(&puppet)));
+                            done.push((frame, each(frame, &puppet)));
                         }
                         done
                     })
@@ -310,6 +316,13 @@ fn told(finding: &Finding, runs: &[Played]) -> CheckProblem {
     };
     let played = &runs[run];
     problem.source = Some(played.source());
+    if let Played::Clip { source, title, .. } = played {
+        let named = match source {
+            CheckSource::Clip { clip, .. } => format!("review clip {clip} {title:?}"),
+            _ => format!("animation {title:?}"),
+        };
+        problem.line = format!("{}, in {named}", problem.line);
+    }
     if let Some(time) = played.time(frame) {
         problem.time = Some(time);
         let (first, last) = (played.time(finding.first), played.time(finding.last));
@@ -348,7 +361,16 @@ fn summary(rest: Option<&RestCheck>, seams: &SeamsCheck, motion: Option<&MotionC
     };
     let mut parts = Vec::new();
     if let Some(rest) = rest {
-        parts.push(format!("rest {:.1} %{}", rest.differs, flag(rest.level)));
+        let face = rest
+            .regions
+            .iter()
+            .find(|r| r.name == "face")
+            .map_or_else(String::new, |face| format!(" (face {:.1} %)", face.differs));
+        parts.push(format!(
+            "rest {:.1} %{face}{}",
+            rest.differs,
+            flag(rest.level)
+        ));
     }
     let found = seams.gaps + seams.tears + seams.detached;
     parts.push(format!("seams {found}{}", flag(seams.level)));
@@ -357,6 +379,48 @@ fn summary(rest: Option<&RestCheck>, seams: &SeamsCheck, motion: Option<&MotionC
         parts.push(format!("motion {found}{}", flag(motion.level)));
     }
     parts.join(", ")
+}
+
+/// Seams over `seam_runs`, whose first is the standard poses and the rest
+/// the clips of `motion_runs` without their held frames, and motion over
+/// `motion_runs`: each clip played once, every frame drawn once for both.
+fn together(
+    subject: &Subject,
+    reference: &seams::Reference,
+    seam_runs: &mut [Played],
+    motion_runs: &mut [Played],
+) -> (SeamsCheck, Vec<Finding>, Option<MotionCheck>, Vec<Finding>) {
+    let looking = seams::Looking::new(subject, reference);
+    let mut seen: Vec<seams::Seen> = Vec::with_capacity(seam_runs.len());
+    let mut followed = Vec::with_capacity(motion_runs.len());
+    for (at, played) in seam_runs.iter_mut().enumerate() {
+        let step = looking.step(played);
+        let shared = at.checked_sub(1).and_then(|clip| motion_runs.get_mut(clip));
+        let Some(clip) = shared else {
+            seen.push(played.every(&subject.model, step, |_, puppet| looking.found(puppet)));
+            continue;
+        };
+        let own = clip.own_len();
+        let frames = clip.each(&subject.model, |frame, puppet| {
+            let looked = seams::Looking::wanted(frame, own, step).then(|| looking.found(puppet));
+            (looked, motion::points(subject, puppet))
+        });
+        let (looked, points): (Vec<_>, Vec<_>) = frames.into_iter().unzip();
+        seen.push(
+            looked
+                .into_iter()
+                .enumerate()
+                .filter_map(|(frame, found)| Some((frame as u32, found?)))
+                .collect(),
+        );
+        followed.push(points);
+    }
+    let (seams, seam_findings) = seams::judge(&looking, seam_runs, seen);
+    if motion_runs.is_empty() {
+        return (seams, seam_findings, None, Vec::new());
+    }
+    let (motion, motion_findings) = motion::judge(subject, motion_runs, followed);
+    (seams, seam_findings, Some(motion), motion_findings)
 }
 
 /// What one command asks the checks.
@@ -505,20 +569,22 @@ impl Editor {
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let session = ask.session;
         let (subject, rev) = self.subject(ask)?;
-        let clips = if clips.is_empty() && animations.is_empty() {
-            match ask.version {
-                Some(version) => self.with_session(session, |s| {
-                    Ok(s.review
-                        .clip_list()
-                        .into_iter()
-                        .filter(|clip| clip.version == Some(version))
-                        .map(|clip| clip.clip)
-                        .collect())
-                })?,
-                None => Vec::new(),
-            }
+        let asked = !(clips.is_empty() && animations.is_empty());
+        let (clips, written_for) = if asked {
+            (clips, None)
         } else {
-            clips
+            self.with_session(session, |s| {
+                // The live model is checked over the newest round's clips.
+                let version = ask.version.or_else(|| s.versions.newest());
+                let clips = s
+                    .review
+                    .clip_list()
+                    .into_iter()
+                    .filter(|clip| version.is_some() && clip.version == version)
+                    .map(|clip| clip.clip)
+                    .collect();
+                Ok((clips, version))
+            })?
         };
         let drawing = self.drawing(session, image, rect, attachments)?;
         let (rest, rest_skipped, rest_findings) = match &drawing {
@@ -550,13 +616,18 @@ impl Editor {
                 }
             }
         }
-        let (seams, seam_findings) = seams::check(&subject, &mut seam_runs, &reference);
-        let (motion, motion_findings) = if motion_runs.is_empty() {
-            (None, Vec::new())
-        } else {
-            let (check, findings) = motion::check(&subject, &mut motion_runs);
-            (Some(check), findings)
-        };
+        let (seams, seam_findings, motion, motion_findings) =
+            together(&subject, &reference, &mut seam_runs, &mut motion_runs);
+        let motion_skipped = motion.is_none().then(|| match written_for {
+            _ if asked => "none of the clips or animations named could be played".to_owned(),
+            Some(version) => format!(
+                "no review clips are written for version {version}: write them with \
+                 `review clip standard`, or name them with --clip"
+            ),
+            None => "no version is saved, so no review clips are written for one: \
+                     save a version and write its clips, or name them with --clip"
+                .to_owned(),
+        });
         let level = worst(
             rest.iter()
                 .map(|r| r.level)
@@ -573,6 +644,7 @@ impl Editor {
             rest_skipped,
             seams,
             motion,
+            motion_skipped,
         };
         let mut cells = Vec::new();
         if ask.sheet {
@@ -691,6 +763,7 @@ impl Editor {
         played.length += held;
         Ok(Some(Played::Clip {
             source,
+            title: played.name.clone(),
             seek: Box::new(ClipSeek::new(model, played, voice)),
             held,
         }))

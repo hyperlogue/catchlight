@@ -326,9 +326,22 @@ fn a_preview_refuses_what_render_refuses() {
         assert_eq!(got, code, "{options}: {message}");
         assert!(message.contains(want), "{options}: {message}");
     }
+}
+
+#[test]
+fn keep_takes_a_node_for_every_part_under_it_and_a_zone_for_its_parts() {
+    let (editor, s) = session();
     let root = editor
         .with_model(s, |model| model.root().unwrap().clone())
         .unwrap();
-    let (code, _) = refused(&editor, s, json!({"keep": [root.as_str()]}));
-    assert_eq!(code, ErrorCode::BadTarget, "only a part can be kept");
+    let all = preview(&editor, s, whole(json!({"keep": [root.as_str()]})));
+    assert!(near(all.get_pixel(64, 64), RED) && near(all.get_pixel(192, 64), BLUE));
+
+    ok(
+        &editor,
+        json!({"cmd": "humanoid_mark_zone", "session": s, "zone": "mystudio.right", "nodes": ["right"]}),
+    );
+    let zone = preview(&editor, s, whole(json!({"keep": ["mystudio.right"]})));
+    assert_eq!(zone.get_pixel(64, 64)[3], 0, "left is in no such zone");
+    assert!(near(zone.get_pixel(192, 64), BLUE));
 }

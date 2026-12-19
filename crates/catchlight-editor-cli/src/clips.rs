@@ -32,7 +32,8 @@ pub enum ReviewClipCmd {
     },
     /// Print one clip as JSON, keyframes and all.
     Get {
-        clip: u64,
+        #[command(flatten)]
+        clip: ClipId,
         /// An earlier revision the review keeps, such as the one a comment
         /// names.
         #[arg(long, value_name = "N")]
@@ -43,11 +44,13 @@ pub enum ReviewClipCmd {
     /// version than the newest any clip names is marked as such.
     List,
     Remove {
-        clip: u64,
+        #[command(flatten)]
+        clip: ClipId,
     },
     /// Save a clip's sound as a WAV file.
     Sound {
-        clip: u64,
+        #[command(flatten)]
+        clip: ClipId,
         #[arg(long, value_name = "FILE.wav")]
         out: String,
     },
@@ -140,20 +143,44 @@ pub enum ReviewClipCmd {
         #[command(flatten)]
         made: MadeArgs,
     },
-    /// Put clips again, as they are, for a new version, so the person
-    /// compares them with the old: those named, and with `--commented`
-    /// each clip the person commented on in an open thread. A clip already
-    /// replayed for the version is skipped.
+    /// Put clips again for a new version, so the person compares them with
+    /// the old: those named, with `--commented` each clip the person
+    /// commented on in an open thread, and with `--all` every clip of the
+    /// round before, to show nothing else changed. Each camera is framed
+    /// again on what it framed, as the new version's model has it. A clip
+    /// already replayed for the version is skipped.
     Replay {
         /// Clip ids to put again.
         clips: Vec<u64>,
         /// Also each clip the person commented on at a moment, in a thread
         /// still open.
-        #[arg(long, required_unless_present = "clips")]
+        #[arg(long, required_unless_present_any = ["clips", "all"])]
         commented: bool,
+        /// Also every clip written for the newest version before this one.
+        #[arg(long)]
+        all: bool,
         #[command(flatten)]
         made: MadeArgs,
     },
+}
+
+/// A review clip's id, given bare or as `--clip`, as `clip render` takes it.
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+pub struct ClipId {
+    #[arg(value_name = "ID")]
+    id: Option<u64>,
+    #[arg(long = "clip", value_name = "ID")]
+    flag: Option<u64>,
+}
+
+impl ClipId {
+    const fn get(&self) -> u64 {
+        match (self.id, self.flag) {
+            (Some(id), _) | (None, Some(id)) => id,
+            (None, None) => 0,
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -262,11 +289,13 @@ fn make_command(
         ReviewClipCmd::Replay {
             clips,
             commented,
+            all,
             made,
         } => (
             ClipRecipe::Replay {
                 clips: clips.clone(),
                 commented: *commented,
+                all: *all,
             },
             None,
             made,
@@ -381,18 +410,18 @@ pub fn review_clip(
         }
         ReviewClipCmd::Get { clip, revision } => client.send(Command::ReviewClipGet {
             session,
-            clip: *clip,
+            clip: clip.get(),
             revision: *revision,
         })?,
         ReviewClipCmd::List => client.send(Command::ReviewClipList { session })?,
         ReviewClipCmd::Remove { clip } => client.send(Command::ReviewClipRemove {
             session,
-            clip: *clip,
+            clip: clip.get(),
         })?,
         ReviewClipCmd::Sound { clip, out } => client.send_with(
             Command::ReviewClipSoundGet {
                 session,
-                clip: *clip,
+                clip: clip.get(),
             },
             "out",
             Value::String(absolute(out)?),
@@ -580,10 +609,13 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
             );
         }
         ResponseBody::ClipRender { render } => {
-            let what = match render.revision {
+            let mut what = match render.revision {
                 Some(revision) => format!("revision {revision}, "),
                 None => String::new(),
             };
+            if let Some(zone) = &render.focus {
+                let _ = write!(what, "framed on zone {zone}, ");
+            }
             let _ = writeln!(
                 text,
                 "{}{} frame(s) of {}x{} in {} column(s), {}x{} in all -> {}",
@@ -618,6 +650,9 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
 #[derive(clap::Args)]
 #[group(id = "clip_render_source", required = true, multiple = false)]
 pub struct RenderSource {
+    /// A review clip, as `--clip` or bare, as `review clip get` takes it.
+    #[arg(value_name = "ID")]
+    id: Option<u64>,
     /// A review clip.
     #[arg(long, value_name = "ID")]
     clip: Option<u64>,
@@ -722,7 +757,7 @@ impl RenderArgs {
             self.at.is_none() && (self.times.len() > 1 || self.frames.is_some_and(|n| n > 1));
         Command::ClipRender {
             session,
-            clip: self.source.clip,
+            clip: self.source.clip.or(self.source.id),
             animation: self.source.animation.clone(),
             frames: self.frames(),
             version: self.version,
@@ -746,7 +781,20 @@ pub fn render(cli: &Cli, args: &RenderArgs, stream: &mut transport::Transport) -
     let session = resolve_session(cli)?;
     let mut siblings = Map::new();
     siblings.insert("out".into(), Value::String(absolute(&args.out)?));
-    let reply = stream.call(Request::new(1, args.command(session)), siblings)?;
+    let command = args.command(session);
+    let reply = stream.call(Request::new(1, command.clone()), siblings)?;
+    if let (
+        Command::ClipRender {
+            clip: Some(clip), ..
+        },
+        Reply::Ok {
+            body: ResponseBody::ClipRender { render },
+            ..
+        },
+    ) = (&command, &reply)
+    {
+        renders::remember(session, *clip, render);
+    }
     match &reply {
         Reply::Ok { body, .. } if !cli.json => {
             print!("{}", describe(body, Some(&args.out)).unwrap_or_default());
@@ -828,6 +876,22 @@ mod tests {
             }) if time == 1.4
         ));
         assert!(render(&["--at", "1"]).is_err(), "no clip");
+        assert!(
+            matches!(
+                render(&["5", "--at", "1"]),
+                Ok(Command::ClipRender { clip: Some(5), .. })
+            ),
+            "a bare id as review clip get takes it"
+        );
+        assert!(render(&["5", "--clip", "6", "--at", "1"]).is_err());
+        for args in [
+            &["review", "clip", "get", "4"][..],
+            &["review", "clip", "get", "--clip", "4"],
+        ] {
+            assert!(parse(args).is_ok(), "{args:?}");
+        }
+        assert!(parse(&["review", "clip", "get"]).is_err());
+        assert!(parse(&["review", "clip", "get", "4", "--clip", "5"]).is_err());
         assert!(render(&["--clip", "1", "--animation", "idle", "--at", "1"]).is_err());
         assert!(render(&["--clip", "1", "--at", "1", "--frames", "3"]).is_err());
         assert!(
@@ -995,18 +1059,29 @@ mod tests {
         assert!(matches!(
             made(&["replay", "--commented"]),
             Ok(Command::ReviewClipMake {
-                recipe: ClipRecipe::Replay { commented: true, ref clips },
+                recipe: ClipRecipe::Replay { commented: true, ref clips, .. },
                 ..
             }) if clips.is_empty()
         ));
         assert!(matches!(
             made(&["replay", "3", "5"]),
             Ok(Command::ReviewClipMake {
-                recipe: ClipRecipe::Replay { commented: false, ref clips },
+                recipe: ClipRecipe::Replay { commented: false, ref clips, .. },
                 ..
             }) if clips == &[3, 5]
         ));
         assert!(made(&["replay"]).is_err(), "nothing to replay");
+        assert!(matches!(
+            made(&["replay", "--all", "--commented"]),
+            Ok(Command::ReviewClipMake {
+                recipe: ClipRecipe::Replay {
+                    commented: true,
+                    all: true,
+                    ..
+                },
+                ..
+            })
+        ));
     }
 
     #[test]

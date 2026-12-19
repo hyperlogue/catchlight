@@ -266,7 +266,14 @@ impl Editor {
             y: 0,
         };
         let size = [width * 2 + GAP, height];
-        let bytes = sheet(&drawn, &[cell(0), cell(width + GAP)], size, false, None)?;
+        let bytes = sheet(
+            &drawn,
+            &[cell(0), cell(width + GAP)],
+            size,
+            [width, height],
+            false,
+            None,
+        )?;
         *payload = Some(Payload {
             content_type: "image/png",
             bytes,

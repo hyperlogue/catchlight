@@ -301,7 +301,9 @@ impl GivenSet {
             }
             (None, Some(at)) => pictures[at].1.clone(),
             (Some(_), Some(_)) => {
-                return Err(bad(format!("the folder holds a drawing already, {key}")));
+                return Err(bad(format!(
+                    "the folder holds its drawing already, {key}: leave out --drawing"
+                )));
             }
             (None, None) => return Err(bad(format!("a layer folder needs its drawing, {key}"))),
         };

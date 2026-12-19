@@ -947,7 +947,7 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
 }
 
 #[test]
-fn a_rig_by_command_is_one_undoable_edit_and_asks_before_replacing_hand_edits() {
+fn a_rig_by_command_is_one_undoable_edit_and_lists_hand_edits_it_cannot_carry() {
     let agent = Agent::new();
     let session = agent.session("akari");
     agent.ok_with(
@@ -1024,16 +1024,24 @@ fn a_rig_by_command_is_one_undoable_edit_and_asks_before_replacing_hand_edits() 
         node: None,
     });
     assert!(agent.job(session).rig.hand_edited);
-    let (code, _) = agent.refused(Command::CharacterJobRig {
+    let ResponseBody::CharacterJobRigged {
+        saved, not_carried, ..
+    } = agent.ok(Command::CharacterJobRig {
         session,
         replace_hand_edits: false,
-    });
-    assert_eq!(code, ErrorCode::HandEdited);
-    let ResponseBody::CharacterJobRigged { saved, .. } = agent.ok(Command::CharacterJobRig {
+    })
+    else {
+        panic!("not rigged");
+    };
+    let saved = saved.expect("the model as it was");
+    assert_eq!(saved.label.as_deref(), Some(BEFORE_RERIG));
+    assert!(saved.automatic);
+    assert_eq!(not_carried, ["added node by hand"], "a node is not carried");
+    let ResponseBody::CharacterJobRigged { not_carried, .. } = agent.ok(Command::CharacterJobRig {
         session,
         replace_hand_edits: true,
     }) else {
         panic!("not rigged");
     };
-    assert_eq!(saved.unwrap().label.as_deref(), Some(BEFORE_RERIG));
+    assert!(not_carried.is_empty(), "clean");
 }

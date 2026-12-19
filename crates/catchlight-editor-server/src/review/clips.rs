@@ -267,10 +267,17 @@ impl ReviewState {
     /// changed rather than a keyed put repeating. `sound` is a WAV file.
     pub(super) fn put_clip(
         &mut self,
-        draft: ClipDraft,
+        mut draft: ClipDraft,
         sound: Option<Vec<u8>>,
     ) -> Result<(u64, u64, bool), EditorError> {
         checked(&draft)?;
+        let replacing = draft.clip.map(|id| self.clip_at(id)).transpose()?;
+        // A replay stays one when its clip is written again whole.
+        if draft.replays.is_none()
+            && let Some(at) = replacing
+        {
+            draft.replays = self.clips[at].clip.replays;
+        }
         let title = bounded("a review clip's title", &draft.title, MAX_TITLE_BYTES)?;
         if title.contains(['\n', '\r']) {
             return Err(bad("a review clip's title is one line"));
@@ -311,7 +318,6 @@ impl ReviewState {
                 return Ok((stored.clip.clip, stored.clip.revision, false));
             }
         }
-        let replacing = draft.clip.map(|id| self.clip_at(id)).transpose()?;
         if replacing.is_none() && self.clips.len() >= MAX_CLIPS {
             return Err(EditorError::Limit {
                 resource: "review_clips",

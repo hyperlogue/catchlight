@@ -13,6 +13,12 @@ fn current_path() -> PathBuf {
     current_path_from(&|name| std::env::var_os(name))
 }
 
+/// Where the remembered session is kept; what else the CLI keeps between
+/// commands lies beside it.
+pub fn state_path() -> PathBuf {
+    current_path()
+}
+
 /// `CATCHLIGHT_STATE_DIR`, which keeps a test's or an agent's editor off the
 /// person's own state, keeps this with it; else the per-user cache.
 fn current_path_from(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {

@@ -406,3 +406,53 @@ fn a_still_render_holds_motion_responses() {
     assert_ne!(swaying, held, "the hair lags the turn unless held still");
     assert_eq!(still(&mut b, 0.8), held);
 }
+
+#[test]
+fn a_face_clip_is_framed_on_the_head_and_a_sheet_shows_no_empty_frame() {
+    let _gpu = super::test_gpu();
+    let mut b = Bench::new();
+    let blink = b.put(
+        vec![ClipLane {
+            param: None,
+            control: Some("eye_left_open".into()),
+            expression: None,
+            viseme: None,
+            interpolation: LaneInterpolation::Linear,
+            keyframes: [(0, 0.0), (60, -1.0)]
+                .into_iter()
+                .map(|(frame, value)| ClipKeyframe { frame, value })
+                .collect(),
+        }],
+        None,
+    );
+    let times = |n: u32| ClipFrames::Times {
+        times: (0..n).map(|i| i as f32 * 0.1).collect(),
+    };
+    let (five, _) = b.render(blink, times(5));
+    assert_eq!(five.focus.as_deref(), Some("head"), "a face clip");
+    assert_eq!(five.columns, 5, "one full row");
+
+    let (seven, png) = b.render(blink, times(7));
+    assert_eq!(seven.columns, 3);
+    let last = seven.cells[6];
+    assert_eq!(last.x, SIZE[0] + 4, "the short last row is centred");
+    let sheet = pixels(&png);
+    assert_eq!(
+        *sheet.get_pixel(5, last.y + 5),
+        image::Rgba([0xff, 0xff, 0xff, 0xff]),
+        "no grey frame beside it"
+    );
+
+    let turn = b.put(head_turn(), None);
+    assert!(
+        b.render(turn, times(1)).0.focus.is_none(),
+        "not a face clip"
+    );
+}
+
+#[test]
+fn a_sheet_takes_as_many_columns_as_fill_its_rows() {
+    for (count, columns) in [(1, 1), (4, 2), (5, 5), (6, 3), (7, 3), (12, 4), (64, 8)] {
+        assert_eq!(super::columns_for(count), columns, "{count}");
+    }
+}

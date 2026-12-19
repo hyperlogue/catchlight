@@ -29,6 +29,14 @@ tuning! {
     /// Above this the rest pose fails, as does a part differing over this
     /// much alone: the rubric's lowest passing band.
     rest_fail: 8.0,
+    /// The same over the face alone, and over each of its eyes, brows and
+    /// mouth: a feature drawn again differs over much of its own pixels
+    /// while it is a small share of the whole body's. Thin lines make up
+    /// most of the eyes and brows, so a faithful rig still differs over
+    /// about a tenth of them: an accepted bench face measured 5 % whole,
+    /// eyes 11 %, brows 13 % and mouth 2 %.
+    face_warn: 12.0,
+    face_fail: 30.0,
 
     /// A gap or tear smaller than this is not told.
     seam_least_area: 5.0,

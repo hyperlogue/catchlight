@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::split::SeeThrough;
 use catchlight_editor_protocol::{
-    Command, ErrorCode, ImageService, NodeKindArg, Reply as Answer, Request, ResponseBody,
+    Command, ErrorCode, ImageService, ModelAt, NodeKindArg, Reply as Answer, Request, ResponseBody,
 };
 
 use super::record::Record;
@@ -2216,12 +2216,240 @@ fn a_rerig_keeps_a_texture_given_by_hand_where_the_rig_draws_the_part_as_before(
         let again = jobs.rig_with(&id, no_weights).unwrap();
         assert!(
             again
-                .warnings
+                .carried
                 .iter()
-                .any(|w| w.starts_with("Kept the texture")),
+                .any(|w| w.starts_with("the texture given to")),
             "{:?}",
-            again.warnings
+            again.carried
         );
         assert_eq!(held(), fixed);
     }
+}
+
+/// The face of [`given_face`] with its mouth another colour, as a layer
+/// fixed by hand.
+fn given_face_with_a_new_mouth() -> GivenLayers {
+    let mut layers = given_face();
+    let (_, [r, g, b], covers) = face_parts(1.0)
+        .into_iter()
+        .find(|(name, ..)| *name == "mouth")
+        .unwrap();
+    let image = image::RgbaImage::from_fn(300, 260, |x, y| {
+        let alpha = if covers(x as f32, y as f32) { 255 } else { 0 };
+        image::Rgba([r / 2, g, b, alpha])
+    });
+    for (name, bytes) in &mut layers.files {
+        if name == "texture:mouth" {
+            *bytes = png(&image);
+        }
+    }
+    layers.file_name = "face-fixed".to_owned();
+    layers
+}
+
+#[test]
+fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
+    use catchlight_extension_expressions::{Expressions, Group, Setting};
+    use catchlight_extension_humanoid::Humanoid;
+    use catchlight_extension_humanoid::authoring::{self, ControlNames, MarkKeys};
+
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    jobs.rig_with(&id, no_weights).unwrap();
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    let (control, mapping) = {
+        let humanoid = model.extension::<Humanoid>().unwrap();
+        let (name, mapping) = humanoid.mappings().next().unwrap();
+        (name.to_owned(), mapping)
+    };
+    let part = model
+        .node_ids()
+        .find(|n| {
+            matches!(&model.node(n).unwrap().kind,
+                catchlight_core::ModelNodeKind::Part(p) if p.mesh().vertex_count() > 8)
+        })
+        .unwrap()
+        .clone();
+    let [low, mid, high] = mapping.stops;
+    let stops = [mid + (low - mid) * 0.5, mid, mid + (high - mid) * 0.5];
+    let vertex = 5;
+    jobs.editor
+        .with_session(id, |s| {
+            let names = ControlNames::AllowNonstandard;
+            authoring::map(&mut s.model, &control, &mapping.param, Some(stops), names).unwrap();
+            authoring::mark_zone(
+                &mut s.model,
+                "head",
+                std::slice::from_ref(&part),
+                MarkKeys::StandardOrCustom,
+            )
+            .unwrap();
+            authoring::mark_landmark_at(
+                &mut s.model,
+                "chest",
+                &part,
+                vertex,
+                MarkKeys::StandardOrCustom,
+            )
+            .unwrap();
+            let smirk = vec![Setting::control("mouth_open", 0.4)];
+            catchlight_extension_expressions::authoring::set(
+                &mut s.model,
+                Group::Expression,
+                "smirk",
+                smirk,
+                names,
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    jobs.hand_edit(&id, "by hand");
+    let rest = |model: &Model| {
+        let (part, slot) = model
+            .extension::<Humanoid>()
+            .unwrap()
+            .landmark("chest")
+            .unwrap();
+        let vertex = model.slot(&part, &slot).unwrap().vertex().unwrap();
+        let mut puppet = catchlight_core::Puppet::new(model);
+        puppet.tick(model, 0.0);
+        let geometry = catchlight_core::geometry::EvaluatedGeometry::new(model, &puppet).unwrap();
+        let mesh = geometry.mesh(&part).unwrap();
+        (part, mesh.vertex(vertex as usize).unwrap().world.truncate())
+    };
+    let pinned = rest(&jobs.editor.with_model(id, Clone::clone).unwrap());
+
+    jobs.give_layers(&id, &given_face_with_a_new_mouth())
+        .unwrap();
+    let again = jobs.rig_with(&id, no_weights).unwrap();
+    let carried = again.carried.join("\n");
+    for line in [
+        format!("control {control}"),
+        "zone head".to_owned(),
+        "landmark chest".to_owned(),
+        "expression \"smirk\"".to_owned(),
+    ] {
+        assert!(carried.contains(&line), "{line} in {carried}");
+    }
+    let lost = again.not_carried.join("\n");
+    assert!(lost.contains("by hand") && lost.contains("node"), "{lost}");
+    let saved = again.saved.expect("the hand-edited model is kept");
+    assert!(saved.automatic);
+
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    let humanoid = model.extension::<Humanoid>().unwrap();
+    assert_eq!(humanoid.mapping(&control).unwrap().stops, stops);
+    assert_eq!(humanoid.zone("head").unwrap(), vec![part.clone()]);
+    let (on, at) = rest(&model);
+    assert_eq!(on, part);
+    assert!(at.distance(pinned.1) < 1.0, "{at} from {}", pinned.1);
+    let expressions = model.extension::<Expressions>().unwrap();
+    assert!(expressions.get(Group::Expression, "smirk").is_some());
+
+    let third = jobs.rig_with(&id, no_weights).unwrap();
+    assert!(third.saved.is_none(), "nothing changed since the last rig");
+    assert!(
+        third.carried.join("\n").contains("expression \"smirk\""),
+        "{:?}",
+        third.carried
+    );
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    assert!(
+        model
+            .extension::<Expressions>()
+            .unwrap()
+            .get(Group::Expression, "smirk")
+            .is_some()
+    );
+
+    let clean = jobs
+        .jobs()
+        .rig_from(id, no_weights, HandEdits::Replace)
+        .unwrap();
+    assert!(clean.carried.is_empty() && clean.not_carried.is_empty());
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    assert!(
+        model
+            .extension::<Expressions>()
+            .ok()
+            .and_then(|e| e.get(Group::Expression, "smirk"))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_copy_the_rig_cut_from_a_texture_is_rebuilt_from_the_one_given_by_hand() {
+    use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
+    let texture = |image: &image::RgbaImage| catchlight_core::ModelTexture {
+        encoding: TextureEncoding::Png,
+        alpha: TextureAlpha::Straight,
+        data: png(image).into(),
+    };
+    let drawn = image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 10, 10, 255]));
+    let mut cut = drawn.clone();
+    for x in 0..4 {
+        cut.put_pixel(x, 0, image::Rgba([0, 0, 0, 0]));
+    }
+    let given = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 10, 200, 255]));
+    let rebuilt = derived_from(&texture(&drawn), &texture(&cut), &texture(&given))
+        .expect("a cut copy")
+        .expect("the same size");
+    let rebuilt = image::load_from_memory(&rebuilt.data).unwrap().into_rgba8();
+    assert_eq!(rebuilt.get_pixel(1, 0)[3], 0, "the copy's own alpha");
+    assert_eq!(*rebuilt.get_pixel(1, 2), image::Rgba([10, 10, 200, 255]));
+
+    let mut repainted = cut.clone();
+    repainted.put_pixel(2, 2, image::Rgba([0, 255, 0, 255]));
+    assert!(derived_from(&texture(&drawn), &texture(&repainted), &texture(&given)).is_none());
+    let small = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 10, 200, 255]));
+    assert!(matches!(
+        derived_from(&texture(&drawn), &texture(&cut), &texture(&small)),
+        Some(Err(()))
+    ));
+}
+
+#[test]
+fn a_diff_across_a_rerig_sums_it_up_and_any_saved_version_can_be_diffed() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    jobs.rig_with(&id, no_weights).unwrap();
+    let save = |label: &str| match jobs.ok(Command::VersionSave {
+        session: id,
+        label: Some(label.to_owned()),
+        summary: None,
+        author: ReviewAuthor::Human {
+            id: None,
+            name: None,
+        },
+        key: None,
+    }) {
+        ResponseBody::Version { version } => version.version,
+        other => panic!("{other:?}"),
+    };
+    let first = save("Round 1");
+    jobs.give_layers(&id, &given_face_with_a_new_mouth())
+        .unwrap();
+    jobs.rig_with(&id, no_weights).unwrap();
+    let second = save("Round 2");
+    let diff = |from: u64, to: Option<u64>| match jobs.ok(Command::ModelDiff {
+        session: id,
+        from: ModelAt::Version { version: from },
+        to: to.map(|version| ModelAt::Version { version }),
+    }) {
+        ResponseBody::ModelDiff { summary, .. } => summary,
+        other => panic!("{other:?}"),
+    };
+    let summary = diff(first, Some(second));
+    assert!(
+        summary[0].starts_with("rig rebuilt from other layers: "),
+        "{summary:?}"
+    );
+    assert!(summary.len() < 5, "{summary:?}");
+
+    for n in 0..30 {
+        jobs.hand_edit(&id, &format!("edit {n}"));
+    }
+    let summary = diff(first, None);
+    assert!(!summary.is_empty(), "the oldest version still diffs");
 }

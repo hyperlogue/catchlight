@@ -138,7 +138,7 @@ pub enum ClipCmd {
     /// as a review sheet of several frames, to a PNG. The clip plays from its
     /// start, with its sound's lip sync, so a time always draws the same
     /// frame.
-    Render(clips::RenderArgs),
+    Render(Box<clips::RenderArgs>),
     /// Create one clip, or replace the clip of the same name, from JSON as
     /// `catchlight-cli clip list` prints one clip: `{"name", "timestep",
     /// "length", "lanes": [{"control" | "param" | "expression" | "viseme",

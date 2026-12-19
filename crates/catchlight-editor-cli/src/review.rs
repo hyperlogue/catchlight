@@ -263,7 +263,7 @@ enum NudgeCmd {
         comment: Option<u64>,
         #[arg(long, default_value = "nudge.png")]
         out: String,
-        /// Of each frame; 512x512 when absent.
+        /// Of each frame; 768x768 when absent.
         #[arg(long, value_name = "WxH", value_parser = crate::args::parse_size)]
         size: Option<[u32; 2]>,
         /// In place of the comment's camera: its centre and the height it
@@ -368,21 +368,23 @@ struct PlaceArgs {
           value_parser = parse_box, conflicts_with = "pixel")]
     area: Option<[f32; 4]>,
     /// A point as a pixel of a rendered frame, `X,Y` from its top-left
-    /// corner: of one cell of a sheet, which `clip render` prints with the
-    /// camera to pass as `--camera`. Stands for `--spot`.
+    /// corner. Without `--camera`, of the PNG the last `clip render` of
+    /// `--clip` wrote, frame or whole sheet: the cell it falls in gives the
+    /// camera. With `--camera`, of one frame drawn through it. Stands for
+    /// `--spot`.
     #[arg(long, value_name = "X,Y", allow_hyphen_values = true, value_parser = parse_vec2,
-          requires = "camera", conflicts_with_all = ["spot", "pixel_box"])]
+          conflicts_with_all = ["spot", "pixel_box"])]
     pixel: Option<[f32; 2]>,
     /// A box as pixels of a rendered frame, `X0,Y0,X1,Y1`, as `--pixel`.
     /// Stands for `--box`.
     #[arg(long = "pixel-box", value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true,
-          value_parser = parse_box, requires = "camera", conflicts_with_all = ["spot", "area"])]
+          value_parser = parse_box, conflicts_with_all = ["spot", "area"])]
     pixel_box: Option<[f32; 4]>,
-    /// The size of the frame `--pixel` counts in, as `clip render --size`
-    /// drew it.
+    /// The size of the frame `--pixel` counts in with `--camera`; the last
+    /// render of `--clip`'s, else 512x512.
     #[arg(long = "frame-size", value_name = "WxH", value_parser = crate::args::parse_size,
-          default_value = "512x512")]
-    frame_size: [u32; 2],
+          requires = "camera")]
+    frame_size: Option<[u32; 2]>,
     /// A part the comment is about (repeatable): with `--spot` or `--box`,
     /// what lies under it, front to back; else on its own, as on a span.
     #[arg(long = "part", value_name = "NODE")]
@@ -452,13 +454,41 @@ impl PlaceArgs {
             }
         };
         let pixels = self.pixel.map(|[x, y]| [x, y, x, y]).or(self.pixel_box);
-        let world = match (pixels, self.camera) {
-            (Some([x0, y0, x1, y1]), Some(camera)) => {
-                let [a0, a1] = world_of(camera, self.frame_size, [x0, y0]);
-                let [b0, b1] = world_of(camera, self.frame_size, [x1, y1]);
-                Some([a0, a1, b0, b1])
+        let rendered = self.clip.and_then(|clip| renders::recall(session, clip));
+        let mut camera = self.camera;
+        let world = match pixels {
+            None => None,
+            Some([x0, y0, x1, y1]) => {
+                let (through, size, [ox, oy]) = match self.camera {
+                    Some(given) => {
+                        let size = self
+                            .frame_size
+                            .or_else(|| rendered.as_ref().map(|r| r.cell))
+                            .unwrap_or([512, 512]);
+                        (given, size, [0.0, 0.0])
+                    }
+                    None => {
+                        let Some(rendered) = &rendered else {
+                            bail!(
+                                "--pixel needs --camera, or a `clip render` of --clip to count \
+                                 its pixels in"
+                            );
+                        };
+                        let (cell, size, [x, y]) = renders::cell_at(rendered, [x0, y0])
+                            .ok_or_else(|| {
+                                anyhow!(
+                                    "pixel {x0},{y0} is in no frame of the last render of clip {}",
+                                    self.clip.unwrap_or_default()
+                                )
+                            })?;
+                        camera = Some(cell);
+                        (cell, size, [x0 - x, y0 - y])
+                    }
+                };
+                let [a0, a1] = world_of(through, size, [x0 - ox, y0 - oy]);
+                let [b0, b1] = world_of(through, size, [x1 - ox, y1 - oy]);
+                Some([a0.min(b0), a1.min(b1), a0.max(b0), a1.max(b1)])
             }
-            _ => None,
         };
         let spot = self
             .spot
@@ -488,12 +518,12 @@ impl PlaceArgs {
         let somewhere = moment.is_some()
             || spot.is_some()
             || !parts.is_empty()
-            || self.camera.is_some()
+            || camera.is_some()
             || self.compare.is_some()
             || nudge.is_some();
         Ok(Ok(somewhere.then_some(ReviewPlace {
             moment,
-            camera: self.camera,
+            camera,
             spot,
             parts,
             compare: self.compare,

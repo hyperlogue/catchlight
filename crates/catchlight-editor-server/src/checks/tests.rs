@@ -361,6 +361,13 @@ fn motion_finds_a_shake_a_jump_and_a_sway_that_never_settles() {
             .find(|p| p.kind == kind && p.parts.contains(part))
     };
     let shake = of(CheckProblemKind::Jitter, &body).expect("a shake");
+    assert!(
+        shake
+            .line
+            .contains(&format!("in review clip {shaken} \"moves\"")),
+        "{}",
+        shake.line
+    );
     let [from, to] = shake.span.expect("over frames");
     assert!(from >= 9.0 / 60.0 && to <= 21.0 / 60.0, "{from} {to}");
     let jump = of(CheckProblemKind::Jump, &body).expect("a jump");
@@ -416,6 +423,11 @@ fn check_all_keeps_what_it_found_beside_the_version() {
     assert_eq!((run.version, run.level), (Some(1), CheckLevel::Fail));
     assert_eq!(run.line, "seams 1 fail");
     assert!(run.rest.is_none() && run.rest_skipped.is_some() && run.motion.is_none());
+    let skipped = run.motion_skipped.as_deref().unwrap_or_default();
+    assert!(
+        skipped.contains("no review clips are written for version 1"),
+        "{skipped}"
+    );
     assert_eq!(get(), Some(run));
 }
 
@@ -477,4 +489,79 @@ fn the_rest_pose_is_held_against_the_drawing_part_by_part() {
     assert!(differs.problems[0].min[1] < -150.0 && differs.problems[0].max[1] < 0.0);
     let sheet = image::load_from_memory(&sheet.expect("a sheet").bytes).expect("a png");
     assert_eq!(sheet.height(), 250);
+}
+
+#[test]
+fn a_redrawn_mouth_fails_its_own_region_while_the_whole_body_passes() {
+    let _gpu = crate::clip_render::test_gpu();
+    catchlight_core::extension::register_official::<catchlight_extension_humanoid::Humanoid>().ok();
+    let editor = Editor::new();
+    let mut doll = Doll::new();
+    doll.quad("body", [-200.0, -400.0, 200.0, 400.0], 0.0, None);
+    let mouth = doll.quad("mouth", [-30.0, 200.0, 30.0, 230.0], 1.0, None);
+    let jaw = doll.param("jaw");
+    doll.slide(&jaw, &mouth, ScalarTarget::Ty, -20.0);
+    catchlight_extension_humanoid::authoring::map(
+        &mut doll.model,
+        "mouth_open",
+        &jaw,
+        None,
+        catchlight_extension_humanoid::authoring::ControlNames::StandardOnly,
+    )
+    .expect("map the mouth");
+    let session = doll.open(&editor);
+    let camera = Camera {
+        center: [0.0, 0.0],
+        height: 1000.0,
+    };
+    let preview = Command::Preview {
+        session,
+        options: PreviewOptions {
+            size: Some([500, 500]),
+            camera: Some(camera),
+            ..PreviewOptions::default()
+        },
+    };
+    let (_, drawn) = send(&editor, preview);
+    let mut redrawn = image::load_from_memory(&drawn.expect("a png").bytes)
+        .expect("a png")
+        .into_rgba8();
+    // The mouth, at 0.5 px a unit: x -30..30, y 200..230 from the centre.
+    for y in 135..150 {
+        for x in 235..265 {
+            redrawn.put_pixel(x, y, image::Rgba([230, 120, 120, 255]));
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    redrawn
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("encode");
+    let mut attachments = Attachments::none();
+    attachments.insert("image", png.into_inner());
+    let command = Command::CheckRest {
+        session,
+        version: None,
+        image: true,
+        rect: Some([-500.0, -500.0, 1000.0, 1000.0]),
+        sheet: false,
+    };
+    let check = match ok(editor.handle_with(Request::new(2, command), attachments)) {
+        (ResponseBody::CheckRest { check }, _) => check,
+        other => panic!("{other:?}"),
+    };
+    assert!(check.differs < 1.0, "a small share of the whole: {check:?}");
+    let region = |name: &str| {
+        check
+            .regions
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no {name} in {:?}", check.regions))
+    };
+    assert_eq!(region("mouth").level, CheckLevel::Fail);
+    assert_ne!(region("face").level, CheckLevel::Pass);
+    assert_eq!(
+        check.level,
+        CheckLevel::Fail,
+        "the face fails the rest pose"
+    );
 }

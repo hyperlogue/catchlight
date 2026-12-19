@@ -343,6 +343,7 @@ fn a_replay_puts_the_commented_clips_again_for_the_new_version_and_keeps_their_c
     let replay = ClipRecipe::Replay {
         clips: Vec::new(),
         commented: true,
+        all: false,
     };
     assert_eq!(
         f.make(replay.clone(), None, true, None),
@@ -456,4 +457,57 @@ fn a_use_clip_named_by_no_use_takes_the_brief_s() {
         Err(ErrorCode::BadRequest),
         "other is no use clip's"
     );
+}
+
+#[test]
+fn a_replay_of_all_frames_each_clip_on_the_new_version_and_a_put_keeps_it_a_replay() {
+    let mut f = Fixture::of(&figure(true));
+    let session = f.session;
+    f.save_version();
+    let both = [StandardClip::Head, StandardClip::Body];
+    let (made, _) = f.make(standard(&both), None, false, None).unwrap();
+    for node in ["body", "arm-l", "top"] {
+        f.ok(Command::NodeSet {
+            session,
+            node: NodeId::new(node).unwrap(),
+            patch: NodePatch {
+                translate: Some([4.0, -2.0, 0.0]),
+                scale: Some([2.0, 2.0]),
+                ..NodePatch::default()
+            },
+        });
+    }
+    let second = f.save_version();
+    let all = ClipRecipe::Replay {
+        clips: Vec::new(),
+        commented: false,
+        all: true,
+    };
+    let (replayed, skipped) = f.make(all, None, false, None).unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|c| c.replays.map(|r| r.clip))
+            .collect::<Vec<_>>(),
+        made.iter().map(|c| c.clip).collect::<Vec<_>>(),
+        "every clip of the round before"
+    );
+    let (fresh, _) = f.make(standard(&both), Some(second), true, None).unwrap();
+    for ((copy, fresh), old) in replayed.iter().zip(&fresh).zip(&made) {
+        let (a, b) = (&copy.camera[0], &fresh.camera[0]);
+        let near = |x: f32, y: f32| (x - y).abs() <= 1e-3 * b.height;
+        assert!(
+            near(a.center[0], b.center[0])
+                && near(a.center[1], b.center[1])
+                && near(a.height, b.height),
+            "{a:?} frames what {b:?} does"
+        );
+        assert_ne!(copy.camera, old.camera, "moved with the character");
+    }
+
+    let id = replayed[0].clip.unwrap();
+    f.put_clip(put(session, Some(id), "edited", None), None)
+        .unwrap();
+    assert_eq!(f.clip(id).replays, replayed[0].replays, "still a replay");
 }

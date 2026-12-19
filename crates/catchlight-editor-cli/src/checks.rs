@@ -16,7 +16,8 @@ use crate::route::{Call, Route};
 pub enum CheckCmd {
     /// The rest pose against the character job's drawing, or `--image`:
     /// the share of the character's pixels that differ after a 1 px
-    /// allowance, and the parts that draw them.
+    /// allowance, and the parts that draw them; then the same over the
+    /// face, eyes, brows and mouth alone.
     Rest {
         #[command(flatten)]
         model: CheckModel,
@@ -46,8 +47,10 @@ pub enum CheckCmd {
         sheet: CheckSheet,
     },
     /// Every check. With `--version`, what it finds is kept beside that
-    /// version and shown on the person's round card; without `--clip`, it
-    /// checks the review clips written for that version.
+    /// version and shown on the person's round card. Without `--clip`, it
+    /// plays the review clips written for that version, or for the newest
+    /// version when it checks the live model, and says why when it played
+    /// none. Each problem names the clip it is in.
     All {
         #[command(flatten)]
         model: CheckModel,
@@ -249,6 +252,20 @@ fn rest(text: &mut String, check: &RestCheck) {
         check.differs,
         check.differs_unshifted
     );
+    for region in &check.regions {
+        let _ = writeln!(
+            text,
+            "  {} {}: {:.2} % of its {} pixels differ, box {:.0},{:.0} to {:.0},{:.0}",
+            region.name,
+            level(region.level),
+            region.differs,
+            region.character_pixels,
+            region.min[0],
+            region.min[1],
+            region.max[0],
+            region.max[1]
+        );
+    }
     problems(text, &check.problems);
 }
 
@@ -327,8 +344,12 @@ pub fn describe(body: &ResponseBody) -> Option<String> {
                 (None, None) => {}
             }
             seams(&mut text, &run.seams);
-            if let Some(check) = &run.motion {
-                motion(&mut text, check);
+            match (&run.motion, &run.motion_skipped) {
+                (Some(check), _) => motion(&mut text, check),
+                (None, Some(why)) => {
+                    let _ = writeln!(text, "motion skipped: {why}");
+                }
+                (None, None) => {}
             }
             sheet(&mut text, cells);
         }

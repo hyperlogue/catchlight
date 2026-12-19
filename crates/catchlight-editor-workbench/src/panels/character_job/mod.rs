@@ -2554,15 +2554,15 @@ impl Workbench {
     }
 
     /// Rigs the selected job on a job with the Rig tab's settings into its
-    /// own tab's model, then closes the panel. A model that holds changes
-    /// made by hand since the last rig is not replaced until the person
-    /// says so: [`Self::confirm_character_rig`].
+    /// own tab's model, then closes the panel. What was set by hand since
+    /// the last rig is set again on the new one, and what could not be is
+    /// told in a notice each.
     pub fn create_character(&mut self) -> Result<JobId, Refusal> {
         self.rig_character(false)
     }
 
-    /// Rigs again over the hand edits the confirmation named; the model
-    /// they are in is saved as a version first.
+    /// Rigs again from a clean start, carrying nothing set by hand; the
+    /// model as it was is saved as a version first.
     pub fn confirm_character_rig(&mut self) -> Result<JobId, Refusal> {
         self.panel().confirm_rig = false;
         self.rig_character(true)
@@ -2609,6 +2609,8 @@ impl Workbench {
                         ResponseBody::CharacterJobRigged {
                             name,
                             warnings,
+                            carried,
+                            not_carried,
                             saved,
                         },
                     rev,
@@ -2618,6 +2620,8 @@ impl Workbench {
                     Box::new(Rigged {
                         name,
                         warnings,
+                        carried,
+                        not_carried,
                         saved,
                         rev,
                     }),
@@ -2679,6 +2683,13 @@ impl Workbench {
                 warning
             };
             self.notify(NoticeLevel::Warning, Some(session), text);
+        }
+        for lost in rigged.not_carried {
+            self.notify(
+                NoticeLevel::Warning,
+                Some(session),
+                format!("Not carried to the new rig: {lost}"),
+            );
         }
         if let Some(saved) = rigged.saved {
             self.notify(

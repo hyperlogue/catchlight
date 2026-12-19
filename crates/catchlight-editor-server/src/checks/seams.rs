@@ -225,51 +225,117 @@ pub fn rest_coverage(subject: &Subject) -> Coverage {
     )
 }
 
+/// What looking for seams in one frame needs: the rest pose and what it
+/// already shows, and the raster frames are drawn at.
+pub struct Looking<'a> {
+    subject: &'a Subject,
+    reference: &'a Reference,
+    rest: Rest,
+    at_rest: Vec<Found>,
+    unit: f32,
+    scale: f32,
+}
+
+impl<'a> Looking<'a> {
+    pub fn new(subject: &'a Subject, reference: &'a Reference) -> Self {
+        let rest = Rest::of(rest_coverage(subject));
+        let unit = subject.unit();
+        let at_rest = find(&rest.coverage, reference, &rest, unit, &subject.tuning);
+        Self {
+            subject,
+            reference,
+            rest,
+            at_rest,
+            unit,
+            scale: scale_of(subject),
+        }
+    }
+
+    /// Frames of `played` apart that seams are looked for in.
+    pub fn step(&self, played: &Played) -> u32 {
+        match played.timestep() {
+            timestep if timestep > 0.0 => {
+                (1.0 / (timestep * self.subject.tuning.seam_rate)).floor() as u32
+            }
+            _ => 1,
+        }
+    }
+
+    /// Whether frame `frame` of a run of `own` frames of its own is looked
+    /// at: every `step`th and the last.
+    pub const fn wanted(frame: u32, own: u32, step: u32) -> bool {
+        frame < own && (frame.is_multiple_of(step) || frame + 1 == own)
+    }
+
+    /// What one posed frame shows.
+    pub fn found(&self, puppet: &catchlight_core::Puppet) -> Vec<Found> {
+        let subject = self.subject;
+        let Some(bounds) = drawn_bounds(&subject.model, puppet) else {
+            return Vec::new();
+        };
+        let (rest_min, rest_max) = (subject.rest_min, subject.rest_max);
+        // A rig that flings a vertex far off would otherwise ask for a frame
+        // the size of its fling.
+        let reach = (rest_max - rest_min) * 0.5;
+        let pad = Vec2::splat(4.0 / self.scale);
+        let min = bounds.min.max(rest_min - reach) - pad;
+        let max = bounds.max.min(rest_max + reach) + pad;
+        let raster = Raster::over(min, max, self.scale);
+        let coverage = Coverage::draw(&subject.model, puppet, &subject.paint, raster);
+        find(
+            &coverage,
+            self.reference,
+            &self.rest,
+            self.unit,
+            &subject.tuning,
+        )
+    }
+}
+
+/// What each looked-at frame of one run showed, by frame.
+pub type Seen = Vec<(u32, Vec<Found>)>;
+
 /// Seams over every frame of `runs`, against where `reference` had paint.
 pub fn check(
     subject: &Subject,
     runs: &mut [Played],
     reference: &Reference,
 ) -> (SeamsCheck, Vec<Finding>) {
-    let rest = Rest::of(rest_coverage(subject));
-    let unit = subject.unit();
+    let looking = Looking::new(subject, reference);
+    let seen: Vec<Seen> = runs
+        .iter_mut()
+        .map(|played| {
+            let step = looking.step(played);
+            played.every(&subject.model, step, |_, puppet| looking.found(puppet))
+        })
+        .collect();
+    judge(&looking, runs, seen)
+}
+
+/// The seams of `runs` from what each run's frames showed.
+pub fn judge(
+    looking: &Looking<'_>,
+    runs: &[Played],
+    seen: Vec<Seen>,
+) -> (SeamsCheck, Vec<Finding>) {
+    let subject = looking.subject;
+    let (unit, scale) = (looking.unit, looking.scale);
     // What the rest pose already shows is told once, at rest; a frame
     // tells it again only where it has opened further.
     let tuning = &subject.tuning;
-    let at_rest = find(&rest.coverage, reference, &rest, unit, tuning);
+    let at_rest = &looking.at_rest;
     let opened_further = |found: &Found| {
         at_rest.iter().all(|r| {
             !(r.was.0.cmple(found.was.1).all() && found.was.0.cmple(r.was.1).all())
                 || found.area > r.area * tuning.seam_grown
         })
     };
-    let scale = scale_of(subject);
-    let (rest_min, rest_max) = (subject.rest_min, subject.rest_max);
-    // A rig that flings a vertex far off would otherwise ask for a frame
-    // the size of its fling.
-    let reach = (rest_max - rest_min) * 0.5;
     let mut merged: Vec<(usize, Merged)> = Vec::new();
     let mut checked = Vec::new();
-    for (run, played) in runs.iter_mut().enumerate() {
-        // Frames of a clip apart, at most.
-        let step = match played.timestep() {
-            timestep if timestep > 0.0 => (1.0 / (timestep * tuning.seam_rate)).floor() as u32,
-            _ => 1,
-        };
-        let frames = played.every(&subject.model, step, |puppet| {
-            let Some(bounds) = drawn_bounds(&subject.model, puppet) else {
-                return Vec::new();
-            };
-            let pad = Vec2::splat(4.0 / scale);
-            let min = bounds.min.max(rest_min - reach) - pad;
-            let max = bounds.max.min(rest_max + reach) + pad;
-            let raster = Raster::over(min, max, scale);
-            let coverage = Coverage::draw(&subject.model, puppet, &subject.paint, raster);
-            find(&coverage, reference, &rest, unit, tuning)
-        });
+    for (run, (played, frames)) in runs.iter().zip(seen).enumerate() {
         checked.push(CheckedRun {
             source: played.source(),
-            frames: played.len(),
+            frames: played.own_len(),
         });
         let (near, seam) = (SAME_PLACE * unit, SAME_SEAM * unit);
         let posed = matches!(played, Played::Poses(_));

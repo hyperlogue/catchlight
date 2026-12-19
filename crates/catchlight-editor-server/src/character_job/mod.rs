@@ -7,6 +7,7 @@
 //! files, each named by the SHA-256 of its bytes and never changed once
 //! written. Pictures made from them for showing are kept in memory only.
 
+mod carry;
 mod commands;
 mod estimate;
 mod info;
@@ -279,6 +280,11 @@ pub struct Rigged {
     /// What did not stop the rig but went unused, such as a head graph that
     /// could not be read.
     pub warnings: Vec<String>,
+    /// What was set by hand since the last rig and set again on this one.
+    pub carried: Vec<String>,
+    /// What was set by hand since the last rig that this one could not
+    /// carry, to do again.
+    pub not_carried: Vec<String>,
     /// The version saved of the model it replaced, when that held anything.
     pub saved: Option<VersionInfo>,
     /// The session's revision with the model installed.
@@ -779,9 +785,47 @@ impl CharacterJob {
     }
 }
 
-/// The version a rig saved first, and what it said of textures given by
-/// hand.
-type Installed = (Option<VersionInfo>, Vec<String>);
+/// Which rig a job record's model came from, to tell a re-rig apart from
+/// edits: when it was made, from which layers and with which settings.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RigMark {
+    pub at: u64,
+    pub layers: String,
+    pub settings: String,
+}
+
+/// The [`RigMark`] of the job record `bytes`; `None` before any rig.
+pub(crate) fn rig_mark(bytes: &[u8]) -> Option<RigMark> {
+    let rigged = parse_record(bytes).ok()?.rigged?;
+    Some(RigMark {
+        at: rigged.at,
+        layers: serde_json::to_string(&rigged.set).ok()?,
+        settings: serde_json::to_string(&rigged.settings).ok()?,
+    })
+}
+
+/// The version a rig saved first, and what it carried by hand.
+type Installed = (Option<VersionInfo>, carry::Carried);
+
+/// What a rig does with what was set by hand since the last rig.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandEdits {
+    Carry,
+    /// Start clean.
+    Replace,
+}
+
+/// The model the last rig made, from its kept chunks, else from a version
+/// that holds it unchanged.
+fn last_made(s: &crate::session::Session, rigging: &Rigging) -> Option<Model> {
+    let bytes = match &rigging.made {
+        Some(made) => crate::versions::Versions::kept_bytes(&s.files, &made.chunks, &made.sha256)
+            .ok()
+            .flatten(),
+        None => s.versions.bytes_of(&s.files, &rigging.model),
+    }?;
+    Model::from_clm_bytes(&bytes).ok()
+}
 
 /// The SHA-256 of each part's texture, by node Id.
 /// Parts often share one atlas, which is hashed once.
@@ -813,46 +857,143 @@ const fn albedo(node: &catchlight_core::ModelNode) -> Option<&catchlight_core::T
 }
 
 /// Gives each part of `rigged` the texture `before` held for it by hand,
-/// where the rig draws that part as it did last time; says what was kept
-/// and what was drawn anew over a texture given by hand.
+/// where the rig draws that part as it did last time, and rebuilds from it
+/// each texture the rig derives from that part's: a part drawn in the same
+/// paint under its own alpha, such as an arm's reach or front copy.
 fn carry_hand_textures(
     before: &Model,
     rigged: &mut Model,
     last: Option<&Rigging>,
-) -> Result<Vec<String>, EditorError> {
+    out: &mut carry::Carried,
+) -> Result<(), EditorError> {
     let Some(last) = last else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let now = part_textures(rigged);
     let held = part_textures(before);
+    let by_hand: BTreeMap<&String, &String> = last
+        .textures
+        .iter()
+        .filter(|(id, was)| held.get(*id).is_some_and(|hash| hash != *was))
+        .collect();
     let mut hex = catchlight_core::SeededHex::new(0);
-    let mut said = Vec::new();
-    for (id, was) in &last.textures {
-        let Ok(node) = catchlight_core::NodeId::new(id) else {
+    for (id, was) in &by_hand {
+        let Ok(node) = catchlight_core::NodeId::new(id.as_str()) else {
             continue;
         };
         let Some(part) = before.node(&node) else {
             continue;
         };
-        if held.get(id).is_none_or(|hash| hash == was) {
-            continue;
-        }
         let Some(texture) = albedo(part).and_then(|t| before.texture(t)) else {
             continue;
         };
         let name = &part.properties.name;
-        if now.get(id) != Some(was) {
-            said.push(format!(
-                "The rig draws {name} anew, over the texture given to it by hand."
+        if now.get(*id) != Some(*was) {
+            out.not_carried.push(format!(
+                "the rig draws {name} anew, over the texture given to it by hand"
             ));
             continue;
         }
+        let drawn = albedo_of(rigged, &node);
+        let drawn_id = rigged.node(&node).and_then(albedo).cloned();
         rigged
             .add_texture(&node, texture.clone(), &mut hex)
             .map_err(|e| bad(e.to_string()))?;
-        said.push(format!("Kept the texture given to {name} by hand."));
+        out.carried
+            .push(format!("the texture given to {name} by hand"));
+        let Some(drawn) = drawn else {
+            continue;
+        };
+        let derived: Vec<catchlight_core::NodeId> = rigged
+            .node_ids()
+            .filter(|other| *other != &node && !by_hand.contains_key(&other.to_string()))
+            .cloned()
+            .collect();
+        for other in derived {
+            let shared = rigged.node(&other).and_then(albedo) == drawn_id.as_ref();
+            let Some(theirs) = albedo_of(rigged, &other).filter(|_| !shared) else {
+                continue;
+            };
+            let Some(rebuilt) = derived_from(&drawn, &theirs, texture) else {
+                continue;
+            };
+            let other_name = rigged
+                .node(&other)
+                .map_or_else(|| other.to_string(), |n| n.properties.name.to_string());
+            match rebuilt {
+                Ok(rebuilt) => {
+                    rigged
+                        .add_texture(&other, rebuilt, &mut hex)
+                        .map_err(|e| bad(e.to_string()))?;
+                    out.carried.push(format!(
+                        "{other_name}'s texture, rebuilt from the one given to {name} by hand"
+                    ));
+                }
+                Err(()) => out.not_carried.push(format!(
+                    "{other_name} draws the rig's copy of {name}'s old texture, which the \
+                     texture given by hand cannot replace at its size: give {other_name} one too"
+                )),
+            }
+        }
     }
-    Ok(said)
+    Ok(())
+}
+
+fn albedo_of(
+    model: &Model,
+    node: &catchlight_core::NodeId,
+) -> Option<catchlight_core::ModelTexture> {
+    let id = albedo(model.node(node)?)?;
+    model.texture(id).cloned()
+}
+
+fn rgba(texture: &catchlight_core::ModelTexture) -> Option<image::RgbaImage> {
+    image::load_from_memory(&texture.data)
+        .ok()
+        .map(image::DynamicImage::into_rgba8)
+}
+
+fn size(texture: &catchlight_core::ModelTexture) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(&*texture.data))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+/// When `copy` is `drawn`'s paint under some of its alpha, `given` under
+/// the same alpha; `Err` when `given` is another size. `None` when `copy`
+/// is no such copy.
+fn derived_from(
+    drawn: &catchlight_core::ModelTexture,
+    copy: &catchlight_core::ModelTexture,
+    given: &catchlight_core::ModelTexture,
+) -> Option<Result<catchlight_core::ModelTexture, ()>> {
+    if size(copy)? != size(drawn)? {
+        return None;
+    }
+    let (whole, cut) = (rgba(drawn)?, rgba(copy)?);
+    let is_cut = cut
+        .pixels()
+        .zip(whole.pixels())
+        .all(|(c, w)| c.0[3] == 0 || (c.0[..3] == w.0[..3] && c.0[3] <= w.0[3]));
+    if !is_cut {
+        return None;
+    }
+    let Some(mut out) = rgba(given).filter(|g| g.dimensions() == whole.dimensions()) else {
+        return Some(Err(()));
+    };
+    for (pixel, c) in out.pixels_mut().zip(cut.pixels()) {
+        pixel[3] = pixel[3].min(c[3]);
+    }
+    let mut png = Vec::new();
+    out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(Ok(catchlight_core::ModelTexture {
+        encoding: catchlight_core::formats::clm::TextureEncoding::Png,
+        alpha: copy.alpha,
+        data: png.into(),
+    }))
 }
 
 /// Every tuning key with its default, range and meaning.
@@ -1370,36 +1511,50 @@ impl<'a> CharacterJobs<'a> {
     }
 
     /// Rigs the job's current files with its rig settings and installs the
-    /// model in the job's session; see [`Self::rig_with`].
+    /// model in the job's session, carrying what was set by hand; see
+    /// [`Self::rig_from`].
     pub fn rig(&self, session: SessionId) -> Result<Rigged, EditorError> {
         self.rig_with(session, || self.editor.user_face_landmarker())
     }
 
-    /// [`Self::rig`], refused with [`EditorError::HandEdited`] while the
-    /// model holds changes made by hand since its last rig, unless
-    /// `replace_hand_edits`.
-    pub fn rig_unless_hand_edited(
+    /// [`Self::rig`], starting clean when `replace_hand_edits`: nothing set
+    /// by hand since the last rig is carried.
+    pub fn rig_as_asked(
         &self,
         session: SessionId,
         replace_hand_edits: bool,
     ) -> Result<Rigged, EditorError> {
-        if !replace_hand_edits && self.hand_edited(session)? {
-            return Err(EditorError::HandEdited);
-        }
-        self.rig(session)
+        let hand = if replace_hand_edits {
+            HandEdits::Replace
+        } else {
+            HandEdits::Carry
+        };
+        self.rig_from(session, || self.editor.user_face_landmarker(), hand)
     }
 
-    /// [`Self::rig`], reading a head graph with the landmarker `landmarker`
-    /// makes; it is only made for a head graph that decodes. The session's
-    /// model is replaced as restoring a version replaces it, after it is
-    /// saved as a version named [`BEFORE_RERIG`], by whoever asked for the
-    /// rig, unless it is empty, the last rig's model unchanged, or a version
-    /// already.
-    /// The session is not locked while the rig is built.
+    /// [`Self::rig_from`], carrying what was set by hand.
     pub fn rig_with(
         &self,
         session: SessionId,
         landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+    ) -> Result<Rigged, EditorError> {
+        self.rig_from(session, landmarker, HandEdits::Carry)
+    }
+
+    /// Rigs the job's current files, reading a head graph with the
+    /// landmarker `landmarker` makes; it is only made for a head graph that
+    /// decodes. The session's model is replaced as restoring a version
+    /// replaces it, after it is saved as an automatic version named
+    /// [`BEFORE_RERIG`], by whoever asked for the rig, unless it is empty,
+    /// the last rig's model unchanged, or a version already. With
+    /// [`HandEdits::Carry`], what was set by hand since the last rig is set
+    /// again on the new one where it still has what it names. The session
+    /// is not locked while the rig is built.
+    pub fn rig_from(
+        &self,
+        session: SessionId,
+        landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+        hand: HandEdits,
     ) -> Result<Rigged, EditorError> {
         let Held { job, files } = self.held(session)?;
         job.can_rig().map_err(bad)?;
@@ -1434,13 +1589,16 @@ impl<'a> CharacterJobs<'a> {
             files: record.rig_files(),
             model: String::new(),
             textures: part_textures(&model.model),
+            made: None,
         };
-        let installed = self.install(session, &model, rigging)?;
+        let installed = self.install(session, &model, rigging, hand)?;
         let (saved, carried) = installed.value;
         self.editor.notify(Event::CharacterJobChanged { session });
         Ok(Rigged {
             name: job.name,
-            warnings: warnings.into_iter().chain(carried).collect(),
+            warnings,
+            carried: carried.carried,
+            not_carried: carried.not_carried,
             saved,
             rev: installed.rev,
         })
@@ -1451,6 +1609,7 @@ impl<'a> CharacterJobs<'a> {
         session: SessionId,
         model: &catchlight_project::ProjectModel,
         mut rigging: Rigging,
+        hand: HandEdits,
     ) -> Result<crate::session::Captured<Installed>, EditorError> {
         let editor = self.editor;
         let now = self.now();
@@ -1458,12 +1617,11 @@ impl<'a> CharacterJobs<'a> {
         let saved = editor.edit_session_captured(session, self.stamp, |s| {
             let mut record = read_record(&s.files)?.ok_or_else(|| no_job(session))?;
             let held = crate::lifecycle::sha256(&s.model.to_clm_bytes()?);
+            let empty = s.model.authored_eq(&Model::new())?;
+            let unchanged = record.rigged.as_ref().is_some_and(|r| r.model == held);
             // Only what nothing else keeps: not an empty model, not the last
-            // rig's model as it made it, not a version already saved.
-            let kept = s.model.authored_eq(&Model::new())?
-                || record.rigged.as_ref().is_some_and(|r| r.model == held)
-                || s.versions.holds(&held);
-            let saved = if kept {
+            // rig's model as it left it, not a version already saved.
+            let saved = if empty || unchanged || s.versions.holds(&held) {
                 None
             } else {
                 let draft = crate::versions::Draft {
@@ -1474,13 +1632,77 @@ impl<'a> CharacterJobs<'a> {
                         name: None,
                     }),
                     key: None,
+                    automatic: true,
                 };
                 Some(editor.save_version_in(s, draft, now)?)
             };
-            let mut rigged = model.model.clone();
-            let carried = carry_hand_textures(&s.model, &mut rigged, record.rigged.as_ref())?;
-            s.files.install_tuning(&model.files)?;
-            s.model.replace_from(&rigged);
+            let made_bytes = model.model.to_clm_bytes()?;
+            let store = s.files.store();
+            let before = catchlight_project::ProjectModel {
+                name: s.title.clone(),
+                model: s.model.clone(),
+                files: s.files.files().clone(),
+            };
+            let mut rigged = model.clone();
+            let mut carried = carry::Carried::default();
+            let mut selections = None;
+            if hand == HandEdits::Carry && !empty {
+                carry_hand_textures(
+                    &before.model,
+                    &mut rigged.model,
+                    record.rigged.as_ref(),
+                    &mut carried,
+                )?;
+                let made = record.rigged.as_ref().and_then(|r| last_made(s, r));
+                match &made {
+                    Some(made) => {
+                        carry::extensions(made, &before.model, &mut rigged.model, &mut carried);
+                    }
+                    None if !unchanged => carried.not_carried.push(
+                        "the last rig kept no copy of what it made, so the controls, zones, \
+                         landmarks and expressions set since were not carried"
+                            .to_owned(),
+                    ),
+                    None => {}
+                }
+                selections = Some(carry::Selections::of(&before, &*store));
+                if let Some(made) = &made {
+                    let mut defaults = before.clone();
+                    let reset =
+                        catchlight_project::tuning::apply(&mut defaults, &*store, BTreeMap::new());
+                    let compared = if reset.is_ok() {
+                        &defaults.model
+                    } else {
+                        &before.model
+                    };
+                    carried.not_carried.extend(carry::uncarried(made, compared));
+                }
+            }
+            s.files.install_tuning(&rigged.files)?;
+            s.model.replace_from(&rigged.model);
+            if let Some(selections) = selections {
+                let mut held = catchlight_project::ProjectModel {
+                    name: s.title.clone(),
+                    model: s.model.clone(),
+                    files: s.files.files().clone(),
+                };
+                match selections.select(&mut held, &*store, &mut carried) {
+                    Ok(()) => {
+                        s.model.replace_from(&held.model);
+                        s.files.replace(held.files);
+                    }
+                    Err(why) => carried.not_carried.push(format!(
+                        "the tuning selections could not be set again: {why}"
+                    )),
+                }
+            }
+            rigging.made = s
+                .versions
+                .keep_bytes(&mut s.files, &made_bytes)?
+                .map(|chunks| record::Made {
+                    sha256: crate::lifecycle::sha256(&made_bytes),
+                    chunks,
+                });
             rigging.model = crate::lifecycle::sha256(&s.model.to_clm_bytes()?);
             record.rigged = Some(rigging);
             record.changed = now.max(record.changed);

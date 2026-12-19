@@ -64,6 +64,17 @@ fn read(
     Ok((file, tuning))
 }
 
+/// The rig a side was made by, from its character job's record: when it
+/// was made, and from which layers and settings.
+fn rig_of(s: &Session, at: ModelAt) -> Option<crate::character_job::RigMark> {
+    let bytes = match at {
+        ModelAt::Live => s.files.read(crate::character_job::RECORD).ok()??,
+        ModelAt::Version { version } => s.versions.job(&s.files, version).ok()??,
+        ModelAt::Revision { .. } => return None,
+    };
+    crate::character_job::rig_mark(&bytes)
+}
+
 impl Editor {
     pub(crate) fn model_diff(
         &self,
@@ -72,18 +83,31 @@ impl Editor {
         to: Option<ModelAt>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let captured = self.with_session_captured(session, |s| {
+            let to = to.unwrap_or(ModelAt::Live);
             let a = take(s, from)?;
-            let b = take(s, to.unwrap_or(ModelAt::Live))?;
-            Ok((a, b, s.title.clone(), s.files.store()))
+            let b = take(s, to)?;
+            let rigs = (rig_of(s, from), rig_of(s, to));
+            Ok((a, b, s.title.clone(), s.files.store(), rigs))
         })?;
-        let (a, b, name, store) = captured.value;
+        let (a, b, name, store, rigs) = captured.value;
         let (a_file, a_tuning) = read(a, &name, &*store)?;
         let (b_file, b_tuning) = read(b, &name, &*store)?;
         let diff = catchlight_diff::files(&a_file, &b_file).and(catchlight_diff::tuning(
             a_tuning.as_ref(),
             b_tuning.as_ref(),
         ));
-        let summary = diff.summary();
+        let summary = match rigs {
+            (Some(was), Some(now)) if was.at != now.at => {
+                let from = match (was.layers == now.layers, was.settings == now.settings) {
+                    (true, true) => "",
+                    (false, true) => " from other layers",
+                    (true, false) => " with other rig settings",
+                    (false, false) => " from other layers and rig settings",
+                };
+                diff.rebuilt_summary(&format!("rig rebuilt{from}"))
+            }
+            _ => diff.summary(),
+        };
         Ok(Captured {
             value: ResponseBody::ModelDiff {
                 changes: diff.changes.into_iter().map(wire).collect(),

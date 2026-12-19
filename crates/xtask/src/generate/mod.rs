@@ -166,6 +166,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::CheckedRun,
         proto::RestReference,
         proto::RestCheck,
+        proto::RestRegion,
         proto::SeamsCheck,
         proto::MotionCheck,
         proto::CheckRun,

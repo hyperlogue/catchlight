@@ -18,6 +18,13 @@ use super::state::ReviewState;
 /// it, and what it skips.
 type Replays = (Vec<(u64, Vec<ThreadId>)>, Vec<SkippedClip>);
 
+/// Which clips a replay puts again.
+struct Asked<'a> {
+    named: &'a [u64],
+    commented: bool,
+    all: bool,
+}
+
 /// Replays a chain longer than this are not followed back further.
 const MAX_CHAIN: usize = 256;
 
@@ -114,20 +121,29 @@ impl ReviewState {
     /// named or commented on, the newest of it and the clips replaying it,
     /// with the open threads whose person's comments name them; and what it
     /// skips, already written for the version.
-    fn to_replay(
-        &self,
-        named: &[u64],
-        commented: bool,
-        version: u64,
-    ) -> Result<Replays, EditorError> {
+    fn to_replay(&self, asked: &Asked<'_>, version: u64) -> Result<Replays, EditorError> {
         let threads = self.commented();
         let mut wanted: Vec<u64> = Vec::new();
-        for &id in named {
+        for &id in asked.named {
             self.stored_clip(id)?;
             wanted.push(id);
         }
-        if commented {
+        if asked.commented {
             wanted.extend(threads.keys());
+        }
+        if asked.all {
+            let before = self
+                .clips
+                .iter()
+                .filter_map(|c| c.clip.version)
+                .filter(|v| *v < version)
+                .max();
+            wanted.extend(
+                self.clips
+                    .iter()
+                    .filter(|c| before.is_some() && c.clip.version == before)
+                    .map(|c| c.clip.clip),
+            );
         }
         let mut by_origin: BTreeMap<u64, Vec<ThreadId>> = BTreeMap::new();
         for id in wanted {
@@ -170,6 +186,37 @@ impl ReviewState {
 }
 
 impl Editor {
+    /// Frames each clip's camera on the subject it framed on the model it
+    /// was written for, as `version`'s model has it, so a re-rig that moves
+    /// or resizes the character keeps the shot.
+    fn refit_cameras<T, U>(
+        &self,
+        session: SessionId,
+        version: u64,
+        copies: &mut [(ReviewClip, T, U)],
+    ) -> Result<(), EditorError> {
+        let mut casts: BTreeMap<u64, Cast> = BTreeMap::new();
+        let mut cast = |at: u64| -> Result<Cast, EditorError> {
+            if let Some(cast) = casts.get(&at) {
+                return Ok(cast.clone());
+            }
+            let cast = Cast::of(&self.made_from(session, Some(at))?);
+            casts.insert(at, cast.clone());
+            Ok(cast)
+        };
+        let new = cast(version)?;
+        for (clip, ..) in copies.iter_mut() {
+            let Some(old) = clip.version.filter(|v| *v != version) else {
+                continue;
+            };
+            let Ok(old) = cast(old) else {
+                continue;
+            };
+            clip.camera = new.refit(&old, &clip.camera);
+        }
+        Ok(())
+    }
+
     /// The model clips are made from: the version's, or the live one.
     fn made_from(&self, session: SessionId, version: Option<u64>) -> Result<Model, EditorError> {
         match version {
@@ -275,13 +322,22 @@ impl Editor {
             return Err(bad("only a video clip takes the attachment \"video\""));
         }
         let (made, skipped, followed) = match recipe {
-            ClipRecipe::Replay { clips, commented } => {
+            ClipRecipe::Replay {
+                clips,
+                commented,
+                all,
+            } => {
                 if sound.is_some() {
                     return Err(bad("a replay carries each clip's own sound; send none"));
                 }
                 let version =
                     version.ok_or_else(|| bad("a replay is for a version; save one first"))?;
-                return self.replay(session, &clips, commented, version, author, dry_run);
+                let asked = Asked {
+                    named: &clips,
+                    commented,
+                    all,
+                };
+                return self.replay(session, &asked, version, author, dry_run);
             }
             ClipRecipe::Standard { only } => {
                 if sound.is_some() {
@@ -399,19 +455,18 @@ impl Editor {
     fn replay(
         &self,
         session: SessionId,
-        named: &[u64],
-        commented: bool,
+        asked: &Asked<'_>,
         version: u64,
         author: ReviewAuthor,
         dry_run: bool,
     ) -> Result<Captured<ResponseBody>, EditorError> {
-        if named.is_empty() && !commented {
+        if asked.named.is_empty() && !asked.commented && !asked.all {
             return Err(bad(
-                "name the clips to replay, or replay the ones the person commented on",
+                "name the clips to replay, or replay the ones the person commented on, or all",
             ));
         }
-        let (copies, skipped) = self.with_session(session, |s| {
-            let (wanted, skipped) = s.review.to_replay(named, commented, version)?;
+        let (mut copies, skipped) = self.with_session(session, |s| {
+            let (wanted, skipped) = s.review.to_replay(asked, version)?;
             let copies = wanted
                 .into_iter()
                 .map(|(id, threads)| {
@@ -421,6 +476,7 @@ impl Editor {
                 .collect::<Result<Vec<_>, EditorError>>()?;
             Ok((copies, skipped))
         })?;
+        self.refit_cameras(session, version, &mut copies)?;
         let shown = |clip: &ReviewClip, threads: &[ThreadId]| MadeClip {
             name: "replay".to_owned(),
             clip: None,
@@ -431,7 +487,7 @@ impl Editor {
             length: clip.length,
             lanes: clip.lanes.iter().filter_map(lane_info).collect(),
             camera: clip.camera.clone(),
-            cell: [480, 480],
+            cell: [768, 768],
             sound: clip.sound.is_some(),
             version: Some(version),
             note: clip.note.clone(),

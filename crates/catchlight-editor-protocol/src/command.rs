@@ -297,8 +297,10 @@ pub enum Command {
     },
     /// Rig the job's current files with its settings into the session's
     /// model, as one undoable edit. A model that held anything is saved as
-    /// a version first. A model changed by hand since its last rig is
-    /// [`ErrorCode::HandEdited`] unless `replace_hand_edits`.
+    /// an automatic version first. What was set by hand since the last rig
+    /// is set again on the new one where it has what it names, and the
+    /// reply lists what was and was not carried; `replace_hand_edits`
+    /// starts clean.
     #[serde(rename = "character_job_rig")]
     #[command(Edit)]
     CharacterJobRig {

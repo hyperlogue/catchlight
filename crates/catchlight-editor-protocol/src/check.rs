@@ -134,6 +134,29 @@ pub struct RestCheck {
     pub scale: f32,
     /// The differing pixels grouped by the part that draws them, most first.
     pub problems: Vec<CheckProblem>,
+    /// The face, and its eyes, brows and mouth, each judged alone, so a
+    /// redrawn feature cannot hide in a small share of the whole body.
+    /// Absent for a model that maps none of their controls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<RestRegion>,
+}
+
+/// One region of the rest pose against the drawing, as [`RestCheck`]
+/// counts the whole.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RestRegion {
+    /// `face`, `eyes`, `brows` or `mouth`.
+    pub name: String,
+    pub level: CheckLevel,
+    /// Percent of the region's character pixels that differ after the 1 px
+    /// allowance.
+    pub differs: f32,
+    pub character_pixels: u64,
+    pub differing_pixels: u64,
+    /// Its box, in world units with Y up.
+    pub min: [f32; 2],
+    pub max: [f32; 2],
 }
 
 /// [`Command::CheckSeams`]: gaps, tears and detached pieces over every
@@ -191,6 +214,10 @@ pub struct CheckRun {
     /// Absent when no clip was checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<MotionCheck>,
+    /// Why there is no motion check, such as a version with no review
+    /// clips written for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_skipped: Option<String>,
 }
 
 /// One cell of a check's review sheet: a problem's frame, drawn round its

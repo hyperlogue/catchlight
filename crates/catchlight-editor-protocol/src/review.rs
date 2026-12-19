@@ -332,6 +332,11 @@ pub struct VersionInfo {
     pub byte_length: u64,
     /// Lowercase hex of the `.clm` bytes' SHA-256.
     pub sha256: String,
+    /// Saved by the editor on its own rather than by someone, such as the
+    /// model as it was before a re-rig: not a round, so the round strip and
+    /// `version list` leave it out unless asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 
 /// One of a session's models, for [`Command::ModelDiff`].
@@ -561,15 +566,19 @@ pub enum ClipRecipe {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sound: bool,
     },
-    /// Each clip in `clips`, and with `commented` each clip the person
-    /// commented on in an open thread, put again as it is for the version,
-    /// naming the clip it replays. A clip already written for the version,
-    /// or already replayed for it, is skipped.
+    /// Each clip in `clips`, with `commented` each clip the person
+    /// commented on in an open thread, and with `all` every clip written
+    /// for the newest version before this one, put again for the version
+    /// naming the clip it replays, its camera framed again on the same
+    /// subject of the new version's model. A clip already written for the
+    /// version, or already replayed for it, is skipped.
     Replay {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         clips: Vec<u64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         commented: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
     },
 }
 
@@ -799,6 +808,10 @@ pub struct ClipRenderInfo {
     /// The review clip's revision drawn; absent for an animation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
+    /// The zone every frame was framed on: the one asked for, or `head`
+    /// for a clip that moves only the face through a wider camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
     /// In reading order.
     pub cells: Vec<SheetCell>,
 }

@@ -20,7 +20,8 @@ use crate::{Editor, EditorError, Payload, PreviewError};
 const KEPT_SEEKS: usize = 4;
 /// The most frames one review sheet draws.
 const MAX_SHEET_FRAMES: usize = 64;
-pub const DEFAULT_SIZE: [u32; 2] = [512, 512];
+/// Large enough to judge a lash or a collar's edge in one cell.
+pub const DEFAULT_SIZE: [u32; 2] = [768, 768];
 /// Between the cells of a sheet, in pixels.
 pub const GAP: u32 = 4;
 /// Grey between a sheet's cells; it stays clear over transparency.
@@ -188,6 +189,8 @@ pub struct Seeked {
     pub(crate) camera_keys: Vec<CameraKey>,
     /// The review clip's revision; `None` for an animation.
     pub(crate) revision: Option<u64>,
+    /// Whether every lane of the review clip moves only the face.
+    pub(crate) face_only: bool,
     /// The session's revision when the model was read.
     pub(crate) rev: Option<u64>,
 }
@@ -262,9 +265,13 @@ impl Editor {
             },
             still: ask.still,
         };
-        let (camera_keys, revision) = match &source {
-            Source::Review { clip, .. } => (clip.camera.clone(), Some(clip.revision)),
-            Source::Animation(_) => (Vec::new(), None),
+        let (camera_keys, revision, face_only) = match &source {
+            Source::Review { clip, .. } => (
+                clip.camera.clone(),
+                Some(clip.revision),
+                !clip.lanes.is_empty() && clip.lanes.iter().all(moves_the_face),
+            ),
+            Source::Animation(_) => (Vec::new(), None, false),
         };
         let seeking = match self.seeks.get(&key) {
             Some(seeking) => seeking,
@@ -303,6 +310,7 @@ impl Editor {
             seeking,
             camera_keys,
             revision,
+            face_only,
             rev,
         })
     }
@@ -324,6 +332,7 @@ impl Editor {
             seeking,
             camera_keys,
             revision,
+            face_only,
             rev,
         } = self.seeked(ask)?;
         let mut seeking = lock(&seeking);
@@ -334,11 +343,15 @@ impl Editor {
             .into_iter()
             .map(|t| seek.frame_at(t))
             .collect();
+        let count = frames.len() as u32;
         let columns = ask
             .columns
-            .unwrap_or_else(|| (frames.len() as f64).sqrt().ceil() as u32)
-            .clamp(1, frames.len() as u32);
-        let rows = (frames.len() as u32).div_ceil(columns);
+            .unwrap_or_else(|| columns_for(count))
+            .clamp(1, count);
+        let rows = count.div_ceil(columns);
+        // A short last row is centred, so no empty frame shows in the grid.
+        let last_row = count - (rows - 1) * columns;
+        let indent = (columns - last_row) * (width + GAP) / 2;
         let across = |cells: u32, side: u32| {
             u64::from(cells) * u64::from(side) + u64::from(cells - 1) * u64::from(GAP)
         };
@@ -353,7 +366,17 @@ impl Editor {
         }
         // Each side is under the pixel limit, which fits a u32.
         let (sheet_width, sheet_height) = (sheet_width as u32, sheet_height as u32);
-        let focused = match &ask.focus {
+        let zone = ask.focus.clone().or_else(|| {
+            if !face_only || ask.camera.is_some() {
+                return None;
+            }
+            let head = head_height(model, seek)?;
+            camera_keys
+                .first()
+                .is_none_or(|key| key.height > head * FACE_ONLY_WIDER)
+                .then(|| "head".to_owned())
+        });
+        let focused = match &zone {
             Some(zone) => {
                 let first = seek.seek(model, 0);
                 let geometry = catchlight_core::geometry::EvaluatedGeometry::new(model, first)
@@ -423,11 +446,12 @@ impl Editor {
                 framing(camera),
             )?;
             let at = at as u32;
+            let shift = if at / columns == rows - 1 { indent } else { 0 };
             cells.push(SheetCell {
                 time: seek.time_of(frame),
                 frame,
                 camera,
-                x: (at % columns) * (width + GAP),
+                x: (at % columns) * (width + GAP) + shift,
                 y: (at / columns) * (height + GAP),
             });
             drawn.push(png);
@@ -439,6 +463,7 @@ impl Editor {
                 &drawn,
                 &cells,
                 [sheet_width, sheet_height],
+                [width, height],
                 ask.transparent,
                 ask.labels.then_some(height),
             )?
@@ -455,6 +480,7 @@ impl Editor {
                     columns,
                     cell: [width, height],
                     revision,
+                    focus: zone,
                     cells,
                 },
             },
@@ -463,21 +489,39 @@ impl Editor {
     }
 }
 
-/// The frames, each a PNG, laid out where `cells` put them; with
-/// `labelled`, each cell's height, its time written in its top-left corner.
+/// The frames, each a PNG of `cell` pixels, laid out where `cells` put
+/// them, grey between them and the frames' own background round a short
+/// last row; with `labelled`, each cell's height, its time written in its
+/// top-left corner.
 pub fn sheet(
     frames: &[Vec<u8>],
     cells: &[SheetCell],
     size: [u32; 2],
+    cell: [u32; 2],
     transparent: bool,
     labelled: Option<u32>,
 ) -> Result<Vec<u8>, EditorError> {
-    let gap = if transparent {
-        image::Rgba([0, 0, 0, 0])
+    let (gap, background) = if transparent {
+        (image::Rgba([0, 0, 0, 0]), image::Rgba([0, 0, 0, 0]))
     } else {
-        image::Rgba([GAP_GREY, GAP_GREY, GAP_GREY, 0xff])
+        (
+            image::Rgba([GAP_GREY, GAP_GREY, GAP_GREY, 0xff]),
+            image::Rgba([0xff, 0xff, 0xff, 0xff]),
+        )
     };
     let mut out = image::RgbaImage::from_pixel(size[0], size[1], gap);
+    if let Some(last) = cells.last() {
+        for y in last.y..(last.y + cell[1]).min(size[1]) {
+            for x in 0..size[0] {
+                let framed = cells
+                    .iter()
+                    .any(|c| c.y == last.y && (c.x..c.x + cell[0] + GAP).contains(&x));
+                if !framed {
+                    out.put_pixel(x, y, background);
+                }
+            }
+        }
+    }
     for (png, cell) in frames.iter().zip(cells) {
         let frame = image::load_from_memory_with_format(png, image::ImageFormat::Png)
             .map_err(PreviewError::Encode)?
@@ -497,6 +541,43 @@ pub fn sheet(
     out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(PreviewError::Encode)?;
     Ok(png)
+}
+
+/// A review clip lane that moves only the face: its eyes, brows, mouth and
+/// cheeks, an expression or a viseme.
+fn moves_the_face(lane: &ClipLane) -> bool {
+    const FACE: [&str; 8] = [
+        "eye_", "brow_", "mouth_", "cheek_", "lip_", "teeth_", "tongue_", "blush",
+    ];
+    lane.expression.is_some()
+        || lane.viseme.is_some()
+        || lane
+            .control
+            .as_deref()
+            .is_some_and(|c| FACE.iter().any(|f| c.starts_with(f)))
+}
+
+/// A face clip is framed on the head when its own camera shows this many
+/// times as much.
+const FACE_ONLY_WIDER: f32 = 1.5;
+
+/// How tall the head zone frames at the clip's start, if the model marks one.
+fn head_height(model: &Model, seek: &mut ClipSeek) -> Option<f32> {
+    let first = seek.seek(model, 0);
+    let geometry = catchlight_core::geometry::EvaluatedGeometry::new(model, first).ok()?;
+    let bounds =
+        catchlight_extension_humanoid::Body::zone_named(model, &geometry, "head").ok()??;
+    Some(framing_of(bounds, [1, 1]).height)
+}
+
+/// Columns for `count` frames: about square, but a divisor of the count
+/// near that where one is, so every row is full.
+fn columns_for(count: u32) -> u32 {
+    let square = f64::from(count).sqrt().ceil() as u32;
+    (square..=(square * 2).min(count))
+        .find(|c| count.is_multiple_of(*c))
+        .unwrap_or(square)
+        .max(1)
 }
 
 /// 3 by 5 glyphs, a row to a string, for the few characters a time needs.

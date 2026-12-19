@@ -187,6 +187,19 @@ pub struct Rigging {
     /// a part whose texture differs was given one by hand.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub textures: BTreeMap<String, String>,
+    /// The model as the rig made it, before anything was carried onto it:
+    /// what a later rig holds the model against to tell what was set by
+    /// hand since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
+}
+
+/// A model kept as chunks among the versions', which it mostly shares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    pub sha256: String,
+    /// `(sha256, length)` in order.
+    pub chunks: Vec<(String, u32)>,
 }
 
 /// What the rig is built with, remembered from the last change.

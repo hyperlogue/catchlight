@@ -1950,6 +1950,12 @@ export type VersionInfo = {
    * Lowercase hex of the `.clm` bytes' SHA-256.
    */
   sha256: string,
+  /**
+   * Saved by the editor on its own rather than by someone, such as the
+   * model as it was before a re-rig: not a round, so the round strip and
+   * `version list` leave it out unless asked.
+   */
+  automatic?: boolean,
 };
 
 /**
@@ -2176,6 +2182,36 @@ export type RestCheck = {
    * The differing pixels grouped by the part that draws them, most first.
    */
   problems: Array<CheckProblem>,
+  /**
+   * The face, and its eyes, brows and mouth, each judged alone, so a
+   * redrawn feature cannot hide in a small share of the whole body.
+   * Absent for a model that maps none of their controls.
+   */
+  regions?: Array<RestRegion>,
+};
+
+/**
+ * One region of the rest pose against the drawing, as [`RestCheck`]
+ * counts the whole.
+ */
+export type RestRegion = {
+  /**
+   * `face`, `eyes`, `brows` or `mouth`.
+   */
+  name: string,
+  level: CheckLevel,
+  /**
+   * Percent of the region's character pixels that differ after the 1 px
+   * allowance.
+   */
+  differs: number,
+  character_pixels: number,
+  differing_pixels: number,
+  /**
+   * Its box, in world units with Y up.
+   */
+  min: [number, number],
+  max: [number, number],
 };
 
 /**
@@ -2250,6 +2286,11 @@ export type CheckRun = {
    * Absent when no clip was checked.
    */
   motion?: MotionCheck | null,
+  /**
+   * Why there is no motion check, such as a version with no review
+   * clips written for it.
+   */
+  motion_skipped?: string | null,
 };
 
 /**
@@ -2588,6 +2629,7 @@ export type ClipRecipe =
     "kind": "replay",
     clips?: Array<number>,
     commented?: boolean,
+    all?: boolean,
   };
 
 /**
@@ -2814,6 +2856,11 @@ export type ClipRenderInfo = {
    * The review clip's revision drawn; absent for an animation.
    */
   revision?: number | null,
+  /**
+   * The zone every frame was framed on: the one asked for, or `head`
+   * for a clip that moves only the face through a wider camera.
+   */
+  focus?: string | null,
   /**
    * In reading order.
    */
@@ -3476,6 +3523,17 @@ export type ResponseBody =
      * that could not be read.
      */
     warnings: Array<string>,
+    /**
+     * What was set by hand since the last rig and set again on this
+     * one, matched by name: tuning selections, control mappings,
+     * zones, landmarks, expressions, visemes and textures.
+     */
+    carried?: Array<string>,
+    /**
+     * What was set by hand since the last rig that this one could not
+     * carry, such as a mesh edit, for the author to do again.
+     */
+    not_carried?: Array<string>,
     /**
      * The version the model was saved as first, when it held anything.
      */

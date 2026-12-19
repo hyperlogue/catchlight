@@ -627,7 +627,7 @@ fn a_drawing_asks_where_its_project_goes_then_starts_a_job_in_its_tab() {
 }
 
 #[test]
-fn rigging_fills_the_jobs_own_tab_and_asks_before_replacing_hand_edits() {
+fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     let mut panel = Panel::new();
     let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
     panel.open_with(vec![folder]);
@@ -734,39 +734,38 @@ fn rigging_fills_the_jobs_own_tab_and_asks_before_replacing_hand_edits() {
     );
     assert_eq!(view.rig.create.label, "Rig again");
 
-    // Edited by hand, the model is not replaced until the person says so.
+    // Edited by hand, the model is rigged again with what can be carried
+    // set again, and what cannot named.
     let root = common::root(&panel.bench.workbench, id);
     panel.wb().send(common::add_group(id, root, "Hat")).unwrap();
     panel.bench.settle();
     let edited = panel.model_bytes(id);
     panel.wb().create_character().unwrap();
     panel.bench.settle();
-    let confirm = panel.view().confirm.unwrap();
-    assert!(!confirm.text.is_empty());
-    panel.wb().cancel_character_rig();
-    panel.bench.settle();
-    assert!(panel.view().confirm.is_none());
-    assert_eq!(panel.model_bytes(id), edited, "the model is left alone");
-    assert!(panel.versions(id).is_empty());
-    assert_eq!(panel.job(id).rigged(), Some(rigged), "not rigged again");
-
-    panel.wb().create_character().unwrap();
-    panel.bench.settle();
-    assert!(panel.view().confirm.is_some());
-    panel.wb().confirm_character_rig().unwrap();
-    panel.bench.settle();
+    assert!(
+        panel.bench.workbench.job_panel_view().is_none(),
+        "no question asked: the panel closes"
+    );
     let wb = &panel.bench.workbench;
     assert_eq!(wb.tabs().len(), 1, "still no new tab");
     assert_eq!(wb.active(), Some(id));
     assert_ne!(panel.model_bytes(id), edited, "rigged again");
+    assert_ne!(panel.job(id).rigged(), Some(rigged));
     let versions = panel.versions(id);
     assert_eq!(versions.len(), 1);
     assert_eq!(versions[0].label.as_deref(), Some("Before re-rig"));
+    assert!(versions[0].automatic);
+    let notices = panel.notices();
     assert!(
-        panel
-            .notices()
+        notices
             .iter()
             .any(|(_, text)| text.contains(&format!("saved as version {}", versions[0].version)))
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|(_, text)| text == "Not carried to the new rig: added node Hat"),
+        "{notices:?}"
     );
     assert_eq!(panel.services.splits() + panel.services.drawings(), 0);
 }

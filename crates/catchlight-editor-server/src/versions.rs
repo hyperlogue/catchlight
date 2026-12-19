@@ -204,6 +204,8 @@ pub struct Draft {
     pub summary: Option<String>,
     pub author: ReviewAuthor,
     pub key: Option<String>,
+    /// See [`VersionInfo::automatic`].
+    pub automatic: bool,
 }
 
 /// What a record read from the files must hold before its chunk names reach a
@@ -443,6 +445,7 @@ impl Versions {
             rev,
             byte_length: bytes.len() as u64,
             sha256: sha256(bytes),
+            automatic: draft.automatic,
         };
         Ok(Prepared::New(NewVersion {
             record: Record {
@@ -489,6 +492,57 @@ impl Versions {
         }
         self.records.push(record);
         Ok(())
+    }
+
+    /// Writes `bytes` among the versions' chunks without making a version of
+    /// them, and returns the chunks that read them back; none while the
+    /// versions kept cannot be read, when nothing is written there.
+    /// Versions saved later write any chunk again that they share, since an
+    /// undo may take these files back.
+    pub(crate) fn keep_bytes(
+        &self,
+        files: &mut KeptFiles,
+        bytes: &[u8],
+    ) -> io::Result<Option<Vec<(String, u32)>>> {
+        if self.unreadable.is_some() {
+            return Ok(None);
+        }
+        let mut chunks = Vec::new();
+        for piece in chunking::split(bytes) {
+            let hash = sha256(piece);
+            let name = chunk_name(&hash);
+            if files.files().get(&name).is_none() {
+                files.write(&name, piece.to_vec())?;
+            }
+            chunks.push((hash, piece.len() as u32));
+        }
+        Ok(Some(chunks))
+    }
+
+    /// What [`Self::keep_bytes`] kept, if it is all still there and hashes
+    /// to `sha256`.
+    pub(crate) fn kept_bytes(
+        files: &KeptFiles,
+        chunks: &[(String, u32)],
+        sha256_of: &str,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut bytes = Vec::new();
+        for (hash, _) in chunks {
+            if !is_digest(hash) {
+                return Ok(None);
+            }
+            match files.read(&chunk_name(hash))? {
+                Some(piece) => bytes.extend_from_slice(&piece),
+                None => return Ok(None),
+            }
+        }
+        Ok((sha256(&bytes) == sha256_of).then_some(bytes))
+    }
+
+    /// The bytes of the version whose `.clm` has this SHA-256, if one does.
+    pub(crate) fn bytes_of(&self, files: &KeptFiles, sha256_of: &str) -> Option<Vec<u8>> {
+        let version = self.records.iter().find(|r| r.info.sha256 == sha256_of)?;
+        self.bytes(files, version.info.version).ok().map(|(_, b)| b)
     }
 
     /// A version's `.clm`, exactly as it was saved.
@@ -608,6 +662,7 @@ impl Editor {
                     summary,
                     author,
                     key,
+                    automatic: false,
                 };
                 let captured =
                     self.with_session_captured(session, |s| self.save_version_of(s, draft, time))?;

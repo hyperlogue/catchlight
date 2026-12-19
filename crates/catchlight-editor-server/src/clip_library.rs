@@ -19,7 +19,7 @@ use catchlight_extension_animations::{Animations, Clip};
 use catchlight_extension_expressions::{Expressions, Group};
 use catchlight_extension_humanoid::{Humanoid, control};
 
-pub use frames::{Frames, Poses, Shot};
+pub use frames::{Frames, Poses, Shot, features};
 pub use standard::standard;
 pub use talk::talk;
 pub use uses::made_for;
@@ -33,7 +33,7 @@ pub use video::{Parts, Seen, Span, video};
 /// review clip is seeked on.
 const RATE: f32 = 60.0;
 /// A review sheet's cell when nothing says better, in pixels.
-const SQUARE: [u32; 2] = [480, 480];
+const SQUARE: [u32; 2] = [768, 768];
 /// The most a note says, as a review clip keeps it.
 const MAX_NOTE_BYTES: usize = 280;
 
@@ -167,6 +167,32 @@ impl Cast {
     /// A review sheet's cell that `shot` fills.
     fn cell(&self, shot: Shot) -> [u32; 2] {
         self.frames.map_or(SQUARE, |frames| frames.cell(shot))
+    }
+
+    /// `camera`, written for `old`'s model, framing on this one what it
+    /// framed there: each key moved and scaled with the shot it is nearest.
+    #[must_use]
+    pub fn refit(&self, old: &Self, camera: &[CameraKey]) -> Vec<CameraKey> {
+        let (Some(new), Some(old)) = (self.frames, old.frames) else {
+            return camera.to_vec();
+        };
+        camera
+            .iter()
+            .map(|key| {
+                let moved = new.refit(
+                    &old,
+                    catchlight_editor_protocol::Camera {
+                        center: key.center,
+                        height: key.height,
+                    },
+                );
+                CameraKey {
+                    frame: key.frame,
+                    center: moved.center,
+                    height: moved.height,
+                }
+            })
+            .collect()
     }
 
     /// One camera key framing `shot`; none when the model draws nothing.

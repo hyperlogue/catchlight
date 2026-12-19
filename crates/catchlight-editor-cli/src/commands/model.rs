@@ -262,12 +262,13 @@ pub struct RenderArgs {
     #[arg(long = "viseme", value_parser = parse_input, value_name = "name=weight")]
     visemes: Vec<LiveInput>,
     /// Draw only these parts, over transparency unless `--background` says
-    /// otherwise.
+    /// otherwise. A group or other node stands for every part under it, and
+    /// a zone's name (`head`, `full_body`, your own) for the parts it marks.
     #[arg(
         long,
         value_delimiter = ',',
         allow_hyphen_values = true,
-        value_name = "part,..."
+        value_name = "node|zone,..."
     )]
     keep: Option<Vec<NodeId>>,
     /// `white` (the default without `--keep`), `transparent`, `#rrggbb` or

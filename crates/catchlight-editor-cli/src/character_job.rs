@@ -120,12 +120,18 @@ pub enum JobCmd {
     },
     /// Rig the model from the job's current files and settings, as one
     /// undoable edit. Layers are enough: without mouth shapes or closed
-    /// eyes the rig opens the drawn mouth and closes the drawn lids. Refused
-    /// while the model holds changes made by hand, unless
-    /// `--replace-hand-edits`, which first saves it as a version unless one
-    /// holds it already. A texture given to a part by hand is kept where
-    /// the rig draws that part as it did before.
+    /// eyes the rig opens the drawn mouth and closes the drawn lids. A
+    /// model with anything in it is first saved as an automatic version,
+    /// unless one holds it already. What was set by hand since the last rig
+    /// is set again on the new one, by name: tuning selections (a choice
+    /// the rig no longer offers becomes the nearest it does), control
+    /// mappings and their stops, zones, landmarks (pinned again to the
+    /// nearest vertex of the same part), expressions, visemes and textures
+    /// given to parts, with the copies the rig derives from them. The reply
+    /// lists what was carried and what was not, such as a mesh edit, to do
+    /// again.
     Rig {
+        /// Carry nothing set by hand: start clean.
         #[arg(long = "replace-hand-edits")]
         replace_hand_edits: bool,
     },
@@ -773,7 +779,7 @@ fn job(job: &CharacterJobInfo) -> String {
         (None, Some(_)) => "rigged".into(),
     };
     let hand = if rig.hand_edited {
-        "; the model holds edits made by hand, which a rig replaces"
+        "; the model holds edits made by hand since its last rig"
     } else {
         ""
     };
@@ -853,11 +859,26 @@ pub fn describe(body: &ResponseBody) -> String {
         ResponseBody::CharacterJobRigged {
             name,
             warnings,
+            carried,
+            not_carried,
             saved,
         } => {
             let mut out = format!("rigged {name}; `undo` takes it back\n");
             if let Some(saved) = saved {
-                let _ = writeln!(out, "the model as it was is version {}", saved.version);
+                let _ = writeln!(
+                    out,
+                    "the model as it was is version {} (automatic: `version list --all`)",
+                    saved.version
+                );
+            }
+            for line in carried {
+                let _ = writeln!(out, "carried: {line}");
+            }
+            if !not_carried.is_empty() {
+                let _ = writeln!(out, "not carried, to do again:");
+            }
+            for line in not_carried {
+                let _ = writeln!(out, "  {line}");
             }
             for warning in warnings {
                 let _ = writeln!(out, "warning: {warning}");
