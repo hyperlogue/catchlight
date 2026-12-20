@@ -209,11 +209,9 @@ fn history_lists_each_edit_under_the_version_saved_after_it() {
     );
     assert_eq!(history.groups[0].heading, "Live, not saved yet");
     assert_eq!(history.groups[1].heading, format!("v{v2} · calmer hair"));
-    let raw = history.changes.as_ref().unwrap();
-    assert_eq!(raw.heading, format!("v{v2}: every change since v{v1}"));
     assert!(
-        raw.lines.contains(&"added node Hair".to_owned()),
-        "the round's changes as the agent reads them: {raw:?}"
+        history.changes.is_none(),
+        "the round card says what changed in plain words"
     );
     let latest = &history.groups[0].entries[0];
     assert_eq!(
@@ -241,7 +239,8 @@ fn history_lists_each_edit_under_the_version_saved_after_it() {
     let history = bench.workbench.history_view(session).unwrap();
     assert_eq!(history.groups[0].entries[0].note, "add a ribbon");
 
-    // Manual mode keeps the same list in its left panel.
+    // Manual mode keeps the same list in its left panel, and the round's
+    // changes as the agent reads them.
     let wb = &mut bench.workbench;
     wb.set_manual_mode(true).unwrap();
     let tabs = wb.workspace(session).unwrap().left_tabs;
@@ -251,7 +250,11 @@ fn history_lists_each_edit_under_the_version_saved_after_it() {
     );
     wb.choose_left_tab(LeftTab::History);
     bench.settle();
-    assert_eq!(bench.workbench.history_view(session).unwrap(), history);
+    let manual = bench.workbench.history_view(session).unwrap();
+    assert_eq!(manual.groups, history.groups);
+    let raw = manual.changes.as_ref().unwrap();
+    assert_eq!(raw.heading, format!("v{v2}: every change since v{v1}"));
+    assert!(raw.lines.contains(&"added node Hair".to_owned()), "{raw:?}");
 }
 
 #[test]

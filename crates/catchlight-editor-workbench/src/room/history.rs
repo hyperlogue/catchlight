@@ -138,7 +138,7 @@ pub struct HistoryView {
     /// Said while the history is read, or why it could not be.
     pub note: Option<String>,
     /// The round on the card: what changed since the round before, item
-    /// by item and with values, for the agent's sake.
+    /// by item and with values, for the agent's sake; in manual mode only.
     pub changes: Option<RawChanges>,
 }
 
@@ -280,13 +280,17 @@ impl Workbench {
             groups: Vec::new(),
             empty: None,
             note: None,
-            changes: self.round_pair(session).and_then(|(from, to)| {
-                let (read, changed) = replica.panels.history.changed.as_ref()?;
-                let Ok(changed) = &**changed else {
-                    return None;
-                };
-                (*read == (from, to)).then(|| changes::raw_changes((from, to), changed))
-            }),
+            // Outside manual mode the round card says it in plain words.
+            changes: self
+                .round_pair(session)
+                .filter(|_| self.room.manual)
+                .and_then(|(from, to)| {
+                    let (read, changed) = replica.panels.history.changed.as_ref()?;
+                    let Ok(changed) = &**changed else {
+                        return None;
+                    };
+                    (*read == (from, to)).then(|| changes::raw_changes((from, to), changed))
+                }),
         };
         let history = match replica.panels.history.history.as_ref().map(|(_, h)| &**h) {
             None => {
