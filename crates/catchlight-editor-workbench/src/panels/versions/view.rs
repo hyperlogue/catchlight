@@ -114,7 +114,7 @@ pub struct VersionsView {
     pub current: CurrentRow,
     /// Newest first. The versions the host saved on its own that nothing
     /// points at are left out, as the round card and Compare leave them
-    /// out ([`catchlight_editor_room::rounds::automatic`]), until the
+    /// out ([`catchlight_editor_view::room::rounds::automatic`]), until the
     /// person asks for them.
     pub rows: Vec<VersionRow>,
     /// While there are automatic versions.
@@ -126,7 +126,7 @@ pub struct VersionsView {
     pub banner: Option<Banner>,
 }
 
-pub use catchlight_editor_room::version_name;
+pub use catchlight_editor_view::room::version_name;
 
 /// Coarse and short: "just now", "5 min ago", "3 h ago", "2 d ago", else
 /// the date as `YYYY-MM-DD`. Times in milliseconds since the Unix epoch; no

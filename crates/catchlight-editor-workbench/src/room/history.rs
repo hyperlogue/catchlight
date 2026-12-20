@@ -9,8 +9,8 @@ use std::sync::Arc;
 use catchlight_editor_protocol::{
     Command, EditHistoryEntry, ModelAt, Reply, ResponseBody, ReviewAuthor, SessionId,
 };
-use catchlight_editor_room::changes::{self, Changed, author_name};
 use catchlight_editor_server::Editor;
+use catchlight_editor_view::room::changes::{self, Changed, author_name};
 
 use crate::jobs::JobKind;
 use crate::modes::workspace::LeftTab;
@@ -20,7 +20,9 @@ use crate::panels::versions::version_name;
 use crate::room::InspectTab;
 use crate::workbench::Workbench;
 
-pub use catchlight_editor_room::changes::{FIRST_CHANGES, MoreButton, RawChanges, WhatChanged};
+pub use catchlight_editor_view::room::changes::{
+    FIRST_CHANGES, MoreButton, RawChanges, WhatChanged,
+};
 
 pub const NO_EDITS: EmptyState = EmptyState {
     icon: "history",

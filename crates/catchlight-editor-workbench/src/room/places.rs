@@ -9,8 +9,8 @@ use catchlight_editor_protocol::{
     ClipMoment, Command, ErrorCode, NodeId, Reply, ResponseBody, ReviewPlace, ReviewSpot,
     ReviewTarget, SessionId, ThreadId,
 };
-use catchlight_editor_room::places::{self, FrameAsk};
 use catchlight_editor_server::{Attachments, Editor, MAX_COMMENT_IMAGES};
+use catchlight_editor_view::room::places::{self, FrameAsk};
 
 use super::clips::ClipRef;
 use super::view::{CompareLayout, Side};
@@ -19,7 +19,7 @@ use crate::replica::Replica;
 use crate::scene::Spot;
 use crate::workbench::{Refusal, Workbench};
 
-pub use catchlight_editor_room::places::{NO_CLIP_HELD, PlaceChip, SHEET_FRAMES};
+pub use catchlight_editor_view::room::places::{NO_CLIP_HELD, PlaceChip, SHEET_FRAMES};
 
 /// How far, in logical pixels, a press on a paused clip moves before it
 /// draws a box rather than leaving a point.

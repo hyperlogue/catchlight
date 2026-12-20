@@ -4,8 +4,8 @@
 
 use catchlight_core::Model;
 use catchlight_editor_protocol::{Camera, ReviewClip};
-use catchlight_editor_room::clip_play::{ClipAt, Played};
 use catchlight_editor_server::lanes_of;
+use catchlight_editor_view::room::clip_play::{ClipAt, Played};
 use catchlight_extension_animations::{Animations, Clip};
 use catchlight_player::read_wav;
 use serde::Serialize;

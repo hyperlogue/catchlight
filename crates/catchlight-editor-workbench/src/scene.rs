@@ -14,7 +14,7 @@ use crate::overlay::{self, Background, Content, OverlayStyle, Primitive};
 use crate::tools::camera;
 use crate::tools::gizmo::Gizmo;
 use crate::tools::vertices::MeshOverlay;
-use catchlight_editor_room::clip_play::{ClipAt, ClipPlay, Played};
+use catchlight_editor_view::room::clip_play::{ClipAt, ClipPlay, Played};
 
 /// One replica's posed puppet, with what a frame of it needs that the UI
 /// decides.

@@ -19,8 +19,8 @@ use crate::replica::Replica;
 use crate::scene::{Pane, Panes, PixelRect, TimeLink};
 use crate::workbench::{Refusal, Workbench};
 
-use catchlight_editor_room::view::{self as shared, in_order};
-pub use catchlight_editor_room::view::{
+use catchlight_editor_view::room::view::{self as shared, in_order};
+pub use catchlight_editor_view::room::view::{
     CompareLayout, FlipButton, LayoutButton, Link, LinkToggle, MANUAL_SHOWS_LIVE, NO_VERSIONS,
     NOT_FLIPPING, SAME_SIDES, Side, SideChoice, SideView, ViewMode, Which,
 };

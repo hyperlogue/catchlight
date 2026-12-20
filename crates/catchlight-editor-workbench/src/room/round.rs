@@ -8,8 +8,8 @@
 //! picked. Both go to the agent with the next Send.
 
 use catchlight_editor_protocol::{Command, ErrorCode, ReviewTarget, SessionId, ThreadId};
-use catchlight_editor_room::round::{self, VerdictWrite};
-pub use catchlight_editor_room::round::{
+use catchlight_editor_view::room::round::{self, VerdictWrite};
+pub use catchlight_editor_view::room::round::{
     NO_SUCH_CLIP, OptionButton, PickButton, QuestionView, RoundCard, RoundClip, Verdict,
     VerdictButton, VerdictFrom,
 };

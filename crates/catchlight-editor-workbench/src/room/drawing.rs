@@ -172,7 +172,7 @@ impl Workbench {
         }
         let center = version
             .and_then(|v| self.checks_of(session, v))
-            .and_then(|run| catchlight_editor_room::checks::rest_center(&run))
+            .and_then(|run| catchlight_editor_view::room::checks::rest_center(&run))
             .unwrap_or([0.0, 0.0]);
         let height = self
             .side_replica(session, super::view::Which::B)

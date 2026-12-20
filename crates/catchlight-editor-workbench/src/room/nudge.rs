@@ -11,7 +11,7 @@ use catchlight_editor_protocol::{
     ClipMoment, ErrorCode, NodeId, NudgedNode, ReviewNudge, ReviewPlace, ReviewTarget, SessionId,
 };
 
-use catchlight_editor_room::seconds;
+use catchlight_editor_view::room::seconds;
 
 use super::clips::ClipRef;
 use super::{LookTool, MANUAL_ONLY};

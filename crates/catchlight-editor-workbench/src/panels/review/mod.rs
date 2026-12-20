@@ -61,7 +61,7 @@ pub const EDIT_CANCEL: &str = "Cancel";
 /// The person at this Editor, as the app knows them. Comments and versions
 /// they write carry it; without one, every comment from a person reads as
 /// theirs.
-pub type Reviewer = catchlight_editor_room::Viewer;
+pub type Reviewer = catchlight_editor_view::room::Viewer;
 
 /// Which comment being written: the new thread's, or a reply on a thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -195,8 +195,8 @@ impl State {
     }
 }
 
-pub use catchlight_editor_room::is_viewer;
-pub(crate) use catchlight_editor_room::{agent_spoke_last, is_unsent};
+pub use catchlight_editor_view::room::is_viewer;
+pub(crate) use catchlight_editor_view::room::{agent_spoke_last, is_unsent};
 
 /// A slot's thread counts toward its node, so a tree row shows it.
 fn is_about(thread: &ReviewThread, target: &ReviewTarget) -> bool {

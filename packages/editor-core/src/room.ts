@@ -3,7 +3,7 @@
  * rounds, review clips and comments. The native Editor shows the same
  * answers. Everything here is worked out by the wasm module from what the
  * page passes in; the page reads the host and keeps the room's working
- * state. These types mirror `catchlight_editor_room`.
+ * state. These types mirror `catchlight_editor_view::room`.
  */
 
 import type {

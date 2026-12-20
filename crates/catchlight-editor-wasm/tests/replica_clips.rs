@@ -9,7 +9,7 @@ use catchlight_core::{Model, ModelParam, Name, ParamId};
 use catchlight_editor_protocol::{
     CameraKey, ClipKeyframe, ClipLane, LaneInterpolation, ReviewAuthor, ReviewClip,
 };
-use catchlight_editor_room::clip_play::Played;
+use catchlight_editor_view::room::clip_play::Played;
 use catchlight_editor_wasm::ReplicaState;
 use catchlight_editor_wasm::clip::review_played;
 use catchlight_extension_animations::{Animations, Clip, Keyframe, Lane, LaneTarget};

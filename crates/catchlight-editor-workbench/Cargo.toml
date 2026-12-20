@@ -14,7 +14,6 @@ catchlight-core.workspace = true
 catchlight-editor-core.workspace = true
 catchlight-editor-protocol.workspace = true
 catchlight-editor-server.workspace = true
-catchlight-editor-room.workspace = true
 catchlight-editor-view.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true

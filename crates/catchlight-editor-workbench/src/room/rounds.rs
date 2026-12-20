@@ -12,11 +12,11 @@ use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
 
-pub use catchlight_editor_room::rounds::{NO_VERSION, go_back_label};
+pub use catchlight_editor_view::room::rounds::{NO_VERSION, go_back_label};
 
 impl Workbench {
     /// The versions shown as rounds, oldest first: every saved version but
-    /// those the host saved on its own ([`catchlight_editor_room::rounds::automatic`]).
+    /// those the host saved on its own ([`catchlight_editor_view::room::rounds::automatic`]).
     pub(crate) fn round_versions(&self, session: SessionId) -> Vec<VersionInfo> {
         let list = self.versions_of(session);
         let review = self.review_of(session);

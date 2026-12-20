@@ -1,9 +1,11 @@
 //! What an editor UI holds beside the editor host: the model being edited,
 //! posed, with the edits in progress as scratch. It never changes the model;
 //! the host does, and the caller hands each new model to
-//! [`EditorView::replace_model`].
+//! [`EditorView::replace_model`]. The crate also holds the review room's
+//! rules, in [`room`].
 
 mod draft;
+pub mod room;
 mod view;
 
 pub use draft::{MeshDraftError, PartMeshDraft};

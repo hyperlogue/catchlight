@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{CheckRun, Command, ErrorCode, Reply, ResponseBody, SessionId};
-use catchlight_editor_room::checks::{self, CheckContext};
+use catchlight_editor_view::room::checks::{self, CheckContext};
 
 use super::clips::ClipRef;
 use super::pose::PoseInput;
@@ -15,7 +15,7 @@ use crate::workbench::{Refusal, Workbench};
 
 const REQUEST: u64 = 0;
 
-pub use catchlight_editor_room::checks::{
+pub use catchlight_editor_view::room::checks::{
     COMPARE_WITH_DRAWING, CheckGroup, CheckKind, CheckLine, RoundChecks,
 };
 

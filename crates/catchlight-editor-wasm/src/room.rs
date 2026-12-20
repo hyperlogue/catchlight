@@ -1,5 +1,5 @@
 //! The review room's rules for the browser: one JSON call in, one JSON
-//! answer out, over [`catchlight_editor_room`], which the native
+//! answer out, over [`catchlight_editor_view::room`], which the native
 //! Editor shows through as well. The page reads the facts from its host and
 //! keeps the room's working state; this only works out what they show.
 
@@ -9,18 +9,18 @@ use catchlight_editor_protocol::{
     Camera, CheckProblem, CheckRun, EditHistoryEntry, NodeId, Review, ReviewAuthor, ReviewClipInfo,
     SessionId, ThreadId, VersionInfo,
 };
-use catchlight_editor_room::changes::{self, Changed, RawChanges, WhatChanged};
-use catchlight_editor_room::checks::{self, CheckContext, RoundChecks};
-use catchlight_editor_room::clips::{
+use catchlight_editor_server::MAX_COMMENT_IMAGES;
+use catchlight_editor_view::room::changes::{self, Changed, RawChanges, WhatChanged};
+use catchlight_editor_view::room::checks::{self, CheckContext, RoundChecks};
+use catchlight_editor_view::room::clips::{
     self, Animation, ClipRef, HeldClip, Playhead, Settings, Timeline,
 };
-use catchlight_editor_room::connect::{self, ConnectCard};
-use catchlight_editor_room::places::{self, FrameAsk, FrameDraw, PlaceChip};
-use catchlight_editor_room::round::{self, RoundCard, Verdict};
-use catchlight_editor_room::rounds::{self, RoundsStrip};
-use catchlight_editor_room::view::{self, CompareBar, Comparing, Side, ViewMode, ViewSwitch};
-use catchlight_editor_room::{Facts, Viewer};
-use catchlight_editor_server::MAX_COMMENT_IMAGES;
+use catchlight_editor_view::room::connect::{self, ConnectCard};
+use catchlight_editor_view::room::places::{self, FrameAsk, FrameDraw, PlaceChip};
+use catchlight_editor_view::room::round::{self, RoundCard, Verdict};
+use catchlight_editor_view::room::rounds::{self, RoundsStrip};
+use catchlight_editor_view::room::view::{self, CompareBar, Comparing, Side, ViewMode, ViewSwitch};
+use catchlight_editor_view::room::{Facts, Viewer};
 use serde::{Deserialize, Serialize};
 
 /// The labels the host gave versions it saved on its own before it marked
