@@ -134,6 +134,9 @@ pub struct RoundCard {
     pub heading: String,
     /// Who saved it, as in "Saved by Claude".
     pub by: String,
+    /// "Accepted" when the person accepted this round's version, as in
+    /// "Accepted v8 · Calmer fringe" when another.
+    pub accepted: Option<String>,
     pub summary: Option<String>,
     /// What changed since the round before, while there was one.
     pub changed: Option<WhatChanged>,
@@ -497,6 +500,13 @@ pub fn card(
             plural(round.len(), "clip")
         ),
         by: format!("Saved by {}", name_of(&saved.author, facts.viewer)),
+        accepted: facts.accepted.map(|version| {
+            if version == saved.version {
+                "Accepted".to_owned()
+            } else {
+                format!("Accepted {}", facts.named(version))
+            }
+        }),
         summary: saved
             .summary
             .clone()
@@ -508,4 +518,74 @@ pub fn card(
         questions,
         checks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use catchlight_editor_protocol::VersionInfo;
+
+    use super::*;
+
+    fn agent() -> ReviewAuthor {
+        ReviewAuthor::Agent {
+            id: "claude:s1".into(),
+            name: "Claude".into(),
+        }
+    }
+
+    fn saved(version: u64, label: &str) -> VersionInfo {
+        VersionInfo {
+            version,
+            label: Some(label.into()),
+            summary: None,
+            author: agent(),
+            time: version,
+            rev: version,
+            byte_length: 0,
+            sha256: String::new(),
+            automatic: false,
+        }
+    }
+
+    /// v7's round, with a clip; v8, a later take saved without one.
+    fn accepted_on(accepted: Option<u64>) -> Option<String> {
+        let versions = [saved(7, "Calmer fringe"), saved(8, "Brighter eyes")];
+        let clips = [ReviewClipInfo {
+            clip: 1,
+            title: "Head sweep".into(),
+            revision: 1,
+            timestep: 1.0 / 60.0,
+            length: 181,
+            lanes: Vec::new(),
+            camera: Vec::new(),
+            sound: None,
+            author: agent(),
+            version: Some(7),
+            note: None,
+            replays: None,
+            name: None,
+        }];
+        let review = Review::default();
+        let facts = Facts {
+            versions: &versions,
+            accepted,
+            review: &review,
+            clips: &clips,
+            viewer: None,
+            automatic_labels: &[],
+        };
+        let card = card(&facts, None, None, None, None, None).expect("a round");
+        assert_eq!(card.version, 7);
+        card.accepted
+    }
+
+    #[test]
+    fn the_card_says_which_version_the_person_accepted() {
+        assert_eq!(accepted_on(Some(7)).as_deref(), Some("Accepted"));
+        assert_eq!(
+            accepted_on(Some(8)).as_deref(),
+            Some("Accepted v8 · Brighter eyes")
+        );
+        assert_eq!(accepted_on(None), None);
+    }
 }

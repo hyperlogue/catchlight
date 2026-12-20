@@ -246,6 +246,8 @@ export interface RoundCard {
   version: number;
   heading: string;
   by: string;
+  /** "Accepted", or "Accepted v8 · label" when another version is. */
+  accepted: string | null;
   summary: string | null;
   changed: WhatChanged | null;
   clips: RoundClip[];

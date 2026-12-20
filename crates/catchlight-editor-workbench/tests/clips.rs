@@ -812,6 +812,35 @@ fn a_clip_camera_drives_the_view_until_the_person_takes_it() {
 }
 
 #[test]
+fn the_round_card_says_which_version_was_accepted_as_the_host_does() {
+    let (mut bench, session, _dir) = lan();
+    let v1 = save_version(&mut bench, session, "first pass");
+    put(&bench, session, "Rest hold", Some(v1), None, Vec::new());
+    let v2 = save_version(&mut bench, session, "Brighter eyes");
+    let wb = &mut bench.workbench;
+    let card = wb.round_card(session).unwrap();
+    assert_eq!((card.version, card.accepted), (v1, None));
+
+    wb.accept_version(session, Some(v2)).unwrap();
+    let card = wb.round_card(session).unwrap();
+    assert_eq!(card.version, v1, "the card stays on the round with clips");
+    assert_eq!(
+        card.accepted.as_deref(),
+        Some(format!("Accepted v{v2}").as_str()),
+        "a version saved without a label"
+    );
+
+    // An agent accepting, as `version accept` does, shows without a reload.
+    body(bench.agent(Command::VersionAccept {
+        session,
+        version: Some(v1),
+    }));
+    bench.workbench.pump();
+    let card = bench.workbench.round_card(session).unwrap();
+    assert_eq!(card.accepted.as_deref(), Some("Accepted"));
+}
+
+#[test]
 fn the_round_card_lists_the_rounds_clips_with_verdicts_and_its_questions() {
     let (mut bench, session, _dir) = lan();
     let v1 = save_version(&mut bench, session, "first pass");

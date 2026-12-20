@@ -825,6 +825,12 @@ impl View {
                     )
                     .child(Label::new(card.by.clone()).small(true).color(t.text_dim)),
             )
+            .children(card.accepted.clone().map(|accepted| {
+                row()
+                    .gap(px(3.0))
+                    .child(Icon::Check.sized(px(12.0)).text_color(t.ok))
+                    .child(Label::new(accepted).small(true).color(t.ok))
+            }))
             .when(card.detail, |c| {
                 c.children(card.summary.clone().map(|summary| {
                     agent_words()
