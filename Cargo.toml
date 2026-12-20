@@ -57,7 +57,6 @@ catchlight-extension-humanoid = { path = "crates/catchlight-extension-humanoid",
 catchlight-extension-expressions = { path = "crates/catchlight-extension-expressions", version = "0.14.0" }
 catchlight-auto-rig = { path = "crates/catchlight-auto-rig", version = "0.14.0" }
 catchlight-player = { path = "crates/catchlight-player", version = "0.14.0" }
-catchlight-tracking = { path = "crates/catchlight-tracking", version = "0.14.0", default-features = false }
 catchlight-player-wasm = { path = "crates/catchlight-player-wasm", version = "0.14.0" }
 catchlight-project = { path = "crates/catchlight-project", version = "0.14.0" }
 catchlight-diff = { path = "crates/catchlight-diff", version = "0.14.0" }
@@ -65,9 +64,7 @@ catchlight-project-file = { path = "crates/catchlight-project-file", version = "
 catchlight-editor-core = { path = "crates/catchlight-editor-core", version = "0.14.0" }
 catchlight-editor-view = { path = "crates/catchlight-editor-view", version = "0.14.0" }
 catchlight-editor-protocol = { path = "crates/catchlight-editor-protocol", version = "0.14.0" }
-# Without its default face tracking: a program that follows reference videos
-# asks for the `tracking` feature.
-catchlight-editor-server = { path = "crates/catchlight-editor-server", version = "0.14.0", default-features = false }
+catchlight-editor-server = { path = "crates/catchlight-editor-server", version = "0.14.0" }
 catchlight-wgpu = { path = "crates/catchlight-wgpu", version = "0.14.0", default-features = false }
 catchlight-bevy = { path = "crates/catchlight-bevy", version = "0.14.0" }
 

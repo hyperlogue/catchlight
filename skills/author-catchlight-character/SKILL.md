@@ -130,8 +130,6 @@ comment:
   motion.
 - Open every image the comment carries, and every render you make.
 - A spot names the parts under it, front to back: start with the first.
-- A reference video the person gives ("move like this") becomes a clip
-  through `review clip video` (clips.md).
 - A nudge is "like this": the person dragged the art into the shape they
   want. Follow clips.md, "Nudges".
 - For a comment on the rest pose, crop the drawing at its spot first.

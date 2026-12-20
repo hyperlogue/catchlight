@@ -2073,7 +2073,6 @@ dependencies = [
  "catchlight-player",
  "catchlight-project",
  "catchlight-project-file",
- "catchlight-tracking",
  "catchlight-wgpu",
  "ciborium",
  "ctrlc",

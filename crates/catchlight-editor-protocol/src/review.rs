@@ -548,28 +548,6 @@ pub enum ClipRecipe {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seconds: Option<f32>,
     },
-    /// A person's motion in the attachment `video`, a short reference video:
-    /// each frame's face is tracked as Stage tracks a camera, and written
-    /// as lanes on the controls the model has, the face's and head's with
-    /// `face`, the body's with `body`. With `sound`, the clip carries the
-    /// video's sound, and the visemes lip sync hears in it are written over
-    /// the tracked mouth.
-    Video {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        title: Option<String>,
-        /// Seconds into the video the clip starts at; its start when absent.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from: Option<f32>,
-        /// Seconds into the video the clip ends at; its end when absent.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        to: Option<f32>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        face: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        body: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        sound: bool,
-    },
     /// Each clip in `clips`, with `commented` each clip the person
     /// commented on in an open thread, and with `all` every clip written
     /// for the newest version before this one, put again for the version
@@ -660,7 +638,7 @@ pub struct ExpressionCue {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MadeClip {
     /// What the recipe calls it: a standard clip's name, `talk`, the use,
-    /// `video` or `replay`.
+    /// or `replay`.
     pub name: String,
     /// Absent when only listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -692,10 +670,6 @@ pub struct MadeClip {
     /// The open threads whose person's comments name the replayed clip.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<ThreadId>,
-    /// For a clip made from a video, the share of its frames, 0 to 1, a
-    /// face was tracked in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tracked: Option<f32>,
 }
 
 /// A moment of a made clip and what it holds there, such as

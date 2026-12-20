@@ -8,7 +8,6 @@ assets/title.jpg filter=lfs diff=lfs merge=lfs -text
 apps/site/public/og.jpg filter=lfs diff=lfs merge=lfs -text
 *.icns filter=lfs diff=lfs merge=lfs -text
 apps/site/src/made/*.mp4 filter=lfs diff=lfs merge=lfs -text
-crates/catchlight-editor-server/tests/fixtures/*.mp4 filter=lfs diff=lfs merge=lfs -text
 # The CLI embeds the skill, so a Windows checkout must keep its line endings.
 skills/**/*.md text eol=lf
 skills/**/*.py text eol=lf

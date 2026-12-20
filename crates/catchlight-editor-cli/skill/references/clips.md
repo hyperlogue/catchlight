@@ -49,30 +49,6 @@ gives), as 16-bit or float PCM WAV, mono or stereo, any rate. `ffmpeg -i
 line.m4a -ac 1 line.wav` converts other audio. Write a line the character
 would say in its use, in the brief's voice.
 
-## Clips from a reference video
-
-When the person gives a video ("move like this"), make it a clip rather
-than keying the motion by hand:
-
-```sh
-catchlight-editor-cli review clip video --file ref.mp4 --from 2 --to 8 --sound
-```
-
-The editor tracks the face in each frame, as Stage tracks a webcam, and
-writes what the model maps: head turn, nod and tilt, blinks, brows and the
-mouth (`--face`), and the body's sway as the head's travel shows it
-(`--body`); without either flag, both. `--sound` carries the video's sound
-and writes lip sync's visemes over the tracked mouth. It follows at most
-60 s (`--from`, `--to`), prints the share of frames it found a face in,
-and refuses a video with a face in fewer than half.
-
-It needs one real face, lit and turned mostly toward the camera. A drawn
-face is often lost, and tracks at about half the motion. It sees no arms
-or hands: add those lanes yourself (`review clip get`, edit, `put
---clip`). The editor needs ffmpeg on its PATH, and an Editor built with
-Nix leaves tracking out and refuses video clips; then write the clip by
-hand from what you see in the video.
-
 ## Nudges
 
 A nudge is "like this": the person dragged the art into the shape they

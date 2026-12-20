@@ -85,15 +85,12 @@
           doCheck = false;
         };
         # crane's default `cargoExtraArgs` is `--locked`; naming packages
-        # replaces it, so each build restates it. Face tracking's ONNX
-        # Runtime is fetched by its build script, which the sandbox forbids,
-        # so the editors build without their default `tracking` feature and
-        # make no review clip from a reference video.
+        # replaces it, so each build restates it.
         crate = pname: extraArgs:
           commonArgs
           // {
             inherit pname;
-            cargoExtraArgs = "--locked --no-default-features -p ${pname} ${extraArgs}";
+            cargoExtraArgs = "--locked -p ${pname} ${extraArgs}";
           };
 
         # The linker records no run path for a library it never linked, so a
@@ -110,7 +107,7 @@
           // {
             inherit nativeBuildInputs;
             pname = "catchlight-binaries";
-            cargoExtraArgs = "--locked --no-default-features" + lib.concatMapStrings (p: " -p ${p}") binaries;
+            cargoExtraArgs = "--locked" + lib.concatMapStrings (p: " -p ${p}") binaries;
           });
         binary = name:
           craneLib.buildPackage (crate name ""

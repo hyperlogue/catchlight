@@ -64,34 +64,14 @@ impl Fixture {
             Some(bytes) => self.with(command, "sound", bytes).0,
             None => self.send(command),
         };
-        made(reply)
-    }
-
-    /// Makes `recipe` with `video` attached.
-    fn make_with_video(
-        &mut self,
-        recipe: ClipRecipe,
-        video: &[u8],
-    ) -> Result<(Vec<MadeClip>, Vec<SkippedClip>), ErrorCode> {
-        let command = Command::ReviewClipMake {
-            session: self.session,
-            recipe,
-            author: agent("claude"),
-            version: None,
-            dry_run: false,
-        };
-        made(self.with(command, "video", video).0)
-    }
-}
-
-fn made(reply: Reply) -> Result<(Vec<MadeClip>, Vec<SkippedClip>), ErrorCode> {
-    match reply {
-        Reply::Ok {
-            body: ResponseBody::ReviewClipsMade { clips, skipped },
-            ..
-        } => Ok((clips, skipped)),
-        Reply::Err { code, .. } => Err(code),
-        other => panic!("{other:?}"),
+        match reply {
+            Reply::Ok {
+                body: ResponseBody::ReviewClipsMade { clips, skipped },
+                ..
+            } => Ok((clips, skipped)),
+            Reply::Err { code, .. } => Err(code),
+            other => panic!("{other:?}"),
+        }
     }
 }
 
@@ -228,89 +208,6 @@ fn a_talk_clip_carries_its_sound_and_the_visemes_lip_sync_read_from_it() {
         f.make(standard(&[]), None, false, Some(&wav())),
         Err(ErrorCode::BadRequest),
         "the standard clips take no sound"
-    );
-}
-
-fn follow(sound: bool) -> ClipRecipe {
-    ClipRecipe::Video {
-        title: None,
-        from: None,
-        to: None,
-        face: true,
-        body: true,
-        sound,
-    }
-}
-
-#[test]
-fn a_video_is_taken_only_by_a_video_clip_and_a_video_clip_needs_one() {
-    let mut f = Fixture::of(&figure(true));
-    assert_eq!(
-        f.make(follow(false), None, false, None),
-        Err(ErrorCode::BadRequest),
-        "no video"
-    );
-    assert_eq!(
-        f.make_with_video(standard(&[]), b"a video"),
-        Err(ErrorCode::BadRequest)
-    );
-    assert_eq!(
-        f.make(follow(false), None, false, Some(&wav())),
-        Err(ErrorCode::BadRequest),
-        "the sound comes from the video"
-    );
-    let neither = ClipRecipe::Video {
-        title: None,
-        from: None,
-        to: None,
-        face: false,
-        body: false,
-        sound: false,
-    };
-    assert_eq!(
-        f.make_with_video(neither, b"a video"),
-        Err(ErrorCode::BadRequest)
-    );
-    assert!(f.clips().is_empty());
-}
-
-/// Two seconds of a drawn man talking and turning his head, rendered from
-/// a Catchlight model at 256 pixels square, with the line he says.
-#[cfg(all(feature = "tracking", not(target_arch = "wasm32")))]
-fn talking_head() -> Vec<u8> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/talking-head.mp4"
-    );
-    std::fs::read(path).expect("the LFS fixture tests/fixtures/talking-head.mp4")
-}
-
-#[cfg(all(feature = "tracking", not(target_arch = "wasm32")))]
-#[test]
-fn a_video_clip_follows_the_face_in_the_video_with_its_sound() {
-    let mut f = Fixture::of(&figure(true));
-    let (made, _) = f.make_with_video(follow(true), &talking_head()).unwrap();
-    let made = &made[0];
-    assert_eq!(made.name, "video");
-    assert!(made.wrote && made.sound);
-    let tracked = made.tracked.unwrap();
-    assert!(tracked >= 0.5, "a face in {tracked} of the frames");
-    let clip = f.clip(made.clip.unwrap());
-    assert!(clip.sound.is_some());
-    let controls: Vec<&str> = clip
-        .lanes
-        .iter()
-        .filter_map(|l| l.control.as_deref())
-        .collect();
-    assert!(controls.contains(&"head_yaw"), "{controls:?}");
-    assert!(controls.iter().all(|c| MAPPED.contains(c)), "{controls:?}");
-    assert!(clip.lanes.iter().any(|l| l.viseme.is_some()), "lip sync");
-
-    let (again, _) = f.make_with_video(follow(true), &talking_head()).unwrap();
-    assert!(!again[0].wrote, "the same video makes the same clip");
-    assert_eq!(
-        f.make_with_video(follow(true), b"not a video"),
-        Err(ErrorCode::BadRequest)
     );
 }
 

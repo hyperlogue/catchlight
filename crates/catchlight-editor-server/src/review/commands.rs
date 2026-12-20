@@ -423,8 +423,7 @@ impl Editor {
                 dry_run,
             } => {
                 let sound = attachments.take("sound");
-                let video = attachments.take("video");
-                self.make_clips(session, recipe, author, version, dry_run, sound, video)
+                self.make_clips(session, recipe, author, version, dry_run, sound)
             }
             Command::ReviewClipMove {
                 session,

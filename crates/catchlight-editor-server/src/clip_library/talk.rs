@@ -56,7 +56,7 @@ fn heard(voice: &Voice, count: u32) -> Vec<[f32; LIP_SYNC_VISEMES.len()]> {
 
 /// The frames of `values` that keep it within `tolerance` when read
 /// linearly between them, the first and last always.
-pub fn simplify(values: &[f32], tolerance: f32) -> Vec<(u32, f32)> {
+fn simplify(values: &[f32], tolerance: f32) -> Vec<(u32, f32)> {
     let Some(last) = values.len().checked_sub(1) else {
         return Vec::new();
     };

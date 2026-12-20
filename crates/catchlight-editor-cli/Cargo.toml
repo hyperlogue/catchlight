@@ -30,7 +30,7 @@ fake-harness = []
 catchlight-editor-cli = { path = ".", features = ["fake-harness"] }
 # A real editor for the binary to drive. It is not on crates.io, so it has
 # no version here and stays out of the published manifest.
-catchlight-editor-server = { path = "../catchlight-editor-server", default-features = false }
+catchlight-editor-server = { path = "../catchlight-editor-server" }
 
 [lints]
 workspace = true

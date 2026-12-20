@@ -741,8 +741,7 @@ _Avoid_: animation (that's in the model), recording, take
 
 **Clip library**:
 The review clips the editor host makes from what a model has, for a
-version: the standard clips, a clip talking to a sound, a use clip, a clip
-following the person in a reference video through face tracking, and
+version: the standard clips, a clip talking to a sound, a use clip, and
 replays. Each plays only the controls, expressions and visemes the model
 has, so one recipe plays on any mapped character, and the same model makes
 the same clip. It names the moments worth a frame of a review sheet, such

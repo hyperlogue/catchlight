@@ -57,8 +57,6 @@ mod storage;
 mod transport;
 mod tuning;
 mod versions;
-#[cfg(all(feature = "tracking", not(target_arch = "wasm32")))]
-mod video;
 
 pub use catchlight_editor_protocol::ImageService;
 pub use character_job::{CharacterJob, CharacterJobs, Unit};

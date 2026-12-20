@@ -2746,21 +2746,6 @@ export type ClipRecipe =
     seconds?: number | null,
   }
   | {
-    "kind": "video",
-    title?: string | null,
-    /**
-     * Seconds into the video the clip starts at; its start when absent.
-     */
-    from?: number | null,
-    /**
-     * Seconds into the video the clip ends at; its end when absent.
-     */
-    to?: number | null,
-    face?: boolean,
-    body?: boolean,
-    sound?: boolean,
-  }
-  | {
     "kind": "replay",
     clips?: Array<number>,
     commented?: boolean,
@@ -2836,7 +2821,7 @@ export type ExpressionCue = {
 export type MadeClip = {
   /**
    * What the recipe calls it: a standard clip's name, `talk`, the use,
-   * `video` or `replay`.
+   * or `replay`.
    */
   name: string,
   /**
@@ -2874,11 +2859,6 @@ export type MadeClip = {
    * The open threads whose person's comments name the replayed clip.
    */
   threads?: Array<ThreadId>,
-  /**
-   * For a clip made from a video, the share of its frames, 0 to 1, a
-   * face was tracked in.
-   */
-  tracked?: number | null,
 };
 
 /**
@@ -5265,7 +5245,6 @@ export const COMMAND_BYTES: Record<
   review_clip_make: {
     attachments: [
       { kind: "optional", name: "sound" },
-      { kind: "optional", name: "video" },
     ],
     payload: false,
   },

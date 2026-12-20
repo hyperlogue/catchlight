@@ -12,9 +12,6 @@ publish = false
 description = "The Catchlight Editor: one native window holding the workbench, its viewport and the panels around them, which local agents drive through catchlight-editor-cli"
 
 [features]
-default = ["tracking"]
-# Review clips that follow a reference video, as the editor server makes them.
-tracking = ["catchlight-editor-server/tracking"]
 # Times gpui's drawing and presenting of the window in the debug log; gpui
 # and the crates under it then open a tracing span in each profiled call.
 frame-spans = ["dep:profiling", "profiling/profile-with-tracing"]

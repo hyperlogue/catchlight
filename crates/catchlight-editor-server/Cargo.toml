@@ -10,12 +10,6 @@ categories.workspace = true
 description = "Multi-session editor server for catchlight: a Model per session plus a warm headless renderer, driven in-process or over a Unix socket"
 publish = false
 
-[features]
-default = ["tracking"]
-# Follows the face in a reference video into a review clip, through ffmpeg
-# and the face landmarker, whose ONNX Runtime the build fetches. Native only.
-tracking = ["catchlight-tracking/models", "dep:tempfile"]
-
 [dependencies]
 catchlight-editor-core.workspace = true
 catchlight-editor-protocol.workspace = true
@@ -28,10 +22,7 @@ catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
 catchlight-extension-scene.workspace = true
 catchlight-player.workspace = true
-# Maps and steadies a tracked face as Stage does.
-catchlight-tracking.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-glam.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -46,8 +37,7 @@ catchlight-auto-rig = { workspace = true, features = ["gpt", "gemini"] }
 # A Project is a .clp file where there are files.
 catchlight-project-file.workspace = true
 catchlight-wgpu.workspace = true
-# The video ffmpeg reads, and the sound it writes.
-tempfile = { workspace = true, optional = true }
+glam.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 # Fetches the face landmark weights a head graph is read with.
