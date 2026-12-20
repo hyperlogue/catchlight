@@ -26,6 +26,7 @@ mod body;
 mod controls;
 mod gaze;
 mod keys;
+pub mod names;
 
 pub use arkit::{ARKIT_BLEND_SHAPES, controls_from_arkit};
 pub use blink::Blink;
