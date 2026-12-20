@@ -123,7 +123,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - run: git lfs pull --include="tests/models/legacy/format5_spines.clm,tests/models/two_param_grid.clm"
+      - run: git lfs pull --include="tests/models/legacy/format5_spines.clm,tests/models/two_param_grid.clm,tests/models/quad_over_bg.clm"
       # Installs the release rust-toolchain.toml names, as the Nix shell does.
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
