@@ -106,7 +106,7 @@ impl View {
                     .tooltip(tooltip(row_tooltip(pose)))
                     .child(pose.label.clone()),
             )
-            .child(div().flex_1().min_w(px(60.0)).child(slider))
+            .child(div().flex_1().min_w(px(52.0)).child(slider))
             .child(
                 div()
                     .flex_none()
@@ -172,7 +172,7 @@ impl View {
 
 /// The label column's width, which fits "Left inner brow height", the
 /// longest standard control's label, at 12 px.
-const LABEL_WIDTH: f32 = 150.0;
+const LABEL_WIDTH: f32 = 136.0;
 /// The most characters [`LABEL_WIDTH`] is sure to show whole.
 const LABEL_FITS: usize = "Left inner brow height".len();
 
