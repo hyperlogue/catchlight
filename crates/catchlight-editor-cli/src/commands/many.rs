@@ -568,6 +568,7 @@ pub mod fake {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use catchlight_editor_protocol::{BlendMode, ResponseInput, ResponseSource};
 
