@@ -11,8 +11,10 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    Resume an incomplete release before choosing a new version. Draft release
    notes in a temporary directory with a dated version heading, concise
    user-visible bullets with bold lead-ins, and only `New`, `Fixed`, and
-   `Removed` sections (omit empty sections). Preserve existing changelog entries
-   and include the version's compare link.
+   `Removed` sections (omit empty sections). Give each large feature, such as
+   a new editing mode, one bullet for the whole feature and fold its parts
+   into that bullet's sentences. Preserve existing changelog entries and
+   include the version's compare link.
 2. Run `allgather guide`, then use `allgather doc create --request-review`
    to publish the complete proposed `CHANGELOG.md` as a files doc titled
    `Catchlight vX.Y.Z changelog` in the catchlight project and assign the
