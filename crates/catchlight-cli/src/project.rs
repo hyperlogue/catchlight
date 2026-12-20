@@ -163,32 +163,16 @@ pub fn gc(project: &Path) -> Result<Collected, Error> {
     })
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Update {
-    if_revision: u64,
-    #[serde(flatten)]
-    edit: catchlight_project::tuning::TuningEdit,
-}
-
 pub fn tuning(
     path: &Path,
     model: Option<&str>,
     definition: Option<&str>,
-    update: Option<&Path>,
-    preview: bool,
 ) -> Result<serde_json::Value, Error> {
-    use catchlight_project::{Revision, StoreError, tuning};
-    let write = update.is_some() && !preview;
-    let store = if write {
-        ClpFile::open(path).map_err(|e| failed(path)(e.into()))?
-    } else {
-        read(path)?
-    };
-    let (mut project, mut contents) = Project::open(&store).map_err(failed(path))?;
+    let store = read(path)?;
+    let (project, contents) = Project::open(&store).map_err(failed(path))?;
     let mut candidates = contents
         .models
-        .iter_mut()
+        .iter()
         .filter(|(id, _)| model.is_none_or(|m| m == id.as_str()));
     let (Some((id, held)), None) = (candidates.next(), candidates.next()) else {
         return Err(Error::ProjectModel {
@@ -202,64 +186,18 @@ pub fn tuning(
                 .join(", "),
         });
     };
-    let mut current = project.revision();
-    if let Some(file) = update {
-        let bytes = std::fs::read(file).map_err(|source| Error::Io {
-            path: file.into(),
-            source,
-        })?;
-        let update: Update = serde_json::from_slice(&bytes)?;
-        let expected = Revision(update.if_revision);
-        if expected != current {
-            return Err(failed(path)(
-                StoreError::Conflict {
-                    expected,
-                    actual: current,
-                }
-                .into(),
-            ));
-        }
-        tuning::update(held, &store, update.edit).map_err(failed(path))?;
-    }
-    let mut report =
-        serde_json::to_value(tuning::inspect(held, &store, definition).map_err(failed(path))?)?;
+    let inspected = catchlight_project::tuning::inspect(held, &store, definition);
+    let mut report = serde_json::to_value(inspected.map_err(failed(path))?)?;
     report["model"] = id.as_str().into();
-    report["preview"] = preview.into();
-    if write {
-        current = project
-            .save(&store, &contents)
-            .map_err(failed(path))?
-            .revision;
-    }
-    report["revision"] = current.0.into();
+    report["preview"] = false.into();
+    report["revision"] = project.revision().0.into();
     Ok(report)
 }
 
-fn json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
-    let input = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
-    serde_json::from_reader(std::io::BufReader::new(input))
-        .map_err(|e| Error::Scene(format!("{} {e}", path.display())))
-}
-
-pub fn scene(path: &Path, layout: Option<&Path>, check: bool) -> Result<serde_json::Value, Error> {
+pub fn scene(path: &Path, check: bool) -> Result<serde_json::Value, Error> {
     use catchlight_extension_scene::{Layout, Scene};
-    let mut clm = file::read(path)?;
-    let (mut model, _) = file::load(&clm, path)?;
-    if let Some(input) = layout {
-        match json_file::<Option<Layout>>(input)? {
-            None => {
-                model.remove_extension::<Scene>();
-            }
-            Some(value) => {
-                let scene = Scene::new(&model, value).map_err(|e| Error::Scene(e.to_string()))?;
-                *model
-                    .extension_or_default::<Scene>()
-                    .map_err(|e| Error::Scene(e.to_string()))? = scene;
-            }
-        }
-        crate::extension::store::<Scene>(&mut clm, &model)?;
-        file::write(path, &file::encode(&clm, path)?)?;
-    }
+    let clm = file::read(path)?;
+    let (model, _) = file::load(&clm, path)?;
     let value = match model.extension::<Scene>() {
         Ok(s) => s.layout(),
         Err(catchlight_core::extension::ExtensionError::Missing) => Layout::default(),
@@ -299,32 +237,6 @@ fn validate_cast(
     })
     .map_err(|e| Error::Scene(e.to_string()))
 }
-pub fn set_cast(
-    path: &Path,
-    id: &str,
-    input: &Path,
-    expected: u64,
-) -> Result<catchlight_project::SavedCast, Error> {
-    let store = ClpFile::open(path).map_err(|e| failed(path)(e.into()))?;
-    let (mut project, mut contents) = Project::open(&store).map_err(failed(path))?;
-    let revision = contents.casts.get(id).map_or(0, |s| s.revision);
-    if revision != expected {
-        return Err(Error::Scene(format!("cast {id} is at revision {revision}")));
-    }
-    let cast = json_file(input)?;
-    validate_cast(&contents, &cast)?;
-    let result = catchlight_project::SavedCast {
-        revision: revision
-            .checked_add(1)
-            .ok_or_else(|| Error::Scene("cast revision exhausted".into()))?,
-        cast: Some(cast),
-        missing: vec![],
-    };
-    contents.casts.insert(id.into(), result.clone());
-    project.save(&store, &contents).map_err(failed(path))?;
-    Ok(result)
-}
-
 pub fn export_cast(
     path: &Path,
     id: &str,

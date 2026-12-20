@@ -645,6 +645,15 @@ mod tests {
     }
 
     #[test]
+    fn a_blend_mode_is_parsed_by_the_name_it_serializes_as() {
+        for &mode in BlendMode::ALL {
+            let name = serde_json::to_value(mode).unwrap();
+            assert_eq!(BlendMode::from_name(name.as_str().unwrap()), Some(mode));
+        }
+        assert_eq!(BlendMode::from_name("multiply"), None);
+    }
+
+    #[test]
     fn downsample_leaves_an_empty_image_empty() {
         for (w, h) in [(0, 4), (4, 0), (0, 0)] {
             assert_eq!(downsample_box_filter(&[], w, h), (w, h, Vec::new()));

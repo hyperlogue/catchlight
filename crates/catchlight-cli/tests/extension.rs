@@ -1,27 +1,38 @@
-//! `extension` over a real file, and how `patch`, `diff` and `merge` treat it.
+#![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
+
+//! `extension` over a real file, and how `diff`, `extract` and `merge` treat it.
 
 mod common;
 
+use std::path::Path;
+
 use catchlight_cli::fragment;
+use catchlight_core::ExtensionValue;
+use catchlight_core::extension::{Payload, RawExtension};
 use catchlight_core::formats::clm::ClmExtension;
+use catchlight_core::id::ExtensionKey;
 
 fn payload() -> Vec<u8> {
     (0u8..=255).cycle().take(3000).collect()
+}
+
+fn set(path: &Path, key: &str, value: ExtensionValue) {
+    common::edit(path, |model| {
+        model
+            .set_extension(ExtensionKey::new(key).unwrap(), value)
+            .unwrap();
+    });
+}
+
+fn json(text: &str) -> ExtensionValue {
+    ExtensionValue::Json(serde_json::from_str(text).unwrap())
 }
 
 #[test]
 fn get_cannot_write_over_the_model_it_reads() {
     let dir = common::tmp("extension-onto-input");
     let model = common::copy_fixture("welded_seam", &dir);
-    let (code, _, stderr) = common::run(&[
-        "extension",
-        "set",
-        model.to_str().unwrap(),
-        "acme.camera",
-        "--json",
-        "{}",
-    ]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+    set(&model, "acme.camera", json("{}"));
     let before = common::read(&model);
     let (code, _, stderr) = common::run(&[
         "extension",
@@ -37,32 +48,15 @@ fn get_cannot_write_over_the_model_it_reads() {
 }
 
 #[test]
-fn both_kinds_round_trip_through_the_binary() {
+fn both_kinds_are_listed_and_read_back_through_the_binary() {
     let dir = common::tmp("extension-roundtrip");
     let model = common::copy_fixture("welded_seam", &dir);
-    let source = dir.join("thumb.bin");
-    std::fs::write(&source, payload()).unwrap();
-
-    let (code, stdout, stderr) = common::run(&[
-        "extension",
-        "set",
-        model.to_str().unwrap(),
-        "acme.camera",
-        "--json",
-        r#"{"rig":"v2","count":3}"#,
-    ]);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.contains("set"), "{stdout}");
-
-    let (code, _, stderr) = common::run(&[
-        "extension",
-        "set",
-        model.to_str().unwrap(),
+    set(&model, "acme.camera", json(r#"{"rig":"v2","count":3}"#));
+    set(
+        &model,
         "acme.thumb",
-        "--bytes",
-        source.to_str().unwrap(),
-    ]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+        ExtensionValue::Bytes(payload().into()),
+    );
 
     let (code, stdout, _) = common::run(&["extension", "list", model.to_str().unwrap()]);
     assert_eq!(code, 0);
@@ -88,35 +82,17 @@ fn both_kinds_round_trip_through_the_binary() {
     ]);
     assert_eq!(code, 0, "stderr: {stderr}");
     assert_eq!(common::read(&out), payload());
-
-    let loaded = catchlight_core::Model::from_clm_bytes(&common::read(&model)).expect("loads");
-    assert_eq!(loaded.extensions().len(), 2);
-
-    let (code, _, _) = common::run(&["extension", "delete", model.to_str().unwrap(), "acme.thumb"]);
-    assert_eq!(code, 0);
-    let (code, stdout, _) = common::run(&["extension", "list", model.to_str().unwrap()]);
-    assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 1);
-    let (code, _, stderr) =
-        common::run(&["extension", "delete", model.to_str().unwrap(), "acme.thumb"]);
-    assert_eq!(code, 2, "deleting twice is an error");
-    assert!(stderr.contains("acme.thumb"), "{stderr}");
 }
 
 #[test]
 fn a_byte_value_will_not_be_printed() {
     let dir = common::tmp("extension-no-out");
     let model = common::copy_fixture("welded_seam", &dir);
-    let source = dir.join("thumb.bin");
-    std::fs::write(&source, payload()).unwrap();
-    common::run(&[
-        "extension",
-        "set",
-        model.to_str().unwrap(),
+    set(
+        &model,
         "acme.thumb",
-        "--bytes",
-        source.to_str().unwrap(),
-    ]);
+        ExtensionValue::Bytes(payload().into()),
+    );
 
     let (code, stdout, stderr) =
         common::run(&["extension", "get", model.to_str().unwrap(), "acme.thumb"]);
@@ -126,74 +102,12 @@ fn a_byte_value_will_not_be_printed() {
 }
 
 #[test]
-fn a_key_that_is_not_a_vendors_is_refused() {
-    let dir = common::tmp("extension-bad-keys");
-    let model = common::copy_fixture("welded_seam", &dir);
-    for (key, expected) in [
-        ("camera", "dot"),
-        ("catchlight.thing", "catchlight."),
-        ("acme camera", "camera"),
-    ] {
-        let (code, _, stderr) = common::run(&[
-            "extension",
-            "set",
-            model.to_str().unwrap(),
-            key,
-            "--json",
-            "1",
-        ]);
-        assert_eq!(code, 2, "{key} should be refused");
-        assert!(stderr.contains(expected), "{key}: {stderr}");
-    }
-}
-
-#[test]
-fn a_patch_leaves_extensions_byte_identical() {
-    let dir = common::tmp("extension-patch");
-    let model = common::copy_fixture("welded_seam", &dir);
-    let source = dir.join("thumb.bin");
-    std::fs::write(&source, payload()).unwrap();
-    common::run(&[
-        "extension",
-        "set",
-        model.to_str().unwrap(),
-        "acme.thumb",
-        "--bytes",
-        source.to_str().unwrap(),
-    ]);
-    common::run(&[
-        "extension",
-        "set",
-        model.to_str().unwrap(),
-        "acme.camera",
-        "--json",
-        r#"{"rig":"v2"}"#,
-    ]);
-    let before = common::decode(&model);
-
-    let (code, _, stderr) =
-        common::run(&["patch", model.to_str().unwrap(), "node-1", "z_order", "3.5"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
-
-    let after = common::decode(&model);
-    assert_eq!(after.doc.extensions, before.doc.extensions);
-    assert_eq!(after.extensions, before.extensions);
-}
-
-#[test]
 fn diff_renders_a_changed_key_as_one_line() {
     let dir = common::tmp("extension-diff");
     let base = common::copy_fixture("welded_seam", &dir);
     let changed = dir.join("changed.clm");
     std::fs::copy(&base, &changed).unwrap();
-    common::run(&[
-        "extension",
-        "set",
-        changed.to_str().unwrap(),
-        "acme.camera",
-        "--json",
-        r#"{"rig":"v2"}"#,
-    ]);
+    set(&changed, "acme.camera", json(r#"{"rig":"v2"}"#));
 
     let (code, stdout, _) =
         common::run(&["diff", base.to_str().unwrap(), changed.to_str().unwrap()]);
@@ -201,14 +115,7 @@ fn diff_renders_a_changed_key_as_one_line() {
     let lines: Vec<&str> = stdout.lines().filter(|l| l.contains("extension")).collect();
     assert_eq!(lines, vec![r#"+ extension acme.camera: {"rig":"v2"}"#]);
 
-    common::run(&[
-        "extension",
-        "set",
-        base.to_str().unwrap(),
-        "acme.camera",
-        "--json",
-        r#"{"rig":"v1"}"#,
-    ]);
+    set(&base, "acme.camera", json(r#"{"rig":"v1"}"#));
     let (_, stdout, _) = common::run(&["diff", base.to_str().unwrap(), changed.to_str().unwrap()]);
     assert_eq!(
         stdout
@@ -218,16 +125,11 @@ fn diff_renders_a_changed_key_as_one_line() {
         vec![r#"~ extension acme.camera: {"rig":"v1"} -> {"rig":"v2"}"#]
     );
 
-    let source = dir.join("thumb.bin");
-    std::fs::write(&source, payload()).unwrap();
-    common::run(&[
-        "extension",
-        "set",
-        changed.to_str().unwrap(),
+    set(
+        &changed,
         "acme.thumb",
-        "--bytes",
-        source.to_str().unwrap(),
-    ]);
+        ExtensionValue::Bytes(payload().into()),
+    );
     let (_, stdout, _) = common::run(&["diff", base.to_str().unwrap(), changed.to_str().unwrap()]);
     let line = stdout
         .lines()
@@ -243,14 +145,7 @@ fn an_addon_carries_no_extensions() {
     let dir = common::tmp("extension-addon");
     let base = common::copy_fixture("welded_seam", &dir);
     let addon = dir.join("addon.clm");
-    common::run(&[
-        "extension",
-        "set",
-        base.to_str().unwrap(),
-        "acme.camera",
-        "--json",
-        r#"{"rig":"v2"}"#,
-    ]);
+    set(&base, "acme.camera", json(r#"{"rig":"v2"}"#));
 
     let (code, _, stderr) = common::run(&[
         "extract",
@@ -266,7 +161,7 @@ fn an_addon_carries_no_extensions() {
     // Give the fragment one by hand, and merging it is refused by key.
     let mut carrier = cut;
     carrier.doc.extensions.insert(
-        catchlight_core::id::ExtensionKey::new("acme.camera").unwrap(),
+        ExtensionKey::new("acme.camera").unwrap(),
         ClmExtension::Json(serde_json::json!(1)),
     );
     let carrier_path = common::write_clm(&dir, "carrier", &carrier);
@@ -395,64 +290,19 @@ fn get_prints_the_humanoid_mappings_in_their_envelope() {
 }
 
 #[test]
-fn a_maintained_json_value_takes_a_version_and_references_and_round_trips() {
-    let dir = common::tmp("extension-maintained-json");
-    let path = common::copy_fixture("welded_seam", &dir);
-    let model = catchlight_core::Model::from_clm_bytes(&common::read(&path)).unwrap();
-    let param = model.param_ids()[0].to_string();
-    let node = model.root().unwrap().to_string();
-    let refs = serde_json::json!([{"param": param}, {"node": node}]);
-
-    let (code, stdout, stderr) = common::run(&[
-        "extension",
-        "set",
-        path.to_str().unwrap(),
-        "acme.framing",
-        "--version",
-        "3",
-        "--refs",
-        &refs.to_string(),
-        "--json",
-        r#"{"subject": 1}"#,
-    ]);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.contains("set"), "{stdout}");
-    assert!(stderr.is_empty(), "every reference resolves: {stderr}");
-
-    let (code, stdout, _) = common::run(&["extension", "list", path.to_str().unwrap()]);
-    assert_eq!(code, 0);
-    assert_eq!(stdout.trim(), "acme.framing\tmaintained");
-
-    let (code, stdout, stderr) =
-        common::run(&["extension", "get", path.to_str().unwrap(), "acme.framing"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json on stdout");
-    assert_eq!(
-        json,
-        serde_json::json!({"version": 3, "refs": refs, "payload": {"subject": 1}})
-    );
-    let loaded = catchlight_core::Model::from_clm_bytes(&common::read(&path)).unwrap();
-    assert_eq!(loaded.extensions().refs("acme.framing").unwrap().len(), 2);
-}
-
-#[test]
 fn a_maintained_byte_payload_goes_to_out_and_its_envelope_is_printed() {
     let dir = common::tmp("extension-maintained-bytes");
     let path = common::copy_fixture("welded_seam", &dir);
-    let source = dir.join("payload.bin");
-    std::fs::write(&source, payload()).unwrap();
-
-    let (code, _, stderr) = common::run(&[
-        "extension",
-        "set",
-        path.to_str().unwrap(),
+    set(
+        &path,
         "acme.cache",
-        "--version",
-        "1",
-        "--bytes",
-        source.to_str().unwrap(),
-    ]);
-    assert_eq!(code, 0, "stderr: {stderr}");
+        ExtensionValue::Maintained(RawExtension {
+            version: 1,
+            refs: Vec::new(),
+            payload: Payload::Bytes(payload().into()),
+        }),
+    );
+
     let (code, stdout, _) = common::run(&["extension", "list", path.to_str().unwrap()]);
     assert_eq!(code, 0);
     assert_eq!(stdout.trim(), "acme.cache\tmaintained\t3000");
@@ -478,72 +328,4 @@ fn a_maintained_byte_payload_goes_to_out_and_its_envelope_is_printed() {
     assert_eq!(json["refs"], serde_json::json!([]));
     assert_eq!(json["size"], 3000);
     assert_eq!(json["hash"].as_str().unwrap().len(), 64);
-}
-
-#[test]
-fn an_unresolved_reference_is_kept_and_warned_about() {
-    let dir = common::tmp("extension-maintained-dangling");
-    let path = common::copy_fixture("welded_seam", &dir);
-    let refs = r#"[{"param": "ghost"}, {"slot": ["nowhere", "slot-1"]}]"#;
-
-    let (code, _, stderr) = common::run(&[
-        "extension",
-        "set",
-        path.to_str().unwrap(),
-        "acme.framing",
-        "--version",
-        "1",
-        "--refs",
-        refs,
-        "--json",
-        "{}",
-    ]);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(
-        stderr.contains("catchlight/dangling-reference") && stderr.contains("ghost"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("nowhere"), "{stderr}");
-    let loaded = catchlight_core::Model::from_clm_bytes(&common::read(&path)).unwrap();
-    assert_eq!(loaded.extensions().refs("acme.framing").unwrap().len(), 2);
-}
-
-#[test]
-fn a_maintained_value_is_refused_a_reserved_key_and_malformed_references() {
-    let dir = common::tmp("extension-maintained-refused");
-    let path = common::copy_fixture("welded_seam", &dir);
-    let before = common::read(&path);
-    for (key, refs, want) in [
-        ("catchlight.humanoid", "[]", "catchlight."),
-        ("acme.framing", r#"[{"bone": "x"}]"#, "--refs"),
-        ("acme.framing", r#"{"param": "x"}"#, "--refs"),
-    ] {
-        let (code, _, stderr) = common::run(&[
-            "extension",
-            "set",
-            path.to_str().unwrap(),
-            key,
-            "--version",
-            "1",
-            "--refs",
-            refs,
-            "--json",
-            "{}",
-        ]);
-        assert_eq!(code, 2, "{key} {refs} should be refused");
-        assert!(stderr.contains(want), "{key} {refs}: {stderr}");
-    }
-    let (code, _, stderr) = common::run(&[
-        "extension",
-        "set",
-        path.to_str().unwrap(),
-        "acme.framing",
-        "--refs",
-        "[]",
-        "--json",
-        "{}",
-    ]);
-    assert_eq!(code, 2, "--refs needs --version");
-    assert!(stderr.contains("--version"), "{stderr}");
-    assert_eq!(common::read(&path), before, "a refusal writes nothing");
 }

@@ -142,6 +142,19 @@ fn combined_extreme_and_intermediate_inputs_keep_one_width_budget() {
     }
 }
 
+/// The structure-level reader and writer, which work without a Model, keep
+/// the paired width fields too.
+#[test]
+fn the_file_reader_and_writer_keep_the_width_fields() {
+    let f = Fixture::new();
+    let encoded = f.model.to_clm_bytes().unwrap();
+    let file = catchlight_core::formats::clm::decode(&encoded).unwrap();
+    let rewritten = file.encode().unwrap();
+    assert_eq!(rewritten, encoded);
+    let reopened = Model::from_clm_bytes(&rewritten).unwrap();
+    assert!(f.model.authored_eq(&reopened).unwrap());
+}
+
 #[test]
 fn neutral_width_is_exactly_inactive_and_the_recipe_round_trips() {
     let f = Fixture::new();

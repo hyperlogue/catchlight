@@ -987,9 +987,23 @@ fn a_control_and_an_expression_move_the_evaluated_model() {
         assert_eq!(code, 0, "{args:?}: {stderr}");
         stdout
     };
-    run(&["humanoid", "map", p, "mouth_open", "param-0"]);
-    run(&["expression", "set", p, "aa", "--control", "mouth_open=1"]);
-    run(&["viseme", "set", p, "aa", "--control", "mouth_open=1"]);
+    common::edit(&path, |model| {
+        use catchlight_extension_expressions::{Group, authoring};
+        use catchlight_extension_humanoid::authoring::{ControlNames, map};
+        let names = ControlNames::StandardOnly;
+        map(
+            model,
+            "mouth_open",
+            &ParamId::new("param-0").unwrap(),
+            None,
+            names,
+        )
+        .unwrap();
+        for group in [Group::Expression, Group::Viseme] {
+            let open = vec![ExpressionSetting::control("mouth_open", 1.0)];
+            authoring::set(model, group, "aa", open, names).unwrap();
+        }
+    });
     let bounds = |extra: &[&str]| -> Value {
         let mut args = vec!["bounds", p, "--motion-responses", "off"];
         args.extend(extra);

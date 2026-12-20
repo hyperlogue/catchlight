@@ -1257,9 +1257,11 @@ pub fn validate_weights(
 }
 fn input_error(e: InputError) -> Error {
     match e {
-        InputError::NoMappings => bad(format!("{e}; map one with `catchlight-cli humanoid map`")),
+        InputError::NoMappings => bad(format!(
+            "{e}; map one with `catchlight-editor-cli humanoid map`"
+        )),
         InputError::NoMembers(group) => bad(format!(
-            "{e}; add one with `catchlight-cli {} set`",
+            "{e}; add one with `catchlight-editor-cli {} set`",
             group.noun()
         )),
         InputError::MembersUnreadable(source) => Error::Extension {

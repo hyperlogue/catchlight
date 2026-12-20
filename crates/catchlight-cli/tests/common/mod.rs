@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
+use catchlight_core::Model;
 use catchlight_core::formats::clm::{self, ClmFile};
 
 pub fn models_dir() -> PathBuf {
@@ -77,6 +78,13 @@ pub fn write_clm(dir: &Path, name: &str, file: &ClmFile) -> PathBuf {
     let bytes = clm::encode(&file.doc, &file.textures, &file.extensions).expect("encode");
     std::fs::write(&path, bytes).expect("write");
     path
+}
+
+/// Changes the model at `path` through the library and writes it back.
+pub fn edit(path: &Path, change: impl FnOnce(&mut Model)) {
+    let mut model = Model::from_clm_bytes(&read(path)).expect("load");
+    change(&mut model);
+    std::fs::write(path, model.to_clm_bytes().expect("encode")).expect("write");
 }
 
 pub const fn bin() -> &'static str {

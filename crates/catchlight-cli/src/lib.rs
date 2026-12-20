@@ -5,8 +5,9 @@
 //!   `catchlight-editor-server`, or their clients; an `xtask` test enforces it.
 //! - File operations never decode an image; texture bytes move verbatim.
 //! - Re-encoding an unchanged structure is byte-identical.
-//! - Writes are atomic, and `patch` rebuilds the Model before writing so a
-//!   patch that breaks a load-time invariant is refused, not saved.
+//! - Writes are atomic.
+//! - It never authors a character: changes to a model go through the editor
+//!   host.
 
 pub mod clip;
 pub mod diff;
@@ -16,12 +17,10 @@ pub mod file;
 pub mod fragment;
 pub mod humanoid;
 pub mod migrate;
-pub mod patch;
 pub mod poses;
 pub mod project;
 pub mod render;
 pub mod storage;
-pub mod texture;
 
 use std::path::PathBuf;
 
@@ -170,41 +169,6 @@ pub enum Error {
         id: String,
     },
     #[error(
-        "{} carries both a node and a param with the id {id:?}; say which with --node or --param",
-        .path.display()
-    )]
-    AmbiguousId { path: PathBuf, id: String },
-    #[error("{owner} has no field {field:?}; it has: {}", .known.join(", "))]
-    NoSuchField {
-        owner: String,
-        field: String,
-        known: Vec<&'static str>,
-    },
-    #[error("{field} takes {expected}, not {value:?}")]
-    BadValue {
-        field: String,
-        expected: String,
-        value: String,
-    },
-    #[error("that patch would make {} unloadable: {source}", .path.display())]
-    PatchBreaksFile {
-        path: PathBuf,
-        #[source]
-        source: LoadError,
-    },
-    #[error("{} did not load before the patch either: {source}", .path.display())]
-    AlreadyBroken {
-        path: PathBuf,
-        #[source]
-        source: LoadError,
-    },
-    #[error(
-        "{} is not an image this format stores: its bytes carry no PNG or TGA signature and its \
-         extension is not .png or .tga",
-        .path.display()
-    )]
-    UnknownImageEncoding { path: PathBuf },
-    #[error(
         "node {node:?} has no parent, so cutting it out yields a complete model rather than an \
          addon; extract its children instead"
     )]
@@ -234,11 +198,6 @@ pub enum Error {
          bytes to a terminal"
     )]
     BytesNeedAFile { key: String },
-    #[error(
-        "extension key {key:?} starts with {prefix:?}, which is catchlight's own; a vendor key \
-         names its vendor first"
-    )]
-    ReservedExtension { key: String, prefix: &'static str },
     #[error(transparent)]
     Register(#[from] catchlight_core::extension::RegisterError),
     #[error("extension {key:?} cannot be read by this build: {why}")]
@@ -252,44 +211,12 @@ pub enum Error {
         #[source]
         source: catchlight_core::extension::ExtensionError,
     },
-    #[error("extension {key:?} {holds}, which this command does not write")]
-    Unwritable { key: String, holds: &'static str },
     #[error(
         "{} holds a plain value under {key:?} where this build expects the extension's \
          maintained data, so it cannot be edited here",
         .path.display()
     )]
     NotMaintained { path: PathBuf, key: String },
-    #[error(
-        "{} maps no control {control:?}; `catchlight-cli humanoid list` shows its mappings",
-        .path.display()
-    )]
-    NotMapped { path: PathBuf, control: String },
-    #[error(
-        "{} has no {noun} {name:?}; `catchlight-cli {noun} list` shows its {noun}s",
-        .path.display()
-    )]
-    NoSuchExpression {
-        path: PathBuf,
-        noun: &'static str,
-        name: String,
-    },
-    #[error(
-        "{} has no clip named {name:?}; `catchlight-cli clip list` shows its clips",
-        .path.display()
-    )]
-    NoSuchClip { path: PathBuf, name: String },
-    #[error(
-        "{name:?} is not a standard humanoid control{}; `catchlight-cli humanoid controls` \
-         lists them, and --nonstandard keeps a name outside the list",
-        .nearest.map_or_default(|n| format!(" (did you mean {n:?}?)"))
-    )]
-    NonstandardControl {
-        name: String,
-        nearest: Option<&'static str>,
-    },
-    #[error("{problem}; --nonstandard keeps one word outside the standard")]
-    NonstandardMark { problem: String },
     /// Every in-memory edit names an already-checked node, so this is a bug.
     #[error("editing the model in memory failed: {0}")]
     Model(#[from] ModelError),

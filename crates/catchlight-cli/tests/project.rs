@@ -217,13 +217,12 @@ fn a_project_open_for_writing_can_be_read_but_not_cleaned() {
 }
 
 #[test]
-fn tuning_edits_and_rebases_share_one_guarded_project_revision() {
+fn tuning_reports_the_controls_and_one_definition_in_full() {
     use catchlight_core::Model;
     use catchlight_project::tuning::{self, Control, Property, Sample, Target, TuningDefinition};
     use serde_json::json;
     let dir = tmp("project-tuning");
     let path = dir.join("model.clp");
-    let patch = dir.join("update.json");
     let mut contents = catchlight_project::Contents::of("actor", Model::new());
     let held = contents.models.values_mut().next().unwrap();
     let property = Property::Translation(held.model.root().unwrap().clone());
@@ -236,16 +235,17 @@ fn tuning_edits_and_rebases_share_one_guarded_project_revision() {
             default: 0.,
         },
         targets: vec![Target {
-            property: property.clone(),
+            property,
             samples: vec![Sample::Numbers(vec![0., 0.]), Sample::Numbers(vec![4., 2.])],
         }],
     };
     tuning::install(held, vec![def], ().into()).unwrap();
     Project::create(&ClpFile::create(&path).unwrap(), &contents).unwrap();
+
     let (code, stdout, stderr) = project("tuning", &[&path]);
     assert_eq!(code, 0, "{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let revision = report["revision"].as_u64().unwrap();
+    assert!(report["revision"].as_u64().is_some(), "{report}");
     let (code, stdout, stderr) = run(&[
         "project".as_ref(),
         "tuning".as_ref(),
@@ -259,59 +259,4 @@ fn tuning_edits_and_rebases_share_one_guarded_project_revision() {
         inspected["definition"]["targets"][0]["samples"][1],
         json!({"numbers":[4.,2.]})
     );
-    let request = json!({"if_revision":revision,
-        "edits":[[property,{"numbers":[1.,0.]}]],
-        "keep_offsets":["move"],"selections":{"move":{"slider":0.5}}});
-    let update = |value: &serde_json::Value| {
-        std::fs::write(&patch, serde_json::to_vec(value).unwrap()).unwrap();
-        run(&[
-            "project".as_ref(),
-            "tuning".as_ref(),
-            path.as_os_str(),
-            "--update".as_ref(),
-            patch.as_os_str(),
-        ])
-    };
-    std::fs::write(&patch, serde_json::to_vec(&request).unwrap()).unwrap();
-    let (code, stdout, stderr) = run(&[
-        "project".as_ref(),
-        "tuning".as_ref(),
-        path.as_os_str(),
-        "--update".as_ref(),
-        patch.as_os_str(),
-        "--preview".as_ref(),
-    ]);
-    assert_eq!(code, 0, "{stderr}");
-    let preview: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(preview["revision"], revision);
-    assert_eq!(
-        preview["tuning"]["selections"]["move"],
-        json!({"slider":0.5})
-    );
-    assert_ne!(
-        update(&json!({"if_revision":revision, "selection":{"move":null}})).0,
-        0
-    );
-    let (code, stdout, stderr) = update(&request);
-    assert_eq!(code, 0, "{stderr}");
-    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(report["revision"], revision + 1);
-    assert_eq!(report["conflicts"], json!([]));
-    assert_eq!(
-        report["tuning"]["selections"]["move"],
-        json!({"slider":0.5})
-    );
-    assert_ne!(update(&request).0, 0);
-    let position = || {
-        let (_, contents) = Project::open(&ClpFile::open_read_only(&path).unwrap()).unwrap();
-        property
-            .capture(&contents.models.values().next().unwrap().model)
-            .unwrap()
-    };
-    assert_eq!(position(), Sample::Numbers(vec![3., 1.]));
-    assert_eq!(
-        update(&json!({"if_revision":revision+1,"selections":{"move":null}})).0,
-        0
-    );
-    assert_eq!(position(), Sample::Numbers(vec![1., 0.]));
 }
