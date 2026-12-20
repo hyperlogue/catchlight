@@ -11,6 +11,7 @@ use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
 use crate::ops::{par, pil};
 use crate::repair::Clothing;
+use crate::rig::sway_map::Maps;
 use crate::rig::{arm_front, compact, motion_fit, mouth_follow};
 use crate::rigmeasure::hair_parts;
 use crate::standard;
@@ -162,7 +163,7 @@ fn samples(model: &Model, patches: Vec<ModelPatch>) -> Result<Vec<Target>> {
     Ok(targets)
 }
 
-fn hair_choices(base: &Model, model: &Model) -> Result<Option<TuningDefinition>> {
+fn hair_choices(base: &Model, model: &Model, maps: &Maps) -> Result<Option<TuningDefinition>> {
     let parts = hair_parts(model);
     if parts.is_empty() {
         return Ok(None);
@@ -181,6 +182,7 @@ fn hair_choices(base: &Model, model: &Model) -> Result<Option<TuningDefinition>>
                 &mut candidate,
                 amplitude * motion_fit::DEFAULT_AMPLITUDE,
                 damping * motion_fit::DEFAULT_DAMPING,
+                maps,
             )?;
             standard::author(&mut candidate)?;
             standard::move_to_controls(&mut candidate)?;
@@ -253,14 +255,15 @@ pub fn create(
     name: String,
     base: Model,
     tune_hair: bool,
+    maps: &Maps,
     clothing: Clothing,
 ) -> Result<ProjectModel> {
     let hair_source = tune_hair.then(|| base.clone());
-    let mut model = crate::pipeline::assemble(base, tune_hair)?;
+    let mut model = crate::pipeline::assemble(base, tune_hair, maps)?;
     standard::move_to_controls(&mut model)?;
     let mut definitions = Vec::new();
     if let Some(source) = hair_source {
-        definitions.extend(hair_choices(&source, &model)?);
+        definitions.extend(hair_choices(&source, &model, maps)?);
     }
     definitions.extend(mouth(&model)?);
     definitions.extend(clothes(&model, clothing)?);
@@ -286,7 +289,7 @@ mod tests {
     #[test]
     fn tuning_survives_saving_and_resets_to_the_same_export() {
         let rig = hair(0.1, 0.02).unwrap();
-        let model = create("test".into(), rig, true, Clothing::new()).unwrap();
+        let model = create("test".into(), rig, true, &Maps::default(), Clothing::new()).unwrap();
         let before = model.model.to_clm_bytes().unwrap();
         let store = MemoryStore::new();
         Project::create(&store, &Contents::from(model)).unwrap();
@@ -344,6 +347,7 @@ mod tests {
             "test".into(),
             Model::from_clm_file(&file).unwrap(),
             false,
+            &Maps::default(),
             clothing.clone(),
         )
         .unwrap();
@@ -361,6 +365,7 @@ mod tests {
             "test".into(),
             Model::from_clm_file(&file).unwrap(),
             false,
+            &Maps::default(),
             clothing,
         )
         .unwrap();

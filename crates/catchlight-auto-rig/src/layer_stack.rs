@@ -37,6 +37,7 @@ struct Piece {
     file: String,
     drawn: Option<String>,
     hair_depth: Option<String>,
+    hair_sway: Option<String>,
     tag: Option<String>,
     place: Place,
     opacity: Option<f64>,
@@ -102,6 +103,7 @@ impl Character {
         let mut layers = Vec::new();
         let mut originals = BTreeMap::new();
         let mut depths = Vec::new();
+        let mut sways = Vec::new();
         let mut texture = |key: &str| {
             let data = read(key)?;
             let (rows, cols) = pil::shape(&data)?;
@@ -132,6 +134,9 @@ impl Character {
             let image = texture(&piece.file)?;
             if let Some(key) = piece.hair_depth {
                 depths.push((name.clone(), key));
+            }
+            if let Some(key) = piece.hair_sway {
+                sways.push((name.clone(), key));
             }
             let mut layer = Layer::new(name, piece.place, image);
             if let Some(tag) = piece.tag {
@@ -209,6 +214,9 @@ impl Character {
         };
         for (name, key) in depths {
             character = character.with_hair_depth(&name, &read(&key)?)?;
+        }
+        for (name, key) in sways {
+            character = character.with_hair_sway(&name, &read(&key)?)?;
         }
         Ok(character.with_clothing(clothing))
     }
@@ -598,6 +606,45 @@ mod tests {
         assert!(missing.contains("absent"), "{missing}");
         let stretched = turned("front hair", Some("wrong")).unwrap_err().to_string();
         assert!(stretched.contains("proportions"), "{stretched}");
+    }
+
+    #[test]
+    fn a_hair_sway_map_named_in_the_manifest_reaches_the_character() {
+        let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
+        let mut textures = BTreeMap::new();
+        let mut layers = Vec::new();
+        for layer in complete(crate::rig::frame::tests::portrait().layers) {
+            textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
+            layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+        }
+        let lock = Rgba8::new(60, 120, [35, 30, 50, 255]);
+        textures.insert("lock".into(), pil::encode_png(&lock).unwrap());
+        let ramp = Rgba8::from_fn(15, 30, |y, _| {
+            let grey = (y * 255 / 14) as u8;
+            [grey, grey, grey, 255]
+        });
+        textures.insert("ramp".into(), pil::encode_png(&ramp).unwrap());
+        let wrong = Rgba8::new(30, 30, [0, 0, 0, 255]);
+        textures.insert("wrong".into(), pil::encode_png(&wrong).unwrap());
+        let read = |sway: &str| {
+            let mut layers = layers.clone();
+            let place = [90, 10, 120, 60];
+            layers.push(json!({"name":"front hair","file":"lock","place":place,"hair_sway":sway}));
+            let layout = json!({"world":[300,400],"layers":layers}).to_string();
+            Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+        };
+        let character = read("ramp").unwrap();
+        assert_eq!(
+            character.hair_sway.keys().collect::<Vec<_>>(),
+            ["front hair"]
+        );
+        let missing = read("absent").unwrap_err().to_string();
+        assert!(missing.contains("absent"), "{missing}");
+        let stretched = read("wrong").unwrap_err().to_string();
+        assert!(
+            stretched.contains("hair sway must have the proportions"),
+            "{stretched}"
+        );
     }
 
     #[test]

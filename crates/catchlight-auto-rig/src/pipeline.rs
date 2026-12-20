@@ -9,12 +9,16 @@ use crate::headgraph;
 use crate::rig::build::{Rig, document};
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
-use crate::rig::fits::{fit_hair, fit_mouth};
+use crate::rig::fits::{fit_hair_with, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
 use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
-use crate::rig::layers::{Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face};
+use crate::rig::layers::{
+    HairPiece, Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face,
+};
+use crate::rig::motion_fit::{DEFAULT_AMPLITUDE, DEFAULT_DAMPING};
+use crate::rig::sway_map::{self, Maps};
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -47,6 +51,7 @@ pub struct Character {
     head: Option<FittedHead>,
     tuning: Vec<Override>,
     hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
+    pub(crate) hair_sway: std::collections::BTreeMap<String, sway_map::Map>,
     pub(crate) pictures: ExpressionPictures,
     clothing: crate::Clothing,
 }
@@ -94,6 +99,7 @@ impl Character {
             head: None,
             tuning: Vec::new(),
             hair_depth: Default::default(),
+            hair_sway: Default::default(),
             pictures: ExpressionPictures::default(),
             clothing: crate::Clothing::new(),
         })
@@ -125,26 +131,63 @@ impl Character {
     /// Black is behind the skull, mid-grey is at its centre, white is in
     /// front. The alpha channel is confidence in this override.
     pub fn with_hair_depth(mut self, name: &str, png: &[u8]) -> Result<Self> {
+        let hair = |layer: &crate::rig::layers::Layer| {
+            HairPiece::of(layer).is_some() || layer.tag == "headwear"
+        };
+        let (layer, map) = self.hair_map(name, png, "hair depth", hair)?;
+        let key = layer.name.clone();
+        match map.map(|map| crate::rig::hair_depth::Guide::new(layer, &map, self.anchors.rx)) {
+            Some(guide) => self.hair_depth.insert(key, guide),
+            None => self.hair_depth.remove(&key),
+        };
+        Ok(self)
+    }
+
+    /// Place a hair sway PNG of any resolution over an individual hair
+    /// layer. Black is held to the head, white is the free tip, and greys
+    /// between say how far along the lock the hair is. The alpha channel
+    /// is confidence in this override.
+    pub fn with_hair_sway(mut self, name: &str, png: &[u8]) -> Result<Self> {
+        let hair = |layer: &crate::rig::layers::Layer| {
+            HairPiece::of(layer).is_some() && layer.tag != "headwear"
+        };
+        let (layer, map) = self.hair_map(name, png, "hair sway", hair)?;
+        let key = layer.name.clone();
+        match map.map(|map| sway_map::Map::new(layer, &map, self.anchors.rx)) {
+            Some(map) => self.hair_sway.insert(key, map),
+            None => self.hair_sway.remove(&key),
+        };
+        Ok(self)
+    }
+
+    /// The hair layer called `name` and its grey map, or `None` for a map
+    /// that is transparent throughout.
+    fn hair_map(
+        &self,
+        name: &str,
+        png: &[u8],
+        what: &str,
+        hair: impl Fn(&crate::rig::layers::Layer) -> bool,
+    ) -> Result<(&crate::rig::layers::Layer, Option<crate::grid::Rgba8>)> {
         use crate::ops::pil;
-        use crate::rig::layers::HairPiece;
 
         let layer = self
             .stack
             .layers
             .iter()
             .find(|l| {
-                (HairPiece::of(l).is_some() || l.tag == "headwear")
+                hair(l)
                     && l.tag != "hair-shadow"
                     && (l.name == name || l.name.replace(' ', "-") == name)
             })
             .ok_or_else(|| RigError::Source(format!("no hair layer named {name:?}")))?;
         let (rows, cols) = pil::shape(png)?;
-        small_enough((rows, cols), "hair depth")?;
+        small_enough((rows, cols), what)?;
         let [_, _, width, height] = layer.place;
         // A map made in another frame would stretch over the layer.
         if (rows as f64 * width - cols as f64 * height).abs() > width.max(height) {
             return Err(RigError::Source(format!(
-                "hair depth must have the proportions of {name}"
+                "{what} must have the proportions of {name}"
             )));
         }
         let map = pil::decode_rgba(png)?;
@@ -154,16 +197,11 @@ impl Character {
             .any(|&[r, g, b, a]| a != 0 && (r != g || g != b))
         {
             return Err(RigError::Source(format!(
-                "expected grayscale hair depth for {name}"
+                "expected grayscale {what} for {name}"
             )));
         }
-        if map.data().iter().any(|p| p[3] != 0) {
-            let map = crate::rig::hair_depth::Guide::new(layer, &map, self.anchors.rx);
-            self.hair_depth.insert(layer.name.clone(), map);
-        } else {
-            self.hair_depth.remove(&layer.name);
-        }
-        Ok(self)
+        let painted = map.data().iter().any(|p| p[3] != 0);
+        Ok((layer, painted.then_some(map)))
     }
 
     /// Fits the head's turn and nod to a head graph, the picture
@@ -323,16 +361,18 @@ impl Character {
     ) -> Result<catchlight_project::ProjectModel> {
         let clothing = std::mem::take(&mut self.clothing);
         let tune_hair = self.tune_hair;
-        crate::tuning::create(name.into(), self.base(guides)?, tune_hair, clothing)
+        let (base, maps) = self.base(guides)?;
+        crate::tuning::create(name.into(), base, tune_hair, &maps, clothing)
     }
 
     /// The model with its visemes still written as param settings.
     fn assemble(self, guides: &ExpressionGuides) -> Result<Model> {
         let tune_hair = self.tune_hair;
-        assemble(self.base(guides)?, tune_hair)
+        let (base, maps) = self.base(guides)?;
+        assemble(base, tune_hair, &maps)
     }
 
-    fn base(self, guides: &ExpressionGuides) -> Result<Model> {
+    fn base(self, guides: &ExpressionGuides) -> Result<(Model, Maps)> {
         guides.check()?;
         let mut rig = if let Some(head) = self.head {
             drop(self.stack);
@@ -352,17 +392,19 @@ impl Character {
             Rig::tuned(&stack, Some(guides), &self.tuning)?
         };
         rig.hair_depth = self.hair_depth;
-        let mut model = Model::from_clm_file(&document(&rig)?)?;
+        let file = document(&rig)?;
+        let maps = Maps::resolve(&self.hair_sway, &rig.stack, &file);
+        let mut model = Model::from_clm_file(&file)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
         crate::standard::mark_body(&mut model, crate::standard::Waypoints::of(&rig))?;
         crate::standard::name_arm_copies(&mut model)?;
-        Ok(model)
+        Ok((model, maps))
     }
 }
 
-pub fn assemble(mut model: Model, tune_hair: bool) -> Result<Model> {
+pub fn assemble(mut model: Model, tune_hair: bool, maps: &Maps) -> Result<Model> {
     if tune_hair {
-        fit_hair(&mut model)?;
+        fit_hair_with(&mut model, DEFAULT_AMPLITUDE, DEFAULT_DAMPING, maps)?;
     }
     crate::standard::author(&mut model)?;
     Ok(model)
@@ -468,6 +510,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_hair_sway_map_reaches_the_part_the_hair_fit_moves() {
+        use crate::grid::Rgba8;
+        use crate::rig::layers::Layer;
+        use crate::rigmeasure::hair_parts;
+        use catchlight_core::NodeId;
+
+        let mut stack = character();
+        let index = stack.position("front hair").unwrap();
+        stack.layers[index] = Layer::new(
+            "front hair",
+            [90., 20., 120., 100.],
+            Rgba8::new(50, 60, [55, 70, 80, 255]),
+        );
+        let mut shadow = Layer::new(
+            "hair shadow",
+            [100., 30., 100., 40.],
+            Rgba8::new(20, 50, [20, 20, 30, 120]),
+        );
+        shadow.tag = "hair-shadow".into();
+        stack.layers.insert(index, shadow);
+        let stack = Stack::new(stack.world, stack.layers);
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let base = Character::from_stack(stack, reference, false).unwrap();
+        let map = |h, w, colour| pil::encode_png(&Rgba8::new(h, w, colour)).unwrap();
+        let grey = map(50, 60, [90, 90, 90, 255]);
+        let refused = |layer: &str, png: &[u8]| {
+            let error = base.clone().with_hair_sway(layer, png).unwrap_err();
+            error.to_string()
+        };
+        assert!(refused("face", &grey).contains("no hair layer"));
+        assert!(refused("hair-shadow", &map(20, 50, [90, 90, 90, 255])).contains("no hair layer"));
+        let coloured = refused("front-hair", &map(50, 60, [1, 50, 70, 255]));
+        assert!(coloured.contains("grayscale hair sway"), "{coloured}");
+        let stretched = refused("front-hair", &map(60, 60, [90, 90, 90, 255]));
+        assert!(
+            stretched.contains("hair sway must have the proportions"),
+            "{stretched}"
+        );
+        let mapped = base.clone().with_hair_sway("front-hair", &grey).unwrap();
+        assert!(mapped.hair_sway.contains_key("front hair"));
+        let cleared = mapped
+            .clone()
+            .with_hair_sway("front hair", &map(50, 60, [0; 4]));
+        assert!(cleared.unwrap().hair_sway.is_empty());
+
+        let guides = mapped.guides(&ExpressionArt::default()).unwrap();
+        let (model, maps) = mapped.base(&guides).unwrap();
+        let part = NodeId::new("front-hair").unwrap();
+        let texture = maps.get(&part).unwrap();
+        assert!(texture.trust.data().iter().all(|&t| t == 255));
+        assert!(hair_parts(&model).contains(&part));
     }
 
     #[test]

@@ -45,6 +45,17 @@ rest transparent. The rig smooths details smaller than a mesh cell and eases
 each patch into the surrounding hair. A layer without a map keeps its
 inferred depth.
 
+The rig also guesses which hair is held to the head and which hangs free.
+To tell it instead, set `hair_sway` on a hair layer in `layers.json` to the
+key of a grayscale RGBA PNG, or call `Character::with_hair_sway`. The map
+covers the layer's `place` and may have any resolution. Black is held to the
+head and does not sway, white is the free tip and sways the most, and
+intermediate grays say how far along the lock the hair is. Paint a smooth
+ramp from where the hair is held to its tip: a hard edge between black and
+white tears the hair. Alpha controls how much to trust the map; where it is
+transparent the rig keeps its own guess. The map decides how much hair
+sways, not the direction its locks hang.
+
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with
 `Character::guides` and reuse it with `build_with_guides` on clones of that
@@ -59,7 +70,7 @@ paint order. Each layer has a unique `name`, a `file` key, `place` in drawing
 pixels (left, top, width, height), and optional `tag`, `opacity`, `blend` and
 `masks` naming other layers. A cleaned garment may supply `drawn`, the key of
 its original PNG with the same dimensions and alpha. A hair layer may supply
-`hair_depth`, described above.
+`hair_depth` and `hair_sway`, described above.
 
 Name the pieces from this list, where `*` is `l` or `r`, the character's own
 left or right:

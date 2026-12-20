@@ -3,6 +3,7 @@ use catchlight_core::Model;
 use super::expr::Hole;
 use super::expression_guides::MouthGuide;
 use super::motion_fit::{self, DEFAULT_AMPLITUDE, DEFAULT_DAMPING, combined_folds};
+use super::sway_map::Maps;
 use super::{hair_sway, mouth_follow, speech};
 use crate::error::Result;
 use crate::rigmeasure::{hair_folds, hair_parts};
@@ -18,18 +19,18 @@ pub fn fit_mouth(model: &mut Model, drawn: Option<(&MouthGuide, &Hole)>) -> Resu
 }
 
 pub fn fit_hair(model: &mut Model) -> Result<()> {
-    fit_hair_with(model, DEFAULT_AMPLITUDE, DEFAULT_DAMPING)
+    fit_hair_with(model, DEFAULT_AMPLITUDE, DEFAULT_DAMPING, &Maps::default())
 }
 
 /// Fit a fresh copy of the pre-fit model for each variation.
-pub fn fit_hair_with(model: &mut Model, amplitude: f64, damping: f64) -> Result<()> {
+pub fn fit_hair_with(model: &mut Model, amplitude: f64, damping: f64, maps: &Maps) -> Result<()> {
     if !amplitude.is_finite() || amplitude < 0.0 || !damping.is_finite() || damping <= 0.0 {
         return Err(crate::RigError::Rig(
             "expected finite nonnegative amplitude and positive damping".into(),
         ));
     }
     let mut fitted = model.clone();
-    if hair_sway::fit(&mut fitted, amplitude, damping)?.is_none() {
+    if hair_sway::fit(&mut fitted, amplitude, damping, maps)?.is_none() {
         fit_spines(&mut fitted, amplitude, damping)?;
     }
     motion_fit::fit_drive(&mut fitted)?;
@@ -82,7 +83,7 @@ mod tests {
         for amplitude in [DEFAULT_AMPLITUDE, 6.0] {
             let mut spines = hair(1.4, 0.05).unwrap();
             spines.delete_node(&node("face").unwrap()).unwrap();
-            fit_hair_with(&mut spines, amplitude, DEFAULT_DAMPING).unwrap();
+            fit_hair_with(&mut spines, amplitude, DEFAULT_DAMPING, &Maps::default()).unwrap();
             assert_eq!(hair_responses(&spines).len(), 2);
             assert!(!folds(&spines));
         }
@@ -92,8 +93,23 @@ mod tests {
     fn custom_damping_reaches_the_original_strands_without_painted_chains() {
         let mut model = hair(0.1, 0.02).unwrap();
         model.delete_node(&node("face").unwrap()).unwrap();
-        fit_hair_with(&mut model, DEFAULT_AMPLITUDE, 1.5).unwrap();
+        fit_hair_with(&mut model, DEFAULT_AMPLITUDE, 1.5, &Maps::default()).unwrap();
         assert_eq!(hair_responses(&model)[1].2.damping_ratio, 0.75);
+    }
+
+    #[test]
+    fn no_sway_maps_fit_the_hair_as_before() {
+        let mut plain = hair(0.1, 0.02).unwrap();
+        let mut empty = plain.clone();
+        fit_hair(&mut plain).unwrap();
+        fit_hair_with(
+            &mut empty,
+            DEFAULT_AMPLITUDE,
+            DEFAULT_DAMPING,
+            &Maps::default(),
+        )
+        .unwrap();
+        assert_eq!(plain.to_clm_bytes().unwrap(), empty.to_clm_bytes().unwrap());
     }
 
     #[test]

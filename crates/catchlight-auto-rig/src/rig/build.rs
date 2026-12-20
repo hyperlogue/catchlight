@@ -2436,7 +2436,7 @@ mod tests {
         stack.layers[front] = solid("front hair", [90., 20., 120., 90.]);
         let rig = Rig::new(&stack, None).unwrap();
         let mut model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
-        crate::rig::hair_sway::install(&mut model, 1., 1.).unwrap();
+        crate::rig::hair_sway::install(&mut model, 1., 1., &Default::default()).unwrap();
         let parts = ["face", "front-hair", "back-hair"].map(|id| NodeId::new(id).unwrap());
         let rest = geometry(&model, &[], &parts).unwrap();
         let probes = [dvec2(0., 145.), dvec2(-20., 97.), dvec2(20., 97.)];
@@ -2500,7 +2500,7 @@ mod tests {
 
         // The painted chain fit replaces the strand responses, but the
         // cheek locks must stay planted even as the new springs settle.
-        crate::rig::hair_sway::install(&mut model, 1., 1.).unwrap();
+        crate::rig::hair_sway::install(&mut model, 1., 1., &Default::default()).unwrap();
         let responses = crate::rigmeasure::hair_responses(&model);
         let swing = responses
             .iter()

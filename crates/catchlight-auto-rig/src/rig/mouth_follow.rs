@@ -429,9 +429,14 @@ mod tests {
         use catchlight_project::tuning::{self, TuningValue};
         let mut model = face(9.0).unwrap();
         calibrate(&mut model).unwrap();
-        let mut held =
-            crate::tuning::create("head".into(), model, false, crate::repair::Clothing::new())
-                .unwrap();
+        let mut held = crate::tuning::create(
+            "head".into(),
+            model,
+            false,
+            &crate::rig::sway_map::Maps::default(),
+            crate::repair::Clothing::new(),
+        )
+        .unwrap();
         let store = catchlight_project::MemoryStore::new();
         let range = lead_range(&held.model).unwrap().unwrap();
         let mut positions = Vec::new();

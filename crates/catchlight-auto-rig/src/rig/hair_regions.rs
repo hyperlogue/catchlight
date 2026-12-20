@@ -82,6 +82,17 @@ impl Guide {
         self.path[self.path.len() - 1]
     }
 
+    /// Swing over `length`: the links, period and damping of a lock that
+    /// long and as wide as this one.
+    pub fn swing_over(&mut self, length: f64, face_width: f64, front: bool) {
+        let width = self.width;
+        self.length = length;
+        self.links = link_count(length, face_width, front);
+        self.period = (0.36 * (length / face_width).sqrt()).clamp(0.30, 0.95);
+        self.damping = interp(length / face_width, &[0.6, 2.0], &[0.42, 0.30])
+            * (1.0 + 0.25 * width / (width + 0.33 * face_width));
+    }
+
     #[must_use]
     pub fn x_at(&self, y: f64) -> f64 {
         let rising = || self.path.iter().rev();
@@ -197,15 +208,16 @@ fn guide(matte: &Mask, origin: DVec2, step: f64, face_width: f64, front: bool) -
     let length: f64 = path.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
     let count = widths.len();
     let width = median(&widths[count / 6..(count * 5 / 6).max(1)]);
-    Some(Guide {
+    let mut guide = Guide {
         path,
-        length,
+        length: 0.0,
         width,
-        links: link_count(length, face_width, front),
-        period: (0.36 * (length / face_width).sqrt()).clamp(0.30, 0.95),
-        damping: interp(length / face_width, &[0.6, 2.0], &[0.42, 0.30])
-            * (1.0 + 0.25 * width / (width + 0.33 * face_width)),
-    })
+        links: 0,
+        period: 0.0,
+        damping: 0.0,
+    };
+    guide.swing_over(length, face_width, front);
+    Some(guide)
 }
 
 #[must_use]

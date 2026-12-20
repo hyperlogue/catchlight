@@ -11,9 +11,12 @@ use super::hair_regions::{self, Chain, Guide, Layer, Link, Section};
 use super::layers::{HairPiece, Rect};
 use super::motion_fit;
 use super::parts::PartMesh;
+use super::sway_map::Maps;
 use crate::error::{Result, RigError};
 use crate::grid::Grid;
+use crate::ops::filter::{self, Edge};
 use crate::ops::math::{argmin, interp, linspace, lstsq, smoothstep};
+use crate::ops::sample;
 use crate::rigmeasure::{FoldRows, Geometry, geometry, hair_parts, hair_responses, mesh, textured};
 
 #[must_use]
@@ -44,11 +47,32 @@ fn response_at((period, damping): (f64, f64), link: usize) -> (f64, f64) {
     }
 }
 
-fn shape(points: &[DVec2], guide: &Guide, layer: &Layer, link: usize, width: f64) -> Shape {
-    let end = guide.tip().y;
-    let hang = layer.top - (0.12 * width).min(0.12 * (layer.top - layer.bottom));
+/// Where a guide's lock starts to hang and how far it runs below that.
+fn span(guide: &Guide, (crown, bottom): (f64, f64), width: f64) -> (f64, f64) {
+    let hang = crown - (0.12 * width).min(0.12 * (crown - bottom));
     let top = guide.top().y.min(hang);
-    let run = (top - end).max(0.035 * width);
+    (top, (top - guide.tip().y).max(0.035 * width))
+}
+
+/// Progress down the lock, from 0 where it is held to 1 at its tip, moved
+/// toward a sway map's grey as far as the map is trusted.
+fn progress(p: DVec2, (top, run): (f64, f64), sway: Option<(f64, f64)>) -> f64 {
+    let progress = (top - p.y) / run;
+    sway.map_or(progress, |(trust, along)| {
+        progress + (along - progress) * trust
+    })
+}
+
+fn shape(
+    points: &[DVec2],
+    sway: Option<&[(f64, f64)]>,
+    guide: &Guide,
+    layer: &Layer,
+    link: usize,
+    width: f64,
+) -> Shape {
+    let end = guide.tip().y;
+    let (top, run) = span(guide, (layer.top, layer.bottom), width);
     let (upper, distal) = weights(end, layer.top, layer.bottom, width);
     let mut stops = vec![0.0];
     if guide.links > 2 {
@@ -60,8 +84,8 @@ fn shape(points: &[DVec2], guide: &Guide, layer: &Layer, link: usize, width: f64
     let total = links * (links - 1.0) / 2.0;
     let sink = (0.08 * width).min(0.09 * run);
     let (mut bend, mut depth) = (Vec::new(), Vec::new());
-    for p in points {
-        let progress = (top - p.y) / run;
+    for (i, p) in points.iter().enumerate() {
+        let progress = progress(*p, (top, run), sway.map(|sway| sway[i]));
         let local = ((progress - stops[link]) / (1.0 - stops[link])).clamp(0.0, 1.0);
         bend.push(if link == 0 {
             let start = progress / (2.0 * width / run).min(0.65);
@@ -123,6 +147,55 @@ struct Paint {
     ink: Vec<usize>,
 }
 
+/// A piece's hair sway maps on its world grid: each cell holds how far the
+/// maps are trusted there and the progress along the lock they give.
+#[derive(Debug)]
+struct Field {
+    cells: Grid<[f64; 2]>,
+    origin: DVec2,
+    step: f64,
+}
+
+impl Field {
+    fn new(trust: &Grid<f64>, value: &Grid<f64>, origin: DVec2, step: f64, width: f64) -> Self {
+        let blur = |grid: &Grid<f64>, sigma: f64| filter::gaussian(grid, sigma * width / step);
+        let (near_trust, near_value) = (blur(trust, 0.06), blur(value, 0.06));
+        let (far_trust, far_value) = (blur(trust, 0.25), blur(value, 0.25));
+        let cells = Grid::from_fn(trust.h(), trust.w(), |j, i| {
+            let (near, far) = (near_trust[(j, i)], far_trust[(j, i)]);
+            let broad = if far > 1e-6 {
+                far_value[(j, i)] / far
+            } else {
+                0.0
+            };
+            let close = if near > 1e-6 {
+                near_value[(j, i)] / near
+            } else {
+                broad
+            };
+            let reach = near.min(1.0);
+            // The broad estimate carries the map a little past the paint, so
+            // lattice vertices beside the outline follow the hair they border.
+            [
+                reach.max(smoothstep(far / 0.5)),
+                broad + (close - broad) * reach,
+            ]
+        });
+        Self {
+            cells,
+            origin,
+            step,
+        }
+    }
+
+    /// Trust and progress along the lock at a world point.
+    fn at(&self, p: DVec2) -> (f64, f64) {
+        let cell = (p - self.origin) / self.step;
+        let [trust, along] = sample::at_rgb(&self.cells, cell.y, cell.x, Edge::Nearest);
+        (trust, along)
+    }
+}
+
 #[derive(Debug)]
 pub struct Hair {
     piece: HairPiece,
@@ -134,6 +207,7 @@ pub struct Hair {
     face_width: f64,
     world: Geometry,
     chains: Vec<Chain>,
+    field: Option<Field>,
 }
 
 impl Hair {
@@ -142,6 +216,7 @@ impl Hair {
         piece: HairPiece,
         group: &NodeId,
         face: &NodeId,
+        maps: &Maps,
     ) -> Result<Option<Self>> {
         let parts = parts_under(model, group);
         let painted: Vec<&NodeId> = parts.iter().filter(|part| is_paint(model, part)).collect();
@@ -167,6 +242,7 @@ impl Hair {
             return Err(RigError::Rig(format!("{group} is too large for its face")));
         }
         let mut mask = Grid::new(size.y as usize, size.x as usize, 0_u8);
+        let mut sway: Option<[Grid<f64>; 2]> = None;
         let mut paint = Vec::new();
         for part in painted {
             let (PartMesh { uvs, tris, .. }, alpha) = textured(model, part)?;
@@ -182,6 +258,14 @@ impl Hair {
             let shape = mask.shape();
             let tile = hair_regions::raster(&alpha, &uvs, &points, &tris, shape);
             mask.zip_apply(&tile, |out, &value| *out = value.max(*out));
+            if let Some(map) = maps.get(part) {
+                let sums =
+                    sway.get_or_insert_with(|| [0, 1].map(|_| Grid::new(shape.0, shape.1, 0.0)));
+                for (sum, texture) in sums.iter_mut().zip([&map.trust, &map.value]) {
+                    let tile = hair_regions::raster(texture, &uvs, &points, &tris, shape);
+                    sum.zip_apply(&tile, |out, &value| *out += f64::from(value) / 255.0);
+                }
+            }
             paint.push(Paint {
                 part: part.clone(),
                 ink,
@@ -189,7 +273,34 @@ impl Hair {
         }
         let front = piece.front();
         let layout = hair_regions::layout(&mask, origin, step, face.cx(), face.w(), front);
-        Ok(layout.map(|layout| Self {
+        let Some(mut layout) = layout else {
+            return Ok(None);
+        };
+        let field = sway.map(|[mut trust, mut value]| {
+            // Overlapping parts add up; keep the grey of fully trusted hair.
+            for (t, v) in trust.data_mut().iter_mut().zip(value.data_mut()) {
+                let excess = t.max(1.0);
+                *t /= excess;
+                *v /= excess;
+            }
+            Field::new(&trust, &value, origin, step, face.w())
+        });
+        if let Some(field) = &field {
+            let crown = (layout.top, layout.bottom);
+            for guide in &mut layout.guides {
+                let span = span(guide, crown, face.w());
+                let along = |p: &DVec2| progress(*p, span, Some(field.at(*p)));
+                let released = guide.path.iter().position(|p| along(p) >= 0.05);
+                if let Some(at) = released
+                    && field.at(guide.path[at]).0 >= 0.5
+                {
+                    let rest = guide.path[at..].windows(2);
+                    let length = rest.map(|pair| pair[0].distance(pair[1])).sum();
+                    guide.swing_over(length, face.w(), front);
+                }
+            }
+        }
+        Ok(Some(Self {
             piece,
             group: group.clone(),
             paint,
@@ -199,16 +310,25 @@ impl Hair {
             world,
             chains: Vec::new(),
             parts,
+            field,
         }))
     }
 
-    fn root(&self, model: &mut Model, prefix: &str, guide: &Guide) -> Result<ResponseSource> {
+    /// The ink vertex nearest the guide's top, among those the sway maps
+    /// still hold when `held`.
+    fn nearest(&self, guide: &Guide, held: bool) -> Option<(f64, &NodeId, usize)> {
         let blank = self.paint.iter().all(|paint| paint.ink.is_empty());
         let mut nearest: Option<(f64, &NodeId, usize)> = None;
         for Paint { part, ink } in &self.paint {
             let points = &self.world[part];
             let every: Vec<usize> = (0..points.len()).collect();
-            let vertices = if blank { &every } else { ink };
+            let mut vertices = if blank { every } else { ink.clone() };
+            if let Some(field) = self.field.as_ref().filter(|_| held) {
+                vertices.retain(|&i| {
+                    let (trust, along) = field.at(points[i]);
+                    trust * along < 0.02
+                });
+            }
             if vertices.is_empty() {
                 continue;
             }
@@ -220,8 +340,14 @@ impl Hair {
                 nearest = Some(site);
             }
         }
-        let (_, part, vertex) =
-            nearest.ok_or_else(|| RigError::Rig(format!("{prefix} has no paint")))?;
+        nearest
+    }
+
+    fn root(&self, model: &mut Model, prefix: &str, guide: &Guide) -> Result<ResponseSource> {
+        let held = self.field.as_ref().and_then(|_| self.nearest(guide, true));
+        let (_, part, vertex) = held
+            .or_else(|| self.nearest(guide, false))
+            .ok_or_else(|| RigError::Rig(format!("{prefix} has no paint")))?;
         let slot = SlotId::new(format!("{prefix}_root")).map_err(ModelError::from)?;
         model.slot_add(part, slot.clone())?;
         model.slot_fill(part, &slot, vertex as u32)?;
@@ -290,6 +416,10 @@ impl Hair {
         let mut parents = [self.group.clone(), self.group.clone()];
         let points = &self.world[&self.group];
         let mut shares = self.layout.shares(points).column(column);
+        let sway: Option<Vec<(f64, f64)>> = self
+            .field
+            .as_ref()
+            .map(|field| points.iter().map(|&p| field.at(p)).collect());
         let scalp = Rect::of(&self.face);
         // The front sheet's lift already excludes separate locks held
         // against the cheek. Preserve those pins when replacing the
@@ -314,12 +444,23 @@ impl Hair {
             } else {
                 smoothstep((down - 0.35) / 0.75)
             };
-            *share *= if held { 0.0 } else { hold };
+            let hold = if held { 0.0 } else { hold };
+            // Where a sway map is trusted, it alone decides what is held.
+            *share *= sway
+                .as_ref()
+                .map_or(hold, |sway| hold + (1.0 - hold) * sway[i].0);
         }
         let tangent = tangent(&mesh(model, &self.group)?.verts, points);
         let mut links = Vec::new();
         for link in 0..guide.links {
-            let shape = shape(points, guide, &self.layout, link, self.face_width);
+            let shape = shape(
+                points,
+                sway.as_deref(),
+                guide,
+                &self.layout,
+                link,
+                self.face_width,
+            );
             let bend: Vec<f64> = shares
                 .iter()
                 .zip(&shape.bend)
@@ -398,7 +539,7 @@ fn lift(binding: &ModelBinding) -> Option<(HairPiece, &NodeId)> {
     Some((piece, binding.node()))
 }
 
-pub fn install(model: &mut Model, amplitude: f64, damping: f64) -> Result<Vec<Hair>> {
+pub fn install(model: &mut Model, amplitude: f64, damping: f64, maps: &Maps) -> Result<Vec<Hair>> {
     let groups: BTreeMap<_, _> = model
         .bindings()
         .filter_map(lift)
@@ -411,7 +552,7 @@ pub fn install(model: &mut Model, amplitude: f64, damping: f64) -> Result<Vec<Ha
     let old = hair_responses(model);
     let mut installed = Vec::new();
     for (piece, group) in groups {
-        let Some(mut hair) = Hair::painted(model, piece, &group, &face)? else {
+        let Some(mut hair) = Hair::painted(model, piece, &group, &face, maps)? else {
             continue;
         };
         for (id, output, _) in &old {
@@ -429,7 +570,8 @@ pub fn install(model: &mut Model, amplitude: f64, damping: f64) -> Result<Vec<Ha
         }
         installed.push(hair);
     }
-    installed.retain(|hair| !hair.chains.is_empty());
+    // A piece its maps hold throughout keeps only its lift.
+    installed.retain(|hair| !hair.chains.is_empty() || hair.field.is_some());
     Ok(installed)
 }
 
@@ -559,7 +701,12 @@ pub fn move_fringe_hinges(model: &Model, hair: &[Hair]) -> Result<Option<Model>>
     })
 }
 
-pub fn fit(model: &mut Model, amplitude: f64, damping: f64) -> Result<Option<FoldRows>> {
+pub fn fit(
+    model: &mut Model,
+    amplitude: f64,
+    damping: f64,
+    maps: &Maps,
+) -> Result<Option<FoldRows>> {
     let parts = hair_parts(model);
     if parts.is_empty() {
         return Ok(None);
@@ -571,13 +718,20 @@ pub fn fit(model: &mut Model, amplitude: f64, damping: f64) -> Result<Option<Fol
     let mut candidate = model.clone();
     let reference = motion_fit::calibration_amplitude(amplitude);
     motion_fit::scale_responses(&mut candidate, reference, damping)?;
-    let hair = install(&mut candidate, reference, damping)?;
+    let hair = install(&mut candidate, reference, damping, maps)?;
     if hair.is_empty() {
         return Ok(None);
     }
     let mut folds = verify(&mut candidate)?;
     if motion_fit::any_squeezed(&folds) {
-        tracing::warn!("using the original hair rig after the painted strand fit failed");
+        if maps.is_empty() {
+            tracing::warn!("using the original hair rig after the painted strand fit failed");
+        } else {
+            tracing::warn!(
+                "using the original hair rig after the painted strand fit failed; \
+                 the supplied hair sway maps were not used"
+            );
+        }
         return Ok(None);
     }
     if let Some(mut upper) = attenuate_upper(&candidate, &hair)? {
@@ -618,6 +772,7 @@ pub fn fit(model: &mut Model, amplitude: f64, damping: f64) -> Result<Option<Fol
 mod tests {
     use super::*;
     use crate::rig::fixture::{add_part, back_hair, hair, node};
+    use crate::rig::sway_map::Texture;
     use crate::rigmeasure::hair_trace;
 
     #[test]
@@ -634,7 +789,7 @@ mod tests {
     #[test]
     fn painted_chains_replace_the_old_strands() {
         let mut model = hair(0.1, 0.02).unwrap();
-        let installed = install(&mut model, 5.0, 1.0).unwrap();
+        let installed = install(&mut model, 5.0, 1.0, &Maps::default()).unwrap();
         assert_eq!(installed.len(), 1);
         assert!(
             model
@@ -677,7 +832,7 @@ mod tests {
     #[test]
     fn every_lock_of_a_piece_keeps_one_timing() {
         let mut model = hair(0.1, 0.02).unwrap();
-        let installed = install(&mut model, 5.0, 1.0).unwrap();
+        let installed = install(&mut model, 5.0, 1.0, &Maps::default()).unwrap();
         let responses: BTreeMap<_, _> = hair_responses(&model)
             .into_iter()
             .map(|(_, param, response)| (param, response))
@@ -704,7 +859,7 @@ mod tests {
     #[test]
     fn back_hair_holds_to_the_skull_and_sways_below_the_jaw() {
         let mut model = back_hair().unwrap();
-        let installed = install(&mut model, 5.0, 1.0).unwrap();
+        let installed = install(&mut model, 5.0, 1.0, &Maps::default()).unwrap();
         assert_eq!(installed[0].piece, HairPiece::Back);
         let group = node("mg-back-hair").unwrap();
         let links: Vec<ParamId> = installed[0]
@@ -724,10 +879,96 @@ mod tests {
         assert!(temple < 0.1 * below_jaw, "{temple} {below_jaw}");
     }
 
+    /// A trusted hair sway map over `part` whose grey depends on the
+    /// texture's v, 0 at the top of the part and 1 at its bottom.
+    fn sway(part: &str, grey: impl Fn(f64) -> f64) -> Maps {
+        let rows = 51;
+        let value = Grid::from_fn(rows, 8, |j, _| {
+            (grey(j as f64 / (rows - 1) as f64) * 255.0).round() as u8
+        });
+        let trust = Grid::new(rows, 8, 255);
+        let mut maps = Maps::default();
+        maps.insert(node(part).unwrap(), Texture { trust, value });
+        maps
+    }
+
+    fn lower_half(v: f64) -> f64 {
+        ((v - 0.5) / 0.5).max(0.0)
+    }
+
+    /// Each vertex of the group at rest, with the most any chain moves it.
+    fn chain_travel(model: &Model, group: &NodeId) -> Vec<(DVec2, f64)> {
+        let rest = &geometry(model, &[], [group]).unwrap()[group];
+        let mut most = vec![0.0_f64; rest.len()];
+        let chains = model.bindings().filter(|binding| {
+            binding.node() == group && binding.params().x().as_str().contains("_chain_")
+        });
+        for binding in chains {
+            for cell in binding.values().deform_cells().unwrap() {
+                for (most, offset) in most.iter_mut().zip(cell.value.as_chunks::<2>().0) {
+                    *most = most.max(f64::from(offset[0].hypot(offset[1])));
+                }
+            }
+        }
+        rest.iter().copied().zip(most).collect()
+    }
+
+    #[test]
+    fn hair_a_sway_map_holds_stays_still_while_its_tips_swing() {
+        let group = node("mg-back-hair").unwrap();
+        let travel = |maps: &Maps| {
+            let mut model = back_hair().unwrap();
+            install(&mut model, 5.0, 1.0, maps).unwrap();
+            chain_travel(&model, &group)
+        };
+        let upper = |travel: &[(DVec2, f64)]| {
+            // The black half ends at y = -55, on the lattice's middle row.
+            let held = travel.iter().filter(|(p, _)| p.y > -50.0);
+            held.map(|(_, most)| *most).fold(0.0, f64::max)
+        };
+        let tips = |travel: &[(DVec2, f64)]| {
+            let tips = travel.iter().filter(|(p, _)| p.y < -150.0);
+            tips.map(|(_, most)| *most).fold(0.0, f64::max)
+        };
+        let mapped = travel(&sway("back-hair", lower_half));
+        let plain = travel(&Maps::default());
+        assert!(upper(&mapped) < 1e-3, "{}", upper(&mapped));
+        assert!(tips(&mapped) > 1.0, "{}", tips(&mapped));
+        assert!(upper(&plain) > 0.1, "{}", upper(&plain));
+    }
+
+    #[test]
+    fn a_lock_released_halfway_down_swings_quicker() {
+        let period = |maps: &Maps| {
+            let mut model = back_hair().unwrap();
+            let installed = install(&mut model, 5.0, 1.0, maps).unwrap();
+            installed[0].layout.timing().0
+        };
+        let (mapped, plain) = (
+            period(&sway("back-hair", lower_half)),
+            period(&Maps::default()),
+        );
+        assert!(mapped < plain - 0.05, "{mapped} {plain}");
+    }
+
+    #[test]
+    fn a_piece_its_map_holds_throughout_keeps_only_its_lift() {
+        let mut model = hair(0.1, 0.02).unwrap();
+        let folds = fit(&mut model, 2.5, 1.0, &sway("fringe", |_| 0.0)).unwrap();
+        assert!(!motion_fit::any_squeezed(&folds.unwrap()));
+        let outputs: Vec<String> = hair_responses(&model)
+            .into_iter()
+            .map(|(_, output, _)| output.as_str().to_owned())
+            .collect();
+        assert_eq!(outputs, ["front_hair_lift"]);
+    }
+
     #[test]
     fn fitted_hair_stays_open() {
         let mut model = hair(0.1, 0.02).unwrap();
-        let folds = fit(&mut model, 2.5, 1.0).unwrap().unwrap();
+        let folds = fit(&mut model, 2.5, 1.0, &Maps::default())
+            .unwrap()
+            .unwrap();
         assert!(!motion_fit::any_squeezed(&folds));
         assert!(hair_responses(&model).len() > 2);
     }
@@ -737,7 +978,11 @@ mod tests {
         let before = hair(0.1, 0.02).unwrap();
         let untouched = |mut model: Model| {
             let bytes = model.to_clm_bytes().unwrap();
-            assert!(fit(&mut model, 2.5, 1.0).unwrap().is_none());
+            assert!(
+                fit(&mut model, 2.5, 1.0, &Maps::default())
+                    .unwrap()
+                    .is_none()
+            );
             assert_eq!(model.to_clm_bytes().unwrap(), bytes);
         };
         let mut model = before.clone();
