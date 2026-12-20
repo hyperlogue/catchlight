@@ -377,8 +377,8 @@ pub enum Cmd {
         #[command(subcommand)]
         action: official::ClipCmd,
     },
-    /// The model's tuning controls, as `catchlight-cli project tuning` reads
-    /// and updates them in a closed Project.
+    /// The model's tuning controls, read as `catchlight-cli project tuning`
+    /// reads them in a closed Project, and updated.
     Tuning {
         #[command(subcommand)]
         action: TuningCmd,

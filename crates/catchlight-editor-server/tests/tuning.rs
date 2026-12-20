@@ -1,6 +1,6 @@
 //! A session's tuning controls through the editor host, while it holds the
-//! Project: read, updated as one undoable edit and previewed, as
-//! `catchlight-cli project tuning` does on a closed file.
+//! Project: read as `catchlight-cli project tuning` reads a closed file,
+//! updated as one undoable edit, and previewed.
 
 #![expect(
     clippy::unwrap_used,

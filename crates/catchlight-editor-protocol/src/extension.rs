@@ -237,7 +237,7 @@ pub enum LaneTargetInfo {
 }
 
 /// One clip of `catchlight.animations` in full, in the JSON `catchlight-cli
-/// clip set` takes.
+/// clip list` prints.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

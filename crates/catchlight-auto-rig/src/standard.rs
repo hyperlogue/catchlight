@@ -1,6 +1,6 @@
 //! The humanoid control map and the standard emotions every rig is built
-//! with, authored through the same calls `catchlight-cli humanoid map` and
-//! `expression set` make.
+//! with, authored through the same calls `catchlight-editor-cli humanoid map`
+//! and `expression set` make.
 //!
 //! The rig names its params after the controls they drive, so each standard
 //! control maps onto the param of the same name. A model that lacks one (no

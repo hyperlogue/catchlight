@@ -1,6 +1,6 @@
-//! `tuning`: the session's tuning controls, read and updated as
-//! `catchlight-cli project tuning` does on a closed Project, through the
-//! editor that holds it open.
+//! `tuning`: the session's tuning controls, read as `catchlight-cli project
+//! tuning` reads a closed Project, and updated, through the editor that
+//! holds it open.
 
 use anyhow::{Result, anyhow, bail};
 use catchlight_editor_protocol::Command;
@@ -68,7 +68,7 @@ pub fn route(action: &TuningCmd) -> Route<'_> {
 }
 
 /// The update in `file`, and the revision it is guarded by: its
-/// `if_revision`, as `catchlight-cli project tuning` takes it, or `--if-rev`.
+/// `if_revision`, or `--if-rev`.
 fn guarded(cli: &Cli, file: &str) -> Result<(u64, Value)> {
     let mut update: Value = serde_json::from_str(&read_json(file)?)?;
     let fields = update

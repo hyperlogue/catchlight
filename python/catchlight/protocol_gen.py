@@ -1928,9 +1928,9 @@ class TuningGet:
 @dataclass(frozen=True, kw_only=True)
 class TuningUpdate:
     """Apply a tuning update as one undoable edit: `update` holds the
-    `edits`, `detach`, `definitions`, `keep_offsets` and `selections` of
-    `catchlight-cli project tuning --update`, and a null selection resets
-    its control. Answers as [`Command::TuningGet`] does after it.
+    `edits`, `detach`, `definitions`, `keep_offsets` and `selections` to
+    apply, and a null selection resets its control. Answers as
+    [`Command::TuningGet`] does after it.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -6966,7 +6966,7 @@ def parse_lane_target_info(message: Mapping[str, Any]) -> LaneTargetInfo:
 @dataclass(frozen=True, kw_only=True)
 class ClipData:
     """One clip of `catchlight.animations` in full, in the JSON `catchlight-cli
-    clip set` takes.
+    clip list` prints.
     """
 
     name: str

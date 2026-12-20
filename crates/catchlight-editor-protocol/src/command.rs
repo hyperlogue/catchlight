@@ -943,9 +943,9 @@ pub enum Command {
         definition: Option<String>,
     },
     /// Apply a tuning update as one undoable edit: `update` holds the
-    /// `edits`, `detach`, `definitions`, `keep_offsets` and `selections` of
-    /// `catchlight-cli project tuning --update`, and a null selection resets
-    /// its control. Answers as [`Command::TuningGet`] does after it.
+    /// `edits`, `detach`, `definitions`, `keep_offsets` and `selections` to
+    /// apply, and a null selection resets its control. Answers as
+    /// [`Command::TuningGet`] does after it.
     #[serde(rename = "tuning_update")]
     #[command(Edit)]
     TuningUpdate {

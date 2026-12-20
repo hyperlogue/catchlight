@@ -1256,8 +1256,9 @@ class Client:
     def tuning_update(
         self, session: SessionId, update: Mapping[str, Any], *, if_rev: int | None = None
     ) -> Any:
-        """Applies `update`, as `catchlight-cli project tuning --update` takes
-        it, as one undoable edit; the report after it."""
+        """Applies `update`, which holds the `edits`, `detach`,
+        `definitions`, `keep_offsets` and `selections` to apply, as one
+        undoable edit; the report after it."""
         return self._expect(
             TuningUpdate(
                 session=session, if_rev=self.require_revision(session, if_rev), update=dict(update)

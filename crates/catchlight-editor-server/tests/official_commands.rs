@@ -1039,7 +1039,6 @@ fn clip_list_reads_each_clip_with_what_its_lanes_drive() {
     );
 }
 
-/// The clip `catchlight-cli clip set` takes in its own tests.
 fn sway() -> ClipData {
     serde_json::from_value(json!({
         "name": "sway",
@@ -1140,7 +1139,7 @@ fn clip_set_and_remove_are_undoable_edits_of_the_clip_given() {
 }
 
 #[test]
-fn clip_set_refuses_what_catchlight_cli_clip_set_refuses() {
+fn clip_set_refuses_a_clip_that_cannot_play() {
     let mut f = Fixture::new();
     let session = f.session;
     let before = f.rev();

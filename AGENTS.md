@@ -28,7 +28,9 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
   depends on core, never the reverse.
 - `catchlight-cli` operates on model files and never depends on the editor
   server, protocol, or their clients. Its file operations preserve encoded
-  texture bytes without decoding images. New inspection tools belong in CLI
+  texture bytes without decoding images. It never authors a character: a
+  change to a model's rig, art, extensions, scene, casts or tuning goes
+  through the editor host. New inspection tools belong in CLI
   subcommands, including replacements for the removed `mip-compare`,
   `param-sweep`, and `rig-dump` examples.
 - The editor-server Unix socket is permanent Linux-only dev/agent tooling.

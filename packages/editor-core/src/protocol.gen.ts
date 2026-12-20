@@ -3273,7 +3273,7 @@ export type LaneTargetInfo =
 
 /**
  * One clip of `catchlight.animations` in full, in the JSON `catchlight-cli
- * clip set` takes.
+ * clip list` prints.
  */
 export type ClipData = {
   name: string,

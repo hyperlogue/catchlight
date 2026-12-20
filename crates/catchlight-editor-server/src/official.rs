@@ -429,8 +429,7 @@ pub fn clip_remove(model: &mut Model, name: &str) -> Result<ResponseBody, Editor
 }
 
 /// Between a wire clip or lane and the animations extension's own, through
-/// the JSON both read: a lane naming no target, or two, is refused as
-/// `catchlight-cli clip set` refuses it.
+/// the JSON both read: a lane naming no target, or two, is refused.
 pub fn reshape<T: serde::Serialize, U: serde::de::DeserializeOwned>(
     from: &T,
 ) -> Result<U, EditorError> {

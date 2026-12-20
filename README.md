@@ -203,7 +203,7 @@ new `.clp` path. Export a `.clm` for playback.
 | Play characters in a Rust app | [`catchlight`](crates/catchlight/README.md), with the `wgpu` feature to draw them |
 | Play characters in a Bevy game | [`catchlight`](crates/catchlight/README.md) with the `bevy` feature |
 | Rig segmented artwork from Rust | [`catchlight-auto-rig`](crates/catchlight-auto-rig/README.md) |
-| Inspect, edit or render `.clm` models and manage `.clp` projects | [`catchlight-cli`](crates/catchlight-cli/README.md) |
+| Inspect, render or convert `.clm` models and manage `.clp` projects | [`catchlight-cli`](crates/catchlight-cli/README.md) |
 | Stream a character to OBS on Linux or macOS | `cargo run -p catchlight-stage` with the [OBS plugin](crates/catchlight-obs/README.md) |
 | Control an editor server from Python | The [Python client](python/README.md) |
 
