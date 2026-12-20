@@ -140,7 +140,9 @@ again.
 
 A comment may sit at a moment (`at review clip 7 (revision 1), 1.40 s`) or
 over a span of a clip, with a spot and the parts under it, and may carry
-images.
+images. The Editor shows the person plain names (`upper-arm-r-front` reads
+"Right upper arm", `head_yaw` "Head turn"); a comment's place carries the
+ids.
 
 ## Nudges
 
