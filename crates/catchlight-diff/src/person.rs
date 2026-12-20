@@ -1,7 +1,9 @@
 //! A diff as the person reviewing reads it: a line per part, control, clip
 //! or expression, in an illustrator's words, never an Id or a size. A part
 //! the rig keeps in several copies reads as one: `forearm-l front` and
-//! `forearm-l pitch back` both under `Forearm l`.
+//! `forearm-l pitch back` both under `Left forearm`.
+
+use catchlight_extension_humanoid::names::{param_label, part_label};
 
 use crate::{Change, Diff, Field, Kind, What};
 
@@ -113,7 +115,7 @@ impl Diff {
     /// shapes.
     #[must_use]
     pub fn rebuilt_for_person(&self, what: &str) -> Vec<String> {
-        let mut lines = vec![plain(what)];
+        let mut lines = vec![capitalized(what)];
         lines.extend(self.told(|change| {
             matches!(
                 change.kind,
@@ -245,17 +247,17 @@ fn subject(change: &Change) -> String {
         Kind::Animation => format!("Clip “{key}”"),
         Kind::Expression => format!("Expression “{key}”"),
         Kind::Viseme => format!("Mouth shape “{key}”"),
-        Kind::Texture => named.map_or_else(|| "Other artwork".to_owned(), plain),
-        Kind::Param => named.map_or_else(|| "A control".to_owned(), plain),
-        Kind::Tuning => named.map_or_else(|| "A setting".to_owned(), plain),
-        _ => named.map_or_else(|| "A part".to_owned(), plain),
+        Kind::Texture => named.map_or_else(|| "Other artwork".to_owned(), part_label),
+        Kind::Param => named.map_or_else(|| "A control".to_owned(), param_label),
+        Kind::Tuning => named.map_or_else(|| "A setting".to_owned(), capitalized),
+        _ => named.map_or_else(|| "A part".to_owned(), part_label),
     }
 }
 
-/// `front-hair` as `Front hair`; a name already in words stays.
-fn plain(name: &str) -> String {
-    let spaced = name.replace(['-', '_'], " ");
-    let mut chars = spaced.chars();
+/// A tuning control's name or a rebuild, already in words, as a line
+/// starts.
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })

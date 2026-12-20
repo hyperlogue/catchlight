@@ -560,9 +560,29 @@ fn a_person_reads_a_part_s_copies_as_the_part_and_a_rework_of_movement_as_one_li
     assert_eq!(
         diff.for_person(),
         [
-            "Forearm l: repainted, shape changed",
-            "Forearm r repainted",
+            "Left forearm: repainted, shape changed",
+            "Right forearm repainted",
             "Movement reworked on 7 parts and controls",
+        ]
+    );
+}
+
+#[test]
+fn a_person_reads_a_control_by_its_label_and_a_param_whole() {
+    let changed = |name: &str| Change {
+        kind: Kind::Param,
+        item: Some(name.to_owned()),
+        name: Some(name.to_owned()),
+        what: What::Changed,
+        fields: vec![field("default", "0", "1")],
+    };
+    let mut diff = Diff::default();
+    diff.changes = vec![changed("head_yaw"), changed("back_hair_strand_3_bend_4_z")];
+    assert_eq!(
+        diff.for_person(),
+        [
+            "Head turn: rest value changed",
+            "Back hair strand 3 bend 4 z: rest value changed",
         ]
     );
 }

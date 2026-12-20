@@ -1968,6 +1968,7 @@ dependencies = [
  "catchlight-core",
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
+ "catchlight-extension-humanoid",
  "catchlight-project",
  "serde",
  "serde_json",
