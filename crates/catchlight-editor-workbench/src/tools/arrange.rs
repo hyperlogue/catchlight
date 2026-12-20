@@ -119,6 +119,16 @@ impl Replica {
     /// group is a move tool too. `None` clears the selection.
     pub(crate) fn press_target(&self, world: Vec2) -> Option<NodeId> {
         let picked = self.scene().lock().view().pick_node(world)?;
+        Some(self.target_of(picked))
+    }
+
+    /// [`Self::press_target`] by the paint the review room picks with.
+    pub(crate) fn look_target(&self, world: Vec2) -> Option<NodeId> {
+        let picked = self.parts_at(world).into_iter().next()?;
+        Some(self.target_of(picked))
+    }
+
+    fn target_of(&self, picked: NodeId) -> NodeId {
         let model = self.model();
         if let Some(selected) = self.selection()
             && model
@@ -128,12 +138,12 @@ impl Replica {
             let mut at = Some(&picked);
             while let Some(node) = at {
                 if node == selected {
-                    return Some(selected.clone());
+                    return selected.clone();
                 }
                 at = model.node(node).and_then(|n| n.parent());
             }
         }
-        Some(picked)
+        picked
     }
 
     pub(super) fn start_move(&mut self, node: NodeId, world: Vec2) {

@@ -429,7 +429,7 @@ impl Replica {
         let world = self.world_at(position);
         let (node, kind) = match tool {
             NudgeTool::Brush => {
-                let node = self.scene().lock().view().pick_node(world)?;
+                let node = self.parts_at(world).into_iter().next()?;
                 let vertices = self.scene().lock().view().node_vertices(&node)?;
                 if vertices.is_empty() {
                     return None;
@@ -445,7 +445,7 @@ impl Replica {
                     let pivot = Vec2::new(matrix.w_axis.x, matrix.w_axis.y);
                     (node, StrokeKind::Handle { handle, pivot })
                 }
-                None => (self.press_target(world)?, StrokeKind::Move),
+                None => (self.look_target(world)?, StrokeKind::Move),
             },
         };
         let posed = self
@@ -681,9 +681,12 @@ impl Workbench {
                 time: at.time,
             });
         let NudgeChoices { tool, brush } = self.room.nudge;
-        let node = self
+        let Some(node) = self
             .shown_mut(session)?
-            .start_nudge(event.position, made, tool, brush)?;
+            .start_nudge(event.position, made, tool, brush)
+        else {
+            return Some(Ok(()));
+        };
         if let Err(refusal) = self.select_shown(session, Some(node)) {
             return Some(Err(refusal));
         }

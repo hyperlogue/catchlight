@@ -5,7 +5,6 @@
 //! besides. "Show" on an agent's comment plays its place.
 
 use catchlight_core::Vec2;
-use catchlight_core::components::NodeIdx;
 use catchlight_editor_protocol::{
     ClipMoment, Command, ErrorCode, NodeId, Reply, ResponseBody, ReviewPlace, ReviewSpot,
     ReviewTarget, SessionId, ThreadId,
@@ -79,14 +78,11 @@ impl Replica {
         parts
     }
 
-    /// The parts under `world` on the frame shown, front to back.
+    /// The parts drawn at `world` on the frame shown, as
+    /// [`EditorView::parts_at`](catchlight_editor_view::EditorView::parts_at)
+    /// orders them.
     pub(crate) fn parts_at(&self, world: Vec2) -> Vec<NodeId> {
-        let scene = self.scene().lock();
-        let view = scene.view();
-        catchlight_editor_core::picking::pick_all(view.model(), view.puppet(), world)
-            .into_iter()
-            .filter_map(|hit| view.puppet().node_id(NodeIdx(hit)).cloned())
-            .collect()
+        self.scene().lock().view_mut().parts_at(world)
     }
 }
 

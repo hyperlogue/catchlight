@@ -13,14 +13,14 @@ use std::path::Path;
 
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{
-    ClipKeyframe, ClipLane, Command, LaneInterpolation, NodeId, Request, ResponseBody,
+    CameraKey, ClipKeyframe, ClipLane, Command, LaneInterpolation, NodeId, Request, ResponseBody,
     ReviewAuthor, ReviewNudge, SessionId,
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::panels::review::Reviewer;
-use catchlight_editor_workbench::room::LookTool;
-use catchlight_editor_workbench::room::clips::ClipRef;
+use catchlight_editor_workbench::room::clips::{ClipCamera, ClipRef};
 use catchlight_editor_workbench::room::nudge::NudgeTool;
+use catchlight_editor_workbench::room::{Instrument, LookTool};
 use catchlight_editor_workbench::{Key, KeyEvent, PointerEvent, Workbench, camera};
 
 use common::{Bench, body, granted};
@@ -51,6 +51,11 @@ fn lan() -> (Bench, SessionId, tempfile::TempDir) {
 
 /// An agent's three-second head turn, held paused at `at` seconds.
 fn paused_at(bench: &mut Bench, session: SessionId, at: f32) -> u64 {
+    paused_with(bench, session, at, Vec::new())
+}
+
+/// [`paused_at`], the clip looking through `camera`.
+fn paused_with(bench: &mut Bench, session: SessionId, at: f32, camera: Vec<CameraKey>) -> u64 {
     let lanes = vec![ClipLane {
         param: None,
         control: Some("head_yaw".into()),
@@ -69,7 +74,7 @@ fn paused_at(bench: &mut Bench, session: SessionId, at: f32) -> u64 {
         timestep: 1.0 / 60.0,
         length: 181,
         lanes,
-        camera: Vec::new(),
+        camera,
         author: ReviewAuthor::Agent {
             id: "claude:s1".into(),
             name: "Claude".into(),
@@ -92,10 +97,10 @@ fn paused_at(bench: &mut Bench, session: SessionId, at: f32) -> u64 {
 /// Where on the viewport the model's middle is drawn, and the part there.
 fn middle(wb: &Workbench, session: SessionId) -> (Vec2, NodeId) {
     let scene = wb.shown(session).unwrap().scene().clone();
-    let held = scene.lock();
+    let mut held = scene.lock();
     let bounds = held.view().bounds().unwrap();
     let centre = (bounds.min + bounds.max) * 0.5;
-    let part = held.view().pick_node(centre).unwrap();
+    let part = held.view_mut().parts_at(centre).remove(0);
     (
         camera::screen_at(held.camera(), held.logical_size(), centre),
         part,
@@ -131,6 +136,59 @@ fn nudge(wb: &Workbench, session: SessionId) -> Option<ReviewNudge> {
 
 fn close(a: Vec2, b: Vec2) -> bool {
     (a - b).length() < 1e-3 * (1.0 + a.length().max(b.length()))
+}
+
+fn clip_camera(wb: &Workbench, session: SessionId) -> ClipCamera {
+    wb.clip_timeline(session)
+        .unwrap()
+        .transport
+        .unwrap()
+        .camera
+        .unwrap()
+        .camera
+}
+
+#[test]
+fn a_nudge_press_on_nothing_leaves_the_view_as_it_was_and_look_still_pans() {
+    let (mut bench, session, _dir) = lan();
+    let keys = vec![
+        CameraKey {
+            frame: 0,
+            center: [0.0, 800.0],
+            height: 1000.0,
+        },
+        CameraKey {
+            frame: 180,
+            center: [0.0, 1200.0],
+            height: 400.0,
+        },
+    ];
+    paused_with(&mut bench, session, 0.75, keys);
+    let wb = &mut bench.workbench;
+    let (_, part) = middle(wb, session);
+    wb.select(session, Some(part.clone())).unwrap();
+    let camera = wb.shown(session).unwrap().scene().lock().camera();
+    assert_eq!(clip_camera(wb, session), ClipCamera::Clip);
+
+    let corner = Vec2::new(4.0, 4.0);
+    {
+        let shown = wb.shown(session).unwrap();
+        let world = shown.world_at(corner);
+        let drawn = shown.scene().lock().view_mut().parts_at(world);
+        assert!(drawn.is_empty(), "{drawn:?}");
+    }
+    drag(wb, session, corner, corner + Vec2::new(80.0, 60.0));
+    assert_eq!(wb.shown(session).unwrap().scene().lock().camera(), camera);
+    assert_eq!(clip_camera(wb, session), ClipCamera::Clip);
+    assert_eq!(wb.shown(session).unwrap().selection(), Some(&part));
+    assert!(nudge(wb, session).is_none());
+
+    // On a paused clip Look's press leaves a spot; on the pose it pans.
+    wb.choose_look_tool(LookTool::Look);
+    wb.choose_instrument(Instrument::Pose);
+    let camera = wb.shown(session).unwrap().scene().lock().camera();
+    drag(wb, session, corner, corner + Vec2::new(80.0, 60.0));
+    assert_ne!(wb.shown(session).unwrap().scene().lock().camera(), camera);
 }
 
 #[test]

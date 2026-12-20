@@ -529,6 +529,80 @@ fn a_click_on_a_paused_frame_leaves_a_spot_with_the_parts_under_it() {
     assert!(wb.review_panel(session).unwrap().composer.is_none());
 }
 
+/// Whether `node` only shades what is under it.
+fn shades(wb: &Workbench, session: SessionId, node: &NodeId) -> bool {
+    matches!(
+        wb.shown(session).unwrap().model().node(node).map(|n| &n.kind),
+        Some(catchlight_core::ModelNodeKind::Part(part))
+            if part.blend_mode != catchlight_core::BlendMode::Normal
+    )
+}
+
+#[test]
+fn a_spot_on_paint_under_a_shadow_names_the_paint_and_lists_the_shadow_after_it() {
+    let _gpu = gpu();
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.0).unwrap();
+
+    let (at, drawn) = {
+        let scene = wb.shown(session).unwrap().scene().clone();
+        let mut held = scene.lock();
+        let (camera, size) = (held.camera(), held.logical_size());
+        (0..60)
+            .flat_map(|y| (0..80).map(move |x| Vec2::new(x as f32 * 10.0, y as f32 * 10.0)))
+            .find_map(|at| {
+                let world = camera::world_at(camera, size, at);
+                let drawn = held.view_mut().parts_at(world);
+                (drawn.len() > 1
+                    && !shades(wb, session, &drawn[0])
+                    && drawn.iter().skip(1).any(|p| shades(wb, session, p)))
+                .then_some((at, drawn))
+            })
+            .expect("a rig shadow lies over paint somewhere")
+    };
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    assert_eq!(
+        composer.target,
+        ReviewTarget::Node {
+            node: drawn[0].clone()
+        }
+    );
+
+    let thread = wb.submit_comment(session, "This cheek").unwrap();
+    let review = bench.host.handle(catchlight_editor_protocol::Request::new(
+        9100,
+        Command::ReviewGet { session },
+    ));
+    let ResponseBody::Review { review } = body(review) else {
+        panic!()
+    };
+    let opened = review.threads.iter().find(|t| t.thread == thread).unwrap();
+    let parts = opened.comments[0]
+        .place
+        .clone()
+        .unwrap()
+        .spot
+        .unwrap()
+        .parts;
+    assert_eq!(parts, drawn);
+    let first_shadow = parts
+        .iter()
+        .position(|p| shades(&bench.workbench, session, p))
+        .unwrap();
+    assert!(
+        parts[first_shadow..]
+            .iter()
+            .all(|p| shades(&bench.workbench, session, p)),
+        "{parts:?}"
+    );
+}
+
 fn png_size(bytes: &[u8]) -> [u32; 2] {
     let image = image::load_from_memory(bytes).unwrap();
     [image.width(), image.height()]

@@ -4,11 +4,11 @@ use std::ops::{Deref, DerefMut};
 
 use catchlight_core::components::NodeIdx;
 use catchlight_core::{
-    BindingParams, Mat4, Model, NodeId, NodeKind, ParamId, ScratchTransform, TexId, Transform,
-    Vec2, Vec3,
+    BindingParams, BlendMode, Mat4, Model, NodeId, NodeKind, ParamId, ScratchTransform, TexId,
+    Transform, Vec2, Vec3,
 };
 use catchlight_editor_core::{Recording, RecordingError};
-use catchlight_player::Playback;
+use catchlight_player::{HitTester, Playback};
 
 use crate::{MeshDraftError, PartMeshDraft};
 
@@ -36,6 +36,8 @@ impl std::fmt::Debug for TextureImage {
 #[derive(Debug, Default)]
 pub struct EditorView {
     playback: Playback,
+    /// Made on the first [`Self::parts_at`] and kept.
+    hits: Option<HitTester>,
 }
 
 /// A view plays as any player does; what it adds is editing.
@@ -134,6 +136,32 @@ impl EditorView {
             .into_iter()
             .next()?;
         self.puppet().node_id(NodeIdx(hit)).cloned()
+    }
+
+    /// The parts that draw at `world`, by the alpha of their textures
+    /// through opacity and masks: those of [`BlendMode::Normal`] front to
+    /// back, then those that only shade, front to back. The first decodes
+    /// the alpha of every texture the pose draws.
+    pub fn parts_at(&mut self, world: Vec2) -> Vec<NodeId> {
+        let (model, puppet) = self.playback.model_and_puppet();
+        let hits = self.hits.get_or_insert_with(|| HitTester::new(1, 1));
+        for texture in puppet.render_textures() {
+            hits.prepare(model, texture.0 as usize);
+        }
+        let (paint, shade): (Vec<_>, Vec<_>) = hits
+            .parts_at(model, puppet, world)
+            .into_iter()
+            .partition(|&idx| {
+                matches!(
+                    puppet.get(idx).map(|node| &node.kind),
+                    Some(NodeKind::Part(part)) if part.blend_mode == BlendMode::Normal
+                )
+            });
+        paint
+            .into_iter()
+            .chain(shade)
+            .filter_map(|idx| puppet.node_id(idx).cloned())
+            .collect()
     }
 
     /// Evaluated part vertices in world coordinates, as the GPU draws them.

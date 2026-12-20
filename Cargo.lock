@@ -2114,6 +2114,7 @@ dependencies = [
  "catchlight-core",
  "catchlight-editor-core",
  "catchlight-player",
+ "image",
  "thiserror 2.0.21",
 ]
 

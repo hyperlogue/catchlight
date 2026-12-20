@@ -114,7 +114,7 @@ impl Workbench {
         }
         let replica = self.viewport(session)?;
         let world = replica.world_at(event.position);
-        let target = replica.press_target(world);
+        let target = replica.look_target(world);
         if target.is_none() {
             replica.start_pan(&event);
         }
