@@ -1,12 +1,12 @@
 """Builds the homepage's making-of from Lan: her split layers and rigged parts as atlases,
 the parts' meshes, and the two clips.
 
-Run it from the repository root after `cargo build --release -p catchlight-cli`, with ffmpeg
-on PATH:
+Run it from the repository root after `cargo build --release -p catchlight-cli` and
+`cargo build -p catchlight-editor-server`, with ffmpeg on PATH:
 
     uv run --with pillow apps/site/scripts/making-of.py
 """
-import json, re, shutil, subprocess, tempfile
+import json, re, subprocess, sys, tempfile
 from array import array
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -14,6 +14,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'python'))
+import catchlight as cl  # noqa: E402
+
 CLI = ROOT / 'target/release/catchlight-cli'
 LAN = ROOT / 'assets/characters/lan.clm'
 ART = ROOT / 'assets/characters/lan'
@@ -112,10 +115,12 @@ def head(work, names, drawn):
     x0, y0, x1, y1 = HEAD
     # A part that multiplies draws nothing alone, so a copy of the model draws it as its own picture.
     flat = work / 'flat.clm'
-    shutil.copy(LAN, flat)
-    for name, part in drawn.items():
-        if part['shade']:
-            cli('patch', flat, name, 'blend_mode', 'Normal')
+    with cl.launch(root='/') as server:
+        client = server.client()
+        session = client.fork(client.open(LAN))
+        client.apply(session, [cl.EditOpNodeSet(node=name, blend_mode=cl.BlendMode.NORMAL)
+                               for name, part in drawn.items() if part['shade']])
+        client.export_to(session, flat)
     base = {'rect': world(*HEAD), 'scale': 2, 'background': {'srgb': [0, 0, 0], 'alpha': 0}}
     render(flat, work, 'head', {'all': {**base, 'geometry': names},
                                 **{f'p-{name}': {'extends': 'all', 'only_parts': [name], 'geometry': []} for name in drawn}})
