@@ -109,6 +109,22 @@ fn a_press_inside_a_mesh_on_clear_texels_takes_what_is_drawn_beneath() {
 }
 
 #[test]
+fn a_front_part_under_half_alpha_leaves_the_press_to_what_is_beneath() {
+    for (alpha, front_taken) in [(100, false), (160, true)] {
+        let mut fixture = Fixture::new();
+        let face = fixture.part(0.0, BlendMode::Normal, opaque());
+        let veil = fixture.part(1.0, BlendMode::Normal, flat(alpha));
+        let mut view = fixture.view();
+        let expected = if front_taken {
+            vec![veil, face]
+        } else {
+            vec![face]
+        };
+        assert_eq!(view.parts_at(Vec2::new(5.0, 5.0)), expected, "{alpha}");
+    }
+}
+
+#[test]
 fn a_texture_whose_bytes_change_under_its_id_is_read_again() {
     // Fixtures from the same seed give their parts and textures the same ids.
     let mut before = Fixture::new();

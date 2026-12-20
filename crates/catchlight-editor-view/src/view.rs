@@ -138,13 +138,15 @@ impl EditorView {
         self.puppet().node_id(NodeIdx(hit)).cloned()
     }
 
-    /// The parts that draw at `world`, by the alpha of their textures
-    /// through opacity and masks: those of [`BlendMode::Normal`] front to
-    /// back, then those that only shade, front to back. The first decodes
-    /// the alpha of every texture the pose draws.
+    /// The parts whose own alpha at `world`, through opacity and masks, is
+    /// at least half, so a soft edge or a faint veil leaves what is drawn
+    /// beneath: those of [`BlendMode::Normal`] front to back, then those
+    /// that only shade, front to back. The first call decodes the alpha of
+    /// every texture the pose draws; later ones only a texture whose bytes
+    /// changed.
     pub fn parts_at(&mut self, world: Vec2) -> Vec<NodeId> {
         let (model, puppet) = self.playback.model_and_puppet();
-        let hits = self.hits.get_or_insert_with(|| HitTester::new(1, 1));
+        let hits = self.hits.get_or_insert_with(|| HitTester::new(128, 1));
         for texture in puppet.render_textures() {
             hits.prepare(model, texture.0 as usize);
         }
