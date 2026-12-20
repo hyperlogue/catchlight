@@ -47,8 +47,30 @@ pub struct PlaceChip {
     pub show: Option<&'static str>,
 }
 
+/// The most parts a chip names.
+const MOST_NAMED: usize = 2;
+
+/// The first [`MOST_NAMED`] of `parts` by `name`, each name once, so a
+/// part's copies read as the part.
+fn named<'a>(
+    parts: impl IntoIterator<Item = &'a NodeId>,
+    name: impl Fn(&NodeId) -> String,
+) -> String {
+    let mut said: Vec<String> = Vec::new();
+    for part in parts {
+        let part = name(part);
+        if !said.contains(&part) {
+            said.push(part);
+        }
+        if said.len() == MOST_NAMED {
+            break;
+        }
+    }
+    said.join(", ")
+}
+
 /// A chip naming where `place` is, with `name` for the parts under its
-/// spot; `agent` comments offer "Show".
+/// spot or its nudge; `agent` comments offer "Show".
 #[must_use]
 pub fn chip(
     facts: &Facts<'_>,
@@ -75,10 +97,10 @@ pub fn chip(
         label.push_str(&format!("{title} · {when}"));
     }
     if let Some(nudge) = &place.nudge {
-        let said = match nudge.nodes.as_slice() {
-            [one] => format!("nudged {}", name(&one.node)),
-            many => format!("nudged {} parts", many.len()),
-        };
+        let said = format!(
+            "nudged {}",
+            named(nudge.nodes.iter().map(|n| &n.node), &name)
+        );
         if label.is_empty() {
             label = format!("N{}", &said[1..]);
         } else {
@@ -93,15 +115,13 @@ pub fn chip(
     if spot.is_some_and(|spot| spot.min != spot.max) {
         label.push_str(" · box");
     } else if let Some(spot) = spot {
-        let parts: Vec<String> = spot.parts.iter().take(2).map(&name).collect();
-        if parts.is_empty() {
+        if spot.parts.is_empty() {
             label.push_str(" · spot");
         } else {
-            label.push_str(&format!(" · spot on {}", parts.join(", ")));
+            label.push_str(&format!(" · spot on {}", named(&spot.parts, &name)));
         }
     } else if !place.parts.is_empty() && place.nudge.is_none() {
-        let parts: Vec<String> = place.parts.iter().take(2).map(&name).collect();
-        label.push_str(&format!(" · on {}", parts.join(", ")));
+        label.push_str(&format!(" · on {}", named(&place.parts, &name)));
     }
     Some(PlaceChip {
         label,
@@ -399,6 +419,17 @@ mod tests {
         center: [0.0, 1000.0],
         height: 2000.0,
     };
+
+    #[test]
+    fn a_chip_names_each_part_once_and_two_at_most() {
+        let ids: Vec<NodeId> = ["arm-front", "arm-reach", "hand", "face"]
+            .into_iter()
+            .map(|id| NodeId::new(id).unwrap())
+            .collect();
+        let name = |id: &NodeId| id.as_str().split('-').next().unwrap().to_owned();
+        assert_eq!(named(&ids, name), "arm, hand");
+        assert_eq!(named(&ids[..2], name), "arm");
+    }
 
     #[test]
     fn a_spots_region_fills_a_third_of_its_frame() {
