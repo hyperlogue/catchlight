@@ -701,6 +701,12 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
     }
     std::fs::write(folder.join("rear.png"), pil::encode_png(&map).unwrap()).unwrap();
     hair["hair_depth"] = "rear.png".into();
+    let sway = Rgba8::from_fn(map.h(), map.w(), |y, x| {
+        let grey = (y * 255 / map.h()) as u8;
+        [grey, grey, grey, map[(y, x)][3]]
+    });
+    std::fs::write(folder.join("sway.png"), pil::encode_png(&sway).unwrap()).unwrap();
+    hair["hair_sway"] = "sway.png".into();
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let mut files: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()
