@@ -56,7 +56,7 @@ const PART_WORDS: [(&str, &str); 8] = [
     ("topwear", "top"),
     ("bottomwear", "bottoms"),
     ("footwear", "shoes"),
-    ("handwear", "gloves"),
+    ("handwear", "arm"),
     ("headwear", "hat"),
     ("irides", "iris"),
     ("eyewhite", "eye white"),
@@ -160,6 +160,16 @@ pub fn param_label(name: &str) -> String {
     capitalized(&words.join(" "))
 }
 
+/// A label as it reads after other words, as in "Comment on right
+/// forearm": its first letter lower-case.
+#[must_use]
+pub fn in_sentence(label: &str) -> String {
+    let mut chars = label.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
+    })
+}
+
 fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
@@ -225,6 +235,7 @@ mod tests {
             ("topwear-cast-shadow-front-r", "Right top shadow"),
             ("trouser-l-cast-shadow-front-r", "Left trouser shadow"),
             ("irides-l", "Left iris"),
+            ("handwear-l-cast-shadow", "Left arm shadow"),
             ("eyewhite-r", "Right eye white"),
             ("headback", "Back of the head"),
             ("front_hair_chain_1_link_1_z", "Front hair"),
@@ -238,6 +249,12 @@ mod tests {
         }
         assert_eq!(part_label(""), "A part");
         assert_eq!(part_label("l: a note"), "A part");
+    }
+
+    #[test]
+    fn a_label_after_other_words_starts_lower_case() {
+        assert_eq!(in_sentence("Right forearm"), "right forearm");
+        assert_eq!(in_sentence(""), "");
     }
 
     #[test]
