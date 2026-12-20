@@ -526,7 +526,7 @@ fn a_click_on_a_paused_frame_leaves_a_spot_with_the_parts_under_it() {
     let model = bench.workbench.replica(session).unwrap().model();
     let mut labels: Vec<String> = Vec::new();
     for part in &spot.parts {
-        let label = part_label(&model.node(part).unwrap().properties.name.to_string());
+        let label = part_label(model.node(part).unwrap().properties.name.as_ref());
         if !labels.contains(&label) {
             labels.push(label);
         }

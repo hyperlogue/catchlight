@@ -951,7 +951,7 @@ fn the_person_reads_the_selection_and_the_composer_by_plain_labels() {
     let artwork = ReviewTarget::Texture {
         texture: TexId::new("tex-0").unwrap(),
     };
-    wb.compose(session, Some(artwork.clone())).unwrap();
+    wb.compose(session, Some(artwork)).unwrap();
     let composer = wb.review_panel(session).unwrap().composer.unwrap();
     assert_eq!(composer.field, "Comment on Back hair’s artwork");
     wb.compose(session, None).unwrap();
