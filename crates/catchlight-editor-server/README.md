@@ -10,10 +10,9 @@ local socket for development. `catchlight-editor-cli` connects to either.
 The desktop Editor exposes its sessions over HTTP.
 
 ```sh
-cargo add catchlight-editor-server
+cargo build --release -p catchlight-editor-server
 ```
 
-[API documentation](https://docs.rs/catchlight-editor-server) ·
 [Project and demos](https://github.com/hyperlogue/catchlight#readme)
 
 Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT),

@@ -8,7 +8,7 @@ crates=(
   catchlight-core catchlight-extension-humanoid catchlight-extension-scene catchlight-extension-expressions catchlight-extension-animations catchlight-wgpu catchlight-bevy
   catchlight-project catchlight-project-file catchlight-diff catchlight-cli
   catchlight-auto-rig
-  catchlight-editor-core catchlight-editor-protocol catchlight-editor-server catchlight-editor-cli
+  catchlight-editor-core catchlight-editor-protocol catchlight-editor-cli
 )
 case "${1:-}" in
   dry-run) flags=(--dry-run) ;;

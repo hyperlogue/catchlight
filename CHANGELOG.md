@@ -43,6 +43,9 @@
   `humanoid`, `expression`, `viseme` and `clip` are gone. Make those
   changes with `catchlight-editor-cli`. `catchlight-cli` still inspects,
   renders, compares and migrates models, and extracts and merges addons.
+- **`catchlight-editor-server` on crates.io.** 0.13.0 is its last version
+  there. The Editor app carries the same host; for a headless one, build
+  the crate from the repository.
 - **The earlier authoring skills.** `author-catchlight-character` replaces
   `catchlight-model-from-illustration` and `edit-catchlight-model`.
   `catchlight-editor-cli guide` prints it.

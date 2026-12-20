@@ -28,8 +28,9 @@ fake-harness = []
 [dev-dependencies]
 # Turns on `fake-harness` for tests/review_listen.rs.
 catchlight-editor-cli = { path = ".", features = ["fake-harness"] }
-# A real editor for the binary to drive.
-catchlight-editor-server.workspace = true
+# A real editor for the binary to drive. It is not on crates.io, so it has
+# no version here and stays out of the published manifest.
+catchlight-editor-server = { path = "../catchlight-editor-server", default-features = false }
 
 [lints]
 workspace = true
