@@ -7,6 +7,7 @@
 
 use catchlight_editor_protocol::{ErrorCode, ReadOnly, SessionId};
 use catchlight_editor_server::character_job::DRAWING;
+use catchlight_extension_humanoid::names::part_label;
 
 use crate::modes::record::ModeButton;
 use crate::modes::workspace::Workspace;
@@ -1015,13 +1016,18 @@ impl Workbench {
         let shown = active.and_then(|s| self.shown(s));
         let selection = shown.and_then(|replica| {
             let node = replica.selection()?;
-            Some(replica.node_info(node).map_or_else(
+            let name = replica.node_info(node).map_or_else(
                 || {
                     let id = node.to_string();
                     id.rsplit('/').next().unwrap_or(&id).to_owned()
                 },
                 |info| info.name,
-            ))
+            );
+            Some(if self.manual_mode() {
+                name
+            } else {
+                part_label(&name)
+            })
         });
         StatusBar {
             title,

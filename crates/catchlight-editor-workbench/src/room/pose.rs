@@ -2,12 +2,15 @@
 //! controls, the expressions and the visemes come first; every raw param
 //! a person poses waits under "All", without the params motion responses
 //! write, which follow motion. A search filters every section, and lists
-//! a name under "All" only when Controls does not. Posing changes the
-//! pose and the live inputs, never the model.
+//! a name under "All" only when Controls does not. Controls and params
+//! read by the labels a person reads, their ids beside. Posing changes
+//! the pose and the live inputs, never the model.
 
 use catchlight_editor_protocol::{
     Command, ExpressionGroup, ParamId, ResponseBody, SessionId, StandardControlInfo,
 };
+
+use catchlight_extension_humanoid::names::{control_label, param_label};
 
 use crate::panels::controls::CONTROL_GROUPS;
 use crate::panels::expressions::members;
@@ -45,7 +48,10 @@ pub enum PoseKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoseRow {
     pub input: PoseInput,
+    /// As a person reads it, as in "Head turn".
     pub label: String,
+    /// What the agent calls it, as in `head_yaw`: the row's tooltip.
+    pub id: String,
     pub value: f32,
     pub min: f32,
     pub max: f32,
@@ -90,12 +96,19 @@ pub const NO_EXPRESSIONS: &str = "This model has no expressions yet.";
 pub const NO_VISEMES: &str = "This model has no visemes yet.";
 pub const NO_PARAMS: &str = "This model has no params.";
 
-fn row(input: PoseInput, label: String, live: Option<f32>, range: (f32, f32)) -> PoseRow {
+fn row(
+    input: PoseInput,
+    label: String,
+    id: String,
+    live: Option<f32>,
+    range: (f32, f32),
+) -> PoseRow {
     let value = live.unwrap_or(0.0);
     PoseRow {
         clear_label: format!("Clear {label}"),
         input,
         label,
+        id,
         value,
         min: range.0,
         max: range.1,
@@ -135,6 +148,7 @@ fn controls(replica: &Replica) -> Vec<PoseRow> {
         .map(|c| {
             row(
                 PoseInput::Control(c.name.clone()),
+                control_label(&c.name),
                 c.name.clone(),
                 inputs.get(&c.name).copied(),
                 (if c.one_sided { 0.0 } else { -1.0 }, 1.0),
@@ -148,6 +162,7 @@ fn controls(replica: &Replica) -> Vec<PoseRow> {
             .map(|m| {
                 row(
                     PoseInput::Control(m.control.clone()),
+                    control_label(&m.control),
                     m.control.clone(),
                     inputs.get(&m.control).copied(),
                     crate::panels::controls::control_range(&m.control),
@@ -174,7 +189,7 @@ impl Replica {
     }
 
     /// What the Pose instrument shows with `search` in its field: only
-    /// the rows whose names hold it, "All" among them unfolded.
+    /// the rows whose label or id holds it, "All" among them unfolded.
     #[must_use]
     pub fn pose_view_matching(&self, search: &str) -> PoseView {
         let searching = !search.trim().is_empty();
@@ -197,6 +212,7 @@ impl Replica {
                             };
                             row(
                                 input,
+                                member.name.clone(),
                                 member.name.clone(),
                                 weights.get(&member.name).copied(),
                                 (0.0, 1.0),
@@ -234,7 +250,8 @@ impl Replica {
                         set: posed.is_some_and(|v| (v - default).abs() > f32::EPSILON),
                         ..row(
                             PoseInput::Param(p.id.clone()),
-                            p.name,
+                            param_label(&p.name),
+                            p.id.to_string(),
                             Some(posed.unwrap_or(default)),
                             (p.min, p.max),
                         )
@@ -246,7 +263,7 @@ impl Replica {
         };
         let kept = |rows: Vec<PoseRow>| -> Vec<PoseRow> {
             rows.into_iter()
-                .filter(|row| !searching || matches(&row.label, search))
+                .filter(|row| !searching || matches(&row.label, search) || matches(&row.id, search))
                 .collect()
         };
         let (controls, expressions, visemes, mut params) = (

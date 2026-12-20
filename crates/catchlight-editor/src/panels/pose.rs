@@ -97,13 +97,14 @@ impl View {
                 div()
                     .id(id(format!("{key} name")))
                     .flex_none()
-                    .w(px(128.0))
+                    .w(px(LABEL_WIDTH))
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(px(12.0))
                     .text_color(if pose.set { t.text } else { t.text_secondary })
-                    .tooltip(tooltip(pose.label.clone()))
-                    .child(middle(&pose.label, 19)),
+                    .tooltip(tooltip(row_tooltip(pose)))
+                    .child(pose.label.clone()),
             )
             .child(div().flex_1().min_w(px(60.0)).child(slider))
             .child(
@@ -169,18 +170,19 @@ impl View {
     }
 }
 
-/// `label` cut in its middle to `chars`, so names that share a start or an
-/// end still read apart.
-fn middle(label: &str, chars: usize) -> String {
-    let count = label.chars().count();
-    if count <= chars {
-        return label.to_owned();
+/// The label column's width, which fits "Left inner brow height", the
+/// longest standard control's label, at 12 px.
+const LABEL_WIDTH: f32 = 150.0;
+/// The most characters [`LABEL_WIDTH`] is sure to show whole.
+const LABEL_FITS: usize = "Left inner brow height".len();
+
+/// A row's id; with its whole label first when the column cuts it.
+fn row_tooltip(pose: &PoseRow) -> String {
+    if pose.label.chars().count() > LABEL_FITS && pose.label != pose.id {
+        format!("{} · {}", pose.label, pose.id)
+    } else {
+        pose.id.clone()
     }
-    let head = (chars - 1).div_ceil(2);
-    let tail = chars - 1 - head;
-    let start: String = label.chars().take(head).collect();
-    let end: String = label.chars().skip(count - tail).collect();
-    format!("{start}…{end}")
 }
 
 impl Render for View {
@@ -220,15 +222,4 @@ impl Render for View {
 /// The instrument's data from the workbench.
 fn read(workbench: &Workbench, session: SessionId) -> Option<PoseView> {
     workbench.pose_view(session)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::middle;
-
-    #[test]
-    fn a_long_name_is_cut_in_its_middle() {
-        assert_eq!(middle("head_yaw", 18), "head_yaw");
-        assert_eq!(middle("back_hair_strand_2_sway", 12), "back_h…_sway");
-    }
 }

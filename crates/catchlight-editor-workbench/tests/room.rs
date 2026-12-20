@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{
     Camera, Command, MeshSetArgs, NodeId, NodeKindArg, NodePatch, Request, ResponseBody,
-    ReviewAuthor, ReviewTarget, SessionId, TextureEncoding, ThreadStatus,
+    ReviewAuthor, ReviewTarget, SessionId, TexId, TextureEncoding, ThreadStatus,
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::chrome::{Control, WindowAction};
@@ -27,6 +27,7 @@ use catchlight_editor_workbench::room::pose::{PoseInput, PoseKind, PoseView};
 use catchlight_editor_workbench::room::{Instrument, LookTool, MANUAL_ONLY, WindowMemory};
 use catchlight_editor_workbench::workspace::{DockPanel, SidePanel};
 use catchlight_editor_workbench::{Key, KeyEvent, Mode, Modifiers, PointerEvent, Workbench};
+use catchlight_extension_humanoid::names::param_label;
 
 use common::{Bench, add_group, gated, granted, root};
 
@@ -891,7 +892,7 @@ fn every_param_leaves_out_what_motion_responses_write() {
     let driven: Vec<String> = params
         .iter()
         .filter(|p| p.driven_by.is_some())
-        .map(|p| p.name.clone())
+        .map(|p| p.id.to_string())
         .collect();
     assert!(!driven.is_empty(), "Lan's hair follows motion");
     let wb = &mut bench.workbench;
@@ -899,7 +900,7 @@ fn every_param_leaves_out_what_motion_responses_write() {
     let all = wb.pose_view(session).unwrap().sections[3].clone();
     assert!(!all.rows.is_empty());
     assert!(
-        all.rows.iter().all(|row| !driven.contains(&row.label)),
+        all.rows.iter().all(|row| !driven.contains(&row.id)),
         "nobody poses a param that follows motion"
     );
     assert_eq!(
@@ -907,6 +908,104 @@ fn every_param_leaves_out_what_motion_responses_write() {
         params.len() - driven.len(),
         "every other param stays"
     );
+}
+
+#[test]
+fn the_person_reads_the_selection_and_the_composer_by_plain_labels() {
+    let (mut bench, session, _dir) = lan_room();
+    let ResponseBody::Params { params } = common::body(
+        bench
+            .host
+            .handle(Request::new(9201, Command::ParamList { session })),
+    ) else {
+        panic!("a param list")
+    };
+    let param = params.iter().find(|p| p.name.contains('_')).unwrap();
+    let wb = &mut bench.workbench;
+    let iris = NodeId::new("irides-l").unwrap();
+    wb.select(session, Some(iris.clone())).unwrap();
+    wb.replica_mut(session)
+        .unwrap()
+        .select_param(Some(param.id.clone()));
+    assert_eq!(wb.status_bar().selection.as_deref(), Some("Left iris"));
+    let new = wb.review_panel(session).unwrap().new_comment.unwrap();
+    assert_eq!(new.text, "Comment on Left iris");
+
+    wb.compose(session, Some(new.target)).unwrap();
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    assert_eq!(composer.field, "Comment on Left iris");
+    assert_eq!(
+        composer
+            .choices
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Left iris",
+            param_label(&param.name).as_str(),
+            "Whole model"
+        ],
+        "the artwork is offered in manual mode alone"
+    );
+
+    let artwork = ReviewTarget::Texture {
+        texture: TexId::new("tex-0").unwrap(),
+    };
+    wb.compose(session, Some(artwork.clone())).unwrap();
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    assert_eq!(composer.field, "Comment on Back hair’s artwork");
+    wb.compose(session, None).unwrap();
+
+    wb.set_manual_mode(true).unwrap();
+    assert_eq!(wb.status_bar().selection.as_deref(), Some("irides-l"));
+    wb.compose(session, Some(ReviewTarget::Node { node: iris }))
+        .unwrap();
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    assert_eq!(composer.field, "Comment on irides-l");
+    assert!(
+        composer
+            .choices
+            .iter()
+            .any(|c| matches!(c.target, ReviewTarget::Texture { .. })),
+        "manual mode offers the part's artwork"
+    );
+}
+
+#[test]
+fn pose_rows_read_as_a_person_names_them_with_their_ids_beside() {
+    let (mut bench, session, _dir) = lan_room();
+    let wb = &mut bench.workbench;
+    wb.replica_mut(session).unwrap().set_pose_all(true);
+    let pose = wb.pose_view(session).unwrap();
+    let yaw = pose.sections[0]
+        .rows
+        .iter()
+        .find(|row| row.id == "head_yaw")
+        .unwrap();
+    assert_eq!(yaw.label, "Head turn");
+    assert_eq!(yaw.clear_label, "Clear Head turn");
+    let expression = &pose.sections[1].rows[0];
+    assert_eq!(
+        expression.label, expression.id,
+        "expressions keep their names"
+    );
+    for row in &pose.sections[3].rows {
+        assert!(
+            !row.label.contains('_'),
+            "{} reads in words: {}",
+            row.id,
+            row.label
+        );
+    }
+
+    for search in ["turn", "head_yaw"] {
+        wb.set_pose_search(session, search);
+        let pose = wb.pose_view(session).unwrap();
+        assert!(
+            pose.sections[0].rows.iter().any(|row| row.id == "head_yaw"),
+            "“{search}” finds the head's turn by its label or its id"
+        );
+    }
 }
 
 #[test]
@@ -927,10 +1026,9 @@ fn the_pose_filter_finds_rows_in_every_group_and_hides_empty_groups() {
     for section in &pose.sections {
         assert!(section.open && !section.folds && !section.rows.is_empty());
         assert!(
-            section
-                .rows
-                .iter()
-                .all(|row| row.label.to_lowercase().contains("head")),
+            section.rows.iter().all(|row| (row.label.clone() + &row.id)
+                .to_lowercase()
+                .contains("head")),
             "{:?}",
             section.kind
         );

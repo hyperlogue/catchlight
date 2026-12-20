@@ -436,15 +436,17 @@ impl View {
         let mut line = row()
             .gap(px(6.0))
             .min_w_0()
-            .child(Icon::Film.sized(px(12.0)).text_color(t.accent))
+            .items_start()
+            .child(
+                div()
+                    .pt(px(3.0))
+                    .child(Icon::Film.sized(px(12.0)).text_color(t.accent)),
+            )
             .child(
                 div()
                     .id(id(format!("{key} place")))
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
                     .tooltip(tooltip(chip.label.clone()))
                     .child(Label::new(chip.label.clone()).small(true).color(t.text_secondary)),
             );

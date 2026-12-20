@@ -27,6 +27,7 @@ use catchlight_editor_workbench::room::view::{Side, ViewMode, Which};
 use catchlight_editor_workbench::room::{Instrument, LookTool};
 use catchlight_editor_workbench::workspace::DockPanel;
 use catchlight_editor_workbench::{PointerEvent, Workbench, camera};
+use catchlight_extension_humanoid::names::part_label;
 
 use common::{Bench, body, granted};
 
@@ -519,6 +520,24 @@ fn a_click_on_a_paused_frame_leaves_a_spot_with_the_parts_under_it() {
     assert_eq!(place.moment.unwrap().from, 0.75);
     assert!(place.camera.is_some());
     assert_eq!(bench.workbench.replica(session).unwrap().rev(), before);
+
+    // The chip names the parts by the labels a person reads, a part's
+    // copies once, two at most; the place keeps their ids.
+    let model = bench.workbench.replica(session).unwrap().model();
+    let mut labels: Vec<String> = Vec::new();
+    for part in &spot.parts {
+        let label = part_label(&model.node(part).unwrap().properties.name.to_string());
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels.truncate(2);
+    let card = bench.workbench.review_panel(session).unwrap().threads[0].clone();
+    let chip = card.comments[0].place.clone().unwrap();
+    assert_eq!(
+        chip.label,
+        format!("Head sweep · 0.75 s · spot on {}", labels.join(", "))
+    );
 
     // Playing, a click is no spot.
     let wb = &mut bench.workbench;

@@ -4,10 +4,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use catchlight_core::ModelNodeKind;
 use catchlight_editor_protocol::{
-    Command, Kept, NodeKind, ResponseBody, Review, ReviewAgent, ReviewAuthor, ReviewClipInfo,
-    ReviewDelivery, ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
+    Command, Kept, NodeId, NodeKind, ResponseBody, Review, ReviewAgent, ReviewAuthor,
+    ReviewClipInfo, ReviewDelivery, ReviewTarget, ReviewThread, SessionId, TexId, ThreadId,
+    ThreadStatus,
 };
+use catchlight_extension_humanoid::names::{param_label, part_label};
 
 use super::draft::{Attachment, Draft};
 use super::{
@@ -559,22 +562,44 @@ pub const fn kind_icon(kind: NodeKind) -> &'static str {
 struct Names {
     tree: Vec<TreeEntry>,
     params: Vec<ParamOption>,
+    /// Outside manual mode: parts and params by the labels a person reads
+    /// ([`part_label`], [`param_label`]), not the model's own names.
+    plain: bool,
+    /// Each part that draws a texture, in the tree's order.
+    artwork: Vec<(TexId, String)>,
 }
 
 impl Names {
-    fn of(replica: &Replica) -> Self {
+    fn of(replica: &Replica, plain: bool) -> Self {
+        let tree = tree_entries(replica);
+        let model = replica.model();
+        let artwork = tree
+            .iter()
+            .filter_map(|entry| match &model.node(&entry.id)?.kind {
+                ModelNodeKind::Part(part) => Some((part.albedo()?.clone(), entry.name.clone())),
+                _ => None,
+            })
+            .collect();
         Self {
-            tree: tree_entries(replica),
+            tree,
             params: param_options(replica),
+            plain,
+            artwork,
         }
     }
 
-    /// A node's name, or its Id when the model no longer has it.
-    fn node_name(&self, id: &catchlight_editor_protocol::NodeId) -> String {
-        self.tree
-            .iter()
-            .find(|e| &e.id == id)
-            .map_or_else(|| id.to_string(), |e| e.name.clone())
+    /// A node's name, or its Id when the model no longer has it; outside
+    /// manual mode, its [`part_label`], from the Id's last segment once the
+    /// node is gone.
+    fn node_name(&self, id: &NodeId) -> String {
+        let found = self.tree.iter().find(|e| &e.id == id);
+        if !self.plain {
+            return found.map_or_else(|| id.to_string(), |e| e.name.clone());
+        }
+        found.map_or_else(
+            || part_label(id.as_str().rsplit('/').next().unwrap_or_default()),
+            |e| part_label(&e.name),
+        )
     }
 
     fn label(&self, target: &ReviewTarget) -> TargetLabel {
@@ -585,27 +610,34 @@ impl Names {
                 kind: "Model",
                 name: "Whole model".to_owned(),
             },
-            ReviewTarget::Node { node: id } => {
-                let found = node(id);
-                TargetLabel {
-                    icon: found.map_or("group", |e| kind_icon(e.kind)),
-                    kind: "Node",
-                    name: found.map_or_else(|| id.to_string(), |e| e.name.clone()),
-                }
-            }
-            ReviewTarget::Param { param } => TargetLabel {
-                icon: "settings",
-                kind: "Param",
-                name: self
+            ReviewTarget::Node { node: id } => TargetLabel {
+                icon: node(id).map_or("group", |e| kind_icon(e.kind)),
+                kind: "Node",
+                name: self.node_name(id),
+            },
+            ReviewTarget::Param { param } => {
+                let name = self
                     .params
                     .iter()
                     .find(|p| &p.id == param)
-                    .map_or_else(|| param.to_string(), |p| p.name.clone()),
-            },
+                    .map_or_else(|| param.to_string(), |p| p.name.clone());
+                TargetLabel {
+                    icon: "settings",
+                    kind: "Param",
+                    name: if self.plain { param_label(&name) } else { name },
+                }
+            }
             ReviewTarget::Texture { texture } => TargetLabel {
                 icon: "part",
                 kind: "Texture",
-                name: texture.to_string(),
+                name: if self.plain {
+                    self.artwork.iter().find(|(t, _)| t == texture).map_or_else(
+                        || "Artwork".to_owned(),
+                        |(_, part)| format!("{}’s artwork", part_label(part)),
+                    )
+                } else {
+                    texture.to_string()
+                },
             },
             ReviewTarget::Slot { node: id, slot } => TargetLabel {
                 icon: "link",
@@ -717,7 +749,7 @@ impl Workbench {
         let shown = self.shown(session)?;
         let review = self.review_of(session);
         let state = &replica.panels.review;
-        let names = Names::of(shown);
+        let names = Names::of(shown, !self.manual_mode());
         let phase = AgentPhase::of(&review);
         let counts = Counts::of(&review);
         let clips = self.review_clips(session);
@@ -837,8 +869,8 @@ impl Workbench {
     }
 }
 
-/// What the composer offers: the selected node, its texture, the selected
-/// param and the whole model.
+/// What the composer offers: the selected node, its texture in manual
+/// mode, the selected param and the whole model.
 fn offers(replica: &Replica, names: &Names) -> Vec<ReviewTarget> {
     let session = replica.session();
     let node = replica
@@ -847,10 +879,12 @@ fn offers(replica: &Replica, names: &Names) -> Vec<ReviewTarget> {
     let mut offers = Vec::new();
     if let Some(node) = node {
         offers.push(ReviewTarget::Node { node: node.clone() });
-        if let Ok(body) = replica.query(&Command::NodeInfo {
-            session,
-            node: node.clone(),
-        }) && let ResponseBody::NodeInfo { node } = &*body
+        if !names.plain
+            && let Ok(body) = replica.query(&Command::NodeInfo {
+                session,
+                node: node.clone(),
+            })
+            && let ResponseBody::NodeInfo { node } = &*body
             && let Some(texture) = &node.texture
         {
             offers.push(ReviewTarget::Texture {
