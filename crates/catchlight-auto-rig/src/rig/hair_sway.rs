@@ -157,28 +157,40 @@ struct Field {
 }
 
 impl Field {
-    fn new(trust: &Grid<f64>, value: &Grid<f64>, origin: DVec2, step: f64, width: f64) -> Self {
+    fn new(
+        [trust, value]: [&Grid<f64>; 2],
+        paint: &Grid<u8>,
+        origin: DVec2,
+        step: f64,
+        width: f64,
+    ) -> Self {
         let blur = |grid: &Grid<f64>, sigma: f64| filter::gaussian(grid, sigma * width / step);
-        let (near_trust, near_value) = (blur(trust, 0.06), blur(value, 0.06));
-        let (far_trust, far_value) = (blur(trust, 0.25), blur(value, 0.25));
+        let paint = paint.map(|&alpha| f64::from(alpha) / 255.0);
+        let near = [trust, value, &paint].map(|grid| blur(grid, 0.06));
+        let far = [trust, value, &paint].map(|grid| blur(grid, 0.25));
+        let ratio = |part: f64, whole: f64| if whole > 1e-6 { part / whole } else { 0.0 };
         let cells = Grid::from_fn(trust.h(), trust.w(), |j, i| {
-            let (near, far) = (near_trust[(j, i)], far_trust[(j, i)]);
-            let broad = if far > 1e-6 {
-                far_value[(j, i)] / far
-            } else {
-                0.0
-            };
-            let close = if near > 1e-6 {
-                near_value[(j, i)] / near
+            let [near_trust, near_value, near_paint] = near.each_ref().map(|grid| grid[(j, i)]);
+            let [far_trust, far_value, far_paint] = far.each_ref().map(|grid| grid[(j, i)]);
+            // Trust is the share of the paint around a cell that the map
+            // covers, so thin strands and soft edges count as fully mapped
+            // when the map covers them. The broad estimates carry the map a
+            // little past the paint, so lattice vertices beside the outline
+            // follow the hair they border.
+            let (close, broad) = (
+                ratio(near_trust, near_paint).min(1.0),
+                ratio(far_trust, far_paint).min(1.0),
+            );
+            let trusted = broad + (close - broad) * (near_paint / 0.05).min(1.0);
+            let broad = ratio(far_value, far_trust);
+            let close = if near_trust > 1e-6 {
+                near_value / near_trust
             } else {
                 broad
             };
-            let reach = near.min(1.0);
-            // The broad estimate carries the map a little past the paint, so
-            // lattice vertices beside the outline follow the hair they border.
             [
-                reach.max(smoothstep(far / 0.5)),
-                broad + (close - broad) * reach,
+                trusted,
+                broad + (close - broad) * (near_trust / 0.05).min(1.0),
             ]
         });
         Self {
@@ -283,7 +295,7 @@ impl Hair {
                 *t /= excess;
                 *v /= excess;
             }
-            Field::new(&trust, &value, origin, step, face.w())
+            Field::new([&trust, &value], &mask, origin, step, face.w())
         });
         if let Some(field) = &field {
             let crown = (layout.top, layout.bottom);
@@ -701,6 +713,13 @@ pub fn move_fringe_hinges(model: &Model, hair: &[Hair]) -> Result<Option<Model>>
     })
 }
 
+/// Say so when the original strand rig replaces a fit given sway maps.
+fn unused(maps: &Maps) {
+    if !maps.is_empty() {
+        tracing::warn!("the supplied hair sway maps were not used");
+    }
+}
+
 pub fn fit(
     model: &mut Model,
     amplitude: f64,
@@ -724,14 +743,8 @@ pub fn fit(
     }
     let mut folds = verify(&mut candidate)?;
     if motion_fit::any_squeezed(&folds) {
-        if maps.is_empty() {
-            tracing::warn!("using the original hair rig after the painted strand fit failed");
-        } else {
-            tracing::warn!(
-                "using the original hair rig after the painted strand fit failed; \
-                 the supplied hair sway maps were not used"
-            );
-        }
+        tracing::warn!("using the original hair rig after the painted strand fit failed");
+        unused(maps);
         return Ok(None);
     }
     if let Some(mut upper) = attenuate_upper(&candidate, &hair)? {
@@ -746,6 +759,7 @@ pub fn fit(
         motion_fit::scale_fitted(&mut candidate, amplitude / reference)?;
         folds = verify(&mut candidate)?;
         if motion_fit::any_squeezed(&folds) {
+            unused(maps);
             return Ok(None);
         }
     }
@@ -880,13 +894,14 @@ mod tests {
     }
 
     /// A trusted hair sway map over `part` whose grey depends on the
-    /// texture's v, 0 at the top of the part and 1 at its bottom.
+    /// texture's v, 0 at the top of the part and 1 at its bottom. It has the
+    /// resolution of the fixture's paint, so both end at the same outline.
     fn sway(part: &str, grey: impl Fn(f64) -> f64) -> Maps {
-        let rows = 51;
-        let value = Grid::from_fn(rows, 8, |j, _| {
+        let rows = 24;
+        let value = Grid::from_fn(rows, 24, |j, _| {
             (grey(j as f64 / (rows - 1) as f64) * 255.0).round() as u8
         });
-        let trust = Grid::new(rows, 8, 255);
+        let trust = Grid::new(rows, 24, 255);
         let mut maps = Maps::default();
         maps.insert(node(part).unwrap(), Texture { trust, value });
         maps
@@ -961,6 +976,41 @@ mod tests {
             .map(|(_, output, _)| output.as_str().to_owned())
             .collect();
         assert_eq!(outputs, ["front_hair_lift"]);
+    }
+
+    #[test]
+    fn thin_strands_a_black_map_covers_are_held_throughout() {
+        // Only every fourth texel column of the fringe is painted.
+        let alpha = Grid::from_fn(24, 24, |_, x| if x % 4 == 0 { 255 } else { 0 });
+        let mut model = hair(0.1, 0.02).unwrap();
+        let paint = crate::grid::Rgba8::from_fn(24, 24, |y, x| [90, 60, 40, alpha[(y, x)]]);
+        let texture = catchlight_core::ModelTexture {
+            encoding: catchlight_core::formats::clm::TextureEncoding::Png,
+            alpha: catchlight_core::formats::clm::TextureAlpha::Straight,
+            data: crate::ops::pil::encode_png(&paint).unwrap().into(),
+        };
+        let id = catchlight_core::TexId::new("tex-strands").unwrap();
+        model
+            .add_texture_with_id(id, &node("fringe").unwrap(), texture)
+            .unwrap();
+        let outputs = |maps: &Maps| {
+            let mut model = model.clone();
+            assert!(fit(&mut model, 2.5, 1.0, maps).unwrap().is_some());
+            let responses = hair_responses(&model).into_iter();
+            responses
+                .map(|(_, output, _)| output.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let plain = outputs(&Maps::default());
+        assert!(plain.iter().any(|output| output.contains("_chain_")));
+        let mut black = Maps::default();
+        let value = Grid::new(24, 24, 0);
+        let texture = Texture {
+            trust: alpha,
+            value,
+        };
+        black.insert(node("fringe").unwrap(), texture);
+        assert_eq!(outputs(&black), ["front_hair_lift"]);
     }
 
     #[test]
