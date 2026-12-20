@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.14.0] - 2026-12-20
+
+### New
+
+- **Let an agent build the character while you review.** The Editor now
+  opens on a review room, natively and in the browser. Hand your agent a
+  drawing or a folder of layers with a few words, and it rigs the
+  character with `catchlight-editor-cli`. Each round arrives as review
+  clips of the head, face, speech, body and hair, with checks against the
+  drawing and a plain list of what changed. Comment on a moment or a spot
+  of a clip, drag the art into shape to show what you mean, compare
+  versions and accept the one you want. Editing by hand moves behind
+  Manual mode.
+- **Compose scenes.** Place scenery and several characters on depth planes,
+  blur what is out of focus, and pan, zoom or dolly the camera. Stage and
+  `ScenePlayer` in `@catchlight/player` play scenes, and the homepage has a
+  café scene to explore. Rust code reads them through the new
+  `catchlight-extension-scene` crate.
+- **Rig more kinds of drawings.** A layer folder needs only a face. Eyes
+  may be hidden by a patch, hair or a blindfold, or drawn as dots or shut,
+  and an arm or leg may come as one piece. Hair swings lock by lock, and
+  arms that cross the body draw in front of it. An import names everything
+  wrong with a folder at once.
+
+### Fixed
+
+- **Characters hold together in motion.** A nod up tips the head back
+  instead of lifting it, the neck continues behind the head and hair stays
+  anchored to the skull. Seams between trouser legs and under sleeves stay
+  closed, and open mouths follow the drawn mouth line.
+- **Older projects open.** A `.clp` file written by the first project
+  format keeps its model and sections, and is upgraded only when a save
+  succeeds.
+- **`catchlight-editor-cli` takes negative numbers** without an equals
+  sign.
+
+### Removed
+
+- **Authoring commands in `catchlight-cli`.** `patch`, `replace-texture`,
+  `project tuning --update` and the writing subcommands of `extension`,
+  `humanoid`, `expression`, `viseme` and `clip` are gone. Make those
+  changes with `catchlight-editor-cli`. `catchlight-cli` still inspects,
+  renders, compares and migrates models, and extracts and merges addons.
+- **The earlier authoring skills.** `author-catchlight-character` replaces
+  `catchlight-model-from-illustration` and `edit-catchlight-model`.
+  `catchlight-editor-cli guide` prints it.
+
 ## [0.13.0] - 2026-12-14
 
 ### New
@@ -639,6 +686,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.14.0]: https://github.com/hyperlogue/catchlight/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/hyperlogue/catchlight/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/hyperlogue/catchlight/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/hyperlogue/catchlight/compare/v0.10.0...v0.11.0

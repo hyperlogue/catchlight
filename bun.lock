@@ -32,7 +32,7 @@
     },
     "packages/editor-core": {
       "name": "@catchlight/editor-core",
-      "version": "0.13.0",
+      "version": "0.14.0",
       "devDependencies": {
         "@catchlight/player": "workspace:*",
         "fake-indexeddb": "^6.2.9",
@@ -43,7 +43,7 @@
     },
     "packages/editor-web": {
       "name": "@catchlight/editor-web",
-      "version": "0.13.0",
+      "version": "0.14.0",
       "devDependencies": {
         "@catchlight/editor-core": "workspace:*",
         "@catchlight/player": "workspace:*",
@@ -63,7 +63,7 @@
     },
     "packages/player": {
       "name": "@catchlight/player",
-      "version": "0.13.0",
+      "version": "0.14.0",
     },
     "packages/tyrano": {
       "name": "@catchlight/tyrano",
