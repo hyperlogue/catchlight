@@ -666,6 +666,44 @@ fn a_side_takes_another_version_and_the_other_sides_swaps() {
 }
 
 #[test]
+fn a_press_on_a_side_takes_the_part_painted_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lan.clm");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm"),
+        &file,
+    )
+    .unwrap();
+    let (host, storage) = common::granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
+    let session = common::open_copy(&mut bench, &file);
+    save(&mut bench, session, "round 1");
+    save(&mut bench, session, "round 2");
+    bench.workbench.place_viewport([1000, 600], 1.0);
+    compare(&mut bench, session, V1, V2, CompareLayout::Wipe);
+    let wb = &mut bench.workbench;
+    let side = wb.side_replica(session, Which::B).unwrap();
+    side.scene().lock().view_mut().tick(0.0);
+    // The model stands in the middle; the divider halves it.
+    let (at, painted) = (0..150)
+        .flat_map(|y| (252..300).map(move |x| Vec2::new(x as f32 * 2.0, y as f32 * 4.0)))
+        .find_map(|at| {
+            let world = side.world_at(at);
+            let mut scene = side.scene().lock();
+            let painted = scene.view_mut().parts_at(world).into_iter().next()?;
+            let meshed = scene.view().pick_node(world)?;
+            (painted != meshed).then_some((at, painted))
+        })
+        .expect("somewhere a mesh reaches past its paint");
+    press(wb, session, at.x, at.y);
+    drag_to(wb, session, at.x, at.y);
+    let b = wb.side_replica(session, Which::B).unwrap().session();
+    assert_eq!(wb.shown(session).unwrap().session(), b);
+    assert_eq!(wb.shown(session).unwrap().selection(), Some(&painted));
+}
+
+#[test]
 fn a_press_picks_its_side_and_the_wipe_divider_drags() {
     let (mut bench, session, _) = rounds();
     bench.workbench.place_viewport([1000, 600], 1.0);

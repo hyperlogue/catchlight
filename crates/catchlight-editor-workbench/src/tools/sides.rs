@@ -113,6 +113,7 @@ impl Workbench {
         }
         let event = PointerEvent { position, ..event };
         let tool = self.tool;
+        let manual = self.room.manual;
         let live = self.live_side(session, aim);
         let replica = self.aimed_mut(session, aim)?;
         if !matches!(replica.tools.gesture, Gesture::Idle) {
@@ -126,7 +127,11 @@ impl Workbench {
             return Some(Ok(()));
         }
         let world = replica.world_at(event.position);
-        let target = replica.press_target(world);
+        let target = if manual {
+            replica.press_target(world)
+        } else {
+            replica.look_target(world)
+        };
         if target.is_none() {
             replica.start_pan(&event);
         }
