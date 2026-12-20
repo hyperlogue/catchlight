@@ -8,6 +8,7 @@ use catchlight_editor_protocol::{
     Camera, CheckLevel, CheckProblem, CheckProblemKind, CheckRun, CheckSource, NodeId,
     ReviewClipInfo,
 };
+use catchlight_extension_humanoid::names::part_label;
 use serde::{Deserialize, Serialize};
 
 use super::clips::ClipRef;
@@ -90,14 +91,21 @@ pub struct CheckContext<'a> {
     pub open: bool,
 }
 
-/// `front-hair` as `Front hair`.
+/// What [`part_label`] reads a part by: its node's name, or the last `/`
+/// segment of its id once the model no longer has the node.
 #[must_use]
-pub fn plain_name(name: &str) -> String {
-    let spaced = name.trim().replace(['-', '_'], " ");
-    let mut chars = spaced.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
+pub fn part_name(names: &HashMap<NodeId, String>, id: &NodeId) -> String {
+    names
+        .get(id)
+        .filter(|n| !n.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            id.as_str()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
 }
 
 /// A problem as the person reads it: what is wrong, then where it shows.
@@ -154,12 +162,10 @@ pub fn problem(run: &CheckRun, index: usize) -> Option<&CheckProblem> {
 #[must_use]
 pub fn round_checks(run: &CheckRun, context: CheckContext<'_>) -> RoundChecks {
     let named = |problem: &CheckProblem, at: usize| {
-        problem
-            .parts
-            .get(at)
-            .and_then(|id| context.names.get(id))
-            .filter(|n| !n.trim().is_empty())
-            .map_or_else(|| "A part".to_owned(), |n| plain_name(n))
+        problem.parts.get(at).map_or_else(
+            || "A part".to_owned(),
+            |id| part_label(&part_name(context.names, id)),
+        )
     };
     // A problem found again in other frames or poses reads the same in
     // plain words, so it is listed once, with how often.
@@ -306,5 +312,96 @@ pub fn framing(problem: &CheckProblem) -> Camera {
     Camera {
         center: [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5],
         height: (size * ROOM).max(LEAST_VIEW),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use catchlight_editor_protocol::SeamsCheck;
+
+    use super::*;
+
+    fn found(parts: &[&str]) -> CheckProblem {
+        CheckProblem {
+            kind: if parts.len() > 1 {
+                CheckProblemKind::Tear
+            } else {
+                CheckProblemKind::Jitter
+            },
+            level: CheckLevel::Warn,
+            line: format!("{parts:?}"),
+            source: Some(CheckSource::Poses),
+            time: None,
+            span: None,
+            controls: Vec::new(),
+            params: Vec::new(),
+            parts: parts.iter().map(|p| NodeId::new(*p).unwrap()).collect(),
+            min: [0.0; 2],
+            max: [1.0; 2],
+            size: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_problem_names_its_parts_as_a_person_does_and_copies_fold() {
+        let run = CheckRun {
+            version: Some(1),
+            rev: None,
+            time: 0,
+            level: CheckLevel::Warn,
+            line: String::new(),
+            rest: None,
+            rest_skipped: None,
+            seams: SeamsCheck {
+                level: CheckLevel::Warn,
+                gaps: 0,
+                tears: 3,
+                detached: 0,
+                runs: Vec::new(),
+                scale: 1.0,
+                problems: vec![
+                    found(&["upper-arm-r-front", "topwear"]),
+                    found(&["upper-arm-r-reach", "topwear"]),
+                    found(&["mg-face"]),
+                ],
+            },
+            motion: None,
+            motion_skipped: None,
+        };
+        let names = HashMap::from([
+            (
+                NodeId::new("upper-arm-r-front").unwrap(),
+                "upper-arm-r-front: in front of the body, shown at rest".to_owned(),
+            ),
+            (
+                NodeId::new("upper-arm-r-reach").unwrap(),
+                "upper-arm-r-reach: in front, fades in as the arm reaches in".to_owned(),
+            ),
+            (NodeId::new("topwear").unwrap(), "topwear".to_owned()),
+        ]);
+        let checks = round_checks(
+            &run,
+            CheckContext {
+                names: &names,
+                clips: &[],
+                drawing: false,
+                open: true,
+            },
+        );
+        let seams = checks
+            .groups
+            .iter()
+            .find(|g| g.check == CheckKind::Seams)
+            .unwrap();
+        let texts: Vec<&str> = seams.problems.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Right upper arm pulls away from top in a test pose (2 times)",
+                "Face shakes in a test pose",
+            ],
+            "the node gone, its id names it"
+        );
+        assert!(seams.problems[0].detail.contains("upper-arm-r-front"));
     }
 }

@@ -2065,6 +2065,7 @@ dependencies = [
  "catchlight-editor-protocol",
  "catchlight-editor-view",
  "catchlight-extension-animations",
+ "catchlight-extension-humanoid",
  "catchlight-player",
  "serde",
 ]

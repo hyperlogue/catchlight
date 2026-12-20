@@ -13,6 +13,7 @@ catchlight-core.workspace = true
 catchlight-editor-protocol.workspace = true
 catchlight-editor-view.workspace = true
 catchlight-extension-animations.workspace = true
+catchlight-extension-humanoid.workspace = true
 catchlight-player.workspace = true
 serde.workspace = true
 

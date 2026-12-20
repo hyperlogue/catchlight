@@ -16,7 +16,7 @@ use crate::workbench::{Refusal, Workbench};
 const REQUEST: u64 = 0;
 
 pub use catchlight_editor_room::checks::{
-    COMPARE_WITH_DRAWING, CheckGroup, CheckKind, CheckLine, RoundChecks, plain_name,
+    COMPARE_WITH_DRAWING, CheckGroup, CheckKind, CheckLine, RoundChecks,
 };
 
 /// A problem on show: the clip it is on, if any, and its box.
