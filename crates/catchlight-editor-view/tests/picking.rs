@@ -21,12 +21,16 @@ fn png(image: image::RgbaImage) -> ModelTexture {
     }
 }
 
-fn opaque() -> ModelTexture {
+fn flat(alpha: u8) -> ModelTexture {
     png(image::RgbaImage::from_pixel(
         8,
         8,
-        image::Rgba([200, 100, 50, 255]),
+        image::Rgba([200, 100, 50, alpha]),
     ))
+}
+
+fn opaque() -> ModelTexture {
+    flat(255)
 }
 
 /// Opaque where `u < 0.5`, clear beyond.
@@ -102,4 +106,24 @@ fn a_press_inside_a_mesh_on_clear_texels_takes_what_is_drawn_beneath() {
     assert_eq!(view.parts_at(Vec2::new(2.0, 5.0)), [sleeve, face.clone()]);
     assert_eq!(view.parts_at(Vec2::new(8.0, 5.0)), [face]);
     assert!(view.parts_at(Vec2::new(15.0, 5.0)).is_empty());
+}
+
+#[test]
+fn a_texture_whose_bytes_change_under_its_id_is_read_again() {
+    // Fixtures from the same seed give their parts and textures the same ids.
+    let mut before = Fixture::new();
+    let face = before.part(0.0, BlendMode::Normal, opaque());
+    let mut after = Fixture::new();
+    assert_eq!(after.part(0.0, BlendMode::Normal, left_half()), face);
+    assert_eq!(before.model.texture_ids(), after.model.texture_ids());
+
+    let mut view = before.view();
+    assert_eq!(
+        view.parts_at(Vec2::new(8.0, 5.0)),
+        std::slice::from_ref(&face)
+    );
+    view.replace_model(&after.model);
+    view.tick(0.0);
+    assert!(view.parts_at(Vec2::new(8.0, 5.0)).is_empty());
+    assert_eq!(view.parts_at(Vec2::new(2.0, 5.0)), [face]);
 }

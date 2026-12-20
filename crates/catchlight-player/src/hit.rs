@@ -7,13 +7,15 @@
 //! Texture alpha is read without mipmaps, which leaves soft edges a pixel or
 //! two tighter than they are drawn.
 
+use std::sync::Arc;
+
 use catchlight_core::components::Mask;
 use catchlight_core::geometry::EvaluatedGeometry;
 use catchlight_core::load_budget::LoadBudget;
 use catchlight_core::texture::EncodedTexture;
 use catchlight_core::{
-    BlendMode, CompositeData, MaskMode, Mat4, MeshIndices, Model, NodeId, NodeIdx, NodeKind,
-    PartData, Puppet, TexId, Vec2, Vec3,
+    BlendMode, CompositeData, MaskMode, Mat4, MeshIndices, Model, ModelTexture, NodeId, NodeIdx,
+    NodeKind, PartData, Puppet, TexId, Vec2, Vec3,
 };
 use catchlight_extension_humanoid::Body;
 use serde::Serialize;
@@ -77,7 +79,7 @@ pub struct HitTester {
     /// Texels of the texture, per axis, behind each one held.
     detail: u32,
     /// Indexed as the model's textures are.
-    planes: Vec<Option<(TexId, Plane)>>,
+    planes: Vec<Option<Held>>,
     budget: LoadBudget,
     /// By node slot: where each part's vertices lie before its matrix.
     kept: Vec<Kept>,
@@ -121,16 +123,23 @@ impl HitTester {
         let Some(id) = ids.get(index) else {
             return;
         };
+        let Some(texture) = model.texture(id) else {
+            self.planes[index] = None;
+            return;
+        };
         if self.planes[index]
             .as_ref()
-            .is_some_and(|(held, _)| held == id)
+            .is_some_and(|held| held.is(id, texture))
         {
             return;
         }
-        self.planes[index] = model
-            .texture(id)
-            .and_then(|texture| self.decode(&EncodedTexture::from(texture)))
-            .map(|plane| (id.clone(), plane));
+        self.planes[index] = self
+            .decode(&EncodedTexture::from(texture))
+            .map(|plane| Held {
+                id: id.clone(),
+                bytes: Arc::clone(&texture.data),
+                plane,
+            });
     }
 
     #[cfg(test)]
@@ -156,7 +165,7 @@ impl HitTester {
         self.planes
             .iter()
             .flatten()
-            .map(|(_, plane)| plane.alpha.len())
+            .map(|held| held.plane.alpha.len())
             .sum()
     }
 
@@ -271,14 +280,26 @@ impl HitTester {
     }
 }
 
-fn plane_of<'a>(
-    planes: &'a [Option<(TexId, Plane)>],
-    model: &Model,
-    part: &PartData,
-) -> Option<&'a Plane> {
+/// A texture's alpha, and the bytes it was read from: a texture whose bytes
+/// change under the same id is read again.
+#[derive(Debug)]
+struct Held {
+    id: TexId,
+    bytes: Arc<[u8]>,
+    plane: Plane,
+}
+
+impl Held {
+    fn is(&self, id: &TexId, texture: &ModelTexture) -> bool {
+        self.id == *id && Arc::ptr_eq(&self.bytes, &texture.data)
+    }
+}
+
+fn plane_of<'a>(planes: &'a [Option<Held>], model: &Model, part: &PartData) -> Option<&'a Plane> {
     let index = part.albedo_texture?.0 as usize;
-    let (held, plane) = planes.get(index)?.as_ref()?;
-    (model.texture_ids().get(index) == Some(held)).then_some(plane)
+    let held = planes.get(index)?.as_ref()?;
+    let id = model.texture_ids().get(index)?;
+    held.is(id, model.texture(id)?).then_some(&held.plane)
 }
 
 /// How far along a mesh's list of triangles to look about the one that
@@ -581,7 +602,7 @@ struct Kept {
 impl Kept {
     /// Whether no vertex of `part`, as `place` has it, can be at a sample.
     fn misses(&mut self, part: &PartData, place: &Placement, grid: &Grid) -> bool {
-        let mesh = std::sync::Arc::as_ptr(&part.mesh) as usize;
+        let mesh = Arc::as_ptr(&part.mesh) as usize;
         if self.mesh != mesh {
             *self = Self {
                 mesh,
@@ -743,7 +764,7 @@ pub fn passes_through(puppet: &Puppet, idx: NodeIdx, composite: &CompositeData) 
 }
 
 struct Query<'a> {
-    planes: &'a [Option<(TexId, Plane)>],
+    planes: &'a [Option<Held>],
     posed: &'a Posed,
     kept: &'a mut [Kept],
     scratch: &'a mut Scratch,
