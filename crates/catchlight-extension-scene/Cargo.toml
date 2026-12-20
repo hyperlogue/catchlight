@@ -8,6 +8,7 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "The official catchlight.scene extension for composing scenery and characters"
+readme = "README.md"
 
 [dependencies]
 catchlight-core.workspace = true
