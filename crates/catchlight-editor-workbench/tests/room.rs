@@ -929,11 +929,12 @@ fn the_person_reads_the_selection_and_the_composer_by_plain_labels() {
         .select_param(Some(param.id.clone()));
     assert_eq!(wb.status_bar().selection.as_deref(), Some("Left iris"));
     let new = wb.review_panel(session).unwrap().new_comment.unwrap();
-    assert_eq!(new.text, "Comment on Left iris");
+    assert_eq!(new.text, "Comment on left iris");
+    assert_eq!(new.title, "Comment on left iris (C)");
 
     wb.compose(session, Some(new.target)).unwrap();
     let composer = wb.review_panel(session).unwrap().composer.unwrap();
-    assert_eq!(composer.field, "Comment on Left iris");
+    assert_eq!(composer.field, "Comment on left iris");
     assert_eq!(
         composer
             .choices
@@ -953,7 +954,7 @@ fn the_person_reads_the_selection_and_the_composer_by_plain_labels() {
     };
     wb.compose(session, Some(artwork)).unwrap();
     let composer = wb.review_panel(session).unwrap().composer.unwrap();
-    assert_eq!(composer.field, "Comment on Back hair’s artwork");
+    assert_eq!(composer.field, "Comment on back hair’s artwork");
     wb.compose(session, None).unwrap();
 
     wb.set_manual_mode(true).unwrap();

@@ -10,7 +10,7 @@ use catchlight_editor_protocol::{
     ReviewClipInfo, ReviewDelivery, ReviewTarget, ReviewThread, SessionId, TexId, ThreadId,
     ThreadStatus,
 };
-use catchlight_extension_humanoid::names::{param_label, part_label};
+use catchlight_extension_humanoid::names::{in_sentence, param_label, part_label};
 
 use super::draft::{Attachment, Draft};
 use super::{
@@ -602,6 +602,16 @@ impl Names {
         )
     }
 
+    /// `name` as it reads after other words: lower-case first outside
+    /// manual mode, as the model names it in manual mode.
+    fn said(&self, name: &str) -> String {
+        if self.plain {
+            in_sentence(name)
+        } else {
+            name.to_owned()
+        }
+    }
+
     fn label(&self, target: &ReviewTarget) -> TargetLabel {
         let node = |id| self.tree.iter().find(|e| &e.id == id);
         match target {
@@ -759,8 +769,9 @@ impl Workbench {
             .flat_map(|t| &t.comments)
             .filter_map(|c| {
                 let agent = matches!(c.author, ReviewAuthor::Agent { .. });
-                let chip =
-                    self.place_chip(session, c.place.as_ref()?, agent, |id| names.node_name(id))?;
+                let chip = self.place_chip(session, c.place.as_ref()?, agent, |id| {
+                    names.said(&names.node_name(id))
+                })?;
                 Some((c.comment, chip))
             })
             .collect();
@@ -831,9 +842,10 @@ impl Workbench {
             ],
             new_comment: state.composing.is_none().then(|| {
                 let name = names.label(&selected).name;
+                let said = names.said(&name);
                 NewComment {
-                    text: format!("Comment on {name}"),
-                    title: format!("Comment on {name} (C)"),
+                    text: format!("Comment on {said}"),
+                    title: format!("Comment on {said} (C)"),
                     name,
                     target: selected,
                     label: "Comment on",
@@ -842,7 +854,7 @@ impl Workbench {
             }),
             composer: state.composing.as_ref().map(|(target, draft)| {
                 let place = state.placing.as_ref().and_then(|place| {
-                    self.place_chip(session, place, false, |id| names.node_name(id))
+                    self.place_chip(session, place, false, |id| names.said(&names.node_name(id)))
                 });
                 let mut view = composer(shown, &names, target, draft, place);
                 // A nudge says it without words.
@@ -928,7 +940,7 @@ fn composer(
                 }
             })
             .collect(),
-        field: format!("Comment on {}", names.label(target).name),
+        field: format!("Comment on {}", names.said(&names.label(target).name)),
         placeholder: "What should change?",
         attachments: AttachmentStrip::of(draft),
         submit: "Comment",
@@ -956,7 +968,7 @@ fn card(
         target_title: if thread.target_missing {
             format!("{} is no longer in the model", label.name)
         } else {
-            format!("Show {}", label.name)
+            format!("Show {}", names.said(&label.name))
         },
         target_note: if thread.target_missing {
             "removed"
@@ -1010,7 +1022,7 @@ fn card(
         reply: state
             .draft(DraftAt::Reply(thread.thread))
             .map(|draft| ReplyView {
-                field: format!("Reply on {}", label.name),
+                field: format!("Reply on {}", names.said(&label.name)),
                 placeholder: "Reply…",
                 attachments: AttachmentStrip::of(draft),
                 submit: "Reply",

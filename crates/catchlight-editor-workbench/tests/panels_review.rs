@@ -191,7 +191,7 @@ fn a_thread_goes_from_written_to_resolved() {
     );
     assert!(composer.choices[0].active);
     assert_eq!(composer.choices[0].title, "Node: Head");
-    assert_eq!(composer.field, "Comment on Head");
+    assert_eq!(composer.field, "Comment on head");
     assert!(composer.attachments.needs_text && composer.attachments.can_attach);
     assert!(!composer.attachments.can_submit("  ") && composer.attachments.can_submit("ok"));
     assert!(panel(wb, session).new_comment.is_none());
@@ -206,7 +206,7 @@ fn a_thread_goes_from_written_to_resolved() {
     assert_eq!(card.target.name, "Head");
     assert_eq!(
         (card.target_note, card.target_title.as_str()),
-        ("Node", "Show Head")
+        ("Node", "Show head")
     );
     let comment = &card.comments[0];
     assert_eq!(comment.body.as_deref(), Some("Tilt the head more"));
@@ -283,7 +283,7 @@ fn a_thread_goes_from_written_to_resolved() {
     // A reply of our own, then resolving and reopening.
     wb.open_reply(session, thread).unwrap();
     let form = panel(wb, session).threads[0].reply.clone().unwrap();
-    assert_eq!(form.field, "Reply on Head");
+    assert_eq!(form.field, "Reply on head");
     wb.submit_reply(session, thread, "Thanks").unwrap();
     let shown = panel(wb, session);
     assert!(shown.threads[0].reply.is_none(), "the form closes");
