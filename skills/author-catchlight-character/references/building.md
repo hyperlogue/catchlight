@@ -64,6 +64,9 @@ side:
   `front hair`, `back hair`, `fringe`, `ponytail`, `side-hair-l` and
   `side-hair-r` apart.
 - Anything else under a name of its own, with a `tag` such as `objects`.
+- A hair layer may give `hair_sway`, a grey PNG over its `place`: black
+  where hair is held to the head or tied, white at free tips, a smooth ramp
+  between, transparent where the rig should guess.
 
 Leave the chin's shadow painted on `neck`: the rig lifts it onto a
 `neck-shadow` part that follows the jaw. The

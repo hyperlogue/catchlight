@@ -176,9 +176,14 @@ ratio lets it overshoot more. What worked: a fringe at gain x1.7, period
 x1.15, damping -0.13; a ponytail at gain x4, period x1.5, damping 0.35.
 For noodly hair go the other way. Hair that should swing on its own but
 has no strands (a ponytail painted into the back hair, an ahoge) needs
-its own layer in the job; the rig then gives it strands. Check: the `motion` clip's lagging
-moments with and without `--still`, and `check motion` for jitter and hair
-that never settles.
+its own layer in the job; the rig then gives it strands.
+
+When hair sways where it is tied or pinned (a bun, a braid across the
+crown, hair gathered at the nape), or stays rigid where it hangs free, give
+that layer a `hair_sway` map in the job and rig again.
+
+Check: the `motion` clip's lagging moments with and without `--still`,
+and `check motion` for jitter and hair that never settles.
 
 ## 6. A sleeve or armpit at a wide swing
 
