@@ -8163,9 +8163,9 @@ class ResponseBodyClipRemoved:
 
 @dataclass(frozen=True, kw_only=True)
 class ResponseBodyTuning:
-    """`tuning`, `conflicts`, `definition` when asked for, `revision` and
-    `preview`, as `catchlight-cli project tuning` prints them, and `model`
-    when the session is kept in a Project.
+    """`tuning`, `conflicts`, `definition` when asked for and `revision`, as
+    `catchlight-cli project tuning` prints them, `model` when the session
+    is kept in a Project, and `preview`.
     """
 
     TAG_FIELD: ClassVar[str] = "result"

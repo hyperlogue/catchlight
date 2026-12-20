@@ -189,7 +189,6 @@ pub fn tuning(
     let inspected = catchlight_project::tuning::inspect(held, &store, definition);
     let mut report = serde_json::to_value(inspected.map_err(failed(path))?)?;
     report["model"] = id.as_str().into();
-    report["preview"] = false.into();
     report["revision"] = project.revision().0.into();
     Ok(report)
 }

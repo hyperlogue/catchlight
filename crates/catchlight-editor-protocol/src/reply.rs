@@ -505,9 +505,9 @@ pub enum ResponseBody {
     ClipRemoved {
         clip: ClipData,
     },
-    /// `tuning`, `conflicts`, `definition` when asked for, `revision` and
-    /// `preview`, as `catchlight-cli project tuning` prints them, and `model`
-    /// when the session is kept in a Project.
+    /// `tuning`, `conflicts`, `definition` when asked for and `revision`, as
+    /// `catchlight-cli project tuning` prints them, `model` when the session
+    /// is kept in a Project, and `preview`.
     Tuning {
         #[cfg_attr(feature = "ts", ts(type = "unknown"))]
         report: serde_json::Value,

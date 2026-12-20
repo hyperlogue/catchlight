@@ -213,7 +213,7 @@ pub enum Error {
     },
     #[error(
         "{} holds a plain value under {key:?} where this build expects the extension's \
-         maintained data, so it cannot be edited here",
+         maintained data, so it cannot be read here",
         .path.display()
     )]
     NotMaintained { path: PathBuf, key: String },

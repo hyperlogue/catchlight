@@ -25,7 +25,7 @@ fn parse(update: Value) -> Result<TuningEdit, EditorError> {
 }
 
 /// What `catchlight-cli project tuning` prints of `held`, with the
-/// session's revision.
+/// session's revision and whether this is a preview.
 fn report(
     s: &Session,
     held: &ProjectModel,
