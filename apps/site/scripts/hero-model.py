@@ -81,7 +81,7 @@ def density(mesh, texture):
 def main():
     with cl.launch(root='/') as server, tempfile.TemporaryDirectory() as work:
         client = server.client()
-        session = client.open(LAN)
+        session = client.fork(client.open(LAN))
         send = client.send
 
         nodes = {}
