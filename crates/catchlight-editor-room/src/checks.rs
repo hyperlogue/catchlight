@@ -367,6 +367,7 @@ mod tests {
             },
             motion: None,
             motion_skipped: None,
+            clips_from: None,
         };
         let names = HashMap::from([
             (
