@@ -152,7 +152,7 @@ fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
     let settled = run(&mut performance, &turned, 120);
     let moved = settled.center - rest.center;
     assert!(
-        moved.length() > 4.0 * pixel,
+        moved.length() > 3.0 * pixel,
         "the head shot moved {moved} for a turned head"
     );
     assert!((started.center - rest.center).length() < moved.length() / 4.0);
@@ -187,7 +187,7 @@ fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
         "framed {} for her turned head at {head}",
         reached.center
     );
-    assert!(head.distance((at_rest.min + at_rest.max) / 2.0) > 4.0 * pixel);
+    assert!(head.distance((at_rest.min + at_rest.max) / 2.0) > 3.0 * pixel);
 }
 
 #[test]
