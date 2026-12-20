@@ -182,6 +182,14 @@ When hair sways where it is tied or pinned (a bun, a braid across the
 crown, hair gathered at the nape), or stays rigid where it hangs free, give
 that layer a `hair_sway` map in the job and rig again.
 
+Make the map from the layer's own picture. Put the layer on a flat green
+ground and ask an image model for the same picture with only the colours
+changed: black where hair lies on the skull or is tied, white at each free
+tip, a smooth ramp along each lock between them. Turn the green transparent
+and save the result at the layer's proportions. A lock swings by the length
+of its ramp, so start a fringe's ramp higher on the head to make it
+livelier, and leave transparent any hair the rig already moves well.
+
 Check: the `motion` clip's lagging moments with and without `--still`,
 and `check motion` for jitter and hair that never settles.
 
