@@ -4,9 +4,9 @@
     reason = "a test aborts on a broken fixture"
 )]
 //! Workspace dependency rules that no single crate's manifest can state; they
-//! are checked against the resolved graph so transitive violations fail too.
+//! are checked against each crate's resolved graph so transitive violations fail too.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -214,55 +214,37 @@ enum Edges {
 }
 
 fn never_depends_in(metadata: &serde_json::Value, from: &str, forbidden: &[&str], edges: Edges) {
-    let names: HashMap<&str, &str> = metadata["packages"]
+    let known: HashSet<&str> = metadata["packages"]
         .as_array()
         .expect("cargo metadata lists packages")
         .iter()
-        .map(|package| {
-            (
-                package["id"].as_str().expect("a package id"),
-                package["name"].as_str().expect("a package name"),
-            )
-        })
+        .map(|package| package["name"].as_str().expect("a package name"))
         .collect();
-    let id_of = |name: &str| -> Option<&str> {
-        names
-            .iter()
-            .find(|(_, package)| **package == name)
-            .map(|(id, _)| *id)
-    };
-
-    let nodes: HashMap<&str, &serde_json::Value> = metadata["resolve"]["nodes"]
-        .as_array()
-        .expect("cargo metadata resolves the graph")
-        .iter()
-        .map(|node| (node["id"].as_str().expect("a node id"), node))
-        .collect();
-
-    let root = id_of(from).unwrap_or_else(|| panic!("{from} is a workspace member"));
-    let reached = closure(&nodes, root, edges);
-
+    let reached = reached(from, edges);
     for name in forbidden {
-        let id = id_of(name)
-            .unwrap_or_else(|| panic!("{name} is not in the workspace; fix this test's list"));
         assert!(
-            !reached.contains_key(id),
-            "{from} depends on {name}, which it must not: {}",
-            trail(&reached, &names, root, id),
+            known.contains(name),
+            "{name} is not in the workspace; fix this test's list"
         );
+        if let Some(trail) = reached.get(*name) {
+            panic!("{from} depends on {name}, which it must not: {trail}");
+        }
     }
 }
 
-fn metadata() -> serde_json::Value {
+fn root() -> &'static Path {
     // crates/xtask/ -> crates/ -> workspace root.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
-        .expect("the workspace root above the xtask manifest");
+        .expect("the workspace root above the xtask manifest")
+}
+
+fn metadata() -> serde_json::Value {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1"])
         .arg("--manifest-path")
-        .arg(root.join("Cargo.toml"))
+        .arg(root().join("Cargo.toml"))
         .output()
         .expect("run cargo metadata");
     assert!(
@@ -273,55 +255,42 @@ fn metadata() -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("cargo metadata writes json")
 }
 
-/// Every package reachable from `root`, mapped to the package that reached it
-/// first. Dev-dependency edges are followed out of `root` only, and only
-/// with [`Edges::WithTests`]: a deeper crate's dev-dependencies are never
-/// built into it.
-fn closure<'a>(
-    nodes: &HashMap<&'a str, &'a serde_json::Value>,
-    root: &'a str,
-    edges: Edges,
-) -> HashMap<&'a str, Option<&'a str>> {
-    let mut reached: HashMap<&str, Option<&str>> = HashMap::from([(root, None)]);
-    let mut queue: VecDeque<&str> = VecDeque::from([root]);
-    while let Some(id) = queue.pop_front() {
-        let Some(node) = nodes.get(id) else { continue };
-        for dep in node["deps"].as_array().into_iter().flatten() {
-            let pkg = dep["pkg"].as_str().expect("a dep names a package");
-            let kinds = dep["dep_kinds"].as_array();
-            let dev_only = kinds.is_some_and(|kinds| {
-                !kinds.is_empty() && kinds.iter().all(|kind| kind["kind"] == "dev")
-            });
-            if dev_only && (id != root || edges == Edges::Built) {
-                continue;
-            }
-            if !reached.contains_key(pkg) {
-                reached.insert(pkg, Some(id));
-                queue.push_back(pkg);
-            }
-        }
+/// Every package `from` reaches on any target, mapped to the trail that
+/// reached it first. Cargo resolves the crate alone here: `cargo metadata`
+/// unites features across the workspace, so one member turning a feature on
+/// would show its dependencies under every other.
+fn reached(from: &str, edges: Edges) -> HashMap<String, String> {
+    let kinds = match edges {
+        Edges::WithTests => "normal,build,dev",
+        Edges::Built => "normal,build",
+    };
+    let output = Command::new(env!("CARGO"))
+        .args(["tree", "--package", from, "--edges", kinds])
+        .args(["--target", "all", "--prefix", "depth", "--format", " {p}"])
+        .arg("--manifest-path")
+        .arg(root().join("Cargo.toml"))
+        .output()
+        .expect("run cargo tree");
+    assert!(
+        output.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut reached = HashMap::new();
+    let mut trail: Vec<&str> = Vec::new();
+    let tree = String::from_utf8(output.stdout).expect("cargo tree writes text");
+    for line in tree.lines().filter(|line| !line.is_empty()) {
+        let mut words = line.split_whitespace();
+        let depth: usize = words
+            .next()
+            .and_then(|depth| depth.parse().ok())
+            .expect("a line starts with its depth");
+        let name = words.next().expect("a line names a package");
+        trail.truncate(depth);
+        trail.push(name);
+        reached
+            .entry(name.to_owned())
+            .or_insert_with(|| trail.join(" -> "));
     }
     reached
-}
-
-fn trail(
-    reached: &HashMap<&str, Option<&str>>,
-    names: &HashMap<&str, &str>,
-    root: &str,
-    id: &str,
-) -> String {
-    let mut hops = vec![id];
-    let mut at = id;
-    while at != root {
-        let Some(Some(from)) = reached.get(at) else {
-            break;
-        };
-        hops.push(from);
-        at = from;
-    }
-    hops.reverse();
-    hops.iter()
-        .map(|hop| *names.get(hop).unwrap_or(hop))
-        .collect::<Vec<_>>()
-        .join(" -> ")
 }
