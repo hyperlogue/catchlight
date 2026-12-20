@@ -7,6 +7,7 @@ import { HeroStage } from "./hero-stage.js";
 import { MakingOf } from "./making-of.js";
 
 const REPO = "https://github.com/hyperlogue/catchlight";
+const API = "https://api.github.com/repos/hyperlogue/catchlight";
 const DISCUSSIONS = `${REPO}/discussions`;
 const RELEASES = `${REPO}/releases/latest`;
 // Release assets carry no version, so these always name the newest build.
@@ -71,7 +72,7 @@ function useStars(): number | undefined {
   const [stars, setStars] = useState<number>();
   useEffect(() => {
     let live = true;
-    fetch("https://api.github.com/repos/hyperlogue/catchlight")
+    fetch(API)
       .then(response => response.json() as Promise<{ stargazers_count?: number }>)
       .then(({ stargazers_count: count }) => { if (live && count) setStars(count); }, () => {});
     return () => { live = false; };
@@ -131,6 +132,80 @@ function System({ id, name, current, children }: { id: string; name: string; cur
   );
 }
 
+function LatestRelease() {
+  const [release, setRelease] = useState<{ tag: string; published: Date }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API}/releases/latest`, { signal: controller.signal })
+      .then(response => response.ok ? response.json() : undefined)
+      .then(data => {
+        if (typeof data?.tag_name !== "string" || typeof data.published_at !== "string") return;
+        const published = new Date(data.published_at);
+        if (Number.isFinite(published.getTime())) setRelease({ tag: data.tag_name, published });
+      })
+      .catch(() => {}); // The latest release link works even if GitHub rate-limits the API.
+    return () => controller.abort();
+  }, []);
+  return (
+    <p className="home-release">
+      <a href={RELEASES}>{release?.tag ?? "Latest release"}</a>
+      {release && <> · Published <time dateTime={release.published.toISOString()}>
+        {release.published.toLocaleDateString("en", { dateStyle: "long", timeZone: "UTC" })}
+      </time></>}
+    </p>
+  );
+}
+
+function PlatformDownloads() {
+  const { os, arch } = usePlatform();
+  const systems = {
+    mac: (
+      <System key="mac" id="download-macos" name="macOS" current={os === "mac"}>
+        <div className="home-buttons">
+          <Button href={DOWNLOADS.macArm} primary={os === "mac" && arch !== "x86"}
+            hidden="Download for macOS on" label="Apple silicon" kind=".dmg" />
+          <Button href={DOWNLOADS.macIntel} primary={os === "mac" && arch === "x86"}
+            hidden="Download for macOS on" label="Intel" kind=".dmg" />
+        </div>
+        <p className="home-fine">Signed and notarized. Requires {MACOS}.</p>
+      </System>
+    ),
+    windows: (
+      <System key="windows" id="download-windows" name="Windows" current={os === "windows"}>
+        <div className="home-buttons">
+          <Button href={DOWNLOADS.windows} primary={os === "windows"}
+            hidden="Download for Windows on" label="x64" kind=".zip" />
+        </div>
+        <p className="home-fine">Or install from PowerShell:</p>
+        <Command label="PowerShell" command={INSTALL.windows} />
+      </System>
+    ),
+    linux: (
+      <System key="linux" id="download-linux" name="Linux" current={os === "linux"}>
+        <div className="home-buttons">
+          <Button href={DOWNLOADS.linuxX86} primary={os === "linux" && arch !== "arm"}
+            hidden="Download for Linux on" label="x86_64" kind=".tar.gz" />
+          <Button href={DOWNLOADS.linuxArm} primary={os === "linux" && arch === "arm"}
+            hidden="Download for Linux on" label="ARM64" kind=".tar.gz" />
+        </div>
+        <p className="home-fine">Or install from a terminal:</p>
+        <Command label="Linux install" command={INSTALL.linux} />
+      </System>
+    ),
+  };
+  const others = Object.entries(systems).filter(([key]) => key !== os).map(([, card]) => card);
+  if (!os) return others;
+  return (
+    <>
+      {systems[os]}
+      <details className="home-other-platforms">
+        <summary>Other platforms</summary>
+        {others}
+      </details>
+    </>
+  );
+}
+
 const APPS = [
   {
     name: "Editor", icon: editorIcon, tagline: "Direct your agent", status: "available", badge: "Available",
@@ -169,7 +244,6 @@ const DEMOS = [
 ];
 
 export function Home() {
-  const { os, arch } = usePlatform();
   const stars = useStars();
   return (
     <div className="home">
@@ -210,34 +284,9 @@ export function Home() {
         <section className="home-section home-wrap" id="download" aria-labelledby="download-title">
           <h2 id="download-title">Download Catchlight Editor</h2>
           <p className="home-section-lede">Free and open source for macOS, Windows, and Linux.</p>
+          <LatestRelease />
           <div className="home-systems">
-            <System id="download-macos" name="macOS" current={os === "mac"}>
-              <div className="home-buttons">
-                <Button href={DOWNLOADS.macArm} primary={os === "mac" && arch !== "x86"}
-                  hidden="Download for macOS on" label="Apple silicon" kind=".dmg" />
-                <Button href={DOWNLOADS.macIntel} primary={os === "mac" && arch === "x86"}
-                  hidden="Download for macOS on" label="Intel" kind=".dmg" />
-              </div>
-              <p className="home-fine">Signed and notarized. Requires {MACOS}.</p>
-            </System>
-            <System id="download-windows" name="Windows" current={os === "windows"}>
-              <div className="home-buttons">
-                <Button href={DOWNLOADS.windows} primary={os === "windows"}
-                  hidden="Download for Windows on" label="x64" kind=".zip" />
-              </div>
-              <p className="home-fine">Or install from PowerShell:</p>
-              <Command label="PowerShell" command={INSTALL.windows} />
-            </System>
-            <System id="download-linux" name="Linux" current={os === "linux"}>
-              <div className="home-buttons">
-                <Button href={DOWNLOADS.linuxX86} primary={os === "linux" && arch !== "arm"}
-                  hidden="Download for Linux on" label="x86_64" kind=".tar.gz" />
-                <Button href={DOWNLOADS.linuxArm} primary={os === "linux" && arch === "arm"}
-                  hidden="Download for Linux on" label="ARM64" kind=".tar.gz" />
-              </div>
-              <p className="home-fine">Or install from a terminal:</p>
-              <Command label="Linux install" command={INSTALL.linux} />
-            </System>
+            <PlatformDownloads />
             <System id="download-npm" name="CLI & AI agents" current={false}>
               <p className="home-fine">
                 Let AI agents and scripts control the Editor through <code>catchlight-editor-cli</code>. Install both with npm:

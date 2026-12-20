@@ -39,7 +39,8 @@ html[data-page="home"] .loading {
   color: var(--accent-strong);
 }
 .home a:focus-visible,
-.home button:focus-visible {
+.home button:focus-visible,
+.home summary:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 3px;
 }
@@ -475,10 +476,29 @@ html[data-page="home"] .loading {
   background: var(--ball);
 }
 
+.home-release {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 18px;
+}
 .home-systems {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
-  margin-top: 56px;
+  margin-top: 32px;
+}
+.home-other-platforms > summary {
+  width: fit-content;
+  padding-block: 6px;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.home-other-platforms > summary:hover {
+  color: var(--accent-strong);
+}
+.home-other-platforms > .home-system {
+  margin-top: 20px;
 }
 .home-system {
   display: grid;
