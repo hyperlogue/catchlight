@@ -53,9 +53,11 @@ head and does not sway, white is the free tip of its lock, and intermediate
 grays say how far along the lock the hair is. The rig sizes each lock's
 swing by its own length, so a short lock's tip moves less than a long
 one's. Paint a smooth ramp from where the hair is held to its tip: a hard
-edge between black and white tears the hair. Alpha controls how much to
-trust the map; where it is transparent the rig keeps its own guess. The map
-decides how much hair sways, not the direction its locks hang.
+edge between black and white tears the hair. The rig smooths the map over
+about a tenth of the face width, so it follows broad regions, not single
+strands. Alpha controls how much to trust the map; where it is transparent
+the rig keeps its own guess. The map decides how much hair sways, not the
+direction its locks hang.
 
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with

@@ -181,6 +181,10 @@ struct Paint {
     ink: Vec<usize>,
 }
 
+/// The sigma, in face widths, the sway maps are smoothed over. Detail
+/// finer than about a tenth of the face shears neighbouring strands.
+const NEAR_BLUR: f64 = 0.10;
+
 /// A piece's hair sway maps on its world grid: each cell holds how far the
 /// maps are trusted there and the progress along the lock they give.
 #[derive(Debug)]
@@ -202,7 +206,7 @@ impl Field {
     ) -> Self {
         let blur = |grid: &Grid<f64>, sigma: f64| filter::gaussian(grid, sigma * width / step);
         let paint = paint.map(|&alpha| f64::from(alpha) / 255.0);
-        let near = [trust, value, &paint].map(|grid| blur(grid, 0.06));
+        let near = [trust, value, &paint].map(|grid| blur(grid, NEAR_BLUR));
         let far = [trust, value, &paint].map(|grid| blur(grid, 0.25));
         let ratio = |part: f64, whole: f64| if whole > 1e-6 { part / whole } else { 0.0 };
         let cells = Grid::from_fn(trust.h(), trust.w(), |j, i| {
@@ -441,6 +445,28 @@ impl Hair {
         }))
     }
 
+    /// The period and damping every chain of the piece swings with. With
+    /// sway maps, those of the column that swings longest, since most
+    /// columns of a piece can be short fringe beside one long tail.
+    fn timing(&self) -> (f64, f64) {
+        let swinging = (0..self.layout.guides.len()).filter(|&column| !self.held[column]);
+        let longest = swinging.reduce(|best, column| {
+            let length = |column: usize| self.layout.guides[column].length;
+            if length(column) > length(best) {
+                column
+            } else {
+                best
+            }
+        });
+        match longest.filter(|_| self.field.is_some()) {
+            Some(column) => {
+                let guide = &self.layout.guides[column];
+                (guide.period, guide.damping)
+            }
+            None => self.layout.timing_without(&self.held),
+        }
+    }
+
     /// The ink vertex nearest the guide's top, among those the sway maps
     /// still hold when `held`.
     fn nearest(&self, guide: &Guide, held: bool) -> Option<(f64, &NodeId, usize)> {
@@ -527,7 +553,7 @@ impl Hair {
         }
         let prefix = format!("{}_chain_{}", self.piece.key(), column + 1);
         let root = self.root(model, &prefix, guide)?;
-        let timing = self.layout.timing_without(&self.held);
+        let timing = self.timing();
         let gain = amplitude * (0.40 / timing.0).powf(0.65);
         let input = |source, gain: f64| ResponseInput {
             source,
@@ -1282,6 +1308,36 @@ mod tests {
             let first = &responses[&chain.links[0].xy];
             assert!((f64::from(first.period_s) - long).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn a_mapped_piece_swings_with_the_timing_of_its_longest_lock() {
+        // Two locks end halfway down beside one that hangs the whole part;
+        // each ramps from black at the top to white at its own tip.
+        let mut model = back_hair().unwrap();
+        let long = |x: usize| (10..14).contains(&x);
+        let alpha = Grid::from_fn(24, 24, |y, x| if y < 12 || long(x) { 255 } else { 0 });
+        repaint(&mut model, "back-hair", &alpha);
+        let value = Grid::from_fn(24, 24, |y, x| {
+            let tip = if long(x) { 23.0 } else { 11.0 };
+            ((y as f64 / tip).min(1.0) * 255.0).round() as u8
+        });
+        let mut maps = Maps::default();
+        maps.insert(
+            node("back-hair").unwrap(),
+            Texture {
+                trust: alpha,
+                value,
+            },
+        );
+        let (hair, _) = swayed(model, &maps, true);
+        assert_eq!(hair.held, [false; 3]);
+        let guides = &hair.layout.guides;
+        let periods = [0, 1, 2].map(|i| guides[i].period);
+        assert!(guides[1].length > guides[0].length.max(guides[2].length));
+        assert!(periods[1] > periods[0].max(periods[2]), "{periods:?}");
+        assert_eq!(hair.timing(), (periods[1], guides[1].damping));
+        assert!(hair.layout.timing().0 < periods[1]);
     }
 
     #[test]
