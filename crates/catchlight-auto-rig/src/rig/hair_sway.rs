@@ -54,6 +54,20 @@ fn span(guide: &Guide, (crown, bottom): (f64, f64), width: f64) -> (f64, f64) {
     (top, (top - guide.tip().y).max(0.035 * width))
 }
 
+/// The length along `path` of its longest run of consecutive free points.
+fn longest_run(path: &[DVec2], free: impl Fn(DVec2) -> bool) -> f64 {
+    let (mut longest, mut run) = (0.0_f64, 0.0);
+    for (i, &p) in path.iter().enumerate() {
+        if !free(p) {
+            run = 0.0;
+        } else if i > 0 && free(path[i - 1]) {
+            run += p.distance(path[i - 1]);
+            longest = longest.max(run);
+        }
+    }
+    longest
+}
+
 /// Progress down the lock, from 0 where it is held to 1 at its tip, moved
 /// toward a sway map's grey as far as the map is trusted.
 fn progress(p: DVec2, (top, run): (f64, f64), sway: Option<(f64, f64)>) -> f64 {
@@ -152,6 +166,8 @@ struct Paint {
 #[derive(Debug)]
 struct Field {
     cells: Grid<[f64; 2]>,
+    /// World distance to the nearest hair the maps hold, when they hold any.
+    reach: Option<Grid<f64>>,
     origin: DVec2,
     step: f64,
 }
@@ -172,6 +188,10 @@ impl Field {
         let cells = Grid::from_fn(trust.h(), trust.w(), |j, i| {
             let [near_trust, near_value, near_paint] = near.each_ref().map(|grid| grid[(j, i)]);
             let [far_trust, far_value, far_paint] = far.each_ref().map(|grid| grid[(j, i)]);
+            // A lattice vertex with no hair around it stays still.
+            if far_paint <= 1e-6 {
+                return [1.0, 0.0];
+            }
             // Trust is the share of the paint around a cell that the map
             // covers, so thin strands and soft edges count as fully mapped
             // when the map covers them. The broad estimates carry the map a
@@ -193,8 +213,18 @@ impl Field {
                 broad + (close - broad) * (near_trust / 0.05).min(1.0),
             ]
         });
+        let near_paint = &near[2];
+        let free = Grid::from_fn(cells.h(), cells.w(), |j, i| {
+            let [trust, along] = cells[(j, i)];
+            near_paint[(j, i)] < 0.05 || trust < 0.5 || along >= 0.05
+        });
+        let reach = free
+            .data()
+            .contains(&false)
+            .then(|| sample::distance_scaled(&free, (step, step)));
         Self {
             cells,
+            reach,
             origin,
             step,
         }
@@ -205,6 +235,13 @@ impl Field {
         let cell = (p - self.origin) / self.step;
         let [trust, along] = sample::at_rgb(&self.cells, cell.y, cell.x, Edge::Nearest);
         (trust, along)
+    }
+
+    /// World distance from a point to the nearest hair the maps hold.
+    fn reach(&self, p: DVec2) -> Option<f64> {
+        let cell = (p - self.origin) / self.step;
+        let reach = self.reach.as_ref()?;
+        Some(sample::at(reach, cell.y, cell.x, Edge::Nearest))
     }
 }
 
@@ -220,6 +257,8 @@ pub struct Hair {
     world: Geometry,
     chains: Vec<Chain>,
     field: Option<Field>,
+    /// Columns whose locks the maps hold too short to swing.
+    held: Vec<bool>,
 }
 
 impl Hair {
@@ -297,19 +336,18 @@ impl Hair {
             }
             Field::new([&trust, &value], &mask, origin, step, face.w())
         });
+        let mut held = vec![false; layout.guides.len()];
         if let Some(field) = &field {
             let crown = (layout.top, layout.bottom);
-            for guide in &mut layout.guides {
-                let span = span(guide, crown, face.w());
-                let along = |p: &DVec2| progress(*p, span, Some(field.at(*p)));
-                let released = guide.path.iter().position(|p| along(p) >= 0.05);
-                if let Some(at) = released
-                    && field.at(guide.path[at]).0 >= 0.5
-                {
-                    let rest = guide.path[at..].windows(2);
-                    let length = rest.map(|pair| pair[0].distance(pair[1])).sum();
-                    guide.swing_over(length, face.w(), front);
+            for (guide, held) in layout.guides.iter_mut().zip(&mut held) {
+                if guide.path.iter().all(|&p| field.at(p).0 < 0.5) {
+                    continue;
                 }
+                let span = span(guide, crown, face.w());
+                let free = |p: DVec2| progress(p, span, Some(field.at(p))) >= 0.05;
+                let length = longest_run(&guide.path, free);
+                guide.swing_over(length, face.w(), front);
+                *held = length < 0.1 * face.w();
             }
         }
         Ok(Some(Self {
@@ -323,6 +361,7 @@ impl Hair {
             chains: Vec::new(),
             parts,
             field,
+            held,
         }))
     }
 
@@ -402,6 +441,14 @@ impl Hair {
         damping: f64,
     ) -> Result<Chain> {
         let guide = &self.layout.guides[column];
+        if self.held[column] {
+            return Ok(Chain {
+                column,
+                guide: guide.clone(),
+                section: Section::of(guide, &self.face, self.piece.front()),
+                links: Vec::new(),
+            });
+        }
         let prefix = format!("{}_chain_{}", self.piece.key(), column + 1);
         let root = self.root(model, &prefix, guide)?;
         let timing = self.layout.timing();
@@ -461,6 +508,16 @@ impl Hair {
             *share *= sway
                 .as_ref()
                 .map_or(hold, |sway| hold + (1.0 - hold) * sway[i].0);
+            // White is the tip of its own lock: a lock shorter than the
+            // swinging length this chain is sized for swings less.
+            if let (Some(sway), Some(reach)) =
+                (&sway, self.field.as_ref().and_then(|f| f.reach(*p)))
+            {
+                let (trust, along) = sway[i];
+                let own = reach / along.max(0.05);
+                let scale = (own / guide.length).min(1.0);
+                *share *= 1.0 + (scale - 1.0) * trust;
+            }
         }
         let tangent = tangent(&mesh(model, &self.group)?.verts, points);
         let mut links = Vec::new();
@@ -532,6 +589,34 @@ impl Hair {
     }
 }
 
+impl Hair {
+    /// Replace the piece's strands among the `old` responses with chains
+    /// fitted to its guides.
+    fn sway(
+        &mut self,
+        model: &mut Model,
+        old: &[(NodeId, ParamId, MotionResponse)],
+        amplitude: f64,
+        damping: f64,
+    ) -> Result<()> {
+        for (id, output, _) in old {
+            let output = output.as_str();
+            let obsolete =
+                HairPiece::output(output) == Some(self.piece) && !output.ends_with("_lift");
+            if obsolete && model.node(id).is_some() {
+                model.delete_node(id)?;
+            }
+        }
+        for column in 0..self.layout.guides.len() {
+            let chain = self.chain(model, column, amplitude, damping)?;
+            if !chain.links.is_empty() {
+                self.chains.push(chain);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn deform(param: &ParamId, node: &NodeId) -> BindingKey {
     BindingKey::new(param.clone(), node.clone(), BindingTarget::Deform)
 }
@@ -567,19 +652,7 @@ pub fn install(model: &mut Model, amplitude: f64, damping: f64, maps: &Maps) -> 
         let Some(mut hair) = Hair::painted(model, piece, &group, &face, maps)? else {
             continue;
         };
-        for (id, output, _) in &old {
-            let output = output.as_str();
-            let obsolete = HairPiece::output(output) == Some(piece) && !output.ends_with("_lift");
-            if obsolete && model.node(id).is_some() {
-                model.delete_node(id)?;
-            }
-        }
-        for column in 0..hair.layout.guides.len() {
-            let chain = hair.chain(model, column, amplitude, damping)?;
-            if !chain.links.is_empty() {
-                hair.chains.push(chain);
-            }
-        }
+        hair.sway(model, &old, amplitude, damping)?;
         installed.push(hair);
     }
     // A piece its maps hold throughout keeps only its lift.
@@ -1011,6 +1084,88 @@ mod tests {
         };
         black.insert(node("fringe").unwrap(), texture);
         assert_eq!(outputs(&black), ["front_hair_lift"]);
+    }
+
+    /// The back hair fixture swayed under `maps`, with or without sizing
+    /// each lock's swing by its own length.
+    fn swayed_back_hair(maps: &Maps, own_length: bool) -> (Hair, Vec<(DVec2, f64)>) {
+        let mut model = back_hair().unwrap();
+        let (group, face) = (node("mg-back-hair").unwrap(), node("face").unwrap());
+        let mut hair = Hair::painted(&model, HairPiece::Back, &group, &face, maps)
+            .unwrap()
+            .unwrap();
+        if !own_length {
+            hair.field.as_mut().unwrap().reach = None;
+        }
+        let old = hair_responses(&model);
+        hair.sway(&mut model, &old, 5.0, 1.0).unwrap();
+        let travel = chain_travel(&model, &group);
+        (hair, travel)
+    }
+
+    fn most(travel: &[(DVec2, f64)], band: std::ops::Range<f64>) -> f64 {
+        let inside = travel.iter().filter(|(p, _)| band.contains(&p.y));
+        inside.map(|(_, most)| *most).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn hair_a_black_map_holds_throughout_builds_no_chain_and_a_valid_model() {
+        let black = sway("back-hair", |_| 0.0);
+        let (hair, travel) = swayed_back_hair(&black, true);
+        assert!(hair.layout.guides.iter().all(|guide| guide.length == 0.0));
+        assert!(hair.held.iter().all(|&held| held));
+        assert!(hair.chains.is_empty());
+        assert_eq!(most(&travel, -1e3..1e3), 0.0);
+
+        let mut model = back_hair().unwrap();
+        crate::rig::fits::fit_hair_with(&mut model, 2.5, 1.0, &black).unwrap();
+        let outputs: Vec<String> = hair_responses(&model)
+            .into_iter()
+            .map(|(_, output, _)| output.as_str().to_owned())
+            .collect();
+        assert_eq!(outputs, ["back_hair_lift"]);
+        let back = node("back-hair").unwrap();
+        assert!(model.slots(&back).is_none_or(<[_]>::is_empty));
+        Model::from_clm_bytes(&model.to_clm_bytes().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_short_lock_above_a_long_one_swings_by_its_own_length() {
+        // The short lock is the top quarter, held by a band down to 0.4.
+        let stacked = sway("back-hair", |v| {
+            if v < 0.25 {
+                v / 0.25
+            } else if v < 0.4 {
+                0.0
+            } else {
+                (v - 0.4) / 0.6
+            }
+        });
+        let (hair, scaled) = swayed_back_hair(&stacked, true);
+        let (_, unscaled) = swayed_back_hair(&stacked, false);
+        for guide in &hair.layout.guides {
+            // The long run is about 0.6 of the path, both runs about 0.85.
+            let whole: f64 = guide.path.windows(2).map(|p| p[0].distance(p[1])).sum();
+            let share = guide.length / whole;
+            assert!((0.5..0.7).contains(&share), "{share}");
+        }
+        // The short lock's white tip lies at y = 7.5, the long lock's below -150.
+        let ratio = |travel: &[(DVec2, f64)]| most(travel, 5.0..35.0) / most(travel, -1e3..-150.0);
+        assert!(ratio(&scaled) < 0.5, "{}", ratio(&scaled));
+        assert!(
+            ratio(&scaled) < 0.5 * ratio(&unscaled),
+            "{}",
+            ratio(&unscaled)
+        );
+    }
+
+    #[test]
+    fn a_map_holding_no_hair_leaves_each_lock_its_full_swing() {
+        let grey = sway("back-hair", |v| 0.3 + 0.7 * v);
+        let (hair, travel) = swayed_back_hair(&grey, true);
+        assert!(hair.field.as_ref().unwrap().reach.is_none());
+        assert_eq!(travel, swayed_back_hair(&grey, false).1);
+        assert!(most(&travel, -1e3..-150.0) > 1.0);
     }
 
     #[test]
