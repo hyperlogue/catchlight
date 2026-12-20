@@ -56,7 +56,7 @@ describe("drawing expression art in this tab", () => {
     const { editor, sent, layers, wasm } = await drawing(pictured);
     await editor.setImageModel({ key: KEY });
     await editor.drawExpressionArt("mouth_sheet", layers);
-    await expect(editor.drawExpressionArt("closed_eyes", layers)).rejects.toThrow("open eyes");
+    await expect(editor.drawExpressionArt("closed_eyes", layers)).rejects.toThrow("no open eye");
     expect(wasm.prepared).toHaveLength(1);
 
     const artwork: Attachment[] = [["psd", new Uint8Array([1, 2])]];
