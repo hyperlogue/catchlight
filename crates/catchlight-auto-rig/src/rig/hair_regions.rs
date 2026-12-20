@@ -112,6 +112,8 @@ pub struct Layer {
     pub centres: Vec<f64>,
     pub top: f64,
     pub bottom: f64,
+    /// The guide each painted cell of the mask belongs to.
+    pub columns: Grid<Option<usize>>,
 }
 
 impl Layer {
@@ -120,8 +122,23 @@ impl Layer {
     /// the sheet they are painted on.
     #[must_use]
     pub fn timing(&self) -> (f64, f64) {
+        self.timing_without(&[])
+    }
+
+    /// [`Self::timing`] over the guides not `held`, or over every guide
+    /// when all are held.
+    #[must_use]
+    pub fn timing_without(&self, held: &[bool]) -> (f64, f64) {
+        let swinging = |i: &usize| !held.get(*i).copied().unwrap_or(false);
+        let mut kept: Vec<&Guide> = (0..self.guides.len())
+            .filter(swinging)
+            .map(|i| &self.guides[i])
+            .collect();
+        if kept.is_empty() {
+            kept = self.guides.iter().collect();
+        }
         let upper = |value: fn(&Guide) -> f64| {
-            let mut values: Vec<f64> = self.guides.iter().map(value).collect();
+            let mut values: Vec<f64> = kept.iter().map(|guide| value(guide)).collect();
             values.sort_by(f64::total_cmp);
             values[values.len() / 2]
         };
@@ -260,6 +277,7 @@ pub fn layout(
         centres: Vec::new(),
         top,
         bottom,
+        columns: Grid::new(mask.h(), mask.w(), None),
     };
     let across: Vec<f64> = points.iter().map(|&p| layer.coordinate(p)).collect();
     let crown = top - (1.05 * face_width).min(0.80 * (top - bottom));
@@ -277,14 +295,21 @@ pub fn layout(
         .map(|pair| f64::midpoint(pair[0], pair[1]))
         .collect();
     let mut mattes = vec![Mask::new(mask.h(), mask.w(), false); centres.len()];
+    let column = |u: f64| edges.partition_point(|&edge| edge <= u);
     for (&cell, &u) in cells.iter().zip(&across) {
-        mattes[edges.partition_point(|&edge| edge <= u)][cell] = true;
+        mattes[column(u)][cell] = true;
     }
+    let mut guides = Vec::with_capacity(centres.len());
     for (centre, matte) in centres.into_iter().zip(&mattes) {
-        if let Some(guide) = guide(matte, origin, step, face_width, front) {
+        let found = guide(matte, origin, step, face_width, front);
+        guides.push(found.map(|guide| {
             layer.guides.push(guide);
             layer.centres.push(centre);
-        }
+            layer.guides.len() - 1
+        }));
+    }
+    for (&cell, &u) in cells.iter().zip(&across) {
+        layer.columns[cell] = guides[column(u)];
     }
     (!layer.guides.is_empty()).then_some(layer)
 }
@@ -456,6 +481,7 @@ mod tests {
                 centres: vec![0.0],
                 top: 0.0,
                 bottom: -100.0,
+                columns: Grid::new(1, 1, None),
             }
         };
         let back = piece(&[(0.9, 0.30), (0.5, 0.40), (0.7, 0.35)]);

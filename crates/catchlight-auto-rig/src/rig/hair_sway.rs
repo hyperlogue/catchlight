@@ -15,7 +15,7 @@ use super::sway_map::Maps;
 use crate::error::{Result, RigError};
 use crate::grid::Grid;
 use crate::ops::filter::{self, Edge};
-use crate::ops::math::{argmin, interp, linspace, lstsq, smoothstep};
+use crate::ops::math::{argmin, interp, linspace, lstsq, quantile, smoothstep};
 use crate::ops::sample;
 use crate::rigmeasure::{FoldRows, Geometry, geometry, hair_parts, hair_responses, mesh, textured};
 
@@ -25,11 +25,26 @@ pub fn weights(height: f64, crown: f64, tip: f64, face_width: f64) -> (f64, f64)
     let anchor = (0.12 * face_width).min(0.12 * length);
     let hanging = length - anchor;
     let drop = (crown - anchor - height).max(0.0);
+    let (strength, upper, distal) = swing(hanging, face_width);
     let bend = drop / (0.8 * face_width).min(0.60 * hanging);
-    let upper = (0.30 * face_width).min(0.24 * hanging) * smoothstep(bend);
+    let upper = upper * smoothstep(bend);
     let bend = (drop / hanging - 0.18) / 0.82;
-    let distal = (0.46 * face_width).min(0.30 * hanging) * smoothstep(bend);
-    let strength = interp(hanging / face_width, &[1.0, 3.0], &[0.42, 1.0]);
+    let distal = distal * smoothstep(bend);
+    (strength * upper, strength * distal)
+}
+
+/// The strength, upper bend and distal bend of a lock hanging `hanging`.
+fn swing(hanging: f64, face_width: f64) -> (f64, f64, f64) {
+    (
+        interp(hanging / face_width, &[1.0, 3.0], &[0.42, 1.0]),
+        (0.30 * face_width).min(0.24 * hanging),
+        (0.46 * face_width).min(0.30 * hanging),
+    )
+}
+
+/// The bends of a lock that hangs its whole swinging `length`.
+fn hanging_weights(length: f64, face_width: f64) -> (f64, f64) {
+    let (strength, upper, distal) = swing(length, face_width);
     (strength * upper, strength * distal)
 }
 
@@ -77,17 +92,22 @@ fn progress(p: DVec2, (top, run): (f64, f64), sway: Option<(f64, f64)>) -> f64 {
     })
 }
 
+/// `mapped` when a sway map gave the guide its swinging length.
 fn shape(
     points: &[DVec2],
     sway: Option<&[(f64, f64)]>,
-    guide: &Guide,
+    (guide, mapped): (&Guide, bool),
     layer: &Layer,
     link: usize,
     width: f64,
 ) -> Shape {
     let end = guide.tip().y;
     let (top, run) = span(guide, (layer.top, layer.bottom), width);
-    let (upper, distal) = weights(end, layer.top, layer.bottom, width);
+    let (upper, distal) = if mapped {
+        hanging_weights(guide.length, width)
+    } else {
+        weights(end, layer.top, layer.bottom, width)
+    };
     let mut stops = vec![0.0];
     if guide.links > 2 {
         stops.extend(linspace(0.20, 0.65, guide.links - 1));
@@ -237,6 +257,47 @@ impl Field {
         (trust, along)
     }
 
+    /// For each of `count` columns the maps cover, the swinging length of
+    /// its longest lock: how far its free hair reaches from held hair, 0
+    /// when none is free. A column is covered when the maps trust at
+    /// least half of its painted cells.
+    fn column_lengths(
+        &self,
+        columns: &Grid<Option<usize>>,
+        reach: &Grid<f64>,
+        count: usize,
+    ) -> Vec<Option<f64>> {
+        let mut painted = vec![0_usize; count];
+        let mut trusted = vec![0_usize; count];
+        let mut free = vec![Vec::new(); count];
+        for (j, i, column) in columns.cells() {
+            let Some(column) = *column else {
+                continue;
+            };
+            let [trust, along] = self.cells[(j, i)];
+            painted[column] += 1;
+            if trust >= 0.5 {
+                trusted[column] += 1;
+                if along >= 0.05 {
+                    free[column].push(reach[(j, i)]);
+                }
+            }
+        }
+        (0..count)
+            .map(|column| {
+                let covered = painted[column] > 0 && 2 * trusted[column] >= painted[column];
+                covered.then(|| {
+                    let free = &free[column];
+                    if free.is_empty() {
+                        0.0
+                    } else {
+                        quantile(free, 0.95)
+                    }
+                })
+            })
+            .collect()
+    }
+
     /// World distance from a point to the nearest hair the maps hold.
     fn reach(&self, p: DVec2) -> Option<f64> {
         let cell = (p - self.origin) / self.step;
@@ -259,6 +320,8 @@ pub struct Hair {
     field: Option<Field>,
     /// Columns whose locks the maps hold too short to swing.
     held: Vec<bool>,
+    /// Columns whose swinging length the maps measure.
+    mapped: Vec<bool>,
 }
 
 impl Hair {
@@ -337,17 +400,29 @@ impl Hair {
             Field::new([&trust, &value], &mask, origin, step, face.w())
         });
         let mut held = vec![false; layout.guides.len()];
+        let mut mapped = vec![false; layout.guides.len()];
         if let Some(field) = &field {
+            if let Some(reach) = &field.reach {
+                let lengths = field.column_lengths(&layout.columns, reach, layout.guides.len());
+                for (column, length) in lengths.into_iter().enumerate() {
+                    let Some(length) = length else {
+                        continue;
+                    };
+                    layout.guides[column].swing_over(length, face.w(), front);
+                    held[column] = length < 0.1 * face.w();
+                    mapped[column] = true;
+                }
+            }
             let crown = (layout.top, layout.bottom);
-            for (guide, held) in layout.guides.iter_mut().zip(&mut held) {
-                if guide.path.iter().all(|&p| field.at(p).0 < 0.5) {
+            for (column, guide) in layout.guides.iter_mut().enumerate() {
+                if mapped[column] || guide.path.iter().all(|&p| field.at(p).0 < 0.5) {
                     continue;
                 }
                 let span = span(guide, crown, face.w());
                 let free = |p: DVec2| progress(p, span, Some(field.at(p))) >= 0.05;
                 let length = longest_run(&guide.path, free);
                 guide.swing_over(length, face.w(), front);
-                *held = length < 0.1 * face.w();
+                held[column] = length < 0.1 * face.w();
             }
         }
         Ok(Some(Self {
@@ -362,6 +437,7 @@ impl Hair {
             parts,
             field,
             held,
+            mapped,
         }))
     }
 
@@ -451,7 +527,7 @@ impl Hair {
         }
         let prefix = format!("{}_chain_{}", self.piece.key(), column + 1);
         let root = self.root(model, &prefix, guide)?;
-        let timing = self.layout.timing();
+        let timing = self.layout.timing_without(&self.held);
         let gain = amplitude * (0.40 / timing.0).powf(0.65);
         let input = |source, gain: f64| ResponseInput {
             source,
@@ -525,7 +601,7 @@ impl Hair {
             let shape = shape(
                 points,
                 sway.as_deref(),
-                guide,
+                (guide, self.mapped[column]),
                 &self.layout,
                 link,
                 self.face_width,
@@ -868,6 +944,25 @@ mod tests {
         let (upper, distal) = weights(0.0, 400.0, 0.0, 100.0);
         assert!((upper - 30.0).abs() < 1e-9);
         assert!((distal - 46.0).abs() < 1e-9);
+        // The same bits as before the swing sizes were shared.
+        let bits = |(upper, distal): (f64, f64)| (upper.to_bits(), distal.to_bits());
+        let cases = [
+            (
+                (0.0, 400.0, 0.0, 100.0),
+                (4629137466983448576, 4631670741773844480),
+            ),
+            (
+                (50.0, 300.0, -20.0, 80.0),
+                (4627448617123184640, 4629132068236048221),
+            ),
+            (
+                (120.0, 200.0, 60.0, 90.0),
+                (4624456657428147161, 4620970663929487897),
+            ),
+        ];
+        for ((height, crown, tip, width), expected) in cases {
+            assert_eq!(bits(weights(height, crown, tip, width)), expected);
+        }
         assert_eq!(upper_response(1.0, 0.0), 1.0);
         assert!((upper_response(2.0, 0.2) - 0.7).abs() < 1e-12);
         assert_eq!(upper_response(2.0, 0.9), 1.0);
@@ -1056,16 +1151,7 @@ mod tests {
         // Only every fourth texel column of the fringe is painted.
         let alpha = Grid::from_fn(24, 24, |_, x| if x % 4 == 0 { 255 } else { 0 });
         let mut model = hair(0.1, 0.02).unwrap();
-        let paint = crate::grid::Rgba8::from_fn(24, 24, |y, x| [90, 60, 40, alpha[(y, x)]]);
-        let texture = catchlight_core::ModelTexture {
-            encoding: catchlight_core::formats::clm::TextureEncoding::Png,
-            alpha: catchlight_core::formats::clm::TextureAlpha::Straight,
-            data: crate::ops::pil::encode_png(&paint).unwrap().into(),
-        };
-        let id = catchlight_core::TexId::new("tex-strands").unwrap();
-        model
-            .add_texture_with_id(id, &node("fringe").unwrap(), texture)
-            .unwrap();
+        repaint(&mut model, "fringe", &alpha);
         let outputs = |maps: &Maps| {
             let mut model = model.clone();
             assert!(fit(&mut model, 2.5, 1.0, maps).unwrap().is_some());
@@ -1086,10 +1172,27 @@ mod tests {
         assert_eq!(outputs(&black), ["front_hair_lift"]);
     }
 
+    /// Give a fixture part 24 by 24 paint with this alpha.
+    fn repaint(model: &mut Model, part: &str, alpha: &Grid<u8>) {
+        let paint = crate::grid::Rgba8::from_fn(24, 24, |y, x| [90, 60, 40, alpha[(y, x)]]);
+        let texture = catchlight_core::ModelTexture {
+            encoding: catchlight_core::formats::clm::TextureEncoding::Png,
+            alpha: catchlight_core::formats::clm::TextureAlpha::Straight,
+            data: crate::ops::pil::encode_png(&paint).unwrap().into(),
+        };
+        let id = catchlight_core::TexId::new(format!("tex-{part}-repainted")).unwrap();
+        model
+            .add_texture_with_id(id, &node(part).unwrap(), texture)
+            .unwrap();
+    }
+
     /// The back hair fixture swayed under `maps`, with or without sizing
     /// each lock's swing by its own length.
     fn swayed_back_hair(maps: &Maps, own_length: bool) -> (Hair, Vec<(DVec2, f64)>) {
-        let mut model = back_hair().unwrap();
+        swayed(back_hair().unwrap(), maps, own_length)
+    }
+
+    fn swayed(mut model: Model, maps: &Maps, own_length: bool) -> (Hair, Vec<(DVec2, f64)>) {
         let (group, face) = (node("mg-back-hair").unwrap(), node("face").unwrap());
         let mut hair = Hair::painted(&model, HairPiece::Back, &group, &face, maps)
             .unwrap()
@@ -1106,6 +1209,79 @@ mod tests {
     fn most(travel: &[(DVec2, f64)], band: std::ops::Range<f64>) -> f64 {
         let inside = travel.iter().filter(|(p, _)| band.contains(&p.y));
         inside.map(|(_, most)| *most).fold(0.0, f64::max)
+    }
+
+    /// Back hair painted as a cap over the top half and, below a gap, one
+    /// narrow lock down the middle, with a map black on the cap and
+    /// ramping to white down the lock.
+    fn cap_and_tail() -> (Model, Maps) {
+        let mut model = back_hair().unwrap();
+        let alpha = Grid::from_fn(24, 24, |y, x| match y {
+            0..12 => 255,
+            14.. if (9..15).contains(&x) => 255,
+            _ => 0,
+        });
+        repaint(&mut model, "back-hair", &alpha);
+        let value = Grid::from_fn(24, 24, |y, _| {
+            (y.saturating_sub(14) as f64 / 9.0 * 255.0).round() as u8
+        });
+        let mut maps = Maps::default();
+        let trust = Grid::new(24, 24, 255);
+        maps.insert(node("back-hair").unwrap(), Texture { trust, value });
+        (model, maps)
+    }
+
+    #[test]
+    fn a_free_lock_below_held_hair_in_its_column_swings_its_own_length() {
+        let (model, maps) = cap_and_tail();
+        let (hair, travel) = swayed(model, &maps, true);
+        let middle = 1;
+        assert!(hair.mapped[middle] && !hair.held[middle]);
+        // The lock hangs ten of the part's 24 rows of 250 / 24.
+        let lock = 10.0 * 250.0 / 24.0;
+        let length = hair.layout.guides[middle].length;
+        assert!((length / lock - 1.0).abs() < 0.25, "{length} {lock}");
+        let tip = most(&travel, -1e3..-160.0);
+        assert!(tip > 3.0, "{tip}");
+    }
+
+    #[test]
+    fn a_piece_swings_with_the_timing_of_its_unheld_columns() {
+        let value = Grid::from_fn(24, 24, |y, x| {
+            let v = y as f64 / 23.0;
+            // The black reaches past the first column, so no grey
+            // blurred out of the next one frees its edge.
+            let grey = match x {
+                0..10 => 0.0,
+                10..16 => lower_half(v),
+                _ => ((v - 0.2) / 0.8).max(0.0),
+            };
+            (grey * 255.0).round() as u8
+        });
+        let mut maps = Maps::default();
+        let trust = Grid::new(24, 24, 255);
+        maps.insert(node("back-hair").unwrap(), Texture { trust, value });
+        let mut model = back_hair().unwrap();
+        let (group, face) = (node("mg-back-hair").unwrap(), node("face").unwrap());
+        let mut hair = Hair::painted(&model, HairPiece::Back, &group, &face, &maps)
+            .unwrap()
+            .unwrap();
+        let old = hair_responses(&model);
+        hair.sway(&mut model, &old, 5.0, 1.0).unwrap();
+        assert_eq!(hair.held, [true, false, false]);
+        let [_, short, long] = [0, 1, 2].map(|i| hair.layout.guides[i].period);
+        assert!(short < long, "{short} {long}");
+        // The upper median of the two swinging columns, not of all three.
+        assert_eq!(hair.layout.timing_without(&hair.held).0, long);
+        assert_eq!(hair.layout.timing().0, short);
+        let responses: BTreeMap<_, _> = hair_responses(&model)
+            .into_iter()
+            .map(|(_, param, response)| (param, response))
+            .collect();
+        for chain in &hair.chains {
+            let first = &responses[&chain.links[0].xy];
+            assert!((f64::from(first.period_s) - long).abs() < 1e-6);
+        }
     }
 
     #[test]
