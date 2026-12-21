@@ -93,48 +93,9 @@ pub(super) fn trim_hair(
     {
         return;
     }
-    let cols = group.cells.0;
-    let rows = placed.verts.len() / (cols + 1) - 1;
-    let across = &placed.verts[..=cols];
-    let down: Vec<_> = placed
-        .verts
-        .chunks_exact(cols + 1)
-        .map(|row| row[0].y)
-        .collect();
-    let cell = |p: DVec2| {
-        let x = across.partition_point(|v| v.x < p.x);
-        let y = down.partition_point(|&v| v < p.y);
-        (x.saturating_sub(1), y.saturating_sub(1))
-    };
-    let mut covered = vec![false; cols * rows];
-    // Keep a cell on either side of grid lines so f32 edge ties pick
-    // the same triangle in the player.
-    let mut cover = |lo: DVec2, hi: DVec2| {
-        let (x0, y0) = cell(lo);
-        let (x1, y1) = cell(hi);
-        for y in y0.saturating_sub(1)..rows.min(y1 + 2) {
-            let start = y * cols;
-            covered[start + x0.saturating_sub(1)..start + cols.min(x1 + 2)].fill(true);
-        }
-    };
-    let points = &part.mesh.verts;
-    for &p in points {
-        cover(p, p);
+    if let Some(tris) = super::coverage::fixed(mesh, &placed.verts, &part.mesh) {
+        keep_triangles(mesh, bindings, tris, &[]);
     }
-    for t in &part.mesh.tris {
-        let [a, b, c] = t.map(|i| points[i]);
-        cover(a.min(b).min(c), a.max(b).max(c));
-    }
-    let tris = mesh
-        .tris
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(covered)
-        .filter(|(_, keep)| *keep)
-        .flat_map(|(pair, _)| pair.iter().copied())
-        .collect();
-    keep_triangles(mesh, bindings, tris, &[]);
 }
 
 // A texel influences bilinear samples up to one texel from its centre.

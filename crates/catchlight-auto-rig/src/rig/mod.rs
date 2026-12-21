@@ -3,6 +3,7 @@ pub mod body;
 pub mod build;
 mod collar;
 pub mod compact;
+pub(crate) mod coverage;
 mod ear;
 pub mod expr;
 pub mod expression_art;

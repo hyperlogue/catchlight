@@ -25,7 +25,7 @@ pub fn deform(output: &str, target: &str) -> Result<BindingKey> {
     Ok(BindingKey::new(output, target, BindingTarget::Deform))
 }
 
-fn sheet(area: Rect, cells: usize) -> ClmMesh {
+pub(super) fn sheet(area: Rect, cells: usize) -> ClmMesh {
     let side = cells + 1;
     let (mut verts, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
     for row in 0..side {

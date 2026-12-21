@@ -302,7 +302,7 @@ pub fn create(
     maps: &Maps,
     clothing: Clothing,
 ) -> Result<ProjectModel> {
-    let (model, presets) = if tune_hair && !hair_parts(&base).is_empty() {
+    let (mut model, mut presets) = if tune_hair && !hair_parts(&base).is_empty() {
         let mut timing = crate::Timings::start();
         let models = hair_models(&base, maps)?;
         timing.stage("hair fit and presets");
@@ -313,6 +313,8 @@ pub fn create(
         (model, Vec::new())
     };
     let mut timing = crate::Timings::start();
+    crate::rig::coverage::grids(&mut model, presets.iter_mut().map(|(_, m)| m))?;
+    timing.stage("fitted grid compaction");
     let mut definitions = Vec::new();
     if !presets.is_empty() {
         definitions.extend(hair_choices(&model, presets)?);

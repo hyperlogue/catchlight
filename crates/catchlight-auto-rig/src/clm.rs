@@ -111,7 +111,7 @@ fn kind(kind: &NodeKind, ids: &[NodeId]) -> Result<ClmNodeKind> {
     })
 }
 
-fn mesh(mesh: &PartMesh) -> ClmMesh {
+pub(crate) fn mesh(mesh: &PartMesh) -> ClmMesh {
     let flat = |points: &[DVec2]| points.iter().flat_map(|p| p.as_vec2().to_array()).collect();
     let indices = mesh.tris.as_flattened().iter();
     ClmMesh {

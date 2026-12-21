@@ -100,7 +100,12 @@ fn bends(i: usize, edges: &[(usize, usize)], pts: &[DVec2], fields: &[Vec<DVec2>
     })
 }
 
-fn reduce(pts: &[DVec2], tris: &mut Vec<Triangle>, pins: &[usize], fields: &[Vec<DVec2>]) {
+pub(super) fn reduce(
+    pts: &[DVec2],
+    tris: &mut Vec<Triangle>,
+    pins: &[usize],
+    fields: &[Vec<DVec2>],
+) {
     let mut blocked = vec![false; pts.len()];
     for &i in pins {
         blocked[i] = true;
@@ -122,7 +127,7 @@ fn reduce(pts: &[DVec2], tris: &mut Vec<Triangle>, pins: &[usize], fields: &[Vec
         {
             continue;
         }
-        if bends(i, edges, pts, fields) {
+        if !fields.is_empty() && bends(i, edges, pts, fields) {
             continue;
         }
         // Collapse to the neighbour maximizing the worst altitude/base

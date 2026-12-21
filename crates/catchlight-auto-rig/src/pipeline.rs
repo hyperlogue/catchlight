@@ -347,6 +347,7 @@ impl Character {
     pub fn build_with_guides(self, guides: &ExpressionGuides) -> Result<Model> {
         let mut model = self.assemble(guides)?;
         crate::standard::move_to_controls(&mut model)?;
+        crate::rig::coverage::grids(&mut model, [])?;
         Ok(model)
     }
 

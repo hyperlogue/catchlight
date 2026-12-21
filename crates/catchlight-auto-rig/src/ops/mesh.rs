@@ -285,6 +285,30 @@ impl Locator {
         )
     }
 
+    /// Includes duplicates for triangles spanning several bins.
+    pub(crate) fn overlapping(&self, lo: DVec2, hi: DVec2) -> impl Iterator<Item = usize> + '_ {
+        let ((x0, y0), (x1, y1)) = (self.cell(lo), self.cell(hi));
+        (y0..=y1)
+            .flat_map(move |y| {
+                let row = y * self.cols;
+                &self.items[self.starts[row + x0]..self.starts[row + x1 + 1]]
+            })
+            .copied()
+            .filter(move |&i| {
+                let [a, b, c] = self.corners[i];
+                if a.min(b).min(c).cmpgt(hi).any() || a.max(b).max(c).cmplt(lo).any() {
+                    return false;
+                }
+                let centre = lo.midpoint(hi);
+                let radius = (hi - lo) * 0.5;
+                let winding = (b - a).perp_dot(c - a).signum();
+                [(a, b), (b, c), (c, a)].into_iter().all(|(u, v)| {
+                    let normal = (v - u).perp() * winding;
+                    normal.dot(centre - u) + normal.abs().dot(radius) >= 0.
+                })
+            })
+    }
+
     #[must_use]
     pub fn find(&self, p: DVec2) -> Option<(usize, [f64; 3])> {
         if !(p.cmpge(self.lo).all() && p.cmple(self.hi).all()) {
@@ -402,6 +426,23 @@ mod tests {
         }
         let empty = KdTree::new(&[]);
         assert_eq!(empty.nearest(DVec2::ZERO), (f64::INFINITY, 0));
+    }
+
+    #[test]
+    fn a_box_crossing_a_shared_edge_reaches_both_windings() {
+        let points = [DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y];
+        let locator = Locator::new(&points, &[[0, 1, 2], [0, 3, 2]], 0.);
+        let overlap = |p: DVec2| {
+            let mut hits = [false; 2];
+            for i in locator.overlapping(p, p + DVec2::splat(0.25)) {
+                hits[i] = true;
+            }
+            hits
+        };
+        assert_eq!(overlap(DVec2::new(0.7, 0.1)), [true, false]);
+        assert_eq!(overlap(DVec2::new(0.1, 0.7)), [false, true]);
+        assert_eq!(overlap(DVec2::new(0.25, 0.5)), [true, true]);
+        assert_eq!(overlap(DVec2::splat(2.)), [false, false]);
     }
 
     #[test]

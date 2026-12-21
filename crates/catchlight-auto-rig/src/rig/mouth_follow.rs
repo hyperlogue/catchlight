@@ -7,6 +7,7 @@ use crate::ops::math::{argmax, argmin};
 use crate::ops::mesh::barycentric;
 use crate::rigmeasure::{Geometry, geometry, textured};
 
+pub(super) const MOUTH: &str = "mg-mouth";
 const REVIEWED_LEAD: (f64, f64) = (0.164, 0.216);
 const PREFERRED_MOUTH_LEAD: f64 = 0.10;
 const MAX_FACE_SHARE: f64 = 0.06;
@@ -124,7 +125,7 @@ fn measure(model: &Model) -> Result<std::result::Result<Turn, &'static str>> {
         return Ok(Err("missing landmarks"));
     }
     let pitch = ParamId::new("head_pitch").map_err(ModelError::from)?;
-    let mouth = NodeId::new("mg-mouth").map_err(ModelError::from)?;
+    let mouth = NodeId::new(MOUTH).map_err(ModelError::from)?;
     let key = BindingKey::pair(marks.yaw.clone(), pitch, mouth, BindingTarget::Deform);
     let Some(binding) = model.binding(&key) else {
         return Ok(Err("no mouth turn binding"));
