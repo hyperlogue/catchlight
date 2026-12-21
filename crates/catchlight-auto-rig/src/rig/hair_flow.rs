@@ -1,5 +1,7 @@
 //! Trace rows through painted hair after the spring fit. The fit chooses
 //! its roots from mesh vertices, so changing the fill earlier can move them.
+mod reduce;
+
 use std::collections::HashSet;
 
 use catchlight_core::formats::clm::{ClmFile, ClmNodeKind};
@@ -18,6 +20,7 @@ use crate::ops::sample;
 use crate::rigmeasure::Geometry;
 
 struct Flow {
+    texels: DVec2,
     field: Grid<[f32; 3]>,
     span: DVec2,
 }
@@ -58,6 +61,7 @@ impl Flow {
             }
         }
         Self {
+            texels: layer.size(),
             field: cv::gaussian_blur(&bins, 2.5, Border::Zero),
             span: dvec2(w, h) * scale,
         }
@@ -95,7 +99,7 @@ impl HairFlow {
         Self(fields)
     }
 
-    pub fn align<'a>(
+    pub fn fit<'a>(
         self,
         base: &'a mut Model,
         presets: impl IntoIterator<Item = &'a mut Model>,
@@ -103,10 +107,15 @@ impl HairFlow {
         if self.0.is_empty() {
             return Ok(());
         }
-        let ids = || self.0.iter().map(|(id, _)| id);
-        let poses = turns(base, ids())?;
-        let mut trial = base.clone();
         let mut models: Vec<_> = std::iter::once(base).chain(presets).collect();
+        self.align(&mut models)?;
+        reduce::apply(self, &mut models)
+    }
+
+    fn align(&self, models: &mut [&mut Model]) -> Result<()> {
+        let ids = || self.0.iter().map(|(id, _)| id);
+        let poses = turns(models[0], ids())?;
+        let mut trial = models[0].clone();
         let mut edits = Vec::new();
         for (id, flow) in &self.0 {
             let Some(original) = models[0].node_mesh(id) else {
@@ -124,7 +133,7 @@ impl HairFlow {
                 continue;
             }
             let mut pinned = vec![false; mesh.verts.len()];
-            for m in &models {
+            for m in models.iter() {
                 for (_, i) in slots(m, id) {
                     pinned[i as usize] = true;
                 }
@@ -177,7 +186,7 @@ impl HairFlow {
                 })
             });
             if !changes.is_empty() {
-                for m in &mut models {
+                for m in models.iter_mut() {
                     apply(m, id, &mesh, &changes)?;
                 }
             }
@@ -386,6 +395,7 @@ mod tests {
 
     fn diagonal() -> Flow {
         Flow {
+            texels: DVec2::splat(60.),
             field: Grid::new(16, 16, [0.91, -0.6, 1.09]),
             span: DVec2::splat(16.),
         }
@@ -406,13 +416,12 @@ mod tests {
             }
         })?;
         let original = mesh(&model, &id)?;
-        HairFlow(vec![(id.clone(), diagonal())]).align(&mut model, [])?;
+        HairFlow(vec![(id.clone(), diagonal())]).fit(&mut model, [])?;
         assert_eq!(mesh(&model, &id)?, original);
         Ok(())
     }
 
-    #[test]
-    fn rows_follow_strokes_with_a_shared_outline_and_spring_roots() -> Result<()> {
+    fn shearing_lock() -> Result<(Model, Model, NodeId, SlotId)> {
         let mut model = head()?;
         let root = model.roots()[0].clone();
         let id = node("fringe")?;
@@ -427,10 +436,39 @@ mod tests {
                 dvec2((i as f64 - 1.) * k * p.y, 0.)
             })?;
         }
+        Ok((model, preset, id, slot))
+    }
+
+    #[test]
+    fn a_shearing_lock_keeps_the_same_root_and_offsets_across_presets() -> Result<()> {
+        let (mut model, mut preset, id, slot) = shearing_lock()?;
+        let before = mesh(&model, &id)?;
+        HairFlow(vec![(id.clone(), diagonal())]).fit(&mut model, [&mut preset])?;
+        let after = mesh(&model, &id)?;
+        assert_eq!(after, mesh(&preset, &id)?);
+        assert!(after.verts.len() * 2 < before.verts.len());
+        let anchors = slots(&preset, &id);
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].0, slot);
+        let pin = anchors[0].1 as usize;
+        assert_eq!(after.verts[pin], before.verts[24]);
+        assert_eq!(after.uvs[pin], before.uvs[24]);
+        for (m, k) in [(&model, 0.1), (&preset, 0.2)] {
+            let posed = geometry(m, &[(&param("head_yaw")?, 30.)], [&id])?;
+            for (&p, &q) in after.verts.iter().zip(&posed[&id]) {
+                assert!(q.distance(p + dvec2(k * p.y, 0.)) < 1e-4);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rows_follow_strokes_with_a_shared_outline_and_spring_roots() -> Result<()> {
+        let (mut model, mut preset, id, slot) = shearing_lock()?;
         let axis = dvec2(1., 0.3).normalize();
         let flow = diagonal();
         let before = mesh(&model, &id)?;
-        HairFlow(vec![(id.clone(), flow)]).align(&mut model, [&mut preset])?;
+        HairFlow(vec![(id.clone(), flow)]).align(&mut [&mut model, &mut preset])?;
         let after = mesh(&model, &id)?;
         assert_eq!(after, mesh(&preset, &id)?);
         assert_eq!(before.tris, after.tris);

@@ -378,7 +378,7 @@ impl Character {
         let tune_hair = self.tune_hair;
         let (base, maps, flow) = self.base(guides)?;
         let mut model = assemble(base, tune_hair, &maps)?;
-        flow.align(&mut model, [])?;
+        flow.fit(&mut model, [])?;
         Ok(model)
     }
 

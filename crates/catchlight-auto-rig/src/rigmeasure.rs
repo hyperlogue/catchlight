@@ -41,7 +41,15 @@ pub fn geometry<'a>(
         puppet.set_param_value(param, value as f32);
     }
     puppet.tick(model, 0.0);
-    let evaluated = EvaluatedGeometry::new(model, &puppet)?;
+    posed_geometry(model, &puppet, nodes)
+}
+
+fn posed_geometry<'a>(
+    model: &Model,
+    puppet: &Puppet,
+    nodes: impl IntoIterator<Item = &'a NodeId>,
+) -> Result<Geometry> {
+    let evaluated = EvaluatedGeometry::new(model, puppet)?;
     let mut out = Geometry::new();
     for node in nodes {
         let world = finite(&evaluated.mesh(node)?)?;
@@ -302,6 +310,34 @@ fn play_beside<const N: usize>(
     Ok(())
 }
 
+pub(crate) fn swing_geometry<'a>(
+    model: &Model,
+    nodes: impl Iterator<Item = &'a NodeId> + Clone,
+) -> Result<Vec<Geometry>> {
+    let mut frames = Vec::new();
+    // The long tail of the release clip measures settling. Sample
+    // through the first swing back after the last key.
+    let mut release = hair_release(model);
+    release.length = (5. * HAIR_BURST_HZ) as usize;
+    for (clip, every) in [
+        (hair_burst(model), 8),
+        (hair_swing(model), 16),
+        (release, 8),
+    ] {
+        play_beside(
+            model,
+            &clip,
+            [Puppet::new(model)],
+            Measurement::Geometry { every },
+            |_, [p]| {
+                frames.push(posed_geometry(model, p, nodes.clone())?);
+                Ok(())
+            },
+        )?;
+    }
+    Ok(frames)
+}
+
 pub fn hair_trace(model: &Model, params: &[ParamId]) -> Result<Vec<Vec<f64>>> {
     let mut trace = vec![Vec::new(); params.len()];
     play_beside(
@@ -360,6 +396,15 @@ fn spring_fold(posed: f64, pose: f64) -> Option<SpringFold> {
 /// Counts the triangles motion responses fold, against the same clip played
 /// with responses off.
 pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Result<FoldRows> {
+    inspect_hair_folds(model, parts, release, |_, _| {})
+}
+
+pub(crate) fn inspect_hair_folds(
+    model: &Model,
+    parts: &BTreeSet<NodeId>,
+    release: bool,
+    mut on_fold: impl FnMut(&NodeId, usize),
+) -> Result<FoldRows> {
     let mut rest = Puppet::new(model);
     rest.set_motion_responses_enabled(false);
     rest.tick(model, 0.0);
@@ -391,11 +436,16 @@ pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Res
                 let (mut flipped, mut squeezed) = (0, 0);
                 let posed = areas(&posed.mesh(part)?)?;
                 let pose_only = areas(&pose_only.mesh(part)?)?;
-                for ((posed, pose), &base) in posed.into_iter().zip(pose_only).zip(base) {
+                for (index, ((posed, pose), &base)) in
+                    posed.into_iter().zip(pose_only).zip(base).enumerate()
+                {
                     if base.abs() <= 1e-6 {
                         continue;
                     }
                     if let Some(fold) = spring_fold(posed / base, pose / base) {
+                        if fold.flipped || fold.squeezed {
+                            on_fold(part, index);
+                        }
                         flipped += usize::from(fold.flipped);
                         squeezed += usize::from(fold.squeezed);
                     }
@@ -565,7 +615,14 @@ mod tests {
     fn a_fold_a_spring_makes_on_a_clean_pose_is_counted() {
         let model = hair(1.4, 0.3).unwrap();
         let fringe = hair_parts(&model);
-        let row = rows(&model, &fringe, false)[0];
+        let mut faces = BTreeSet::new();
+        let rows = inspect_hair_folds(&model, &fringe, false, |part, face| {
+            assert!(fringe.contains(part));
+            faces.insert(face);
+        })
+        .unwrap();
+        assert_eq!(faces, (0..72).collect());
+        let row = rows.values().next().unwrap();
         assert_eq!((row.flipped, row.squeezed), (72, 72));
         assert!(row.frames_flipped > 0);
     }

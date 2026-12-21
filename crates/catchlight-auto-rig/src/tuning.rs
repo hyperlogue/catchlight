@@ -314,7 +314,8 @@ pub fn create(
         (model, Vec::new())
     };
     let mut timing = crate::Timings::start();
-    flow.align(&mut model, presets.iter_mut().map(|(_, m)| m))?;
+    flow.fit(&mut model, presets.iter_mut().map(|(_, m)| m))?;
+    timing.stage("hair mesh fitting");
     crate::rig::coverage::grids(&mut model, presets.iter_mut().map(|(_, m)| m))?;
     timing.stage("fitted grid compaction");
     let mut definitions = Vec::new();
