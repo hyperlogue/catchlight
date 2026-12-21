@@ -1977,8 +1977,18 @@ impl<'a> Builder<'a> {
         };
         let waist = self.a.waist_y;
         let mut below = false;
+        // Long hair reaching the waist shares its parent grids with the
+        // face. Keep the upper guide so that moving the waist down to the
+        // hem does not coarsen interpolation across the jaw.
+        if matches!(role, Role::Head)
+            && let Some(row) = frame::chest_guide(self.stack, self.a)
+        {
+            for child in &mut children {
+                split_at_height(child, row);
+            }
+        }
         for child in &mut children {
-            below |= split_at_waist(child, waist);
+            below |= split_at_height(child, waist);
         }
         let mut breathing_rows = rib;
         breathing_rows.extend(below.then_some(waist));
@@ -2052,24 +2062,24 @@ fn nodes(parts: Vec<Part<'_>>) -> Vec<Node<'_>> {
     parts.into_iter().map(Node::from).collect()
 }
 
-fn split_at_waist(node: &mut Node<'_>, waist: f64) -> bool {
+fn split_at_height(node: &mut Node<'_>, height: f64) -> bool {
     match node {
         Node::Sensor(_) => false,
         Node::Part(part) => {
             let shown = Some(part.layer).filter(|layer| layer.opacity != 0.0);
             let bounds = shown.and_then(|layer| layer.bbox(COVER));
-            let below = bounds.is_some_and(|bounds| bounds.y1 > waist);
+            let below = bounds.is_some_and(|bounds| bounds.y1 > height);
             if below {
-                part.mesh = split_at_row(&part.mesh, waist);
+                part.mesh = split_at_row(&part.mesh, height);
             }
             below
         }
         Node::Group(group) => {
             let mut below = false;
             for child in &mut group.children {
-                below |= split_at_waist(child, waist);
+                below |= split_at_height(child, height);
             }
-            group.guide_rows.extend(below.then_some(waist));
+            group.guide_rows.extend(below.then_some(height));
             below
         }
     }

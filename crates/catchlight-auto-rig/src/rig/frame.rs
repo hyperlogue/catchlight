@@ -101,6 +101,20 @@ pub struct Anchors {
     pub nose_width: Option<f64>,
 }
 
+fn chest(shoulder_y: f64, face: Rect) -> f64 {
+    shoulder_y + face.h() * 0.5
+}
+
+pub(super) fn chest_guide(stack: &Stack, a: &Anchors) -> Option<f64> {
+    let lower = stack.bbox(&["bottomwear"])?;
+    let face = stack
+        .get("face")
+        .or_else(|| stack.get("head"))?
+        .bbox(SOLID)?;
+    let row = chest(a.shoulder_y, face);
+    (lower.y0 < row && row < a.waist_y).then_some(row)
+}
+
 #[must_use]
 pub fn aligned_box(layer: Option<&Layer>, roll: &Roll) -> Option<Rect> {
     let points = roll.solid_points(layer?);
@@ -330,7 +344,12 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
 
     let torso = stack.bbox(&["topwear"]);
     let shoulder_y = torso.map_or_else(|| face0.y1 + face0.h() * 0.2, |torso| torso.y0);
+    let shortest = chest(shoulder_y, face0);
     let waist_y = match (stack.bbox(&["bottomwear"]), torso) {
+        // A continuous underlayer can reach up to the collar. Treating
+        // that as the waist compresses the turn into the neck and puts
+        // the chest in front of the projection camera.
+        (Some(lower), Some(upper)) if lower.y0 < shortest && upper.y1 < lower.y1 => upper.y1,
         (Some(lower), _) => lower.y0,
         (None, Some(torso)) => torso.y1,
         (None, None) => shoulder_y + face0.h() * 1.5,
@@ -378,7 +397,7 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         mouth,
         torso,
         shoulder_y,
-        waist_y: waist_y.max(shoulder_y + face0.h() * 0.5),
+        waist_y: waist_y.max(shortest),
         nose_width: stack.get("nose").and_then(|nose| nose_width(nose, &roll)),
     })
 }
@@ -436,6 +455,35 @@ pub(crate) mod tests {
         assert!((a.outline.half(true, 100.0) - 32.250_263_606_711_95).abs() < 1e-9);
         let head = a.head_outline.half(false, 100.0);
         assert!((head - 48.591_565_621_790_8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_lower_layer_reaching_the_collar_does_not_fold_the_shirt_on_a_turn() {
+        use crate::rig::body::{Body, Role};
+        use crate::rig::fields::Tuning;
+
+        let mut layers = portrait().layers;
+        layers.retain(|l| l.name != "torso" && l.name != "pelvis");
+        layers.extend([
+            layer("torso", [10., 180., 280., 200.]),
+            layer("pelvis", [40., 188., 220., 400.]),
+            layer("handwear-l", [270., 224., 30., 160.]),
+        ]);
+        let stack = Stack::new(dvec2(300., 600.), layers);
+        let a = measure(&stack).unwrap();
+        assert_eq!(a.waist_y, 380.);
+        assert_eq!(chest_guide(&stack, &a), Some(240.));
+        let body = Body::measure(&a, &stack, &Tuning::default());
+        for yaw in [-7.5, 7.5] {
+            for y in (180..380).step_by(5) {
+                let row: Vec<_> = (10..290)
+                    .step_by(5)
+                    .map(|x| dvec2(f64::from(x), f64::from(y)))
+                    .collect();
+                let posed = body.turn(&row, yaw, Role::Torso);
+                assert!(posed.windows(2).all(|w| w[0].x < w[1].x));
+            }
+        }
     }
 
     #[test]
