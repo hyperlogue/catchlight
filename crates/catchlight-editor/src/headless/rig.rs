@@ -51,7 +51,9 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
                                fitted to it, and --tune still wins. Asks before
                                downloading a 39 MB model from Hugging Face.
                                Set CATCHLIGHT_HRNETV2 to a local copy
-                               for unattended runs.";
+                               for unattended runs.
+
+Set CATCHLIGHT_RIG_TIMINGS=1 to print stage times to stderr.";
 
 #[derive(Debug, PartialEq)]
 struct Draw {
@@ -290,7 +292,11 @@ pub fn command(args: &[OsString]) -> Result<()> {
         return Ok(());
     }
     let rig = parse(args)?;
+    let start = std::time::Instant::now();
     rig.run()?;
+    if std::env::var_os("CATCHLIGHT_RIG_TIMINGS").is_some() {
+        eprintln!("rig total: {:.3}s", start.elapsed().as_secs_f64());
+    }
     println!("{}", rig.output.display());
     Ok(())
 }

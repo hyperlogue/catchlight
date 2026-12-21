@@ -207,12 +207,16 @@ impl Character {
     /// Fits the head's turn and nod to a head graph, the picture
     /// [`Drawing::HeadGraph`] asks for.
     pub fn fit_head(&mut self, graph: &[u8], landmarker: &FaceLandmarker) -> Result<HeadFit> {
+        let mut timing = crate::Timings::start();
         let graph = decode(graph, "head graph", small_enough, on_white)?;
         let sent = headgraph::frame(&self.picture, &self.anchors)?;
         let read = headgraph::read(&graph, &sent, |picture, region| {
             landmarker.locate(picture, region)
         });
-        self.apply_guide(&graph, read)
+        timing.stage("head landmarks");
+        let fit = self.apply_guide(&graph, read);
+        timing.stage("head fit and tracking");
+        fit
     }
 
     fn apply_guide(&mut self, graph: &Rgb8, read: headgraph::Reading) -> Result<HeadFit> {
@@ -310,6 +314,7 @@ impl Character {
         art: &ExpressionArt,
         pictures: &ExpressionPictures,
     ) -> Result<ExpressionGuides> {
+        let mut timing = crate::Timings::start();
         let mut guides = enhance(
             &self.stack,
             &self.anchors,
@@ -334,6 +339,7 @@ impl Character {
         if guides.mouth.is_none() {
             guides.mouth = crate::pictures::drawn_mouth(&self.stack, &self.anchors);
         }
+        timing.stage("expression guides");
         Ok(guides)
     }
 
@@ -373,6 +379,7 @@ impl Character {
     }
 
     fn base(self, guides: &ExpressionGuides) -> Result<(Model, Maps)> {
+        let mut timing = crate::Timings::start();
         guides.check()?;
         let mut rig = if let Some(head) = self.head {
             drop(self.stack);
@@ -392,10 +399,13 @@ impl Character {
             Rig::tuned(&stack, Some(guides), &self.tuning)?
         };
         rig.hair_depth = self.hair_depth;
+        timing.stage("preparation");
         let file = document(&rig)?;
+        let mut timing = crate::Timings::start();
         let maps = Maps::resolve(&self.hair_sway, &rig.stack, &file);
         let mut model = Model::from_clm_file(&file)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
+        timing.stage("model loading and mouth fit");
         crate::standard::mark_body(&mut model, crate::standard::Waypoints::of(&rig))?;
         crate::standard::name_arm_copies(&mut model)?;
         Ok((model, maps))
@@ -403,10 +413,12 @@ impl Character {
 }
 
 pub fn assemble(mut model: Model, tune_hair: bool, maps: &Maps) -> Result<Model> {
+    let mut timing = crate::Timings::start();
     if tune_hair {
         fit_hair_with(&mut model, DEFAULT_AMPLITUDE, DEFAULT_DAMPING, maps)?;
     }
     crate::standard::author(&mut model)?;
+    timing.stage("hair fit and controls");
     Ok(model)
 }
 

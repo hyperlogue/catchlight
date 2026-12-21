@@ -261,9 +261,11 @@ pub fn create(
     let hair_source = tune_hair.then(|| base.clone());
     let mut model = crate::pipeline::assemble(base, tune_hair, maps)?;
     standard::move_to_controls(&mut model)?;
+    let mut timing = crate::Timings::start();
     let mut definitions = Vec::new();
     if let Some(source) = hair_source {
         definitions.extend(hair_choices(&source, &model, maps)?);
+        timing.stage("hair presets");
     }
     definitions.extend(mouth(&model)?);
     definitions.extend(clothes(&model, clothing)?);
@@ -275,6 +277,7 @@ pub fn create(
     let generator =
         serde_json::json!({"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")});
     tuning::install(&mut held, definitions, generator)?;
+    timing.stage("remaining project tuning");
     Ok(held)
 }
 

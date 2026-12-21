@@ -821,15 +821,22 @@ impl Puppet {
         self.tick_with_root(model, Mat4::IDENTITY, dt)
     }
 
+    /// Advance the same drivers as [`Self::tick`] without evaluating the
+    /// output meshes. Parameter values are current, but geometry and
+    /// transforms still describe the last full tick.
+    pub fn tick_responses(&mut self, model: &Model, dt: f32) -> Motion {
+        self.sync(model);
+        self.take_jumps();
+        Motion {
+            motion_responses: self.advance_responses(model, dt, false),
+        }
+    }
+
     /// Drivers still sample the model-local pose, independent of `root`.
     pub fn tick_with_root(&mut self, model: &Model, root: Mat4, dt: f32) -> Motion {
         let _span = tracing::trace_span!("tick").entered();
-        self.sync(model);
-        self.take_jumps();
+        let motion = self.tick_responses(model, dt);
         let mut out = std::mem::take(&mut self.transforms);
-        let motion = Motion {
-            motion_responses: self.advance_responses(model, dt, false),
-        };
         let params_changed = self.last_tick_folded_param_generation != Some(self.param_generation);
         if params_changed {
             self.fold_frame(&mut out, root);

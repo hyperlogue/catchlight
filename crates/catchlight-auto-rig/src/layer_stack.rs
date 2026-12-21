@@ -93,6 +93,7 @@ impl Character {
         tune_hair: bool,
         read: impl Fn(&str) -> Result<Cow<'a, [u8]>>,
     ) -> Result<Self> {
+        let mut timing = crate::Timings::start();
         let [w, h] = layout.world;
         let picture = decode(drawing, "drawing", small_enough, on_white)?;
         if picture.shape() != (h, w) {
@@ -212,12 +213,15 @@ impl Character {
                 [picture(l)?, picture(r)?]
             },
         };
+        timing.stage("layer import");
         for (name, key) in depths {
             character = character.with_hair_depth(&name, &read(&key)?)?;
         }
+        timing.stage("hair depth maps");
         for (name, key) in sways {
             character = character.with_hair_sway(&name, &read(&key)?)?;
         }
+        timing.stage("hair sway maps");
         Ok(character.with_clothing(clothing))
     }
 }

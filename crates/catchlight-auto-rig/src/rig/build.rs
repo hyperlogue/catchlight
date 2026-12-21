@@ -1553,47 +1553,48 @@ impl<'a> Builder<'a> {
                 .values()
                 .find(|ear| piece == HairPiece::Back && (ear.cx() - a.cx) * yaw > 0.0)
                 .map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)));
-            points
-                .iter()
-                .map(|&p| {
-                    let side = (p.x - a.cx).abs() / a.rx;
-                    let mut hair = dome(p);
-                    if !front {
-                        // Behind the temples the rear sheet peels away from
-                        // the common crown and descends behind the ears.
-                        let height = (a.eye_y - a.crown_y).max(1.);
-                        let behind = smoothstep((p.y - a.crown_y) / height - 0.25);
-                        let rear = fields::hair(a, p, yaw, pitch, false, &rig.tuning);
-                        hair = hair.lerp(rear, behind);
-                    }
-                    hair += rig.correction(Follow::Hair, p, yaw, pitch);
-                    if piece != HairPiece::Back {
-                        let pin = held(a.roll.to_canvas(p));
-                        return if pin > 0.0 {
-                            p + hair.lerp(rig.shell(p, yaw, pitch), pin)
-                        } else {
-                            p + hair
-                        };
-                    }
-                    // A cropped lock behind the ear rides the cheek at its root.
-                    // Keep some horizontal parallax as the nape comes into view.
-                    let across = smoothstep((side - 0.3) / 0.4) * smoothstep((1.55 - side) / 0.45);
-                    let down = smoothstep((p.y - a.eye_y) / a.ry + 0.7)
-                        * smoothstep((a.chin_y - p.y) / a.ry + 0.4);
-                    let root = rig.shell(p, yaw, pitch);
-                    let moved = p + hair + (root - hair) * dvec2(0.35, 0.8) * across * down;
-                    // A cutout in the rear hair must recede behind the same ear.
-                    let Some((ear, frame)) = far else {
-                        return moved;
+            par::map(points, |&p| {
+                let side = (p.x - a.cx).abs() / a.rx;
+                let mut hair = dome(p);
+                if !front {
+                    // Behind the temples the rear sheet peels away from
+                    // the common crown and descends behind the ears.
+                    let height = (a.eye_y - a.crown_y).max(1.);
+                    let behind = smoothstep((p.y - a.crown_y) / height - 0.25);
+                    let rear = fields::hair(a, p, yaw, pitch, false, &rig.tuning);
+                    hair = hair.lerp(rear, behind);
+                }
+                hair += rig.correction(Follow::Hair, p, yaw, pitch);
+                if piece != HairPiece::Back {
+                    let pin = held(a.roll.to_canvas(p));
+                    return if pin > 0.0 {
+                        p + hair.lerp(rig.shell(p, yaw, pitch), pin)
+                    } else {
+                        p + hair
                     };
-                    let dx = (ear.x0 - p.x).max(p.x - ear.x1).max(0.0);
-                    let dy = (ear.y0 - p.y).max(p.y - ear.y1).max(0.0);
-                    let distance = (dx / a.rx).hypot(dy / a.ry);
-                    // Spread the ear's retreat across the hidden cheek.
-                    // A narrow transition inverts the rear mesh on a nod.
-                    moved.lerp(frame.transform_point2(p), smoothstep(1.0 - distance / 0.75))
-                })
-                .collect()
+                }
+                // A cropped lock behind the ear rides the cheek at its root.
+                // Keep some horizontal parallax as the nape comes into view.
+                let across = smoothstep((side - 0.3) / 0.4) * smoothstep((1.55 - side) / 0.45);
+                let down = smoothstep((p.y - a.eye_y) / a.ry + 0.7)
+                    * smoothstep((a.chin_y - p.y) / a.ry + 0.4);
+                let moved = if across == 0.0 || down == 0.0 {
+                    p + hair
+                } else {
+                    let root = rig.shell(p, yaw, pitch);
+                    p + hair + (root - hair) * dvec2(0.35, 0.8) * across * down
+                };
+                // A cutout in the rear hair must recede behind the same ear.
+                let Some((ear, frame)) = far else {
+                    return moved;
+                };
+                let dx = (ear.x0 - p.x).max(p.x - ear.x1).max(0.0);
+                let dy = (ear.y0 - p.y).max(p.y - ear.y1).max(0.0);
+                let distance = (dx / a.rx).hypot(dy / a.ry);
+                // Spread the ear's retreat across the hidden cheek.
+                // A narrow transition inverts the rear mesh on a nod.
+                moved.lerp(frame.transform_point2(p), smoothstep(1.0 - distance / 0.75))
+            })
         });
         let guided = hanging.iter().any(|l| rig.hair_depth.contains_key(&l.name));
         let (mut children, mut turns) = if guided {
@@ -2176,6 +2177,7 @@ fn masks(model: &mut Model, stack: &Stack) -> Result<()> {
 }
 
 pub fn document(rig: &Rig) -> Result<ClmFile> {
+    let mut timing = crate::Timings::start();
     let stack = &rig.stack;
     let builder = Builder {
         rig,
@@ -2191,6 +2193,7 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
         model.params.push(motion_response::ROOT_Z);
     }
     masks(&mut model, stack)?;
+    timing.stage("mesh and binding construction");
     let textures = par::map(&stack.layers, |layer| compact::png(&layer.image));
     let mut textures = textures.into_iter().collect::<Result<Vec<_>>>()?;
     if let Some(fit) = &rig.body.pitch_fit {
@@ -2198,7 +2201,9 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
     }
     let mut doc = model.structure()?;
     motion_response::install(&mut doc, &model, stack, rig.figure.h() / HEIGHT_M)?;
-    clm::file(doc, textures)
+    let file = clm::file(doc, textures)?;
+    timing.stage("textures and model encoding");
+    Ok(file)
 }
 
 #[cfg(test)]

@@ -239,9 +239,18 @@ pub fn play(
     clip: &Clip,
     mut observe: impl FnMut(usize, &Puppet) -> Result<()>,
 ) -> Result<()> {
-    play_beside(model, clip, [Puppet::new(model)], |index, [puppet]| {
-        observe(index, puppet)
-    })
+    play_beside(
+        model,
+        clip,
+        [Puppet::new(model)],
+        Measurement::Geometry { every: 1 },
+        |index, [puppet]| observe(index, puppet),
+    )
+}
+
+enum Measurement {
+    Parameters,
+    Geometry { every: usize },
 }
 
 /// Steps every puppet through `clip` in lockstep. A param the first puppet's
@@ -250,6 +259,7 @@ fn play_beside<const N: usize>(
     model: &Model,
     clip: &Clip,
     mut puppets: [Puppet; N],
+    measurement: Measurement,
     mut observe: impl FnMut(usize, &[Puppet; N]) -> Result<()>,
 ) -> Result<()> {
     let step = (1.0 / HAIR_BURST_HZ) as f32;
@@ -258,7 +268,6 @@ fn play_beside<const N: usize>(
         for (param, keys) in &clip.lanes {
             puppet.set_param_value(param, keys[0]);
         }
-        puppet.tick(model, 0.0);
     }
     let mut time = 0.0_f32;
     for index in 0..clip.length {
@@ -273,27 +282,44 @@ fn play_beside<const N: usize>(
                     }
                 }
             }
-            for puppet in &mut puppets {
-                puppet.tick(model, step);
+        }
+        let dt = if index == 0 { 0.0 } else { step };
+        let geometry = match measurement {
+            Measurement::Parameters => false,
+            Measurement::Geometry { every } => index.is_multiple_of(every),
+        };
+        for puppet in &mut puppets {
+            if geometry {
+                puppet.tick(model, dt);
+            } else {
+                puppet.tick_responses(model, dt);
             }
         }
-        observe(index, &puppets)?;
+        if geometry || matches!(measurement, Measurement::Parameters) {
+            observe(index, &puppets)?;
+        }
     }
     Ok(())
 }
 
 pub fn hair_trace(model: &Model, params: &[ParamId]) -> Result<Vec<Vec<f64>>> {
     let mut trace = vec![Vec::new(); params.len()];
-    play(model, &hair_swing(model), |_, puppet| {
-        for (param, values) in params.iter().zip(&mut trace) {
-            let default = model.param(param).map(|param| param.default);
-            let value = puppet.param_value(param).or(default);
-            let value = value.filter(|value| value.is_finite());
-            let value = value.ok_or_else(|| RigError::Rig(format!("{param} has no value")))?;
-            values.push(f64::from(value));
-        }
-        Ok(())
-    })?;
+    play_beside(
+        model,
+        &hair_swing(model),
+        [Puppet::new(model)],
+        Measurement::Parameters,
+        |_, [puppet]| {
+            for (param, values) in params.iter().zip(&mut trace) {
+                let default = model.param(param).map(|param| param.default);
+                let value = puppet.param_value(param).or(default);
+                let value = value.filter(|value| value.is_finite());
+                let value = value.ok_or_else(|| RigError::Rig(format!("{param} has no value")))?;
+                values.push(f64::from(value));
+            }
+            Ok(())
+        },
+    )?;
     Ok(trace)
 }
 
@@ -351,31 +377,36 @@ pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Res
     let mut pose_only = Puppet::new(model);
     pose_only.set_motion_responses_enabled(false);
     let puppets = [Puppet::new(model), pose_only];
-    play_beside(model, &clip, puppets, |index, [springs, pose_only]| {
-        if !index.is_multiple_of(HAIR_BURST_EVERY) {
-            return Ok(());
-        }
-        let posed = EvaluatedGeometry::new(model, springs)?;
-        let pose_only = EvaluatedGeometry::new(model, pose_only)?;
-        for ((part, base), row) in parts.iter().zip(&base).zip(&mut rows) {
-            let (mut flipped, mut squeezed) = (0, 0);
-            let posed = areas(&posed.mesh(part)?)?;
-            let pose_only = areas(&pose_only.mesh(part)?)?;
-            for ((posed, pose), &base) in posed.into_iter().zip(pose_only).zip(base) {
-                if base.abs() <= 1e-6 {
-                    continue;
+    play_beside(
+        model,
+        &clip,
+        puppets,
+        Measurement::Geometry {
+            every: HAIR_BURST_EVERY,
+        },
+        |_, [springs, pose_only]| {
+            let posed = EvaluatedGeometry::new(model, springs)?;
+            let pose_only = EvaluatedGeometry::new(model, pose_only)?;
+            for ((part, base), row) in parts.iter().zip(&base).zip(&mut rows) {
+                let (mut flipped, mut squeezed) = (0, 0);
+                let posed = areas(&posed.mesh(part)?)?;
+                let pose_only = areas(&pose_only.mesh(part)?)?;
+                for ((posed, pose), &base) in posed.into_iter().zip(pose_only).zip(base) {
+                    if base.abs() <= 1e-6 {
+                        continue;
+                    }
+                    if let Some(fold) = spring_fold(posed / base, pose / base) {
+                        flipped += usize::from(fold.flipped);
+                        squeezed += usize::from(fold.squeezed);
+                    }
                 }
-                if let Some(fold) = spring_fold(posed / base, pose / base) {
-                    flipped += usize::from(fold.flipped);
-                    squeezed += usize::from(fold.squeezed);
-                }
+                row.flipped = row.flipped.max(flipped);
+                row.squeezed = row.squeezed.max(squeezed);
+                row.frames_flipped += usize::from(flipped > 0);
             }
-            row.flipped = row.flipped.max(flipped);
-            row.squeezed = row.squeezed.max(squeezed);
-            row.frames_flipped += usize::from(flipped > 0);
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     Ok(parts.iter().cloned().zip(rows).collect())
 }
 
@@ -476,6 +507,33 @@ mod tests {
         let trace = hair_trace(&model, &[yaw, strand]).unwrap();
         assert_eq!([trace[0].len(), trace[1].len()], [270; 2]);
         assert!(trace[1].iter().any(|&value| value > 0.0));
+    }
+
+    #[test]
+    fn skipping_geometry_preserves_springs_and_the_next_measured_mesh() {
+        let model = hair(0.1, 0.02).unwrap();
+        let yaw = param("head_yaw").unwrap();
+        let strand = param("front_hair_strand").unwrap();
+        let fringe = node("fringe").unwrap();
+        let mut full = Puppet::new(&model);
+        let mut sampled = Puppet::new(&model);
+        let vertices = |puppet: &Puppet| {
+            let frame = EvaluatedGeometry::new(&model, puppet).unwrap();
+            finite(&frame.mesh(&fringe).unwrap()).unwrap()
+        };
+        for (i, value) in [0., 10., -15., 20., 0., 0., 0.].into_iter().enumerate() {
+            let dt = if i == 0 { 0. } else { 1. / 48. };
+            full.set_param_value(&yaw, value);
+            sampled.set_param_value(&yaw, value);
+            let motion = full.tick(&model, dt);
+            if i % 2 == 0 {
+                assert_eq!(motion, sampled.tick(&model, dt));
+                assert_eq!(vertices(&full), vertices(&sampled));
+            } else {
+                assert_eq!(motion, sampled.tick_responses(&model, dt));
+            }
+            assert_eq!(full.param_value(&strand), sampled.param_value(&strand));
+        }
     }
 
     fn rows(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Vec<Folds> {

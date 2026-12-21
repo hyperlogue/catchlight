@@ -43,3 +43,18 @@ pub use pipeline::{Character, ExpressionArt};
 pub use repair::{Clothing, Options, repair, with_clothing};
 pub use rig::fields::{Override, Tuning, TuningKey};
 pub use rig::head_fit::{HeadFit, ViewPose};
+
+struct Timings(Option<std::time::Instant>);
+
+impl Timings {
+    fn start() -> Self {
+        Self(std::env::var_os("CATCHLIGHT_RIG_TIMINGS").map(|_| std::time::Instant::now()))
+    }
+
+    fn stage(&mut self, name: &str) {
+        if let Some(start) = &mut self.0 {
+            eprintln!("rig {name}: {:.3}s", start.elapsed().as_secs_f64());
+            *start = std::time::Instant::now();
+        }
+    }
+}
