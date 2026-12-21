@@ -39,7 +39,7 @@ pub fn curve_indices(curves: &[Vec<DVec2>], tolerance: f64) -> Vec<usize> {
 pub(super) fn band_columns(rest: &[DVec2], stride: usize, offsets: &[Vec<DVec2>]) -> Vec<usize> {
     // Canvas pixels per sampled deformation. Allow the two edges of
     // a cell to contribute one tolerance each on the diagonal.
-    const ERROR: f64 = 0.03;
+    const ERROR: f64 = 0.13;
     let close = |p: DVec2, q: DVec2| p.distance_squared(q) <= ERROR * ERROR;
     let fits = |left: usize, right: usize| {
         for col in left + 1..right {
@@ -71,7 +71,7 @@ pub(super) fn band_columns(rest: &[DVec2], stride: usize, offsets: &[Vec<DVec2>]
         true
     };
     // Preserve short spans where the parent turns the whole eye.
-    let limit = (stride - 1).div_ceil(48);
+    let limit = (stride - 1).div_ceil(14);
     let mut columns = vec![0];
     let mut left = 0;
     while left + 1 < stride {

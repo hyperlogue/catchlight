@@ -19,6 +19,7 @@ pub mod hair_regions;
 pub mod hair_sway;
 pub mod head_fit;
 pub mod head_track;
+mod interior;
 pub(crate) mod jaw_shadow;
 pub mod layers;
 mod legs;

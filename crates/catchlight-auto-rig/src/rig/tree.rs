@@ -575,7 +575,7 @@ impl Model {
         if layer.tag.starts_with("eye")
             && let NodeKind::Part(eye) = &mut self.nodes[node].kind
         {
-            compact::simplify_lid(&mut eye.mesh, &mut self.bindings[start..]);
+            compact::simplify_lid(layer, &mut eye.mesh, &mut self.bindings[start..]);
         }
         for fade in &part.fades {
             for axis in &fade.axes {
@@ -757,7 +757,7 @@ mod tests {
         };
         let group = Group::new("Hair", [], (2, 2), vec![hair.into(), sensor.into()]);
         let mut model = flatten(&group, &stack).unwrap();
-        compact::prune_unused_vertices(&mut model, &stack);
+        compact::compact_parts(&mut model, &stack);
         let NodeKind::Part(part) = &model.nodes[2].kind else {
             unreachable!()
         };
