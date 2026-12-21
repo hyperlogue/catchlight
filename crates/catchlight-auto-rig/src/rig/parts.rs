@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 use glam::{DVec2, dvec2};
@@ -24,20 +24,36 @@ pub struct PartMesh {
 }
 
 impl PartMesh {
-    fn used(verts: &[DVec2], uvs: &[DVec2], mut tris: Vec<Triangle>) -> Self {
-        let used: BTreeSet<usize> = tris.iter().flatten().copied().collect();
-        let mut place = vec![0; verts.len()];
-        for (new, &old) in used.iter().enumerate() {
-            place[old] = new;
+    fn used(verts: &[DVec2], uvs: &[DVec2], tris: Vec<Triangle>) -> Self {
+        Self::indexed(verts, uvs, tris, &[]).0
+    }
+
+    pub(super) fn indexed(
+        verts: &[DVec2],
+        uvs: &[DVec2],
+        mut tris: Vec<Triangle>,
+        pins: &[usize],
+    ) -> (Self, Vec<usize>) {
+        let mut place = vec![usize::MAX; verts.len()];
+        for &i in tris.iter().flatten().chain(pins) {
+            place[i] = 0;
+        }
+        let mut used = Vec::new();
+        for (old, index) in place.iter_mut().enumerate() {
+            if *index != usize::MAX {
+                *index = used.len();
+                used.push(old);
+            }
         }
         for corner in tris.as_flattened_mut() {
             *corner = place[*corner];
         }
-        Self {
+        let mesh = Self {
             verts: used.iter().map(|&i| verts[i]).collect(),
             uvs: used.iter().map(|&i| uvs[i]).collect(),
             tris,
-        }
+        };
+        (mesh, used)
     }
 
     /// The vertex at `p`, added by splitting the triangle that holds it.
@@ -637,19 +653,22 @@ pub fn row_mesh(layer: &Layer, roll: &Roll, xs: &[f64], ys: &[Vec<f64>]) -> Part
         .flat_map(|row| xs.iter().zip(row))
         .map(|(&x, &y)| roll.to_canvas(dvec2(x, y)))
         .collect();
-    let mut tris = Vec::with_capacity(2 * verts.len());
-    for row in 0..ys.len() - 1 {
-        for column in 0..xs.len() - 1 {
-            let a = row * xs.len() + column;
-            let (b, c, d) = (a + 1, a + xs.len() + 1, a + xs.len());
-            tris.extend([[a, b, c], [a, c, d]]);
-        }
-    }
     PartMesh {
         uvs: verts.iter().map(|&p| layer.uv(p)).collect(),
         verts,
-        tris,
+        tris: row_triangles(xs.len(), ys.len(), &(0..xs.len()).collect::<Vec<_>>()),
     }
+}
+
+pub(super) fn row_triangles(stride: usize, rows: usize, columns: &[usize]) -> Vec<Triangle> {
+    let mut tris = Vec::with_capacity(2 * (rows - 1) * (columns.len() - 1));
+    for row in 0..rows - 1 {
+        for pair in columns.windows(2) {
+            let (a, b) = (row * stride + pair[0], row * stride + pair[1]);
+            tris.extend([[a, b, b + stride], [a, b + stride, a + stride]]);
+        }
+    }
+    tris
 }
 
 #[cfg(test)]

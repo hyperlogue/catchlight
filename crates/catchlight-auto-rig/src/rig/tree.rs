@@ -520,7 +520,11 @@ impl Model {
                 group.name
             )));
         }
+        let start = self.bindings.len();
         self.add_deforms(node, &placed.verts, &group.deforms);
+        if let NodeKind::MeshGroup(mesh) = &mut self.nodes[node].kind {
+            compact::trim_hair(group, placed, mesh, &mut self.bindings[start..]);
+        }
         let mut groups = placed.groups.iter();
         for child in &group.children {
             match child {
@@ -566,7 +570,13 @@ impl Model {
             z_order: rank - (stack.layers.len() as f64 - 1.0),
             id: None,
         });
+        let start = self.bindings.len();
         self.add_deforms(node, &mesh.verts, &part.deforms);
+        if layer.tag.starts_with("eye")
+            && let NodeKind::Part(eye) = &mut self.nodes[node].kind
+        {
+            compact::simplify_lid(&mut eye.mesh, &mut self.bindings[start..]);
+        }
         for fade in &part.fades {
             for axis in &fade.axes {
                 self.note(&axis.param);
@@ -688,6 +698,118 @@ mod tests {
         Deform::each([Axis::new(param, keys)], move |p, v| {
             p + DVec2::X * x * v[0]
         })
+    }
+
+    #[test]
+    fn a_lid_keeps_the_column_that_bends_only_during_a_blink() {
+        let mut stack = stack();
+        stack.layers[0].tag = "eyelash-l".into();
+        let layer = &stack.layers[0];
+        let roll = Roll {
+            angle: 0.,
+            pivot: DVec2::ZERO,
+        };
+        let xs = crate::ops::math::linspace(10., 14., 97);
+        let ys = [vec![10.; 97], vec![14.; 97]];
+        let mesh = crate::rig::parts::row_mesh(layer, &roll, &xs, &ys);
+        let mut lid = Part::new(layer, mesh);
+        let crease = xs[17];
+        let bend = Deform::each([Axis::new(&OPEN, [0., 0.5, 1.])], move |p, v| {
+            if p.x == crease && v[0] == 0.5 {
+                p + DVec2::Y
+            } else {
+                p
+            }
+        });
+        lid.deforms.push(bend);
+        let group = Group::new("Eye", [], (4, 3), vec![lid.into()]);
+        let model = flatten(&group, &stack).unwrap();
+        let NodeKind::Part(part) = &model.nodes[2].kind else {
+            unreachable!()
+        };
+        let mesh = &part.mesh;
+        assert!(mesh.verts.len() < 2 * xs.len());
+        let cells = model.bindings[0].values.deform_cells().unwrap();
+        let offsets = cells[1].value.as_chunks::<2>().0;
+        let moved: Vec<_> = offsets
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d[1] != 0.)
+            .map(|(i, _)| mesh.uvs[i])
+            .collect();
+        assert_eq!(moved, [10., 14.].map(|y| layer.uv(dvec2(crease, y))));
+    }
+
+    #[test]
+    fn a_hair_root_can_use_an_isolated_vertex() {
+        let stack = stack();
+        let mut hair = part(&stack.layers[1]);
+        let root = dvec2(12., 12.);
+        hair.mesh.verts.extend([dvec2(11., 12.), root]);
+        hair.mesh.uvs.extend([dvec2(0.25, 0.5), DVec2::splat(0.5)]);
+        let sensor = Sensor {
+            name: "Root".into(),
+            joints: vec![root, root + DVec2::Y],
+            bends: vec![],
+            layer: HairPiece::Front,
+            reach: 0.,
+            lift: true,
+        };
+        let group = Group::new("Hair", [], (2, 2), vec![hair.into(), sensor.into()]);
+        let mut model = flatten(&group, &stack).unwrap();
+        compact::prune_unused_vertices(&mut model, &stack);
+        let NodeKind::Part(part) = &model.nodes[2].kind else {
+            unreachable!()
+        };
+        assert_eq!(part.mesh.verts.len(), 5);
+        assert_eq!(part.mesh.verts[4], to_world(root, stack.world));
+        assert_eq!(part.mesh.uvs[4], DVec2::splat(0.5));
+    }
+
+    #[test]
+    fn trimming_hair_keeps_the_original_pins_and_their_offsets() {
+        use crate::ops::mesh::Locator;
+
+        let mut stack = stack();
+        stack.layers[0].name = "ponytail".into();
+        let hair = part(&stack.layers[0]);
+        let bend = Deform::each([Axis::new(&OPEN, [0., 1.])], |p, v| p + v[0] * p * p);
+        let mut group = Group::new("Depth", [bend], (20, 20), vec![hair.clone().into()]);
+        group.guide_rows.push(11.1);
+        let full = place(&group).unwrap();
+        let model = flatten(&group, &stack).unwrap();
+        let NodeKind::MeshGroup(mesh) = &model.nodes[1].kind else {
+            unreachable!()
+        };
+        let ClmBindingValues::Deform(cells) = &model.bindings[0].values else {
+            unreachable!()
+        };
+        assert!(mesh.verts.len() < full.verts.len());
+        let before = Locator::new(&full.verts, &full.tris, 1e-6);
+        let after = Locator::new(&mesh.verts, &mesh.tris, 1e-6);
+        let world = |p| to_world(p, stack.world);
+        for &p in &hair.mesh.verts {
+            let (old, _) = before.find(p).unwrap();
+            let (new, _) = after.find(world(p)).unwrap();
+            let corners = full.tris[old].map(|i| world(full.verts[i]));
+            assert_eq!(mesh.tris[new].map(|i| mesh.verts[i]), corners);
+        }
+        let offsets = cells.cells[1].value.as_chunks::<2>().0;
+        assert_eq!(offsets.len(), mesh.verts.len());
+        for (&point, &offset) in mesh.verts.iter().zip(offsets) {
+            let p = dvec2(point.x + stack.world.x / 2., stack.world.y / 2. - point.y);
+            assert_eq!(offset, [(p.x * p.x) as f32, -(p.y * p.y) as f32]);
+        }
+
+        let Node::Part(part) = &mut group.children[0] else {
+            unreachable!()
+        };
+        part.deforms.push(shift(&OPEN, &[0., 1.], 1.));
+        let moving = flatten(&group, &stack).unwrap();
+        let NodeKind::MeshGroup(mesh) = &moving.nodes[1].kind else {
+            unreachable!()
+        };
+        assert_eq!(mesh.tris, place(&group).unwrap().tris);
     }
 
     #[test]

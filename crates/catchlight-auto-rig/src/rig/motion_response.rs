@@ -95,7 +95,11 @@ pub fn install(doc: &mut ClmStructure, model: &Model, stack: &Stack, ppm: f64) -
     Ok(())
 }
 
-fn nearest_hair(model: &Model, stack: &Stack, sensor: &Sensor) -> Option<(usize, usize)> {
+pub(super) fn nearest_hair(
+    model: &Model,
+    stack: &Stack,
+    sensor: &Sensor,
+) -> Option<(usize, usize)> {
     let root = to_world(sensor.joints[0], stack.world);
     let mut best: Option<(f64, usize, usize)> = None;
     for (index, node) in model.nodes.iter().enumerate() {

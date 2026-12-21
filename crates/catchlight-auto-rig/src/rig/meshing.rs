@@ -35,6 +35,56 @@ pub fn curve_indices(curves: &[Vec<DVec2>], tolerance: f64) -> Vec<usize> {
     selected.into_iter().collect()
 }
 
+// All rows of a lid share the same evenly spaced columns in the aligned frame.
+pub(super) fn band_columns(rest: &[DVec2], stride: usize, offsets: &[Vec<DVec2>]) -> Vec<usize> {
+    // Canvas pixels per sampled deformation. Allow the two edges of
+    // a cell to contribute one tolerance each on the diagonal.
+    const ERROR: f64 = 0.03;
+    let close = |p: DVec2, q: DVec2| p.distance_squared(q) <= ERROR * ERROR;
+    let fits = |left: usize, right: usize| {
+        for col in left + 1..right {
+            let t = (col - left) as f64 / (right - left) as f64;
+            for row in (0..rest.len()).step_by(stride) {
+                let (a, b, i) = (row + left, row + right, row + col);
+                let straight = |p: &[DVec2]| close(p[i], p[a].lerp(p[b], t));
+                if !straight(rest) || !offsets.iter().all(|p| straight(p)) {
+                    return false;
+                }
+                // A longer diagonal can change the motion inside a band
+                // even when both edges are straight. Check where it crosses
+                // each original column.
+                if i + stride < rest.len() {
+                    let across = rest[a].lerp(rest[b + stride], t);
+                    let down = rest[i + stride] - rest[i];
+                    let u = ((across - rest[i]).dot(down) / down.length_squared().max(1e-12))
+                        .clamp(0., 1.);
+                    if !offsets.iter().all(|p| {
+                        p[a].lerp(p[b + stride], t)
+                            .distance_squared(p[i].lerp(p[i + stride], u))
+                            <= (2. * ERROR).powi(2)
+                    }) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    };
+    // Preserve short spans where the parent turns the whole eye.
+    let limit = (stride - 1).div_ceil(48);
+    let mut columns = vec![0];
+    let mut left = 0;
+    while left + 1 < stride {
+        let mut right = (left + limit).min(stride - 1);
+        while !fits(left, right) {
+            right -= 1;
+        }
+        columns.push(right);
+        left = right;
+    }
+    columns
+}
+
 #[must_use]
 pub fn simplify(
     points: Vec<DVec2>,
@@ -125,6 +175,21 @@ mod tests {
         assert_eq!(
             curve_indices(&[line(9), line(3), line(6)], 0.1),
             [0, 2, 3, 4, 5, 6, 7, 8]
+        );
+    }
+
+    #[test]
+    fn a_band_checks_motion_along_the_new_diagonal() {
+        let (rest, _, _) = lattice(&Rect::new(0., 0., 96., 1.), 96, 1, &[]);
+        let still = band_columns(&rest, 97, &[]);
+        assert!(still.len() < 97);
+        assert_eq!((still.first(), still.last()), (Some(&0), Some(&96)));
+
+        // Both rows stay straight, but the lower one shears past the upper.
+        let shear = rest.iter().map(|p| dvec2(p.x * p.y, 0.)).collect();
+        assert_eq!(
+            band_columns(&rest, 97, &[shear]),
+            (0..97).collect::<Vec<_>>()
         );
     }
 
