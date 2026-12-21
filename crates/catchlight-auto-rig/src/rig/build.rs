@@ -2176,8 +2176,7 @@ fn masks(model: &mut Model, stack: &Stack) -> Result<()> {
     Ok(())
 }
 
-pub fn document(rig: &Rig) -> Result<ClmFile> {
-    let mut timing = crate::Timings::start();
+fn build_meshes(rig: &Rig) -> Result<Model> {
     let stack = &rig.stack;
     let builder = Builder {
         rig,
@@ -2193,8 +2192,27 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
         model.params.push(motion_response::ROOT_Z);
     }
     masks(&mut model, stack)?;
-    timing.stage("mesh and binding construction");
-    let textures = par::map(&stack.layers, |layer| compact::png(&layer.image));
+    Ok(model)
+}
+
+pub fn document(rig: &Rig) -> Result<ClmFile> {
+    let stack = &rig.stack;
+    let (model, textures) = par::join(
+        || {
+            let mut timing = crate::Timings::start();
+            let model = build_meshes(rig);
+            timing.stage("mesh and binding construction");
+            model
+        },
+        || {
+            let mut timing = crate::Timings::start();
+            let textures = par::map(&stack.layers, |layer| compact::png(&layer.image));
+            timing.stage("texture compression");
+            textures
+        },
+    );
+    let mut timing = crate::Timings::start();
+    let mut model = model?;
     let mut textures = textures.into_iter().collect::<Result<Vec<_>>>()?;
     if let Some(fit) = &rig.body.pitch_fit {
         fit.shade(&mut model, stack, &mut textures)?;
@@ -2202,7 +2220,7 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
     let mut doc = model.structure()?;
     motion_response::install(&mut doc, &model, stack, rig.figure.h() / HEIGHT_M)?;
     let file = clm::file(doc, textures)?;
-    timing.stage("textures and model encoding");
+    timing.stage("model encoding");
     Ok(file)
 }
 

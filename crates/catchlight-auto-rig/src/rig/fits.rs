@@ -29,13 +29,49 @@ pub fn fit_hair_with(model: &mut Model, amplitude: f64, damping: f64, maps: &Map
             "expected finite nonnegative amplitude and positive damping".into(),
         ));
     }
-    let mut fitted = model.clone();
-    if hair_sway::fit(&mut fitted, amplitude, damping, maps)?.is_none() {
-        fit_spines(&mut fitted, amplitude, damping)?;
-    }
-    motion_fit::fit_drive(&mut fitted)?;
-    *model = fitted;
+    let calibration = HairFit::new(model, amplitude, damping, maps)?;
+    *model = calibration.at(amplitude)?;
     Ok(())
+}
+
+/// Amplitudes below the calibration amplitude share the same painted
+/// chains and envelope trials. Damping changes those trials.
+pub(crate) struct HairFit<'a> {
+    base: &'a Model,
+    maps: &'a Maps,
+    damping: f64,
+    painted: Option<hair_sway::Calibration>,
+}
+
+impl<'a> HairFit<'a> {
+    pub(crate) fn new(
+        base: &'a Model,
+        amplitude: f64,
+        damping: f64,
+        maps: &'a Maps,
+    ) -> Result<Self> {
+        let painted = hair_sway::calibrate(base, amplitude, damping, maps)?;
+        Ok(Self {
+            base,
+            maps,
+            damping,
+            painted,
+        })
+    }
+
+    pub(crate) fn at(&self, amplitude: f64) -> Result<Model> {
+        let mut fitted = if let Some(painted) = &self.painted
+            && let Some((model, _)) = painted.at(amplitude, self.maps)?
+        {
+            model
+        } else {
+            let mut model = self.base.clone();
+            fit_spines(&mut model, amplitude, self.damping)?;
+            model
+        };
+        motion_fit::fit_drive(&mut fitted)?;
+        Ok(fitted)
+    }
 }
 
 fn fit_spines(model: &mut Model, amplitude: f64, damping: f64) -> Result<()> {

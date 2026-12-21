@@ -895,20 +895,45 @@ fn unused(maps: &Maps) {
     }
 }
 
+pub(crate) struct Calibration {
+    candidate: Model,
+    hair: Vec<Hair>,
+    parts: BTreeSet<NodeId>,
+    folds: FoldRows,
+    reference: f64,
+}
+
+fn verify(model: &mut Model, parts: &BTreeSet<NodeId>) -> Result<FoldRows> {
+    let folds = motion_fit::all_folds(model, parts)?;
+    motion_fit::fit_envelope(model, folds, true)
+}
+
 pub fn fit(
     model: &mut Model,
     amplitude: f64,
     damping: f64,
     maps: &Maps,
 ) -> Result<Option<FoldRows>> {
+    let Some(fit) = calibrate(model, amplitude, damping, maps)? else {
+        return Ok(None);
+    };
+    let Some((candidate, folds)) = fit.at(amplitude, maps)? else {
+        return Ok(None);
+    };
+    *model = candidate;
+    Ok(Some(folds))
+}
+
+pub(crate) fn calibrate(
+    model: &Model,
+    amplitude: f64,
+    damping: f64,
+    maps: &Maps,
+) -> Result<Option<Calibration>> {
     let parts = hair_parts(model);
     if parts.is_empty() {
         return Ok(None);
     }
-    let verify = |model: &mut Model| {
-        let folds = motion_fit::all_folds(model, &parts)?;
-        motion_fit::fit_envelope(model, folds, true)
-    };
     let mut candidate = model.clone();
     let reference = motion_fit::calibration_amplitude(amplitude);
     motion_fit::scale_responses(&mut candidate, reference, damping)?;
@@ -916,45 +941,62 @@ pub fn fit(
     if hair.is_empty() {
         return Ok(None);
     }
-    let mut folds = verify(&mut candidate)?;
+    let mut folds = verify(&mut candidate, &parts)?;
     if motion_fit::any_squeezed(&folds) {
         tracing::warn!("using the original hair rig after the painted strand fit failed");
         unused(maps);
         return Ok(None);
     }
     if let Some(mut upper) = attenuate_upper(&candidate, &hair)? {
-        let trial = verify(&mut upper)?;
+        let trial = verify(&mut upper, &parts)?;
         if motion_fit::any_squeezed(&trial) {
             tracing::warn!("keeping the strand weights after the upper shaft compressed");
         } else {
             (candidate, folds) = (upper, trial);
         }
     }
-    if amplitude != reference {
-        motion_fit::scale_fitted(&mut candidate, amplitude / reference)?;
-        folds = verify(&mut candidate)?;
-        if motion_fit::any_squeezed(&folds) {
-            unused(maps);
-            return Ok(None);
+    Ok(Some(Calibration {
+        candidate,
+        hair,
+        parts,
+        folds,
+        reference,
+    }))
+}
+
+impl Calibration {
+    pub(crate) fn at(&self, amplitude: f64, maps: &Maps) -> Result<Option<(Model, FoldRows)>> {
+        let reference = self.reference;
+        debug_assert_eq!(reference, motion_fit::calibration_amplitude(amplitude));
+        let parts = &self.parts;
+        let hair = &self.hair;
+        let mut candidate = self.candidate.clone();
+        let folds = if amplitude == reference {
+            self.folds.clone()
+        } else {
+            motion_fit::scale_fitted(&mut candidate, amplitude / reference)?;
+            let folds = verify(&mut candidate, parts)?;
+            if motion_fit::any_squeezed(&folds) {
+                unused(maps);
+                return Ok(None);
+            }
+            folds
+        };
+        let mut sections = tune_sections(&candidate, hair)?;
+        if let Some(fringe) = move_fringe_hinges(&sections, hair)? {
+            let trial = motion_fit::all_folds(&fringe, parts)?;
+            if !motion_fit::any_squeezed(&trial) {
+                return Ok(Some((fringe, trial)));
+            }
+            tracing::warn!("keeping the fringe hinges after a mesh compressed");
         }
-    }
-    let mut sections = tune_sections(&candidate, &hair)?;
-    if let Some(fringe) = move_fringe_hinges(&sections, &hair)? {
-        let trial = motion_fit::all_folds(&fringe, &parts)?;
+        let trial = verify(&mut sections, parts)?;
         if !motion_fit::any_squeezed(&trial) {
-            *model = fringe;
-            return Ok(Some(trial));
+            return Ok(Some((sections, trial)));
         }
-        tracing::warn!("keeping the fringe hinges after a mesh compressed");
+        tracing::warn!("keeping the hair weights after a section compressed");
+        Ok(Some((candidate, folds)))
     }
-    let trial = verify(&mut sections)?;
-    if !motion_fit::any_squeezed(&trial) {
-        *model = sections;
-        return Ok(Some(trial));
-    }
-    tracing::warn!("keeping the hair weights after a section compressed");
-    *model = candidate;
-    Ok(Some(folds))
 }
 
 #[cfg(test)]
