@@ -14,7 +14,7 @@ use crate::ops::{cv, morph};
 pub const COVER: f64 = 0.02;
 const MARGIN: usize = 3;
 const SPOKES: usize = 16;
-const HAIR_FILL: usize = 48;
+pub(super) const HAIR_FILL: usize = 48;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PartMesh {

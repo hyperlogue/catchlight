@@ -435,6 +435,7 @@ mod tests {
             model,
             false,
             &crate::rig::sway_map::Maps::default(),
+            Default::default(),
             crate::repair::Clothing::new(),
         )
         .unwrap();

@@ -300,6 +300,7 @@ pub fn create(
     base: Model,
     tune_hair: bool,
     maps: &Maps,
+    flow: crate::rig::hair_flow::HairFlow,
     clothing: Clothing,
 ) -> Result<ProjectModel> {
     let (mut model, mut presets) = if tune_hair && !hair_parts(&base).is_empty() {
@@ -313,6 +314,7 @@ pub fn create(
         (model, Vec::new())
     };
     let mut timing = crate::Timings::start();
+    flow.align(&mut model, presets.iter_mut().map(|(_, m)| m))?;
     crate::rig::coverage::grids(&mut model, presets.iter_mut().map(|(_, m)| m))?;
     timing.stage("fitted grid compaction");
     let mut definitions = Vec::new();
@@ -383,7 +385,15 @@ mod tests {
     #[test]
     fn tuning_survives_saving_and_resets_to_the_same_export() {
         let rig = hair(0.1, 0.02).unwrap();
-        let model = create("test".into(), rig, true, &Maps::default(), Clothing::new()).unwrap();
+        let model = create(
+            "test".into(),
+            rig,
+            true,
+            &Maps::default(),
+            Default::default(),
+            Clothing::new(),
+        )
+        .unwrap();
         let before = model.model.to_clm_bytes().unwrap();
         let store = MemoryStore::new();
         Project::create(&store, &Contents::from(model)).unwrap();
@@ -442,6 +452,7 @@ mod tests {
             Model::from_clm_file(&file).unwrap(),
             false,
             &Maps::default(),
+            Default::default(),
             clothing.clone(),
         )
         .unwrap();
@@ -460,6 +471,7 @@ mod tests {
             Model::from_clm_file(&file).unwrap(),
             false,
             &Maps::default(),
+            Default::default(),
             clothing,
         )
         .unwrap();

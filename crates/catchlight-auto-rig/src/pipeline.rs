@@ -11,6 +11,7 @@ use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
 use crate::rig::fits::{fit_hair_with, fit_mouth};
 use crate::rig::frame::{self, Anchors};
+use crate::rig::hair_flow::HairFlow;
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
 use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
@@ -368,18 +369,20 @@ impl Character {
     ) -> Result<catchlight_project::ProjectModel> {
         let clothing = std::mem::take(&mut self.clothing);
         let tune_hair = self.tune_hair;
-        let (base, maps) = self.base(guides)?;
-        crate::tuning::create(name.into(), base, tune_hair, &maps, clothing)
+        let (base, maps, flow) = self.base(guides)?;
+        crate::tuning::create(name.into(), base, tune_hair, &maps, flow, clothing)
     }
 
     /// The model with its visemes still written as param settings.
     fn assemble(self, guides: &ExpressionGuides) -> Result<Model> {
         let tune_hair = self.tune_hair;
-        let (base, maps) = self.base(guides)?;
-        assemble(base, tune_hair, &maps)
+        let (base, maps, flow) = self.base(guides)?;
+        let mut model = assemble(base, tune_hair, &maps)?;
+        flow.align(&mut model, [])?;
+        Ok(model)
     }
 
-    fn base(self, guides: &ExpressionGuides) -> Result<(Model, Maps)> {
+    fn base(self, guides: &ExpressionGuides) -> Result<(Model, Maps, HairFlow)> {
         let mut timing = crate::Timings::start();
         guides.check()?;
         let mut rig = if let Some(head) = self.head {
@@ -409,7 +412,7 @@ impl Character {
         timing.stage("model loading and mouth fit");
         crate::standard::mark_body(&mut model, crate::standard::Waypoints::of(&rig))?;
         crate::standard::name_arm_copies(&mut model)?;
-        Ok((model, maps))
+        Ok((model, maps, HairFlow::new(&rig.stack, &file)))
     }
 }
 
@@ -572,7 +575,7 @@ mod tests {
         assert!(cleared.unwrap().hair_sway.is_empty());
 
         let guides = mapped.guides(&ExpressionArt::default()).unwrap();
-        let (model, maps) = mapped.base(&guides).unwrap();
+        let (model, maps, _) = mapped.base(&guides).unwrap();
         let part = NodeId::new("front-hair").unwrap();
         let texture = maps.get(&part).unwrap();
         assert!(texture.trust.data().iter().all(|&t| t == 255));
