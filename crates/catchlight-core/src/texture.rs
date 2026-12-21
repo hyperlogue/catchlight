@@ -3,9 +3,10 @@
 //! Crops use the *opaque* bbox rather than the UV bbox: on imported models the UV
 //! bbox is mostly transparent texels.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crate::components::{DecodedTexture, srgb_encode_to_byte};
+use crate::formats::clm::TextureAlpha;
 use crate::load_budget::{LoadBudget, LoadLimitError};
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -92,37 +93,31 @@ impl EncodedTexture {
     }
 }
 
-/// Indexed `alpha * 256 + channel`.
-static PREMULTIPLY_SRGB_LUT: std::sync::OnceLock<Box<[u8; 65536]>> = std::sync::OnceLock::new();
+/// Each output byte depends only on the pixel's alpha and that channel's byte.
+type PremultiplyLut = [[u8; 256]; 256];
 
-fn premultiply_srgb_lut() -> &'static [u8; 65536] {
-    PREMULTIPLY_SRGB_LUT.get_or_init(|| {
-        let decode = crate::components::srgb_decode_table();
-        let mut table = Box::new([0u8; 65536]);
-        for a in 1..=255usize {
-            let inv = 255.0 / a as f32;
-            let af = a as f32 / 255.0;
-            for c in 0..256usize {
-                table[a * 256 + c] = if a == 255 {
-                    c as u8
-                } else {
-                    let straight = (c as f32 * inv).round().min(255.0) as u8;
-                    srgb_encode_to_byte(decode[straight as usize] * af)
-                };
-            }
+fn premultiply_lut(source: TextureAlpha) -> Box<PremultiplyLut> {
+    let decode = crate::components::srgb_decode_table();
+    let mut table = Box::new([[0; 256]; 256]);
+    for a in 1..255u8 {
+        let inv = 255.0 / f32::from(a);
+        let af = f32::from(a) / 255.0;
+        let row = &mut table[usize::from(a)];
+        for c in 0..=255u8 {
+            let straight = match source {
+                TextureAlpha::Straight => c,
+                TextureAlpha::PremultipliedSrgb => (f32::from(c) * inv).round().min(255.0) as u8,
+            };
+            row[usize::from(c)] = srgb_encode_to_byte(decode[usize::from(straight)] * af);
         }
-        table
-    })
+    }
+    table
 }
 
-/// Same bytes as [`unpremultiply_srgb_inplace`] then
-/// [`premultiply_linear_into_srgb_inplace`], tabulated: each output depends only
-/// on its channel and alpha byte.
-pub fn premultiplied_srgb_to_premultiplied_linear_inplace(rgba: &mut [u8]) {
+fn apply_premultiply_lut(rgba: &mut [u8], lut: &PremultiplyLut) {
     debug_assert_eq!(rgba.len() % 4, 0, "rgba buffer must be a multiple of 4");
-    let lut = premultiply_srgb_lut();
     for px in rgba.as_chunks_mut::<4>().0 {
-        let a = px[3] as usize;
+        let a = px[3];
         if a == 0 {
             px[0] = 0;
             px[1] = 0;
@@ -132,11 +127,25 @@ pub fn premultiplied_srgb_to_premultiplied_linear_inplace(rgba: &mut [u8]) {
         if a == 255 {
             continue;
         }
-        let row = &lut[a * 256..a * 256 + 256];
+        let row = &lut[usize::from(a)];
         for c in &mut px[..3] {
-            *c = row[*c as usize];
+            *c = row[usize::from(*c)];
         }
     }
+}
+
+/// Same bytes as [`unpremultiply_srgb_inplace`] then [`premultiply_linear_into_srgb_inplace`].
+pub fn premultiplied_srgb_to_premultiplied_linear_inplace(rgba: &mut [u8]) {
+    static LUT: LazyLock<Box<PremultiplyLut>> =
+        LazyLock::new(|| premultiply_lut(TextureAlpha::PremultipliedSrgb));
+    apply_premultiply_lut(rgba, &LUT);
+}
+
+/// Straight-alpha sRGB to bytes encoding premultiplied linear color. Alpha is unchanged.
+pub fn premultiply_linear_into_srgb_inplace(rgba: &mut [u8]) {
+    static LUT: LazyLock<Box<PremultiplyLut>> =
+        LazyLock::new(|| premultiply_lut(TextureAlpha::Straight));
+    apply_premultiply_lut(rgba, &LUT);
 }
 
 /// `straight = round((rgb * 255) / α)`, in f32 so partial alpha keeps precision.
@@ -157,29 +166,6 @@ pub fn unpremultiply_srgb_inplace(rgba: &mut [u8]) {
         let inv = 255.0 / f32::from(a);
         for c in &mut px[..3] {
             *c = (f32::from(*c) * inv).round().min(255.0) as u8;
-        }
-    }
-}
-
-/// Straight-alpha sRGB to bytes encoding premultiplied linear color. Alpha is unchanged.
-pub fn premultiply_linear_into_srgb_inplace(rgba: &mut [u8]) {
-    debug_assert_eq!(rgba.len() % 4, 0, "rgba buffer must be a multiple of 4");
-    let decode = crate::components::srgb_decode_table();
-    for px in rgba.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-            continue;
-        }
-        if a == 255 {
-            continue;
-        }
-        let af = f32::from(a) / 255.0;
-        for c in &mut px[..3] {
-            let premul = decode[*c as usize] * af;
-            *c = srgb_encode_to_byte(premul);
         }
     }
 }
@@ -526,7 +512,7 @@ mod tests {
     fn the_decoders_view_of_a_model_texture_shares_its_bytes() {
         let model_texture = crate::ModelTexture {
             encoding: crate::formats::clm::TextureEncoding::Png,
-            alpha: crate::formats::clm::TextureAlpha::Straight,
+            alpha: TextureAlpha::Straight,
             data: vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4].into(),
         };
         let encoded = EncodedTexture::from(&model_texture);
@@ -809,6 +795,23 @@ mod tests {
         assert!((0.0..=1.0).contains(&inside.x) && (0.0..=1.0).contains(&inside.y));
         let corner = crop.map(Vec2::ZERO);
         assert!(corner.x < 0.0 && corner.y < 0.0);
+    }
+
+    #[test]
+    fn straight_alpha_lut_matches_linear_premultiplication() {
+        let decode = crate::components::srgb_decode_table();
+        for a in 0..=255u8 {
+            let alpha = f32::from(a) / 255.0;
+            for c in 0..=255u8 {
+                let mut pixel = [c, !c, c.wrapping_add(a), a];
+                let mut expected = pixel;
+                for channel in &mut expected[..3] {
+                    *channel = srgb_encode_to_byte(decode[usize::from(*channel)] * alpha);
+                }
+                premultiply_linear_into_srgb_inplace(&mut pixel);
+                assert_eq!(pixel, expected, "channel {c} alpha {a}");
+            }
+        }
     }
 
     #[test]
