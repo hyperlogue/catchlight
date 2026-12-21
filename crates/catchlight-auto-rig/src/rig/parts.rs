@@ -160,7 +160,7 @@ pub fn split_at_row(mesh: &PartMesh, y: f64) -> PartMesh {
     PartMesh { verts, uvs, tris }
 }
 
-fn resample(line: &[(i32, i32)], step: f64, closed: bool) -> Vec<DVec2> {
+pub(super) fn resample(line: &[(i32, i32)], step: f64, closed: bool) -> Vec<DVec2> {
     let mut points: Vec<DVec2> = line
         .iter()
         .map(|&(x, y)| dvec2(f64::from(x), f64::from(y)))

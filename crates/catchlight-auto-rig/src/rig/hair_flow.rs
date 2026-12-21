@@ -1,5 +1,6 @@
 //! Trace rows through painted hair after the spring fit. The fit chooses
 //! its roots from mesh vertices, so changing the fill earlier can move them.
+mod gaps;
 mod reduce;
 
 use std::collections::HashSet;
@@ -20,6 +21,7 @@ use crate::ops::sample;
 use crate::rigmeasure::Geometry;
 
 struct Flow {
+    paint: crate::grid::Mask,
     texels: DVec2,
     field: Grid<[f32; 3]>,
     span: DVec2,
@@ -61,6 +63,7 @@ impl Flow {
             }
         }
         Self {
+            paint: layer.alpha.map(|&a| a > super::parts::COVER as f32),
             texels: layer.size(),
             field: cv::gaussian_blur(&bins, 2.5, Border::Zero),
             span: dvec2(w, h) * scale,
@@ -395,6 +398,7 @@ mod tests {
 
     fn diagonal() -> Flow {
         Flow {
+            paint: Grid::new(60, 60, true),
             texels: DVec2::splat(60.),
             field: Grid::new(16, 16, [0.91, -0.6, 1.09]),
             span: DVec2::splat(16.),

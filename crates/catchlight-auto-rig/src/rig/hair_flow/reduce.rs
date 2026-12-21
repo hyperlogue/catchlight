@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use catchlight_core::{Model, ModelError, NodeId, ParamId};
-use glam::DVec2;
+use glam::{DVec2, Vec2};
 
-use super::{Flow, HairFlow, slots, turns};
+use super::{Flow, HairFlow, Slide, gaps, slots, turns};
 use crate::error::Result;
 use crate::ops::mesh::{Locator, Triangle};
 use crate::ops::par;
@@ -369,6 +369,12 @@ pub(super) fn apply(flow: HairFlow, models: &mut [&mut Model]) -> Result<()> {
             let corners: Vec<_> = indices
                 .iter()
                 .flat_map(|&t| edit.reduced.tris[t].map(|i| edit.kept[i]))
+                .flat_map(|i| {
+                    edit.extra
+                        .iter()
+                        .find(|s| s.i == i)
+                        .map_or([i; 3], |s| s.tri)
+                })
                 .collect();
             if let Some((id, field)) = flow.0.iter().find(|(id, _)| *id == edit.id)
                 && let Some(next) = propose(models, id, field, &poses, &corners)?
@@ -411,7 +417,7 @@ fn propose(
     {
         return Ok(None);
     }
-    let mesh = rigmeasure::mesh(models[0], id)?;
+    let mut mesh = rigmeasure::mesh(models[0], id)?;
     if mesh.uvs.len() != mesh.verts.len() || mesh.tris.len() < 3 {
         return Ok(None);
     }
@@ -429,14 +435,34 @@ fn propose(
     }
     let samples: Vec<_> = poses.iter().map(|g| g[id].as_slice()).collect();
     let tris = simplify(&mesh, field, &pins, &samples);
-    if tris.len() == mesh.tris.len() {
+    let unchanged = tris.len() == mesh.tris.len();
+    mesh.tris = tris;
+    let mut protected = vec![false; mesh.verts.len()];
+    for &i in corners {
+        protected[i] = true;
+    }
+    for &t in &mesh.tris {
+        let area = |pts: &[DVec2]| {
+            let [a, b, c] = t.map(|i| pts[i]);
+            (b - a).perp_dot(c - a)
+        };
+        let rest = area(&mesh.verts);
+        if samples.iter().any(|pose| area(pose) / rest < 0.35) {
+            for i in t {
+                protected[i] = true;
+            }
+        }
+    }
+    let extra = gaps::open(&mut mesh, &field.paint, &protected);
+    if unchanged && extra.is_none() {
         return Ok(None);
     }
-    let (reduced, kept) = PartMesh::indexed(&mesh.verts, &mesh.uvs, tris, &pins);
+    let (reduced, kept) = PartMesh::indexed(&mesh.verts, &mesh.uvs, mesh.tris, &pins);
     Ok(Some(Reduction {
         id: id.clone(),
         reduced,
         kept,
+        extra: extra.unwrap_or_default(),
     }))
 }
 
@@ -476,6 +502,7 @@ struct Reduction {
     id: NodeId,
     reduced: PartMesh,
     kept: Vec<usize>,
+    extra: Vec<Slide>,
 }
 
 impl Reduction {
@@ -483,7 +510,19 @@ impl Reduction {
         let anchors = slots(model, &self.id);
         model.set_node_mesh_with(&self.id, crate::clm::mesh(&self.reduced), |_, _, d| {
             let pairs = d.as_chunks::<2>().0;
-            self.kept.iter().flat_map(|&i| pairs[i]).collect()
+            self.kept
+                .iter()
+                .flat_map(|&i| {
+                    if i < pairs.len() {
+                        pairs[i]
+                    } else {
+                        self.extra[i - pairs.len()]
+                            .interpolate(|j| Vec2::from(pairs[j]).as_dvec2())
+                            .as_vec2()
+                            .to_array()
+                    }
+                })
+                .collect()
         })?;
         for (slot, v) in anchors {
             // PartMesh::indexed preserves order and every slot was pinned.
