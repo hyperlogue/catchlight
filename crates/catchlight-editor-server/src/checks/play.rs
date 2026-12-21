@@ -1,5 +1,5 @@
 //! Playing runs for the checks: every run at once, each on a thread of its
-//! own, while every core looks for seams in the frames picked.
+//! own, while a shared pool looks for seams in the frames picked.
 
 use std::sync::{Mutex, mpsc};
 
@@ -30,8 +30,9 @@ pub struct Shown {
 /// `looking`.
 pub fn play(subject: &Subject, looking: Option<&Looking<'_>>, runs: Vec<Run<'_>>) -> Vec<Shown> {
     let threads = match looking {
+        // Leave room for the editor and the threads playing the clips.
         Some(_) => std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
+            .map_or(1, |cores| cores.get() / 2)
             .clamp(1, 16),
         None => 0,
     };

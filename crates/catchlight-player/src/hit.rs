@@ -322,13 +322,6 @@ const LEVEL: [f32; 1 << BITS] = {
     level
 };
 
-/// `x.floor()` for the texel coordinates a sample takes, without the libm
-/// call a target lacking SSE4.1 makes of it.
-fn floor(x: f32) -> f32 {
-    let whole = x as i64 as f32;
-    if whole > x { whole - 1.0 } else { whole }
-}
-
 /// One texture's alpha, packed `BITS` to a texel. An image with no alpha
 /// channel holds no bytes.
 #[derive(Debug)]
@@ -388,6 +381,15 @@ impl Plane {
         LEVEL[usize::from((byte >> (bit % 8)) & LEVELS as u8)]
     }
 
+    /// Two adjacent four-bit levels, low nibble first. The pair can
+    /// straddle two bytes or lie entirely in the last byte.
+    fn pair(&self, index: usize) -> u8 {
+        let bit = index * BITS;
+        let byte = bit / 8;
+        let next = self.alpha.get(byte + 1).copied().unwrap_or(0);
+        (u16::from_le_bytes([self.alpha[byte], next]) >> (bit % 8)) as u8
+    }
+
     /// Alpha, 0..=1, at `uv`: bilinear, and transparent past the edge, as the
     /// part shader samples.
     pub fn sample(&self, uv: Vec2) -> f32 {
@@ -400,20 +402,25 @@ impl Plane {
             let inside = |at: f32, size: f32| (at + 1.0).min(size - at).clamp(0.0, 1.0);
             return inside(x, width) * inside(y, height);
         }
-        let (x0, y0) = (floor(x), floor(y));
-        let (fx, fy) = (x - x0, y - y0);
-        let (x0, y0) = (x0 as i64, y0 as i64);
+        // Coordinates start at -0.5, so only the leading half texel
+        // needs a correction from truncation to floor.
+        let x0 = x as i64 - i64::from(x < 0.0);
+        let y0 = y as i64 - i64::from(y < 0.0);
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
         let inside =
             x0 >= 0 && y0 >= 0 && x0 + 1 < i64::from(self.width) && y0 + 1 < i64::from(self.height);
         let [t00, t10, t01, t11] = if inside {
             let at = y0 as usize * self.width as usize + x0 as usize;
-            let below = at + self.width as usize;
-            [
-                self.packed(at),
-                self.packed(at + 1),
-                self.packed(below),
-                self.packed(below + 1),
-            ]
+            match (self.pair(at), self.pair(at + self.width as usize)) {
+                (0, 0) => return 0.0,
+                (u8::MAX, u8::MAX) => return 1.0,
+                (top, bottom) => [
+                    LEVEL[usize::from(top & LEVELS as u8)],
+                    LEVEL[usize::from(top >> BITS)],
+                    LEVEL[usize::from(bottom & LEVELS as u8)],
+                    LEVEL[usize::from(bottom >> BITS)],
+                ],
+            }
         } else {
             [
                 self.texel(x0, y0),
@@ -1378,6 +1385,37 @@ mod tests {
     const FAINT: u8 = (255 / LEVELS) as u8;
 
     fn plain(_: &mut ModelNode, _: &mut ModelPart) {}
+
+    #[test]
+    fn packed_samples_match_four_texel_interpolation() {
+        for width in [1, 2, 5, 6] {
+            let height = 5;
+            let alpha: Vec<_> = (0..width * height)
+                .map(|i| match i / width {
+                    0 | 1 => 0,
+                    2 => (i * 37) as u8,
+                    _ => 255,
+                })
+                .collect();
+            let plane = Plane::reduced(width, height, &alpha, 1);
+            for row in 0..=height * 7 {
+                for col in 0..=width * 7 {
+                    let uv = Vec2::new(
+                        col as f32 / (width * 7) as f32,
+                        row as f32 / (height * 7) as f32,
+                    );
+                    let x = uv.x * width as f32 - 0.5;
+                    let y = uv.y * height as f32 - 0.5;
+                    let (left, top) = (x.floor() as i64, y.floor() as i64);
+                    let (fx, fy) = (x - x.floor(), y - y.floor());
+                    let line =
+                        |j| plane.texel(left, j) * (1.0 - fx) + plane.texel(left + 1, j) * fx;
+                    let expected = line(top) * (1.0 - fy) + line(top + 1) * fy;
+                    assert_eq!(plane.sample(uv), expected, "{width} columns at {uv:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_part_is_hit_where_its_texture_has_alpha() {
