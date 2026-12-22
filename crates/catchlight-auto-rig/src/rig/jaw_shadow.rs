@@ -3,7 +3,7 @@ use glam::{DVec2, dvec2};
 use super::frame::Anchors;
 use super::layers::{Layer, Rect, SOLID, Stack};
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{interp, linspace};
+use crate::ops::math::{interp, linspace, smoothstep};
 
 /// A cast cut to the neck's width uncovers one side of the neck once it
 /// slides after the chin. Continue both sides, at their depth below the jaw.
@@ -209,11 +209,42 @@ impl Jaw {
                     .map_or(turned[self.chin].y, |p| p.y)
             }
         };
+        // A near-vertical jaw can cross one grid column several times.
+        // Sample displacement across the column so a small head-fit change
+        // cannot switch the whole shadow between two distant intersections.
+        // The shadow lattice is row-major, rotated into the aligned frame.
+        let width = match points {
+            [a, b, ..] => a.distance(*b),
+            _ => 0.0,
+        };
+        let projected = |x: f64| {
+            let edge = bottom(x);
+            if width == 0.0 {
+                return edge;
+            }
+            let slope = (bottom(x + width * 0.5) - bottom(x - width * 0.5)).abs() / width;
+            let blend = smoothstep(slope - 1.0);
+            if blend == 0.0 {
+                return edge;
+            }
+            // Average only the motion. A rigid translation must leave the
+            // painted depth intact even where the rest contour is steep.
+            const TAPS: usize = 16;
+            let mean = (0..TAPS)
+                .map(|i| {
+                    let sample = x + width * ((i as f64 + 0.5) / TAPS as f64 - 0.5);
+                    bottom(sample) - self.height(sample - drift)
+                })
+                .sum::<f64>()
+                / TAPS as f64
+                + self.height(x - drift);
+            edge + (mean - edge) * blend
+        };
         points
             .iter()
             .map(|p| {
                 let x = p.x + drift;
-                dvec2(x, bottom(x) + (p.y - self.height(p.x)) * stretch)
+                dvec2(x, projected(x) + (p.y - self.height(p.x)) * stretch)
             })
             .collect()
     }
@@ -222,6 +253,31 @@ impl Jaw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fold_near_a_column_does_not_pop_the_shadow() {
+        let jaw = Jaw {
+            xs: vec![0., 1., 2., 3., 4.],
+            ys: vec![0., 1., 12., 15., 18.],
+            chin: 4,
+        };
+        let at = [dvec2(1.0, 14.), dvec2(2.0, 14.)];
+        let cast = |edge| {
+            jaw.project(
+                &at,
+                |p| {
+                    if p.x == 2.0 { dvec2(edge, p.y) } else { p }
+                },
+                1.0,
+            )
+        };
+        let (a, b) = (cast(0.99), cast(1.01));
+        assert!(a[0].distance(b[0]) < 0.25);
+        let delta = dvec2(4., -3.);
+        for (rest, moved) in at.into_iter().zip(jaw.project(&at, |p| p + delta, 1.0)) {
+            assert!(moved.distance(rest + delta) < 1e-9);
+        }
+    }
 
     #[test]
     fn shadow_depth_is_measured_at_the_receiving_column() {
