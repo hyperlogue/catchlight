@@ -143,7 +143,7 @@ fn carried_on(stack: &Stack, index: usize, lock: &Layer, a: &Anchors) -> Option<
         [corner.x, corner.y, size.x, size.y],
         paint,
     );
-    under.tag = "hair-shadow".to_owned();
+    under.tag = "hair-shadow".into();
     Some(under)
 }
 
