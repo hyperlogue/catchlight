@@ -48,6 +48,13 @@ pub struct Landmark {
 /// corner, top, right corner, bottom). [`PAIRS`] gives the mirror.
 pub type Landmarks = [Landmark; POINTS];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Framing {
+    Unknown,
+    HeadAndShoulders,
+    Head,
+}
+
 pub struct FaceLandmarker {
     net: Hrnet,
 }
@@ -75,29 +82,16 @@ impl FaceLandmarker {
     /// Finds the face in `region`, roughly a head's bounds, and its landmarks.
     #[must_use]
     pub fn locate(&self, picture: &Rgb8, region: &Rect) -> Landmarks {
-        let boxes: Vec<Rect> = [0.35, 0.55]
-            .into_iter()
-            .flat_map(|down| {
-                [0.45, 0.65].map(|across| {
-                    let side = across * region.w();
-                    let centre = dvec2(region.cx(), region.y0 + down * region.h());
-                    Rect::new(
-                        centre.x - side / 2.0,
-                        centre.y - side / 2.0,
-                        centre.x + side / 2.0,
-                        centre.y + side / 2.0,
-                    )
-                })
-            })
-            .collect();
-        let found = par::map(&boxes, |face| self.marks(picture, face, false));
-        let total = |marks: &Landmarks| marks.iter().map(|m| m.score).sum::<f64>();
-        let mut best = found[0];
-        for marks in &found[1..] {
-            if total(marks) > total(&best) {
-                best = *marks;
-            }
-        }
+        self.locate_framed(picture, region, Framing::Unknown)
+    }
+
+    pub(crate) fn locate_framed(
+        &self,
+        picture: &Rgb8,
+        region: &Rect,
+        framing: Framing,
+    ) -> Landmarks {
+        let mut best = initial(region, framing, |face| self.marks(picture, face, false));
         for _ in 0..2 {
             let points = best.map(|m| m.at);
             best = self.landmarks(picture, &Rect::of(&points).pad(0.1, 0.0));
@@ -123,6 +117,70 @@ impl FaceLandmarker {
             }
         })
     }
+}
+
+fn initial(
+    region: &Rect,
+    framing: Framing,
+    detect: impl Fn(&Rect) -> Landmarks + Sync,
+) -> Landmarks {
+    let square = |down: f64, across: f64| {
+        let half = across * region.w() / 2.0;
+        let centre = dvec2(region.cx(), region.y0 + down * region.h());
+        Rect::new(
+            centre.x - half,
+            centre.y - half,
+            centre.x + half,
+            centre.y + half,
+        )
+    };
+    let boxes = [
+        square(0.35, 0.45),
+        square(0.35, 0.65),
+        square(0.55, 0.45),
+        square(0.55, 0.65),
+    ];
+    // The source frame includes the shoulders. Each graph cell fills the
+    // same space with just a head. Both leave room for the forehead above.
+    let preferred = match framing {
+        Framing::Unknown => None,
+        Framing::HeadAndShoulders => Some(2),
+        Framing::Head => Some(3),
+    };
+    let total = |marks: &Landmarks| marks.iter().map(|m| m.score).sum::<f64>();
+    let first = preferred.map(|i| (i, detect(&boxes[i])));
+    if let Some((i, marks)) = first
+        && total(&marks) >= 0.75 * POINTS as f64
+        && fits(&boxes[i], &marks)
+    {
+        return marks;
+    }
+
+    // Keep the original order for equal scores, even when we tried a later box first.
+    let found = par::map(&[0, 1, 2, 3], |&i| match first {
+        Some((j, marks)) if i == j => marks,
+        _ => detect(&boxes[i]),
+    });
+    let mut best = found[0];
+    for marks in &found[1..] {
+        if total(marks) > total(&best) {
+            best = *marks;
+        }
+    }
+    best
+}
+
+// A strong peak can still be a partial face. Require a face-sized spread
+// in both axes with room to spare inside the network's padded crop.
+fn fits(face: &Rect, marks: &Landmarks) -> bool {
+    let bounds = Rect::of(&marks.map(|m| m.at));
+    let inside = face.pad(0.1, 0.0);
+    bounds.w() >= 0.6 * face.w()
+        && bounds.h() >= 0.6 * face.h()
+        && bounds.x0 >= inside.x0
+        && bounds.x1 <= inside.x1
+        && bounds.y0 >= inside.y0
+        && bounds.y1 <= inside.y1
 }
 
 /// A square around a face, scaled to the network's input.
@@ -296,6 +354,53 @@ fn blur(heat: &[f32]) -> Vec<f64> {
 mod tests {
     use super::*;
     use crate::grid::Grid;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn prediction(face: &Rect, score: f64) -> Landmarks {
+        let corners = face.corners();
+        std::array::from_fn(|i| Landmark {
+            at: corners[i % 4],
+            score,
+        })
+    }
+
+    #[test]
+    fn a_confident_face_uses_one_crop_with_the_expected_framing() {
+        let region = Rect::new(20.0, 10.0, 220.0, 210.0);
+        for (framing, side) in [(Framing::HeadAndShoulders, 90.0), (Framing::Head, 130.0)] {
+            let calls = AtomicUsize::new(0);
+            initial(&region, framing, |face| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                assert!((face.w() - side).abs() < 1e-8);
+                assert!((face.cy() - 120.0).abs() < 1e-8);
+                prediction(face, 0.9)
+            });
+            assert_eq!(calls.into_inner(), 1);
+        }
+    }
+
+    #[test]
+    fn uncertain_framing_searches_all_crops_once_in_the_original_tie_order() {
+        let region = Rect::new(0.0, 0.0, 200.0, 200.0);
+        let first = Rect::new(55.0, 25.0, 145.0, 115.0);
+        for (framing, score, offset) in [
+            (Framing::Unknown, 0.9, 0.0),
+            (Framing::HeadAndShoulders, 0.5, 0.0),
+            (Framing::Head, 0.9, 28.0),
+        ] {
+            let calls = AtomicUsize::new(0);
+            let best = initial(&region, framing, |face| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                let mut marks = prediction(face, score);
+                if face.cy() > 100.0 {
+                    marks[0].at.x -= offset;
+                }
+                marks
+            });
+            assert_eq!(calls.into_inner(), 4);
+            assert_eq!(best, prediction(&first, score));
+        }
+    }
 
     #[test]
     fn decoding_finds_a_gaussians_subpixel_centre() {
@@ -457,7 +562,12 @@ mod tests {
         let face = Rect::new(291.26, 275.61, 732.44, 646.61);
         let landmarker = landmarker();
         let marks = landmarker.landmarks(&picture, &face);
-        let found = landmarker.locate(&picture, &Rect::new(180.0, 80.0, 840.0, 760.0));
+        let head = Rect::new(180.0, 80.0, 840.0, 760.0);
+        let found = landmarker.locate(&picture, &head);
+        assert_eq!(
+            landmarker.locate_framed(&picture, &head, Framing::Head),
+            found
+        );
         let drift = found
             .iter()
             .zip(&marks)

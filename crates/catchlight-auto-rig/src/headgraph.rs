@@ -6,7 +6,7 @@ pub mod shadow;
 use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
-use crate::face_landmarks::{Landmarks, POINTS};
+use crate::face_landmarks::{Framing, Landmarks, POINTS};
 use crate::grid::{Grid, Mask, Rgb8, Window};
 use crate::ops::{morph, par, pil};
 use crate::rig::frame::Anchors;
@@ -312,7 +312,7 @@ fn head(graph: &Rgb8, cell: &Rect, inside: DVec2) -> Option<Mask> {
 pub fn read(
     graph: &Rgb8,
     frame: &Frame,
-    locate: impl Fn(&Rgb8, &Rect) -> Landmarks + Sync,
+    locate: impl Fn(&Rgb8, &Rect, Framing) -> Landmarks + Sync,
 ) -> Reading {
     let (w, h) = (graph.w() as f64 / 3.0, graph.h() as f64 / 3.0);
     let cell = |row: usize, column: usize| {
@@ -320,10 +320,16 @@ pub fn read(
         Rect::new(x, y, x + w, y + h)
     };
     let (mut rest, found) = par::join(
-        || locate(&frame.picture, &whole(&frame.picture)),
+        || {
+            locate(
+                &frame.picture,
+                &whole(&frame.picture),
+                Framing::HeadAndShoulders,
+            )
+        },
         || {
             let cells: [Rect; 9] = std::array::from_fn(|i| cell(i / 3, i % 3));
-            par::map(&cells, |region| locate(graph, region))
+            par::map(&cells, |region| locate(graph, region, Framing::Head))
         },
     );
     let mut doubts = Vec::new();
@@ -445,10 +451,12 @@ mod tests {
         }
     }
 
-    fn located(picture: &Rgb8, region: &Rect) -> Landmarks {
+    fn located(picture: &Rgb8, region: &Rect, framing: Framing) -> Landmarks {
         if picture.w() == 200 {
+            assert_eq!(framing, Framing::HeadAndShoulders);
             return face(dvec2(100.0, 90.0), 40.0, DVec2::ZERO);
         }
+        assert_eq!(framing, Framing::Head);
         let (row, column) = ((region.cy() as usize) / CELL, (region.cx() as usize) / CELL);
         let middle = dvec2((column * CELL) as f64, (row * CELL) as f64) + dvec2(120.0, 90.0);
         face(middle, 20.0, lead(row, column))

@@ -211,8 +211,8 @@ impl Character {
         let mut timing = crate::Timings::start();
         let graph = decode(graph, "head graph", small_enough, on_white)?;
         let sent = headgraph::frame(&self.picture, &self.anchors)?;
-        let read = headgraph::read(&graph, &sent, |picture, region| {
-            landmarker.locate(picture, region)
+        let read = headgraph::read(&graph, &sent, |picture, region, framing| {
+            landmarker.locate_framed(picture, region, framing)
         });
         timing.stage("head landmarks");
         let fit = self.apply_guide(&graph, read);
