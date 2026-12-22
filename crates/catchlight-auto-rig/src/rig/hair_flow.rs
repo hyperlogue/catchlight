@@ -95,11 +95,13 @@ impl HairFlow {
             }
             for n in &file.doc.nodes {
                 if n.name == layer.name && matches!(n.kind, ClmNodeKind::Part(_)) {
-                    fields.push((n.id.clone(), Flow::new(layer)));
+                    fields.push((n.id.clone(), layer));
                 }
             }
         }
-        Self(fields)
+        Self(crate::ops::par::map(&fields, |(id, layer)| {
+            (id.clone(), Flow::new(layer))
+        }))
     }
 
     pub fn fit<'a>(

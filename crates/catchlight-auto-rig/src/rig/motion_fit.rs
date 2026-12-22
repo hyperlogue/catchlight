@@ -296,6 +296,36 @@ pub fn all_folds(model: &Model, parts: &BTreeSet<NodeId>) -> Result<FoldRows> {
 
 const ENVELOPE: [f64; 11] = [0.8, 0.65, 0.5, 0.4, 0.3, 0.2, 0.12, 0.08, 0.04, 0.02, 0.01];
 
+// A range change can also reach a clean lock through a weld, a shared
+// deformer or a spring input. Reuse its result only when playback excludes
+// every changed response from the clean locks' dependency closure.
+fn trial_parts(
+    model: &Model,
+    folds: &FoldRows,
+    responses: &[Painted],
+    affected: &BTreeSet<ParamId>,
+) -> BTreeSet<NodeId> {
+    if folds.values().all(|row| row.squeezed != 0) {
+        return folds.keys().cloned().collect();
+    }
+    let clean = folds
+        .iter()
+        .filter(|(_, row)| row.squeezed == 0)
+        .map(|(id, _)| id);
+    let probe = crate::rigmeasure::measuring(model, clean);
+    if responses
+        .iter()
+        .any(|r| affected.contains(&r.output) && probe.response_trace(&r.id).is_some())
+    {
+        return folds.keys().cloned().collect();
+    }
+    folds
+        .iter()
+        .filter(|(_, row)| row.squeezed > 0)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 pub fn fit_envelope(
     model: &mut Model,
     mut folds: FoldRows,
@@ -303,7 +333,8 @@ pub fn fit_envelope(
 ) -> Result<FoldRows> {
     let original = model.clone();
     let responses = painted_responses(model);
-    let parts: BTreeSet<NodeId> = folds.keys().cloned().collect();
+    let mut previous = BTreeSet::new();
+    let mut parts = BTreeSet::new();
     for fraction in ENVELOPE {
         let squeezed = responses.iter().filter(|row| row.squeezed(&folds));
         let affected: BTreeSet<ParamId> = squeezed.map(|row| row.output.clone()).collect();
@@ -312,11 +343,18 @@ pub fn fit_envelope(
         }
         let mut candidate = model.clone();
         scale_envelope(&mut candidate, &original, &affected, fraction)?;
-        let trial = if include_release {
+        if affected != previous {
+            parts = trial_parts(model, &folds, &responses, &affected);
+            previous = affected;
+        }
+        let mut trial = if include_release {
             all_folds(&candidate, &parts)?
         } else {
             hair_folds(&candidate, &parts, false)?
         };
+        for (id, folds) in &folds {
+            trial.entry(id.clone()).or_insert(*folds);
+        }
         if improves(&folds, &trial) {
             *model = candidate;
             folds = trial;
@@ -330,6 +368,45 @@ mod tests {
     use super::*;
     use crate::rig::fixture::{deform, hair, node, param};
     use crate::rigmeasure::hair_parts;
+
+    #[test]
+    fn a_shared_spring_keeps_both_locks_in_the_trial() -> Result<()> {
+        use crate::rig::fixture::add_part;
+        use crate::rig::layers::Rect;
+
+        let mut model = hair(1.4, 0.3)?;
+        let fringe = node("fringe")?;
+        let other = node("other")?;
+        let affected = BTreeSet::from([param("front_hair_strand")?]);
+        let folds = FoldRows::from([
+            (
+                fringe.clone(),
+                Folds {
+                    squeezed: 1,
+                    ..Folds::default()
+                },
+            ),
+            (other.clone(), Folds::default()),
+        ]);
+        let root = model.roots()[0].clone();
+        let mut independent = model.clone();
+        let area = Rect::new(-20., 10., 20., 70.);
+        for (rig, parent, expected) in [
+            (&mut independent, root, BTreeSet::from([fringe.clone()])),
+            (
+                &mut model,
+                node("mg-hair")?,
+                BTreeSet::from([fringe, other]),
+            ),
+        ] {
+            add_part(rig, "other", &parent, area)?;
+            assert_eq!(
+                trial_parts(rig, &folds, &painted_responses(rig), &affected),
+                expected
+            );
+        }
+        Ok(())
+    }
 
     fn gain(model: &Model, output: &str) -> f32 {
         let rows = hair_responses(model);

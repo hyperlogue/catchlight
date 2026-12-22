@@ -351,12 +351,14 @@ pub(super) fn apply(flow: HairFlow, models: &mut [&mut Model]) -> Result<()> {
             .collect();
         poses.push(rigmeasure::geometry(models[0], &pose, ids())?);
     }
-    for model in &*models {
-        poses.extend(rigmeasure::swing_geometry(model, ids())?);
+    for swing in par::map(models, |model| rigmeasure::swing_geometry(model, ids())) {
+        poses.extend(swing?);
     }
     let mut edits = Vec::new();
-    for (id, field) in &flow.0 {
-        if let Some(edit) = propose(models, id, field, &poses, &[])? {
+    for edit in par::map(&flow.0, |(id, field)| {
+        propose(models, id, field, &poses, &[])
+    }) {
+        if let Some(edit) = edit? {
             edits.push(edit);
         }
     }

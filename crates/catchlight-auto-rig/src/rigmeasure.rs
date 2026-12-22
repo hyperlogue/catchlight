@@ -327,7 +327,7 @@ pub(crate) fn swing_geometry<'a>(
         play_beside(
             model,
             &clip,
-            [Puppet::new(model)],
+            [measuring(model, nodes.clone())],
             Measurement::Geometry { every },
             |_, [p]| {
                 frames.push(posed_geometry(model, p, nodes.clone())?);
@@ -399,29 +399,65 @@ pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Res
     inspect_hair_folds(model, parts, release, |_, _| {})
 }
 
+// Evaluate the same dependency closure as playback with only the measured
+// branches visible. Keep welded endpoints enabled even outside that closure.
+pub(crate) fn measuring<'a>(model: &Model, parts: impl IntoIterator<Item = &'a NodeId>) -> Puppet {
+    let mut puppet = Puppet::new(model);
+    let mut keep = BTreeSet::new();
+    for id in parts {
+        let mut node = Some(id);
+        while let Some(at) = node {
+            if !keep.insert(at) {
+                break;
+            }
+            node = model.node(at).and_then(|n| n.parent());
+        }
+    }
+    for weld in model.welds() {
+        keep.extend([weld.a(), weld.b()]);
+    }
+    // Overrides also change the enabled flag read by the response solver.
+    let disabled = model
+        .node_ids()
+        .filter(|id| {
+            !keep.contains(id)
+                && !matches!(
+                    model.node(id).map(|n| &n.kind),
+                    Some(ModelNodeKind::MotionResponse(_))
+                )
+        })
+        .map(|id| (id.clone(), false))
+        .collect();
+    puppet.set_enabled_overrides(model, disabled);
+    puppet
+}
+
 pub(crate) fn inspect_hair_folds(
     model: &Model,
     parts: &BTreeSet<NodeId>,
     release: bool,
     mut on_fold: impl FnMut(&NodeId, usize),
 ) -> Result<FoldRows> {
-    let mut rest = Puppet::new(model);
-    rest.set_motion_responses_enabled(false);
-    rest.tick(model, 0.0);
-    let rest = EvaluatedGeometry::new(model, &rest)?;
-    let base: Vec<Vec<f64>> = parts
-        .iter()
-        .map(|part| areas(&rest.mesh(part)?))
-        .collect::<Result<_>>()?;
+    let springs = measuring(model, parts);
+    let mut pose_only = springs.clone();
+    pose_only.set_motion_responses_enabled(false);
+    pose_only.tick(model, 0.0);
+    let areas_at = |puppet: &Puppet| -> Result<Vec<Vec<f64>>> {
+        let frame = EvaluatedGeometry::new(model, puppet)?;
+        parts.iter().map(|part| areas(&frame.mesh(part)?)).collect()
+    };
+    let base = areas_at(&pose_only)?;
     let mut rows = vec![Folds::default(); parts.len()];
     let clip = if release {
         hair_release(model)
     } else {
         hair_burst(model)
     };
-    let mut pose_only = Puppet::new(model);
-    pose_only.set_motion_responses_enabled(false);
-    let puppets = [Puppet::new(model), pose_only];
+    let puppets = [springs, pose_only];
+    // The release holds its final pose for eight seconds. Its springs
+    // still move, but identical clip inputs leave the reference areas fixed.
+    let mut last = Vec::new();
+    let mut reference = Vec::new();
     play_beside(
         model,
         &clip,
@@ -431,12 +467,18 @@ pub(crate) fn inspect_hair_folds(
         },
         |_, [springs, pose_only]| {
             let posed = EvaluatedGeometry::new(model, springs)?;
-            let pose_only = EvaluatedGeometry::new(model, pose_only)?;
-            for ((part, base), row) in parts.iter().zip(&base).zip(&mut rows) {
+            let values = || clip.lanes.iter().map(|(id, _)| pose_only.param_value(id));
+            if reference.is_empty() || values().ne(last.iter().copied()) {
+                reference = areas_at(pose_only)?;
+                last.clear();
+                last.extend(values());
+            }
+            for (((part, base), row), pose_only) in
+                parts.iter().zip(&base).zip(&mut rows).zip(&reference)
+            {
                 let (mut flipped, mut squeezed) = (0, 0);
                 let posed = areas(&posed.mesh(part)?)?;
-                let pose_only = areas(&pose_only.mesh(part)?)?;
-                for (index, ((posed, pose), &base)) in
+                for (index, ((posed, &pose), &base)) in
                     posed.into_iter().zip(pose_only).zip(base).enumerate()
                 {
                     if base.abs() <= 1e-6 {
