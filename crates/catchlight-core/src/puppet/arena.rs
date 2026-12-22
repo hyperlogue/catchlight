@@ -68,7 +68,7 @@ pub struct Arena {
     pub(crate) mg_propagate_scratch: Vec<Vec2>,
     pub(crate) mg_cur_deform_scratch: Vec<Vec2>,
     pub(crate) mg_deformed_vertices_scratch: Vec<Vec2>,
-    pub(crate) mg_local_scratch: Vec<Vec2>,
+    pub(crate) mg_missed_scratch: Vec<u32>,
     pub(crate) mg_written_sources: Vec<(NodeIdx, NodeIdx)>,
     pub(crate) mg_shifts: Vec<(NodeIdx, Vec2)>,
     // Saves ~60-100ns of quat/mat ops per node with no delta this frame.
@@ -100,7 +100,7 @@ impl Arena {
             mg_propagate_scratch: Vec::new(),
             mg_cur_deform_scratch: Vec::new(),
             mg_deformed_vertices_scratch: Vec::new(),
-            mg_local_scratch: Vec::new(),
+            mg_missed_scratch: Vec::new(),
             mg_written_sources: Vec::new(),
             mg_shifts: Vec::new(),
             base_local_matrix: Arc::new(vec![Mat4::IDENTITY]),
