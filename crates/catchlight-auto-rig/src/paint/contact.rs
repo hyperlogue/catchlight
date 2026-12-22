@@ -1,9 +1,65 @@
 use glam::{DVec2, dvec2};
 
-use crate::grid::Rgba8;
+use crate::grid::{Mask, Rgba8, Window};
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::quantile;
+use crate::ops::math::{percentiles_f32, quantile};
+
+/// The line where drawn lips meet, by the texels it passes through, and how
+/// far its ink reaches below its middle.
+pub struct Seam {
+    pub line: Vec<DVec2>,
+    pub below: Vec<f64>,
+}
+
+/// Follows the darkest way across closed lips that bends gently. The line can
+/// fade in the middle, where the lips catch light and their shadow on the
+/// chin is the darker of the two.
+pub fn seam(image: &Rgba8) -> Option<Seam> {
+    const STEEPEST: usize = 2;
+    const BEND: f64 = 0.15;
+    let solid = image.map(|p| p[3] > 100);
+    let light = image.map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)).min(f32::from(g)));
+    let [dark, pale] = percentiles_f32(&light.select(&solid), [5.0, 95.0]);
+    if pale - dark < 24.0 {
+        return None;
+    }
+    let shade = solid.zip(&light, |&on, &light| {
+        let share = (f64::from(light) - dark) / (pale - dark);
+        if on { share.clamp(0.0, 1.0) } else { 1.0 }
+    });
+    let ink: Mask = shade.map(|&shade| shade <= 0.4);
+    let Window { x0, x1, .. } = ink.bounds()?;
+    let h = image.h();
+    let mut total: Vec<f64> = (0..h).map(|y| shade[(y, x0)]).collect();
+    let mut came: Vec<Vec<usize>> = Vec::new();
+    for x in x0 + 1..x1 {
+        let best = |y: usize| {
+            let near = y.saturating_sub(STEEPEST)..(y + STEEPEST + 1).min(h);
+            let ways = near.map(|from| (total[from] + BEND * from.abs_diff(y) as f64, from));
+            ways.min_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        let ways: Vec<(f64, usize)> = (0..h).filter_map(best).collect();
+        total = (0..h).map(|y| ways[y].0 + shade[(y, x)]).collect();
+        came.push(ways.into_iter().map(|(_, from)| from).collect());
+    }
+    let mut y = (0..h).min_by(|&a, &b| total[a].total_cmp(&total[b]))?;
+    let (mut line, mut below) = (Vec::new(), Vec::new());
+    for x in (x0..x1).rev() {
+        let inked = |y: &usize| ink[(*y, x)];
+        let top = y - (0..y).rev().take_while(inked).count();
+        let bottom = (y + 1..h).take_while(inked).last().unwrap_or(y);
+        let (top, bottom) = if inked(&y) { (top, bottom) } else { (y, y) };
+        line.push(dvec2(x as f64, f64::midpoint(top as f64, bottom as f64)));
+        below.push((bottom - top) as f64 / 2.0 + 0.5);
+        if x > x0 {
+            y = came[x - x0 - 1][y];
+        }
+    }
+    line.reverse();
+    below.reverse();
+    Some(Seam { line, below })
+}
 
 /// The narrow line where the two lips meet, in source texel coordinates.
 pub fn trace(image: &Rgba8) -> Option<Vec<DVec2>> {
@@ -115,6 +171,34 @@ mod tests {
                     .all(|p| (p.y / k as f64 - centre(p.x / k as f64)).abs() < 0.85)
             );
         }
+    }
+
+    #[test]
+    fn a_line_that_fades_in_the_middle_is_not_drawn_down_to_the_lips_shadow() {
+        let line = |x: f64| 5.0 + 4.0 * (1.0 - ((x - 32.0) / 30.0).powi(2));
+        let image = Rgba8::from_fn(30, 64, |y, x| {
+            let (y, x) = (y as f64, x as f64);
+            let middle = (x - 32.0).abs();
+            if !(2.0..=62.0).contains(&x) {
+                [0; 4]
+            } else if (y - line(x)).abs() < 1.2 {
+                let shade = if middle > 14.0 { 50 } else { 190 };
+                [shade, shade, shade, 255]
+            } else if middle < 16.0 && (y - 21.0).abs() < 1.5 {
+                [130, 130, 130, 255]
+            } else if middle < 22.0 && (line(x)..24.0).contains(&y) {
+                [240, 240, 240, 255]
+            } else {
+                [0; 4]
+            }
+        });
+        let seam = seam(&image).unwrap();
+        assert_eq!(seam.line.len(), 61);
+        for (p, below) in seam.line.iter().zip(&seam.below) {
+            assert!((p.y - line(p.x)).abs() < 1.5, "{p}");
+            assert!((0.5..2.0).contains(below), "{p} {below}");
+        }
+        assert!(super::seam(&Rgba8::new(20, 64, [0; 4])).is_none());
     }
 
     #[test]

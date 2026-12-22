@@ -13,12 +13,14 @@ use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::label::largest;
 use crate::ops::math::{interp, linspace, percentiles_f32};
 use crate::ops::pil;
-use crate::rig::expr;
+use crate::paint::contact;
+use crate::rig::expr::{self, Curve};
 use crate::rig::expression_guides::{
     ClosedEye, Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape,
+    open_smile,
 };
-use crate::rig::frame::{Anchors, SIDES};
-use crate::rig::layers::Stack;
+use crate::rig::frame::{Anchors, Roll, SIDES};
+use crate::rig::layers::{Layer, Rect, SOLID, Stack};
 use crate::{Result, RigError};
 
 #[derive(Debug, Clone, Default)]
@@ -55,6 +57,12 @@ impl Stroke {
         let label = format!("{name:?} mouth");
         let solid = image.map(|p| p[3] > 100);
         let outline = Self::trace(&solid, &label)?;
+        if name.is_closed() {
+            let seam = contact::seam(image).and_then(|seam| Self::line(&seam.line));
+            return Ok(seam
+                .filter(|seam| seam.width() >= 0.85 * outline.width())
+                .unwrap_or(outline));
+        }
         // A transparent mouth picture can include both lips and a patch of
         // skin. Trace the cavity and teeth inside that paint, keeping the
         // alpha outline as a fallback for faint or interrupted strokes.
@@ -65,38 +73,9 @@ impl Stroke {
         if pale - dark < 24.0 {
             return Ok(outline);
         }
-        let closed = name.is_closed();
-        let level = dark
-            + if closed {
-                0.4 * (pale - dark)
-            } else {
-                // Exclude the lighter lip even if white teeth widen the range.
-                (0.75 * (pale - dark)).min(0.85 * (lip - dark))
-            };
+        // Exclude the lighter lip even if white teeth widen the range.
+        let level = dark + (0.75 * (pale - dark)).min(0.85 * (lip - dark));
         let ink = solid.zip(&light, |&on, &l| on && f64::from(l) <= level);
-        if closed {
-            // The seam may break in the centre, where the lips catch light.
-            // Follow the upper ink in each surviving column, away from any
-            // disconnected cast shadow below the mouth.
-            let mut line = ink;
-            for x in 0..line.w() {
-                if let Some(start) = (0..line.h()).find(|&y| line[(y, x)]) {
-                    let end = (start..line.h())
-                        .find(|&y| !line[(y, x)])
-                        .unwrap_or_else(|| line.h());
-                    for y in end..line.h() {
-                        line[(y, x)] = false;
-                    }
-                }
-            }
-            if line.count() as f64 >= 0.5 * outline.width()
-                && let Ok(stroke) = Self::trace(&line, &label)
-                && stroke.width() >= 0.85 * outline.width()
-            {
-                return Ok(stroke);
-            }
-            return Ok(outline);
-        }
         let teeth = crate::rig::expression_art::tooth_mask(image);
         let grin = name == MouthName::Wide
             && teeth.count() * 6 > solid.count()
@@ -146,6 +125,11 @@ impl Stroke {
         Ok(stroke)
     }
 
+    fn line(points: &[DVec2]) -> Option<Self> {
+        let (xs, ys): (Vec<_>, Vec<_>) = points.iter().map(|p| (p.x, p.y)).unzip();
+        (xs.len() >= 4).then(|| Self::between(&xs, &ys, &ys))
+    }
+
     fn trace(mask: &Mask, name: &str) -> Result<Self> {
         let (h, w) = mask.shape();
         let mut xs = Vec::new();
@@ -164,21 +148,25 @@ impl Stroke {
                 "{name} needs an isolated stroke on transparency"
             )));
         }
+        Ok(Self::between(&xs, &top, &bottom))
+    }
+
+    fn between(xs: &[f64], top: &[f64], bottom: &[f64]) -> Self {
         let grid = linspace(xs[0], xs[xs.len() - 1], 33);
         let sample = |ys: &[f64]| {
-            let values: Vec<_> = grid.iter().map(|&x| interp(x, &xs, ys)).collect();
+            let values: Vec<_> = grid.iter().map(|&x| interp(x, xs, ys)).collect();
             gaussian_1d(&values, 0.8, Edge::Reflect)
         };
-        let (top, bottom) = (sample(&top), sample(&bottom));
+        let (top, bottom) = (sample(top), sample(bottom));
         let corners = [0, 32].map(|i| dvec2(grid[i], f64::midpoint(top[i], bottom[i])));
         let chord = linspace(corners[0].y, corners[1].y, 33);
         let relative = |ys: &[f64]| std::array::from_fn(|i| ys[i] - chord[i]);
-        Ok(Self {
+        Self {
             corners,
             upper: relative(&top),
             lower: relative(&bottom),
             teeth_fraction: 0.0,
-        })
+        }
     }
 
     fn width(&self) -> f64 {
@@ -232,6 +220,40 @@ impl Stroke {
             lower,
             teeth_fraction: self.teeth_fraction,
         }
+    }
+}
+
+/// The line of the character's own closed lips, in the head's aligned frame.
+pub struct OwnLine {
+    pub ends: [DVec2; 2],
+    pub curve: Curve,
+    /// How far its ink reaches below it, by the share of the way across.
+    pub below: Contour,
+}
+
+impl OwnLine {
+    pub fn measure(lip: &Layer, roll: &Roll) -> Option<Self> {
+        let seam = contact::seam(&lip.image)?;
+        let aligned = |&p: &DVec2| roll.to_aligned(lip.to_canvas(p + 0.5));
+        let line: Vec<DVec2> = seam.line.iter().map(aligned).collect();
+        let painted = Rect::of(
+            &lip.solid_points(SOLID)
+                .iter()
+                .map(|&p| roll.to_aligned(p))
+                .collect::<Vec<_>>(),
+        );
+        let stroke = Stroke::line(&line)?;
+        let across: Vec<f64> = linspace(0.0, 1.0, line.len());
+        let below: Vec<f64> = (0..33)
+            .map(|i| interp(f64::from(i) / 32.0, &across, &seam.below))
+            .collect();
+        let below = gaussian_1d(&below, 0.8, Edge::Nearest);
+        let unit = lip.texels_per_unit().y;
+        (stroke.width() >= 0.6 * painted.w() && line.is_sorted_by(|a, b| a.x < b.x)).then(|| Self {
+            ends: stroke.corners,
+            curve: Curve::new(&stroke.seam(stroke.width())),
+            below: std::array::from_fn(|i| below[i] / unit),
+        })
     }
 }
 
@@ -327,7 +349,8 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Rgba8>, stack: &Stack) -> Resul
     guide[Wide] = wide;
     guide[ClosedHappy] = read(ClosedHappy, expressive(&closed, 1.0, height))?;
     guide[ClosedSad] = read(ClosedSad, expressive(&closed, -1.0, height))?;
-    guide[HalfHappy] = read(HalfHappy, expressive(&half, 1.0, height))?;
+    let half_happy = open_smile(&half, &closed, &guide[ClosedHappy]);
+    guide[HalfHappy] = read(HalfHappy, half_happy)?;
     guide[HalfSad] = read(HalfSad, expressive(&half, -1.0, height))?;
     guide[Half] = half;
     guide[Open] = open;
@@ -344,7 +367,7 @@ pub fn drawn_mouth(stack: &Stack, anchors: &Anchors) -> Option<MouthGuide> {
     let lips = stack.get("mouth")?;
     let bounds = anchors.mouth.as_ref()?;
     let guide = mouth_guide(drawn_mouth::pictures(&lips.image)?.into(), stack).ok()?;
-    expr::sheet_hole(Some(lips), &anchors.roll, bounds, &guide[MouthName::Open])?;
+    expr::lip_ends(lips, &anchors.roll, bounds)?;
     let guides = ExpressionGuides {
         mouth: Some(guide),
         closed_eyes: None,
@@ -424,6 +447,31 @@ mod tests {
             let dy = (y as f64 - 2.0) * 2.0 / (height - 1) as f64 - 1.0;
             [60, 20, 20, if dx * dx + dy * dy <= 1.0 { 255 } else { 0 }]
         })
+    }
+
+    #[test]
+    fn a_pale_glow_round_the_lips_does_not_widen_their_line() {
+        let image = Rgba8::from_fn(16, 60, |y, x| {
+            if (6..54).contains(&x) && (7..10).contains(&y) {
+                [90, 40, 40, 255]
+            } else if (1..59).contains(&x) && (2..14).contains(&y) {
+                [250, 235, 225, 255]
+            } else {
+                [0; 4]
+            }
+        });
+        let lip = Layer::new("mouth", [100.0, 50.0, 30.0, 8.0], image);
+        let roll = Roll {
+            angle: 0.0,
+            pivot: DVec2::ZERO,
+        };
+        let line = OwnLine::measure(&lip, &roll).unwrap();
+        let ends = [dvec2(103.25, 54.25), dvec2(126.75, 54.25)];
+        for (found, wanted) in line.ends.into_iter().zip(ends) {
+            assert!(found.distance(wanted) < 1e-6, "{found}");
+        }
+        assert!((line.below[16] - 0.75).abs() < 1e-6, "{}", line.below[16]);
+        assert!(line.curve.at(0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -682,8 +730,7 @@ mod tests {
         use MouthName::{Closed, Half, Open, Round, Wide};
         let mut stack = character();
         let index = stack.position("mouth").unwrap();
-        stack.layers[index] =
-            crate::rig::layers::Layer::new("mouth", [140.0, 130.0, 20.0, 4.0], drawing(101, 5));
+        stack.layers[index] = Layer::new("mouth", [140.0, 130.0, 20.0, 4.0], drawing(101, 5));
         let character = Character::from_stack(stack, Rgb8::new(400, 300, [255; 3]), false).unwrap();
         let png = |w, h| pil::encode_png(&drawing(w, h)).unwrap();
         let mut pictures = ExpressionPictures::default();
@@ -730,7 +777,7 @@ mod tests {
                 [&cavity],
             )
             .unwrap();
-            crate::rig::layers::Rect::of(&points[&cavity]).w()
+            Rect::of(&points[&cavity]).w()
         };
         // A rounded vowel can drive both controls to their limits.
         assert!(width(2.0) > 0.9 * width(0.0));

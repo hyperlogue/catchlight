@@ -293,6 +293,7 @@ pub fn prepare(
     stack: &Stack,
     anchors: &Anchors,
     open_shape: Option<&MouthShape>,
+    own_ends: Option<[DVec2; 2]>,
 ) -> Result<(Stack, Option<Hole>)> {
     let roll = anchors.roll;
     let (lips, cavity) = (stack.get("mouth"), stack.get("mouth-cavity"));
@@ -302,7 +303,13 @@ pub fn prepare(
             return Some((contour(&hole, scale), hole, scale));
         }
         let shape = open_shape?;
-        let hole = expr::sheet_hole(lips, &roll, &bounds, shape)?;
+        // The opening is as wide as the drawn line, so that closing it leaves
+        // the drawing as it was.
+        if let Some(ends) = own_ends {
+            let hole = expr::sheet_hole(ends, shape);
+            return Some((scaled(&hole, 1.0 / shape.width), hole, 1.0 / shape.width));
+        }
+        let hole = expr::sheet_hole(expr::lip_ends(lips?, &roll, &bounds)?, shape);
         let scale = scale_for_face(&hole, anchors, 1.0 / shape.width);
         Some((scaled(&hole, scale), hole, scale))
     });
@@ -596,9 +603,9 @@ mod tests {
     fn a_drawn_line_becomes_a_mouth_only_when_a_guide_can_open_it() {
         let stack = portrait();
         let anchors = measure(&stack).unwrap();
-        assert!(prepare(&stack, &anchors, None).unwrap().1.is_none());
+        assert!(prepare(&stack, &anchors, None, None).unwrap().1.is_none());
         let guide = guides::guide();
-        let (_, hole) = prepare(&stack, &anchors, Some(&guide[MouthName::Open])).unwrap();
+        let (_, hole) = prepare(&stack, &anchors, Some(&guide[MouthName::Open]), None).unwrap();
         assert!(hole.unwrap().span() > 10.0);
     }
 

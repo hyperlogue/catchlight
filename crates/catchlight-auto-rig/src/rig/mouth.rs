@@ -189,20 +189,19 @@ impl Mouth {
         let hole = &self.hole;
         let drawn = self.guide.as_ref().map(|guide| {
             let (scale, upper, lower) = guide.mouth_bounds(opening, 0.0, 0.0);
-            let closed = guide[MouthName::Closed].upper;
-            let curves = [upper, lower, closed].map(|samples| Curve::new(&samples));
-            (scale, curves)
+            let edges = [upper, lower].map(|edge| Curve::new(&edge));
+            (guide.level(hole, opening), scale, edges)
         });
         move |x| {
-            let Some((scale, [upper, lower, closed])) = &drawn else {
+            let Some((level, scale, edges)) = &drawn else {
                 let (top, bottom, _) = hole.edges(x);
                 let [top, bottom] = [top, bottom].map(|y| pose(dvec2(x, y), hole, 0.0, opening).y);
                 return (top, bottom, across(x, hole));
             };
             let span = hole.span();
             let u = 0.5 + (x - hole.centre()) / (span * scale);
-            let line = hole.seam_y(hole.x0 + u * span) - span * closed.at(u);
-            let [top, bottom] = [upper, lower].map(|edge| line + span * edge.at(u));
+            let level = level(hole.x0 + u * span);
+            let [top, bottom] = edges.each_ref().map(|edge| level + span * edge.at(u));
             (top, bottom, 2.0 * u - 1.0)
         }
     }
@@ -310,8 +309,8 @@ impl Mouth {
         };
         let span = hole.span();
         let (_, upper, lower) = guide.mouth_bounds(opening, width, form);
-        let line = hole.seam_y(centre) - span * guide[MouthName::Closed].upper[16];
-        [upper, lower].map(|edge| dvec2(centre, line + span * edge[16]))
+        let level = guide.level(hole, opening)(centre);
+        [upper, lower].map(|edge| dvec2(centre, level + span * edge[16]))
     }
 
     fn rig_interior<'a>(&'a self, part: &mut Part<'a>) {
@@ -684,7 +683,7 @@ impl Mouth {
             "mouth-upper" if self.guide.is_some() => {
                 part.fades.push(Fade::new(
                     [Axis::new(&OPEN, [0.0, 0.08, 0.2, 0.35, 1.0])],
-                    |v| 1.0 - 0.85 * smoothstep(v[0] / 0.35),
+                    |v| 1.0 - smoothstep(v[0] / 0.35),
                 ));
             }
             "mouth-rim" if self.guide.is_some() => part.fades.push(appear(RIM_FADE)),

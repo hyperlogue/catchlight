@@ -17,7 +17,9 @@ use crate::layers::{Layers, Part, Place};
 use crate::ops::cv;
 use crate::ops::filter::{blur, gaussian_rgb};
 use crate::ops::label::largest;
-use crate::ops::math::{Polynomial, linspace, median_f32, quantile_f32, smoothstep};
+use crate::ops::math::{
+    Polynomial, interp, linspace, median_f32, median_rgb, quantile_f32, smoothstep,
+};
 use crate::ops::mesh::KdTree;
 use crate::ops::{morph, sample as distances};
 use crate::paint::{column_span, nc_fill};
@@ -36,7 +38,10 @@ const DRAWN: [&str; 7] = [
     LIPS[1],
 ];
 const TEETH_FADE: f64 = 0.08;
+/// How much of the width of a half-open smile the teeth fill.
+const TEETH_SHOWN: f64 = 0.85;
 const ARC_STEPS: usize = 2049;
+const LAST: usize = 32;
 const SKIRT: f64 = 5.0;
 
 type Paint = Grid<[f32; 4]>;
@@ -199,7 +204,20 @@ fn teeth_paint(rgb: &Rgb, teeth: &Mask) -> Paint {
     } else {
         Polynomial::new(vec![edge.iter().sum::<f64>() / edge.len() as f64])
     };
-    let bottom: Vec<f64> = (0..rgb.w()).map(|x| bottom.at(x as f64)).collect();
+    // The row ends in round corners, which a wide mouth shows.
+    let (first, last) = (columns[0] - 0.5, columns[columns.len() - 1] + 0.5);
+    let round = 0.5 * teeth.bounds().map_or(1, |row| row.h()) as f64;
+    let bottom: Vec<f64> = (0..rgb.w())
+        .map(|x| {
+            let x = x as f64;
+            let inside = (x - first).min(last - x);
+            let missing = (1.0 - inside / round).clamp(0.0, 1.0);
+            if inside < 0.0 {
+                return f64::NEG_INFINITY;
+            }
+            bottom.at(x) - round * (1.0 - (1.0 - missing * missing).sqrt())
+        })
+        .collect();
     fill(rgb, clean, rgb.w() as f64 * 0.015, |y, x| {
         (bottom[x] - y as f64 + 0.5).clamp(0.0, 1.0)
     })
@@ -311,14 +329,34 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
     }
     let limit = quantile_f32(&light.select(&clean), 0.75);
     clean.zip_apply(&light, |clean, &light| *clean &= light <= limit);
-    // The rim is sampled from the same painting as the incisors. Remove
-    // tooth paint including the antialiased boundary, so only the rigid
-    // row can expose it as the lips change shape.
     let has_teeth = teeth.any();
+    let deep = Grid::from_fn(h, w, |y, x| {
+        distance[(y, x)] * if inside[(y, x)] { 1.0 } else { -1.0 }
+    });
+    // The rim is sampled from the same painting as the teeth and the tongue,
+    // which move apart from it. The line against them is hardly thicker than
+    // its antialiasing, so it is lifted off as ink.
+    let lifted = |inner: &Mask, under: bool| {
+        let spans = column_span(inner);
+        let near = Mask::from_fn(h, w, |y, x| {
+            let beyond = |(top, bottom)| if under { y > bottom } else { y < top };
+            deep[(y, x)].abs() < art.line_width + feather && spans[x].is_some_and(beyond)
+        });
+        near.any().then(|| {
+            let paper = median_f32(&light.select(inner));
+            let dark = quantile_f32(&light.select(&near), 0.1);
+            let inked = near.zip(&light, |&near, &light| near && light <= dark);
+            (
+                median_rgb(&rgb.select(&inked)),
+                paper,
+                dark.min(paper - 0.05),
+            )
+        })
+    };
+    let (over_teeth, under_tongue) = (lifted(&teeth, false), lifted(&tongue, true));
     let rim = |lower: bool| {
         let texel = 1.5 / line.run.x;
-        let mut rim = source.clone();
-        fade(&mut rim, |y, x| {
+        Grid::from_fn(h, w, |y, x| {
             let Column {
                 u,
                 upper: top,
@@ -331,19 +369,25 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
             } else {
                 !(below && side < RIM_UNDER_TONGUE - texel)
             };
+            let [r, g, b, alpha] = source[(y, x)];
             if !kept {
-                return 0.0;
+                return [r, g, b, 0.0];
             }
-            let depth = if inside[(y, x)] { 1.0 } else { -1.0 } * distance[(y, x)];
-            let line = if has_teeth && !below {
-                -0.5 * feather
-            } else {
-                art.line_width
+            let depth = deep[(y, x)];
+            let within = |line: f64| 1.0 - smoothstep(0.5 + (depth - line) / (2.0 * feather));
+            let skirt = 1.0 - smoothstep((-depth - feather) / ((SKIRT - 1.0) * feather));
+            let shown = |line: f64| (f64::from(alpha) * within(line) * skirt) as f32;
+            let line = if below { under_tongue } else { over_teeth };
+            let Some((ink, paper, dark)) = line else {
+                return [r, g, b, shown(art.line_width)];
             };
-            let inner = 1.0 - smoothstep(0.5 + (depth - line) / (2.0 * feather));
-            inner * (1.0 - smoothstep((-depth - feather) / ((SKIRT - 1.0) * feather)))
-        });
-        rim
+            let cover = ((paper - light[(y, x)]) / (paper - dark)).clamp(0.0, 1.0);
+            let cover = cover * (alpha * within(art.line_width) as f32);
+            let skin = shown(-0.5 * feather) * (1.0 - cover);
+            let whole = cover + skin;
+            let mix = |ink: f32, own: f32| (ink * cover + own * skin) / whole.max(1e-6);
+            [mix(ink[0], r), mix(ink[1], g), mix(ink[2], b), whole]
+        })
     };
     let blank = || Grid::new(h, w, [0.0; 4]);
     Ok(OpenMouth {
@@ -406,6 +450,7 @@ pub fn mouth(
     let (rows, cols) = points.shape();
     let texel = (canvas.w() / cols as f64).max(canvas.h() / rows as f64);
     let along = |p: &DVec2| (p.x - hole.x0) / span;
+    let across = linspace(0.0, 1.0, LAST + 1);
 
     let line = Line::new(art.open_corners, art.reference_width);
     let (upper, lower) = (Curve::new(&shape.upper), Curve::new(&shape.lower));
@@ -469,6 +514,7 @@ pub fn mouth(
     });
     cavity.zip_apply(&cover, |pixel, &cover| pixel[3] = cover);
     let [left, right] = [line.start.x, line.start.x + line.run.x];
+    let tongue = sample(&open.tongue, &inner);
     // The sheet can end just above the upper teeth. Continue their paint
     // upwards so a broad grin never uncovers the top of that crop.
     let depth =
@@ -476,6 +522,14 @@ pub fn mouth(
     let edge = line.at(0.5, shape.upper[16] + depth(shape)).y;
     let deepest = guides.shapes.iter().map(depth).fold(0.0, f64::max);
     let extend = (line.width * deepest + feather(art) - edge).max(0.0);
+    // The row keeps its shape in every mouth, so it is as wide as a half-open
+    // smile shows it. Narrower mouths cover its ends.
+    let row = column_span(&open.teeth.map(|p| p[3] > 0.5));
+    let row = row.iter().filter(|span| span.is_some()).count() as f64 / line.run.x;
+    let shown = TEETH_SHOWN * fit.mouth_bounds(0.5, 0.0, 1.0).0;
+    let widen = (shown / (row.max(0.1) * fit[MouthName::Open].width)).clamp(1.0, 2.0);
+    let middle = f64::midpoint(left, right);
+    let inner = inner.map(|p| dvec2(middle + (p.x - middle) / widen, p.y));
     let held = inner.map(|p| {
         let y = p.y.max(0.0) + (p.y + extend).min(0.0);
         dvec2(p.x.clamp(left, right), y)
@@ -491,16 +545,21 @@ pub fn mouth(
         let beyond = (left - x).max(x - right) / (TEETH_FADE * line.run.x) + 0.5;
         1.0 - smoothstep(beyond)
     });
-    let tongue = sample(&open.tongue, &inner);
     let lips = rest_lip.map_or_else(
         || drawn_lips(hole, guides, &points),
         |lip| rest_lips(hole, guides, &points, roll, lip),
     );
+    // The line goes with the upper lip, which fades as the rim comes in.
+    let ink = |p: &DVec2| match &hole.seam_ink {
+        Some(below) => interp(along(p), &across, below),
+        None => 0.5 * art.line_width / art.reference_width * span,
+    };
     let half = |name: &str, sign: f64| {
         let mut lips = lips.clone();
         fade(&mut lips, |y, x| {
             let p = points[(y, x)];
-            (1.0 + sign * (hole.seam_y(p.x) - p.y) / texel).clamp(0.0, 1.0)
+            let parts = hole.seam_y(p.x) + ink(&p) + texel;
+            (1.0 + sign * (parts - p.y) / texel).clamp(0.0, 1.0)
         });
         layer(template, &lips, place, name, &[])
     };
@@ -548,8 +607,8 @@ pub fn mouth(
             out.push(layer);
         }
     }
-    let line = hole.seam_y(hole.centre()) - span * guides[MouthName::Closed].upper[16];
-    let [top, bottom] = [shape.upper[16], shape.lower[16]].map(|edge| line + span * factor * edge);
+    let level = hole.chord_y(hole.centre());
+    let [top, bottom] = [shape.upper[16], shape.lower[16]].map(|edge| level + span * factor * edge);
     let stack = Stack::new(stack.world, out);
     mouth_art::tongue_front(stack, roll, hole, Some((top, bottom)))
 }
@@ -752,18 +811,19 @@ mod tests {
         };
         let lip = Rgba8::new(2, 14, [90, 40, 40, 255]);
         let lip = Layer::new("mouth", [3.0, 49.0, 14.0, 2.0], lip);
-        let own = [22738.2, 9744.9, 9744.9, 82832.0];
-        let lower = [51141.5, 22729.6, 22729.6, 144_901.0];
-        let upper = [55830.4, 24813.5, 24813.5, 158_186.0];
-        for (rest, lower, upper) in [(None, own, own), (Some(&lip), lower, upper)] {
+        let own_lower = [3747.1, 1605.9, 1605.9, 13650.0];
+        let own_upper = [37851.6, 16222.1, 16222.1, 137_888.0];
+        let lower = [21369.2, 9497.4, 9497.4, 60546.0];
+        let upper = [82900.6, 36844.7, 36844.7, 234_885.0];
+        for (rest, lower, upper) in [(None, own_lower, own_upper), (Some(&lip), lower, upper)] {
             let stack = Stack::new(dvec2(40.0, 80.0), vec![lip.clone()]);
             let drawn = mouth(stack, &roll, &hole, &guides, rest).unwrap();
             let wanted: [(&str, [f64; 4]); 8] = [
                 ("mouth-cavity", [227_484.1, 97493.2, 97493.2, 828_692.0]),
                 ("mouth-tongue", [127_910.7, 65748.5, 65748.5, 152_417.0]),
-                ("mouth-teeth", [122_645.9, 122_438.0, 122_438.0, 123_521.0]),
-                ("mouth-rim", [6232.6, 3134.8, 3087.8, 20147.0]),
-                ("mouth-rim-lower", [11541.8, 6285.7, 6180.5, 27509.0]),
+                ("mouth-teeth", [172_279.5, 172_081.8, 172_081.8, 173_187.0]),
+                ("mouth-rim", [16077.9, 7263.1, 7226.5, 56508.0]),
+                ("mouth-rim-lower", [6624.8, 3295.5, 3248.4, 21624.0]),
                 ("mouth-lower", lower),
                 (
                     "mouth-tongue-front",
@@ -783,6 +843,10 @@ mod tests {
                     .any(|&[r, g, b, a]| r.min(g).min(b) > 235 && a > 12)
             };
             assert!(white("mouth-teeth") && !white("mouth-rim"));
+            // The line above them stays.
+            let rim = &drawn.get("mouth-rim").unwrap().image;
+            let line = (0..rim.h() / 2).map(|y| rim[(y, rim.w() / 2)]);
+            assert!(line.clone().any(|[r, .., a]| r < 120 && a > 128));
             for (layer, (name, ink)) in drawn.layers.iter().zip(wanted) {
                 let (shape, place) = match name {
                     "mouth-tongue-front" => ((51, 70), [1.618743, 48.844214, 13.967213, 10.171339]),

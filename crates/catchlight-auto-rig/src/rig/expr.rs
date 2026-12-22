@@ -2,7 +2,7 @@ use std::iter;
 
 use glam::{DVec2, dvec2};
 
-use super::expression_guides::MouthShape;
+use super::expression_guides::{Contour, MouthShape};
 use super::frame::{Eye, Roll};
 use super::layers::{Layer, Rect};
 use crate::grid::{Grid, Mask};
@@ -173,6 +173,9 @@ pub struct Hole {
     pub seam: [DVec2; 2],
     pub inset: f64,
     pub seam_curve: Option<Curve>,
+    /// How far the closed line's ink reaches below the seam, by the share of
+    /// the way across.
+    pub seam_ink: Option<Contour>,
     pub reach: Option<f64>,
 }
 
@@ -195,6 +198,7 @@ impl Hole {
             seam,
             inset: 0.0,
             seam_curve: None,
+            seam_ink: None,
             reach: None,
         }
     }
@@ -232,9 +236,21 @@ impl Hole {
     #[must_use]
     pub fn seam_y(&self, x: f64) -> f64 {
         let [a, b] = self.seam;
-        let t = ((x - a.x) / (b.x - a.x).max(1e-6)).clamp(0.0, 1.0);
+        let t = self.across(x);
         let bow = self.seam_curve.as_ref().map_or(0.0, |c| c.at(t));
         a.y + (b.y - a.y) * t + (b.x - a.x) * bow
+    }
+
+    fn across(&self, x: f64) -> f64 {
+        let [a, b] = self.seam;
+        ((x - a.x) / (b.x - a.x).max(1e-6)).clamp(0.0, 1.0)
+    }
+
+    /// Straight from one corner to the other, without the seam's bow.
+    #[must_use]
+    pub fn chord_y(&self, x: f64) -> f64 {
+        let [a, b] = self.seam;
+        a.y + (b.y - a.y) * self.across(x)
     }
 
     #[must_use]
@@ -296,13 +312,8 @@ pub fn mouth_hole(
 }
 
 #[must_use]
-pub fn sheet_hole(
-    ring: Option<&Layer>,
-    roll: &Roll,
-    bounds: &Rect,
-    shape: &MouthShape,
-) -> Option<Hole> {
-    let (xs, ys, alpha) = grid(ring?, roll, &bounds.pad(0.05, 0.0), mouth_step(bounds));
+pub fn lip_ends(ring: &Layer, roll: &Roll, bounds: &Rect) -> Option<[DVec2; 2]> {
+    let (xs, ys, alpha) = grid(ring, roll, &bounds.pad(0.05, 0.0), mouth_step(bounds));
     let end = |column: usize| {
         let rows: Vec<f64> = (0..ys.len())
             .filter(|&row| alpha[(row, column)] >= 0.5)
@@ -315,6 +326,11 @@ pub fn sheet_hole(
     let [a, _, .., b] = ends[..] else {
         return None;
     };
+    Some([a, b])
+}
+
+#[must_use]
+pub fn sheet_hole([a, b]: [DVec2; 2], shape: &MouthShape) -> Hole {
     let span = b.x - a.x;
     let half = span * shape.width / 2.0;
     let left = f64::midpoint(a.x, b.x) - half;
@@ -330,7 +346,7 @@ pub fn sheet_hole(
     };
     let (top, bottom) = (edge(&upper, f64::min), edge(&lower, f64::max));
     let seam = [left, left + 2.0 * half].map(|x| dvec2(x, line(x)));
-    Some(Hole::new(x, top, bottom, seam))
+    Hole::new(x, top, bottom, seam)
 }
 
 const HOLE_INSET: f64 = 1.5;

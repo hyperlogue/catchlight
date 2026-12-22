@@ -11,6 +11,11 @@ use crate::ops::math::{interp, smoothstep};
 
 pub type Contour = [f64; 33];
 
+/// By this opening the lips keep nothing of the closed line.
+const PARTED: f64 = 0.3;
+/// How far a full smile or frown goes past the drawn one.
+const EXPRESSED: f64 = 1.3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouthName {
@@ -153,6 +158,20 @@ impl IndexMut<MouthName> for MouthGuide {
     }
 }
 
+/// An open mouth's smile: it hangs from the line that the closed lips smile
+/// along, and its upper lip loses its arch.
+#[must_use]
+pub fn open_smile(open: &MouthShape, closed: &MouthShape, happy: &MouthShape) -> MouthShape {
+    let line = |i: usize| closed.upper[i] + EXPRESSED * (happy.upper[i] - closed.upper[i]);
+    let shift = |i: usize| (line(i) - open.upper[i]) / EXPRESSED;
+    MouthShape {
+        width: open.width * (happy.width / closed.width).clamp(1.0, 1.25),
+        upper: std::array::from_fn(|i| open.upper[i] + shift(i)),
+        lower: std::array::from_fn(|i| open.lower[i] + shift(i)),
+        teeth_fraction: open.teeth_fraction,
+    }
+}
+
 type Bounds = (f64, Contour, Contour);
 
 fn blend(a: &Bounds, b: &Bounds, weights: [f64; 2]) -> Bounds {
@@ -235,7 +254,7 @@ impl MouthGuide {
             self.mix(Closed, Wide, (opening / 0.2).min(1.0))
         };
         let shaped = blend(&neutral, &target, [1.0 - width.abs(), width.abs()]);
-        if form == 0.0 || opening >= 1.0 {
+        if form == 0.0 {
             return shaped;
         }
         let (closed, half) = if form > 0.0 {
@@ -249,9 +268,44 @@ impl MouthGuide {
             &self.mix(Closed, Half, t),
             [1.0, -1.0],
         );
-        let weight =
-            1.3 * smoothstep(form.abs()) * mouth_expression_strength(opening) * (1.0 - width.abs());
+        let strength = mouth_expression_strength(opening);
+        let mut change = blend(&change, &change, [strength, 0.0]);
+        if form > 0.0 {
+            change = blend(&change, &self.laugh(), [1.0, 1.0 - strength]);
+        }
+        let weight = EXPRESSED * smoothstep(form.abs()) * (1.0 - width.abs());
+        // The corners take half of the bend and the middle the rest.
+        let bend = f64::midpoint(change.1[16], change.2[16]);
+        for y in change.1.iter_mut().chain(&mut change.2) {
+            *y -= 0.5 * bend;
+        }
         blend(&shaped, &change, [1.0, weight])
+    }
+
+    /// What a smile changes in the fully open mouth.
+    fn laugh(&self) -> Bounds {
+        const HUNG: f64 = 0.7;
+        let [closed, happy, open] =
+            [MouthName::Closed, MouthName::ClosedHappy, MouthName::Open].map(|name| &self[name]);
+        let hung = open_smile(open, closed, happy);
+        (
+            HUNG * (hung.width - open.width),
+            std::array::from_fn(|i| HUNG * (hung.upper[i] - open.upper[i])),
+            std::array::from_fn(|i| 0.5 * HUNG * (hung.lower[i] - open.lower[i])),
+        )
+    }
+
+    /// Where the drawn contours' own level stands at each `x`. The seam is the
+    /// character's own closed line. What sets it apart from the drawn closed
+    /// one is gone once the lips have parted.
+    pub fn level<'a>(&self, hole: &'a Hole, opening: f64) -> impl Fn(f64) -> f64 + use<'a> {
+        let closed = Curve::new(&self[MouthName::Closed].upper);
+        let apart = 1.0 - smoothstep(opening / PARTED);
+        move |x| {
+            let chord = hole.chord_y(x);
+            let own = hole.seam_y(x) - hole.span() * closed.at((x - hole.x0) / hole.span());
+            chord + (own - chord) * apart
+        }
     }
 
     #[must_use]
@@ -267,16 +321,16 @@ impl MouthGuide {
         let span = hole.span();
         let (scale, upper, lower) = self.mouth_bounds(opening, width, form);
         let (upper, lower) = (Curve::new(&upper), Curve::new(&lower));
-        let closed = Curve::new(&self[MouthName::Closed].upper);
+        let level = self.level(hole, opening);
         let pose = |p: &DVec2| {
             let u = (p.x - hole.x0) / span;
             let (top, bottom, seam) = hole.edges(p.x);
             let side = smoothstep(((2.0 * u - 1.0).abs() - 0.92) / 0.1);
             let open = opening * (1.0 - (1.0 - opening) * side);
             let source = (seam + (top - seam) * open, seam + (bottom - seam) * open);
-            let closed = closed.at(u);
-            let top = seam + span * (upper.at(u) - closed);
-            let target = (top, (seam + span * (lower.at(u) - closed)).max(top));
+            let level = level(p.x);
+            let top = level + span * upper.at(u);
+            let target = (top, (level + span * lower.at(u)).max(top));
             let y = match lip {
                 None => transfer_y(p.y, source, target),
                 Some(Lip::Upper) => p.y + (target.0 - source.0),
@@ -379,9 +433,51 @@ pub(crate) mod tests {
             close(lower[16], guide[name].lower[16]);
         }
         close(guide.mouth_bounds(0.0, 0.0, 1.0).0, 1.13);
-        close(guide.mouth_bounds(1.0, 0.0, 1.0).0, 1.0);
+        close(guide.mouth_bounds(1.0, 0.0, 1.0).0, 1.091);
+        close(guide.mouth_bounds(1.0, 0.0, -1.0).0, 1.0);
         close(guide.tooth_fraction(0.75, 0.0), 0.25);
         close(guide.tooth_fraction(0.75, 0.5), 0.325);
+    }
+
+    #[test]
+    fn an_open_smile_hangs_from_the_line_of_the_closed_one() {
+        let mut guide = guide();
+        let [closed, happy, half] =
+            [MouthName::Closed, MouthName::ClosedHappy, MouthName::Half].map(|name| &guide[name]);
+        guide[MouthName::HalfHappy] = open_smile(half, closed, happy);
+        let (_, line, _) = guide.mouth_bounds(0.0, 0.0, 1.0);
+        for opening in [0.2, 0.5] {
+            let (_, upper, lower) = guide.mouth_bounds(opening, 0.0, 1.0);
+            let (_, above, below) = guide.mouth_bounds(opening, 0.0, 0.0);
+            for i in 0..33 {
+                close(upper[i] - upper[0], line[i] - line[0]);
+                close(lower[i] - upper[i], below[i] - above[i]);
+            }
+        }
+        let bow = |form| {
+            let (_, upper, _) = guide.mouth_bounds(1.0, 0.0, form);
+            (upper[0], upper[16] - upper[0])
+        };
+        let (still, smiling) = (bow(0.0), bow(1.0));
+        assert!(still.1 < -0.1 && smiling.1 > 0.0, "{still:?} {smiling:?}");
+        assert!(smiling.0 < still.0, "{still:?} {smiling:?}");
+    }
+
+    #[test]
+    fn the_lips_part_along_their_own_line_and_then_take_the_drawn_shape() {
+        let (mut guide, mut hole) = (guide(), hole());
+        guide[MouthName::Closed].upper = std::array::from_fn(|i| 0.02 * (i as f64).sin());
+        guide[MouthName::Closed].lower = guide[MouthName::Closed].upper;
+        let own: Contour =
+            std::array::from_fn(|i| 0.05 * (i as f64 / 32.0 * std::f64::consts::PI).sin());
+        hole.seam_curve = Some(Curve::new(&own));
+        for x in [2.0, 7.0, 13.0] {
+            let own = dvec2(x, hole.seam_y(x));
+            let shut = guide.mouth_pose(&[own], &hole, 0.0, 0.0, 0.0, Some(Lip::Upper))[0];
+            assert!(shut.distance(own) < 1e-9, "{shut} {own}");
+            assert!((own.y - hole.chord_y(x)).abs() > 0.1);
+            close(guide.level(&hole, 0.3)(x), hole.chord_y(x));
+        }
     }
 
     #[test]
