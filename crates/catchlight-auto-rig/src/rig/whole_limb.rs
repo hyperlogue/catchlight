@@ -113,21 +113,20 @@ pub fn separate(
 /// an upper arm or a forearm, a hand with a drawn wrist, or a hand too short
 /// to be an arm is left as it is.
 #[must_use]
-pub fn split_hands(stack: Stack) -> Stack {
+pub fn split_hands(mut stack: Stack) -> Stack {
     let Some(torso) = stack.piece("torso").and_then(|t| t.bbox(SOLID)) else {
         return stack;
     };
-    let mut layers = stack.layers.clone();
     let mut changed = false;
     for side in SIDES {
         let piece = |name: &str| format!("{name}-{side}");
         if stack.piece(&piece("upper-arm")).is_some() || stack.piece(&piece("forearm")).is_some() {
             continue;
         }
-        let Some(at) = layers.iter().position(|l| l.name == piece("hand")) else {
+        let Some(at) = stack.layers.iter().position(|l| l.name == piece("hand")) else {
             continue;
         };
-        let hand = &layers[at];
+        let hand = &stack.layers[at];
         let Some(bounds) = hand.bbox(SOLID) else {
             continue;
         };
@@ -140,11 +139,11 @@ pub fn split_hands(stack: Stack) -> Stack {
         let Some(cuts) = cut(hand, &LIMBS[0], 3, [None; 3]) else {
             continue;
         };
-        replace(&mut layers, at, side, &cuts);
+        replace(&mut stack.layers, at, side, &cuts);
         changed = true;
     }
     if changed {
-        Stack::new(stack.world, layers)
+        Stack::new(stack.world, stack.layers)
     } else {
         stack
     }

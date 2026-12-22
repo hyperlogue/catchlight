@@ -112,8 +112,7 @@ impl Cut {
 /// opens. Paint of one leg that its piece's cut left on the other's piece
 /// then swings with its own leg.
 #[must_use]
-pub fn parted(stack: Stack) -> Stack {
-    let mut layers = stack.layers.clone();
+pub fn parted(mut stack: Stack) -> Stack {
     for kind in ["thigh", "shin", "foot"] {
         let [Some(left), Some(right)] = SIDES.map(|side| stack.piece(&format!("{kind}-{side}")))
         else {
@@ -142,10 +141,15 @@ pub fn parted(stack: Stack) -> Stack {
         if gives_l + gives_r == 0.0 || gives_l > STRAY * has_l || gives_r > STRAY * has_r {
             continue;
         }
-        layers[left.rank] = handed(left, right, keeps(true));
-        layers[right.rank] = handed(right, left, keeps(false));
+        let pair = [
+            (left.rank, handed(left, right, keeps(true))),
+            (right.rank, handed(right, left, keeps(false))),
+        ];
+        for (rank, layer) in pair {
+            stack.layers[rank] = layer;
+        }
     }
-    Stack::new(stack.world, layers)
+    Stack::new(stack.world, stack.layers)
 }
 
 fn crotch(left: &Layer, right: &Layer) -> Option<Cut> {
@@ -291,8 +295,9 @@ const OPAQUE: f64 = 0.99;
 /// a little way under whatever covers it opaquely at rest. Where two cut
 /// pieces part or shear, the lower one then shows instead of a crack.
 #[must_use]
-pub fn underpaint(stack: Stack) -> Stack {
-    let mut layers = stack.layers.clone();
+pub fn underpaint(mut stack: Stack) -> Stack {
+    // All extensions read the same original paint order.
+    let mut replacements = Vec::new();
     for kind in ["thigh", "shin"] {
         for side in SIDES {
             let Some(layer) = stack.piece(&format!("{kind}-{side}")) else {
@@ -302,10 +307,13 @@ pub fn underpaint(stack: Stack) -> Stack {
                 continue;
             }
             let above = &stack.layers[layer.rank + 1..];
-            layers[layer.rank] = extended(layer, above);
+            replacements.push((layer.rank, extended(layer, above)));
         }
     }
-    Stack::new(stack.world, layers)
+    for (rank, layer) in replacements {
+        stack.layers[rank] = layer;
+    }
+    Stack::new(stack.world, stack.layers)
 }
 
 fn extended(layer: &Layer, above: &[Layer]) -> Layer {

@@ -43,6 +43,11 @@ pub fn keys(
         let mut worst = (0.0, [0, 0]);
         for (i, &(a, b, t)) in along.iter().enumerate() {
             for (j, &(c, d, s)) in across.iter().enumerate() {
+                if (i == a && t == 0. || i == b && t == 1.)
+                    && (j == c && s == 0. || j == d && s == 1.)
+                {
+                    continue;
+                }
                 let corner = |row: usize, column: usize| &probes[row * columns + column];
                 let corners = [corner(a, c), corner(b, c), corner(a, d), corner(b, d)];
                 let target = corner(i, j);
@@ -60,8 +65,9 @@ pub fn keys(
         }
         worst
     };
+    let mut current = worst(&keep);
     loop {
-        let (error, at) = worst(&keep);
+        let (error, at) = current;
         if error <= EXACT {
             return keep;
         }
@@ -70,12 +76,14 @@ pub fn keys(
             let mut trial = keep.clone();
             trial[d].insert(slot, at[d]);
             let size = trial[0].len() * trial[1].len();
-            Some((worst(&trial).0, size, trial))
+            let (error, at) = worst(&trial);
+            Some((error, size, at, trial))
         });
         let best = trials.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let Some((_, _, trial)) = best else {
+        let Some((error, _, at, trial)) = best else {
             return keep;
         };
+        current = (error, at);
         keep = trial;
     }
 }

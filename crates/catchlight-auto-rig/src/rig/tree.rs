@@ -125,7 +125,10 @@ impl<'a> Deform<'a> {
 
     #[must_use]
     pub fn sample(&self, points: &[DVec2]) -> (Vec<Axis>, ClmCells<Vec<f32>>) {
-        let mut probes: Vec<Vec<DVec2>> = self.offsets(points).collect();
+        self.sample_offsets(self.offsets(points).collect())
+    }
+
+    fn sample_offsets(&self, mut probes: Vec<Vec<DVec2>>) -> (Vec<Axis>, ClmCells<Vec<f32>>) {
         for offset in probes.iter_mut().flatten() {
             *offset = offset.as_vec2().as_dvec2();
         }
@@ -348,12 +351,23 @@ const PAD: f64 = 0.06;
 const PAD_LEAST: f64 = 3.0;
 
 pub fn place(group: &Group<'_>) -> Result<Placed> {
+    layout(group, None)
+}
+
+type Samples = Vec<(Vec<Axis>, ClmCells<Vec<f32>>)>;
+
+fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<Placed> {
+    // Record groups in the same pre-order that add_group visits them.
+    let slot = samples.as_deref_mut().map(|out| {
+        out.push(Vec::new());
+        out.len() - 1
+    });
     let mut groups = Vec::new();
     let mut bounds = Vec::with_capacity(group.children.len());
     for child in &group.children {
         bounds.push(Some(match child {
             Node::Group(child) => {
-                let placed = place(child)?;
+                let placed = layout(child, samples.as_deref_mut())?;
                 let reach = placed.reach;
                 groups.push(placed);
                 reach
@@ -395,7 +409,28 @@ pub fn place(group: &Group<'_>) -> Result<Placed> {
         }
         Some(points) => guided_lattice(&frame, cols, rows, points, &group.guide_rows),
     };
-    let reach = envelope(&verts, &group.deforms);
+    // When placement keeps the lattice, the same poses define both the
+    // envelope and the final binding. A simplified lattice must be resampled.
+    let reach = if let (Some(out), Some(index), None) = (samples, slot, group.mesh_error) {
+        let mut reach = Rect::of(&verts);
+        for deform in &group.deforms {
+            let offsets = combos(&deform.axes)
+                .into_iter()
+                .map(|values| {
+                    let mut posed = (deform.field)(&verts, &values);
+                    reach = reach.union(&Rect::of(&posed));
+                    for (p, rest) in posed.iter_mut().zip(&verts) {
+                        *p -= *rest;
+                    }
+                    posed
+                })
+                .collect();
+            out[index].push(deform.sample_offsets(offsets));
+        }
+        reach
+    } else {
+        envelope(&verts, &group.deforms)
+    };
     let (verts, tris) = match group.mesh_error.filter(|_| !group.deforms.is_empty()) {
         None => (verts, tris),
         Some(tolerance) => meshing::simplify(
@@ -463,7 +498,9 @@ pub fn flatten(root: &Group<'_>, stack: &Stack) -> Result<Model> {
         z_order: 0.0,
         id: None,
     });
-    model.add_group(root, &place(root)?, 0, stack)?;
+    let mut samples = Vec::new();
+    let placed = layout(root, Some(&mut samples))?;
+    model.add_group(root, &placed, 0, stack, &mut samples.into_iter())?;
     Ok(model)
 }
 
@@ -474,12 +511,15 @@ impl Model {
         }
     }
 
-    fn add_deforms(&mut self, node: usize, points: &[DVec2], deforms: &[Deform<'_>]) {
-        for deform in deforms {
-            for axis in &deform.axes {
+    fn add_deforms(
+        &mut self,
+        node: usize,
+        samples: impl IntoIterator<Item = (Vec<Axis>, ClmCells<Vec<f32>>)>,
+    ) {
+        for (axes, cells) in samples {
+            for axis in &axes {
                 self.note(&axis.param);
             }
-            let (axes, cells) = deform.sample(points);
             self.bindings.push(Binding {
                 node,
                 axes,
@@ -494,6 +534,7 @@ impl Model {
         placed: &Placed,
         parent: usize,
         stack: &Stack,
+        samples: &mut impl Iterator<Item = Samples>,
     ) -> Result<()> {
         let node = self.nodes.len();
         self.nodes.push(clm::Node {
@@ -521,7 +562,12 @@ impl Model {
             )));
         }
         let start = self.bindings.len();
-        self.add_deforms(node, &placed.verts, &group.deforms);
+        let prepared = samples.next().unwrap_or_default();
+        if prepared.is_empty() {
+            self.add_deforms(node, group.deforms.iter().map(|d| d.sample(&placed.verts)));
+        } else {
+            self.add_deforms(node, prepared);
+        }
         if let NodeKind::MeshGroup(mesh) = &mut self.nodes[node].kind {
             compact::trim_hair(group, placed, mesh, &mut self.bindings[start..]);
         }
@@ -530,7 +576,7 @@ impl Model {
             match child {
                 Node::Group(child) => {
                     if let Some(placed) = groups.next() {
-                        self.add_group(child, placed, node, stack)?;
+                        self.add_group(child, placed, node, stack, samples)?;
                     }
                 }
                 Node::Part(part) => self.add_part(part, node, stack),
@@ -571,7 +617,7 @@ impl Model {
             id: None,
         });
         let start = self.bindings.len();
-        self.add_deforms(node, &mesh.verts, &part.deforms);
+        self.add_deforms(node, part.deforms.iter().map(|d| d.sample(&mesh.verts)));
         if layer.tag.starts_with("eye")
             && let NodeKind::Part(eye) = &mut self.nodes[node].kind
         {

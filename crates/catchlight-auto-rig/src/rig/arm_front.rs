@@ -84,7 +84,7 @@ pub fn split<'s>(stack: Stack, seam: impl Fn(&str) -> Option<&'s Seam>) -> (Stac
     let Some(top) = trunk.map(|layer| layer.rank).max() else {
         return (stack, Split::default());
     };
-    let mut layers = stack.layers.clone();
+    let mut replacements = Vec::new();
     let mut above = Vec::new();
     // Each shadow between an arm and the top of the body, with the visible
     // parts it falls on, by side.
@@ -106,7 +106,7 @@ pub fn split<'s>(stack: Stack, seam: impl Fn(&str) -> Option<&'s Seam>) -> (Stac
                 None => shades.push((shade.rank, side, vec![front.name.clone()])),
             }
         }
-        layers[layer.rank] = behind;
+        replacements.push((layer.rank, behind));
         above.push((layer.rank, [reach, front]));
     }
     if above.is_empty() {
@@ -129,6 +129,10 @@ pub fn split<'s>(stack: Stack, seam: impl Fn(&str) -> Option<&'s Seam>) -> (Stac
         })
         .collect();
     let above = above.into_iter().flat_map(|(_, copies)| copies);
+    let mut layers = stack.layers;
+    for (rank, behind) in replacements {
+        layers[rank] = behind;
+    }
     layers.splice(top + 1..top + 1, above.chain(recast));
     (Stack::new(stack.world, layers), split)
 }

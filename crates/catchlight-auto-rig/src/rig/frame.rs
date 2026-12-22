@@ -169,20 +169,41 @@ fn corners(layer: &Layer, roll: &Roll) -> [DVec2; 2] {
     ]
 }
 
-fn outline(
-    stack: &Stack,
-    roll: &Roll,
-    cx: f64,
-    face: &Rect,
-    hair: impl Fn(&str) -> bool,
-    fill: bool,
-) -> Outline {
-    let points: Vec<DVec2> = stack
-        .layers
-        .iter()
-        .filter(|layer| (hair(&layer.tag) && !layer.tag.contains("shadow")) || layer.tag == "face")
-        .flat_map(|layer| roll.solid_points(layer))
-        .collect();
+// Only the two extrema of each aligned scanline contribute to an outline.
+// The crown needs the interior pixels in the central strip too.
+fn silhouette(layer: &Layer, roll: Roll, cx: f64, half_width: f64) -> (Vec<DVec2>, f64) {
+    let [x, y, w, h] = layer.place;
+    let bounds = roll.box_to_aligned(&Rect::new(x, y, x + w, y + h));
+    let low = bounds.y0.floor();
+    let mut rows = vec![(f64::INFINITY, f64::NEG_INFINITY); (bounds.y1.ceil() - low) as usize + 1];
+    let mut crown = f64::INFINITY;
+    let rotation = DVec2::from_angle(-roll.angle);
+    for y in 0..layer.alpha.h() {
+        for (x, &alpha) in layer.alpha.row(y).iter().enumerate() {
+            if alpha < SOLID as f32 {
+                continue;
+            }
+            let point = layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+            let p = rotation.rotate(point - roll.pivot) + roll.pivot;
+            let row = &mut rows[(p.y.round_ties_even() - low) as usize];
+            row.0 = row.0.min(p.x);
+            row.1 = row.1.max(p.x);
+            if (p.x - cx).abs() < half_width {
+                crown = crown.min(p.y);
+            }
+        }
+    }
+    let mut points = Vec::new();
+    for (i, (left, right)) in rows.into_iter().enumerate() {
+        if left <= right {
+            let y = low + i as f64;
+            points.extend([dvec2(left, y), dvec2(right, y)]);
+        }
+    }
+    (points, crown)
+}
+
+fn outline(points: &[DVec2], cx: f64, face: &Rect, fill: bool) -> Outline {
     if points.is_empty() {
         return Outline {
             ys: vec![face.y0, face.y1],
@@ -191,7 +212,7 @@ fn outline(
         };
     }
     let row = |y: f64| y.round_ties_even() as i64;
-    let bounds = Rect::of(&points);
+    let bounds = Rect::of(points);
     let (low, high) = (row(bounds.y0), row(bounds.y1));
     let count = (high - low) as usize + 1;
     let mut left = vec![0.0_f64; count];
@@ -332,15 +353,36 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
     let cy = (eye_centre.y + (mouth_y - eye_centre.y) * 0.38)
         .clamp(face.y0 + face.h() * 0.3, face.y0 + face.h() * 0.62);
 
-    let crown_y = stack
+    let layers: Vec<_> = stack
         .layers
         .iter()
-        .filter(|layer| layer.tag.contains("hair") && !layer.tag.contains("shadow"))
-        .flat_map(|layer| roll.solid_points(layer))
-        .filter(|p| (p.x - cx).abs() < 0.3 * face.w() / 2.0)
-        .map(|p| p.y)
-        .reduce(f64::min)
-        .unwrap_or_else(|| face.y0 - 0.4 * face.h());
+        .filter(|l| l.tag == "face" || (l.tag.contains("hair") && !l.tag.contains("shadow")))
+        .collect();
+    let rows = crate::ops::par::map(&layers, |l| silhouette(l, roll, cx, 0.3 * face.w() / 2.0));
+    let mut points = Vec::new();
+    let mut front = Vec::new();
+    let mut back = Vec::new();
+    let mut crown_y = f64::INFINITY;
+    for (layer, (outline, crown)) in layers.iter().zip(rows) {
+        if layer.tag == "face" {
+            points.extend(outline);
+        } else {
+            crown_y = crown_y.min(crown);
+            if layer.tag.contains("back") {
+                back.extend(outline);
+            } else {
+                front.extend(outline);
+            }
+        }
+    }
+    if !crown_y.is_finite() {
+        crown_y = face.y0 - 0.4 * face.h();
+    }
+    let head_outline = outline(&points, cx, &face, true);
+    points.extend(front);
+    let front_outline = outline(&points, cx, &face, false);
+    points.extend(back);
+    let outline = outline(&points, cx, &face, false);
 
     let torso = stack.bbox(&["topwear"]);
     let shoulder_y = torso.map_or_else(|| face0.y1 + face0.h() * 0.2, |torso| torso.y0);
@@ -355,7 +397,6 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         (None, None) => shoulder_y + face0.h() * 1.5,
     };
 
-    let head_outline = outline(stack, &roll, cx, &face, |_| false, true);
     let across = |y: f64| head_outline.half(true, y) + head_outline.half(false, y);
     let jaw_y = head_outline
         .ys
@@ -378,15 +419,8 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         mouth_y,
         chin_y: face.y1,
         crown_y: crown_y.min(face.y0),
-        outline: outline(stack, &roll, cx, &face, |tag| tag.contains("hair"), false),
-        front_outline: outline(
-            stack,
-            &roll,
-            cx,
-            &face,
-            |tag| tag.contains("hair") && !tag.contains("back"),
-            false,
-        ),
+        outline,
+        front_outline,
         head_outline,
         jaw_y,
         jaw,
@@ -411,6 +445,33 @@ pub(crate) mod tests {
     fn layer(name: &str, place: Place) -> Layer {
         let size = (place[3] as usize, place[2] as usize);
         Layer::new(name, place, Rgba8::new(size.0, size.1, [90, 80, 70, 255]))
+    }
+
+    #[test]
+    fn scanlines_match_every_painted_pixel_after_rotation() {
+        let mut lock = layer("hair", [-3., 5., 21., 32.]);
+        let roll = Roll {
+            angle: -0.35,
+            pivot: dvec2(3., 8.),
+        };
+        for y in 2..9 {
+            lock.alpha.row_mut(y).fill(0.);
+        }
+        let points = roll.solid_points(&lock);
+        let crown = points
+            .iter()
+            .filter(|p| (p.x - 4.).abs() < 2.)
+            .map(|p| p.y)
+            .fold(f64::INFINITY, f64::min);
+        let (edges, top) = silhouette(&lock, roll, 4., 2.);
+        let face = Rect::new(0., 0., 8., 15.);
+        assert_eq!(top, crown);
+        for fill in [false, true] {
+            assert_eq!(
+                outline(&points, 4., &face, fill),
+                outline(&edges, 4., &face, fill)
+            );
+        }
     }
 
     pub fn portrait() -> Stack {

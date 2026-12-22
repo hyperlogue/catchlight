@@ -193,22 +193,22 @@ impl<T> Grid<T> {
     #[must_use]
     pub fn bounds_where(&self, keep: impl Fn(&T) -> bool) -> Option<Window> {
         let mut found: Option<Window> = None;
-        for (y, x, value) in self.cells() {
-            if keep(value) {
-                found = Some(found.map_or(
-                    Window {
-                        y0: y,
-                        y1: y + 1,
-                        x0: x,
-                        x1: x + 1,
-                    },
-                    |b| Window {
-                        y0: b.y0.min(y),
-                        y1: b.y1.max(y + 1),
-                        x0: b.x0.min(x),
-                        x1: b.x1.max(x + 1),
-                    },
-                ));
+        for y in 0..self.h {
+            let row = self.row(y);
+            if let Some(x0) = row.iter().position(&keep) {
+                let x1 = row[x0 + 1..]
+                    .iter()
+                    .rposition(&keep)
+                    .map_or(x0 + 1, |x| x0 + x + 2);
+                let bounds = found.get_or_insert(Window {
+                    y0: y,
+                    y1: y + 1,
+                    x0,
+                    x1,
+                });
+                bounds.x0 = bounds.x0.min(x0);
+                bounds.x1 = bounds.x1.max(x1);
+                bounds.y1 = y + 1;
             }
         }
         found

@@ -241,17 +241,21 @@ impl Layer {
     #[must_use]
     pub fn solid_points(&self, threshold: f64) -> Vec<DVec2> {
         let threshold = threshold as f32;
-        self.alpha
-            .cells()
-            .filter(|&(_, _, &alpha)| alpha >= threshold)
-            .map(|(y, x, _)| self.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)))
-            .collect()
+        let mut points = Vec::new();
+        for y in 0..self.alpha.h() {
+            for (x, &alpha) in self.alpha.row(y).iter().enumerate() {
+                if alpha >= threshold {
+                    points.push(self.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)));
+                }
+            }
+        }
+        points
     }
 
     #[must_use]
     pub fn bbox(&self, threshold: f64) -> Option<Rect> {
         let threshold = threshold as f32;
-        let window = self.alpha.map(|&alpha| alpha >= threshold).bounds()?;
+        let window = self.alpha.bounds_where(|&alpha| alpha >= threshold)?;
         let a = self.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
         let b = self.to_canvas(dvec2(window.x1 as f64, window.y1 as f64));
         Some(Rect::new(a.x, a.y, b.x, b.y))

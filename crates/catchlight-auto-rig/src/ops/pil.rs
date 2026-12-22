@@ -402,7 +402,7 @@ pub fn encode_png(image: &Rgba8) -> Result<Vec<u8>> {
 
 pub fn encode_small_png(image: &Rgba8) -> Result<Vec<u8>> {
     encode(image, |out| {
-        PngEncoder::new_with_quality(out, CompressionType::Best, FilterType::Adaptive)
+        PngEncoder::new_with_quality(out, CompressionType::Fast, FilterType::Adaptive)
     })
 }
 
