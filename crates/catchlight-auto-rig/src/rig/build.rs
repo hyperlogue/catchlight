@@ -714,12 +714,13 @@ fn with_eye_art(
     }
 }
 
-const LIDS: [(&str, f64, f64, bool); 5] = [
+const LIDS: [(&str, f64, f64, bool); 6] = [
     ("eye-aperture", 0.0, 1.0, false),
     ("eyelash", 0.88, 1.0, false),
     ("eyelash-shadow", 0.88, 1.0, true),
     ("eyelash-bottom", 1.0, 0.6, true),
     ("eyelid-crease", 1.0, 0.35, true),
+    ("eye-corner", 0.88, 1.0, true),
 ];
 const CLOSED_ART: [(&str, &str); 2] = [
     ("eyelash", "eyelash-closed"),
