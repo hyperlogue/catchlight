@@ -49,7 +49,8 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
     let maps = Maps::read(stack, index, &back, a);
     let long = rests_on_body(stack, a);
     let hem = if long { f64::INFINITY } else { maps.hem(a) };
-    let added = maps.added(a, hem);
+    let (under_head, under_body) = par::join(|| maps.under_head(a, hem), || maps.under_body(long));
+    let added = under_head.zip(&under_body, |a, b| a.max(*b));
     let kept = maps.kept(a, hem);
     let tones = tones(stack, index, &back, &maps);
     let (image, removed) = painted(stack, index, &back, &maps, &added, &kept, tones.as_ref());
@@ -234,20 +235,43 @@ impl Maps {
         self.body.and_not(&self.hair.or(&self.head))
     }
 
-    /// How sure it is that there is hair behind the body, `hair` cells from
-    /// any in view. A lean slides the body off it, and what comes out where
-    /// none is in view was never there.
-    fn known(&self, at: (usize, usize), hair: f64) -> f64 {
-        smoothstep((self.depth[at] - hair) / (0.1 * CELLS) + 0.5)
+    /// Where to paint more back hair behind the body, if the hair in view
+    /// stops at its edge.
+    fn under_body(&self, long: bool) -> Grid<f64> {
+        let behind = self.behind();
+        let (h, w) = behind.shape();
+        let shown = self.in_view(2.0);
+        let seam = dilate(&shown, &square(3), 1).and(&behind);
+        let goes_on = seam.and(&self.back).points().len();
+        if 2 * goes_on >= seam.points().len() {
+            return Grid::new(h, w, 0.0);
+        }
+        let tips = shown.points().last().map_or(0.0, |&(y, _)| y as f64);
+        let hair = sample::distance(&self.hair.or(&shown).not());
+        let [from_tips, from_locks] =
+            [shown, self.in_view(4.0)].map(|from| through(&behind, &from));
+        Grid::from_fn(h, w, |y, x| {
+            let at = (y, x);
+            if !behind[at] {
+                return 0.0;
+            }
+            let near = |far: f64, lap: f64| smoothstep((lap - far / CELLS) / 0.04);
+            let above = smoothstep((tips - y as f64) / (0.4 * CELLS));
+            let lock = if long {
+                near(from_locks[at], LAP_LONG) * above
+            } else {
+                0.0
+            };
+            // Not nearer to the background than to the hair.
+            let known = smoothstep((self.depth[at] - hair[at]) / (0.1 * CELLS) + 0.5);
+            near(from_tips[at], LAP).max(lock) * known
+        })
     }
 
-    /// Where to paint more back hair: under the edges of hair and skin, as
+    /// Where to paint more back hair under the edges of hair and skin, as
     /// far as the two slide apart.
-    fn added(&self, a: &Anchors, hem: f64) -> Grid<f64> {
-        let long = hem.is_infinite();
+    fn under_head(&self, a: &Anchors, hem: f64) -> Grid<f64> {
         let skin = self.head.or(&self.body);
-        let behind = self.behind();
-        let [from_tips, from_locks] = [2.0, 4.0].map(|out| through(&behind, &self.in_view(out)));
         let hidden = self.hair.or(&self.head);
         let (h, w) = hidden.shape();
         let locks = dilate(&self.hair.and_not(&skin), &square(3), 1);
@@ -257,15 +281,6 @@ impl Maps {
         let [top, bottom] = [a.eye_y - 0.5 * a.ry, a.chin_y + 1.1 * a.rx];
         Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
-            if behind[at] {
-                let near = |far: f64, lap: f64| smoothstep((lap - far / CELLS) / 0.04);
-                let lock = if long {
-                    near(from_locks[at], LAP_LONG)
-                } else {
-                    0.0
-                };
-                return near(from_tips[at], LAP).max(lock) * self.known(at, hair[at]);
-            }
             if !hidden[at] {
                 return 0.0;
             }
@@ -293,18 +308,20 @@ impl Maps {
             Grid::new(h, w, f64::INFINITY)
         };
         let behind = self.behind();
-        let hair = sample::distance(&self.hair.or(&locks).not());
         Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
+            // Long hair swings out from behind the body.
+            if behind[at] && long {
+                return 1.0;
+            }
             let root = 1.0 - smoothstep(from[at] / (ROOT * CELLS) - 1.0);
-            let known = if !behind[at] {
-                smoothstep((hem - self.aligned(a, at).y) / (0.05 * a.rx))
-            } else if long {
-                self.known(at, hair[at])
-            } else {
+            let above = smoothstep((hem - self.aligned(a, at).y) / (0.05 * a.rx));
+            let copy = if behind[at] {
                 0.0
+            } else {
+                self.inside(at) * above
             };
-            root.max(self.inside(at).min(known))
+            root.max(copy)
         })
     }
 }
@@ -584,6 +601,82 @@ mod tests {
         multiplied.layers.last_mut().unwrap().blend = Blend::Multiply;
         let after = fitted(&multiplied);
         assert_eq!(at(&after, "back hair", 106.0, 130.0), 0.0);
+    }
+
+    /// The portrait with hair behind it that comes out past both sides of a
+    /// wide chest, whole or stopped at the chest's edge.
+    fn long_haired(whole: bool) -> Stack {
+        let hair = Rgba8::from_fn(300, 240, |y, x| {
+            let beside = !(40..200).contains(&x);
+            if whole || beside || y < 150 {
+                REAR
+            } else {
+                [0; 4]
+            }
+        });
+        let rear = Layer::new("back hair", [30.0, 20.0, 240.0, 300.0], hair);
+        let front = Layer::new(
+            "front hair",
+            [90.0, 35.0, 120.0, 20.0],
+            Rgba8::new(20, 120, LOCK),
+        );
+        let mut stack = portrait(rear, front);
+        for layer in &mut stack.layers {
+            if layer.tag == "topwear" {
+                *layer = Layer::new(
+                    "torso",
+                    [70.0, 170.0, 160.0, 200.0],
+                    Rgba8::new(200, 160, [9, 9, 9, 255]),
+                );
+            }
+        }
+        Stack::new(stack.world, stack.layers)
+    }
+
+    #[test]
+    fn long_hair_goes_on_behind_the_body_where_it_stops_and_stays_whole_where_not() {
+        let cut = long_haired(false);
+        assert!(rests_on_body(&cut, &frame::measure(&cut).unwrap()));
+        let after = fitted(&cut);
+        for x in [75.0, 224.0] {
+            assert_eq!(at(&cut, "back hair", x, 230.0), 0.0);
+            assert_eq!(at(&after, "back hair", x, 230.0), 1.0);
+        }
+        assert_eq!(at(&after, "back hair", 150.0, 280.0), 0.0);
+        same_at_rest(&cut, &after);
+
+        let whole = long_haired(true);
+        let after = fitted(&whole);
+        for x in [75.0, 150.0, 224.0] {
+            assert_eq!(at(&after, "back hair", x, 280.0), 1.0);
+        }
+    }
+
+    #[test]
+    fn hair_that_only_the_body_hides_goes_with_a_bob() {
+        let hair = Rgba8::from_fn(300, 150, |_, _| REAR);
+        let rear = Layer::new("back hair", [75.0, 20.0, 150.0, 300.0], hair);
+        let front = Layer::new(
+            "front hair",
+            [90.0, 35.0, 120.0, 20.0],
+            Rgba8::new(20, 120, LOCK),
+        );
+        let mut stack = portrait(rear, front);
+        for layer in &mut stack.layers {
+            if layer.tag == "topwear" {
+                *layer = Layer::new(
+                    "torso",
+                    [60.0, 170.0, 180.0, 200.0],
+                    Rgba8::new(200, 180, [9, 9, 9, 255]),
+                );
+            }
+        }
+        let bob = Stack::new(stack.world, stack.layers);
+        assert!(!rests_on_body(&bob, &frame::measure(&bob).unwrap()));
+        let after = fitted(&bob);
+        assert_eq!(at(&bob, "back hair", 150.0, 280.0), 1.0);
+        assert_eq!(at(&after, "back hair", 150.0, 280.0), 0.0);
+        same_at_rest(&bob, &after);
     }
 
     #[test]
