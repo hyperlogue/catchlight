@@ -2746,8 +2746,8 @@ mod tests {
         };
         let free = swung(&Maps::default());
         let held = swung(&Maps::resolve(&BTreeMap::new(), &rig, &file));
-        assert!(free[0] > 10.0 && held[0] < 1.0, "{free:?} {held:?}");
-        assert!(held[1] > 0.6 * free[1], "{free:?} {held:?}");
+        assert!(free[0] > 5.0 && held[0] < 0.5, "{free:?} {held:?}");
+        assert!(held[1] > 0.7 * free[1], "{free:?} {held:?}");
     }
 
     #[test]

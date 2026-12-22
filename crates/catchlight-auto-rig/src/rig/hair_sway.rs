@@ -336,8 +336,9 @@ pub struct Hair {
     mapped: Vec<bool>,
     /// The height below which the piece lies against the body.
     lies_below: Option<f64>,
-    /// How much of its swing each of the group's vertices loses to the head.
-    still: Vec<f64>,
+    /// How much of its swing the head, and any folds, leave each of the
+    /// group's vertices.
+    free: Vec<f64>,
 }
 
 impl Hair {
@@ -406,7 +407,7 @@ impl Hair {
         let tris = mesh(model, group)?.tris;
         let ties = Ties::new(points, &tris, &mask, (origin, step), face.w());
         let lies_below = maps.lies_below.filter(|_| piece == HairPiece::Back);
-        let still = points.iter().map(|&p| maps.still(piece, p)).collect();
+        let free = points.iter().map(|&p| 1.0 - maps.still(piece, p)).collect();
         if let Some(rest) = lies_below {
             // Swing it as if it ended there.
             for y in 0..mask.h() {
@@ -470,7 +471,7 @@ impl Hair {
             held,
             mapped,
             lies_below,
-            still,
+            free,
         }))
     }
 
@@ -651,7 +652,7 @@ impl Hair {
             let lying = self
                 .lies_below
                 .map_or(0.0, |rest| smoothstep((rest - p.y) / (LYING * scalp.h())));
-            let hold = hold * (1.0 - 0.7 * lying) * (1.0 - self.still[i]);
+            let hold = hold * (1.0 - 0.7 * lying) * self.free[i];
             // Where a sway map is trusted, it alone decides what is held.
             *share *= sway
                 .as_ref()
@@ -741,7 +742,8 @@ impl Hair {
 type Spots = BTreeSet<(NodeId, usize)>;
 
 impl Hair {
-    /// Hold the sheet together where it folds.
+    /// Hold the sheet together where it folds, and swing it less around there.
+    /// A fold that stays limits how far the whole piece swings.
     fn stiffen(&mut self, model: &Model, spots: &Spots) -> Result<()> {
         let mut folds = Vec::new();
         for part in &self.parts {
@@ -756,6 +758,11 @@ impl Hair {
             folds.extend(own.iter().map(middle));
         }
         if !folds.is_empty() {
+            for (free, p) in self.free.iter_mut().zip(&self.world[&self.group]) {
+                let near = folds.iter().map(|fold| fold.distance(*p));
+                let near = near.fold(f64::MAX, f64::min) / (EASE_REACH * self.face_width);
+                *free *= 1.0 - EASE * (1.0 - smoothstep(near));
+            }
             self.ties.stiffen(&folds);
             let shares = self.layout.shares(&self.world[&self.group]);
             self.shares = self.ties.even(&shares);
@@ -978,7 +985,12 @@ fn unused(maps: &Maps) {
 
 /// How often to hold a sheet together where it folds before letting the
 /// whole piece swing less.
-const STIFFENINGS: usize = 3;
+const STIFFENINGS: usize = 4;
+
+/// How much less hair swings at a fold after each of them, and how far around
+/// it, in face widths.
+const EASE: f64 = 0.3;
+const EASE_REACH: f64 = 0.35;
 
 pub(crate) struct Calibration {
     candidate: Model,
@@ -1630,6 +1642,27 @@ mod tests {
             .unwrap();
         assert!(!motion_fit::any_squeezed(&folds));
         assert!(hair_responses(&model).len() > 2);
+    }
+
+    #[test]
+    fn hair_swings_less_around_a_fold_and_as_before_elsewhere() {
+        let model = back_hair().unwrap();
+        let mut hair = survey(&model, &Maps::default()).unwrap().remove(0);
+        let part = hair.parts[0].clone();
+        let triangle = mesh(&model, &part).unwrap().tris[0];
+        let fold = triangle.map(|i| hair.world[&part][i]).iter().sum::<DVec2>() / 3.0;
+        for round in 1..3 {
+            hair.stiffen(&model, &Spots::from([(part.clone(), 0)]))
+                .unwrap();
+            let free = hair.world[&hair.group].iter().zip(&hair.free);
+            let (near, far): (Vec<_>, Vec<_>) =
+                free.partition(|(p, _)| p.distance(fold) < EASE_REACH * hair.face_width);
+            assert!(!near.is_empty() && far.len() > near.len());
+            assert!(near.iter().all(|(_, free)| **free < 1.0));
+            assert!(far.iter().all(|(_, free)| **free == 1.0));
+            let least = near.iter().map(|(_, free)| **free).fold(1.0, f64::min);
+            assert!(least >= (1.0 - EASE).powi(round), "{least}");
+        }
     }
 
     #[test]

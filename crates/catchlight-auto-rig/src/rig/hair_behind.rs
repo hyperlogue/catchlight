@@ -33,17 +33,22 @@ const SOFT: f64 = 0.05;
 /// jaw and the back of the head move apart by up to a third of one, which
 /// takes this much hair to even out.
 const HOLD: f64 = 0.8;
-/// How far from where the head cut it hair swings less, in face radii. Any
-/// nearer, and a swing toward the head squeezes the hair in between.
-const STILL: f64 = 1.0;
+/// How far from where the head cut it hair does not swing at all, and over how
+/// much more it comes to swing freely, in face radii. Any nearer, and a swing
+/// toward the head squeezes the hair in between.
+const STILL: f64 = 0.12;
+const FREE: f64 = 0.8;
+/// How many times sooner that is above and below, where hair only shears.
+const SHEAR: usize = 2;
 
 /// The share of the hair at each place that hangs behind the head.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Behind {
     share: Grid<f64>,
-    /// How far each cell lies from hair that was cut along the jaw, and along
-    /// the jaw or an ear, in face radii.
+    /// How far each cell lies from hair that was cut along the jaw, in face
+    /// radii.
     jaw: Grid<f64>,
+    /// The same for the jaw or an ear, with heights counted [`SHEAR`] times.
     head: Grid<f64>,
     /// How far each cell lies from any paint, in cells.
     bare: Grid<f64>,
@@ -118,20 +123,24 @@ impl Behind {
         });
         let share = gaussian(&behind.to_gray(), SOFT * a.rx * scale).map(|&v| f64::from(v));
         let unit = a.rx * scale;
-        // How far each cell lies from hair that was cut along such skin.
-        let beside = |fits: &dyn Fn(&Layer) -> bool| {
+        // How far each cell lies from hair that was cut along such skin, with
+        // heights counted `tall` times.
+        let beside = |tall: usize, fits: &dyn Fn(&Layer) -> bool| {
             let skin = sample::distance(&cover(fits).and_not(&hair).not());
             let cut = Mask::from_fn(shape.0, shape.1, |y, x| {
                 behind[(y, x)] && hair[(y, x)] && skin[(y, x)] <= CUT
             });
-            if cut.any() {
-                sample::distance(&cut.not()).map(|&far| far / unit)
-            } else {
-                Grid::new(shape.0, shape.1, f64::MAX)
+            if !cut.any() {
+                return Grid::new(shape.0, shape.1, f64::MAX);
             }
+            let bare = Mask::from_fn(shape.0 * tall, shape.1, |y, x| !cut[(y / tall, x)]);
+            let far = sample::distance(&bare);
+            Grid::from_fn(shape.0, shape.1, |y, x| {
+                far[(y * tall + tall / 2, x)] / unit
+            })
         };
-        let jaw = beside(&|l| l.tag == "face");
-        let head = beside(&|l| l.tag == "face" || l.tag.starts_with("ears"));
+        let jaw = beside(1, &|l| l.tag == "face");
+        let head = beside(SHEAR, &|l| l.tag == "face" || l.tag.starts_with("ears"));
         (area > 0.01).then(|| Self {
             share,
             jaw,
@@ -158,7 +167,7 @@ impl Behind {
     /// How much of its swing the hair at `p` loses: all of it where the head
     /// cut it, so that it does not swing over the face.
     pub fn still(&self, p: DVec2) -> f64 {
-        1.0 - smoothstep(self.away(&self.head, p) / STILL)
+        1.0 - smoothstep((self.away(&self.head, p) - STILL) / FREE)
     }
 
     /// A distance at `p`, which grows on outside the cells.
@@ -329,12 +338,17 @@ mod tests {
         for y in [100.0, 130.0, 160.0] {
             assert_eq!(behind.hold(&a, dvec2(212.0, y)), 0.0);
         }
-        let down = [111.0, 125.0, 140.0, 155.0, 170.0].map(|y| behind.still(dvec2(206.0, y)));
-        assert!(down[0] > 0.95 && down[4] == 0.0, "{down:?}");
+        let at = |x: f64, y: f64| behind.still(dvec2(206.0 + x, 111.0 + y));
+        let down = [0.0, 6.0, 12.0, 18.0, 24.0].map(|y| at(0.0, y));
+        assert!(down[0] == 1.0 && down[4] < 0.01, "{down:?}");
         assert!(down.is_sorted_by(|a, b| a > b), "{down:?}");
-        // The same goes for what lies outside the layer.
-        assert!(behind.still(dvec2(229.0, 111.0)) > 0.5);
-        assert!(behind.still(dvec2(255.0, 111.0)) < 0.01);
+        // To the sides it reaches twice as far, also outside the layer.
+        for side in [-1.0, 1.0] {
+            let aside = [6.0, 12.0, 24.0, 36.0, 48.0].map(|x| at(side * x, 0.0));
+            assert!(aside[0] > 0.99 && aside[4] < 0.01, "{aside:?}");
+            assert!(aside.is_sorted_by(|a, b| a > b), "{aside:?}");
+            assert!((aside[2] - down[2]).abs() < 0.05, "{aside:?} {down:?}");
+        }
     }
 
     #[test]
