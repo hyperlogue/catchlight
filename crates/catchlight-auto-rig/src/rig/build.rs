@@ -1731,6 +1731,9 @@ impl<'a> Builder<'a> {
                 }
                 hair += rig.correction(Follow::Hair, p, yaw, pitch);
                 if piece != HairPiece::Back {
+                    // The temple of a turning head draws back, and what lies
+                    // on it comes along.
+                    hair.x += rig.temple(p, yaw) * smoothstep((1.5 - side) / 0.5);
                     let pin = held(a.roll.to_canvas(p));
                     return if pin > 0.0 {
                         p + hair.lerp(rig.shell(p, yaw, pitch), pin)
@@ -3573,6 +3576,13 @@ mod tests {
         let stack = crate::rig::layers::with_side_face(character());
         let rig = Rig::new(&stack, None).unwrap();
         let a = &rig.anchors;
+        let builder = Builder {
+            rig: &rig,
+            a,
+            tuning: &rig.tuning,
+            stack: &rig.stack,
+            claimed: BTreeSet::new(),
+        };
         for side in [-1.0, 1.0] {
             let eye = dvec2(a.cx + side * a.rx, a.eye_y);
             let inset = |yaw| -side * rig.temple(eye, yaw);
@@ -3583,6 +3593,14 @@ mod tests {
                 let edge = eye + dvec2(0.0, dy * a.rx);
                 assert!(rig.temple(edge, side).abs() < inset(side) * 0.25);
             }
+            // A strand on the temple comes along, one well below it does not.
+            let front = builder.hair_follow(HairPiece::Front, |_| 0.0);
+            let lock = |dy: f64| {
+                let p = a.roll.to_canvas(eye + dvec2(0.0, dy * a.rx));
+                (front.field)(&[p], &[side * HEAD_YAW.max, 0.0])[0] - p
+            };
+            let drawn = -side * (lock(0.0) - lock(0.8)).x;
+            assert!((drawn - inset(side)).abs() < 0.05 * inset(side));
             let shift = |follow| rig.correction(follow, eye, side, 0.0);
             assert_eq!(shift(Follow::Shell), shift(Follow::Ball));
             assert_eq!(shift(Follow::Feature(Feature::Eye)), DVec2::ZERO);
