@@ -7,6 +7,7 @@ use super::layers::{Layer, Rect, SOLID, Stack, onto};
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::Blend;
 use crate::ops::label::label;
+use crate::ops::morph::{dilate, square};
 
 /// Moves the pieces of each ear found in the face and the neck to its own
 /// layer, and leaves the neck out of it.
@@ -280,6 +281,10 @@ fn absorb(layer: &mut Layer, piece: &Layer, over: bool) {
         layer.place,
         layer.image.shape(),
     );
+    let gap = (scale / piece.texels_per_unit()).max_element().ceil() as usize;
+    let around = |paint: Mask| dilate(&paint, &square(3), gap);
+    let join = around(layer.image.map(|pixel| pixel[3] > 0))
+        .and(&around(paint.map(|paint| paint[3] >= 1.0 / 510.0)));
     layer.image = Rgba8::from_fn(layer.image.h(), layer.image.w(), |y, x| {
         let ([r, g, b, alpha], own) = (paint[(y, x)], layer.image[(y, x)]);
         if alpha < 1.0 / 510.0 {
@@ -300,7 +305,32 @@ fn absorb(layer: &mut Layer, piece: &Layer, over: bool) {
             (total * 255.0).round() as u8,
         ]
     });
+    close(&mut layer.image, &join, gap);
     layer.alpha = layer.image.alpha_unit();
+}
+
+/// Fills the dips in coverage no wider than `gap`, along rows and columns.
+/// The edges of coarser pieces fade in past the cut they should meet at.
+fn close(image: &mut Rgba8, within: &Mask, gap: usize) {
+    let (h, w) = image.shape();
+    for (down, right) in [(0, 1), (1, 0)] {
+        let alpha = image.map(|pixel| pixel[3]);
+        let ahead = |(y, x): (usize, usize), steps: usize| {
+            let at = (y + down * steps, x + right * steps);
+            let at = (
+                at.0.checked_sub(down * gap)?,
+                at.1.checked_sub(right * gap)?,
+            );
+            (at.0 < h && at.1 < w).then(|| alpha[at])
+        };
+        for at in within.points() {
+            if alpha[at] == 0 {
+                continue;
+            }
+            let most = |run: usize| (run..=run + gap).filter_map(|k| ahead(at, k)).max();
+            image[at][3] = (0..=gap).filter_map(most).min().unwrap_or(0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -310,6 +340,38 @@ mod tests {
     const SKIN: [u8; 4] = [240, 200, 180, 255];
     const SHADE: [u8; 4] = [200, 150, 130, 255];
     const PINK: [u8; 4] = [250, 170, 170, 255];
+
+    #[test]
+    fn a_piece_joins_its_ear_without_a_line_or_a_bump() {
+        let band = |rows: std::ops::Range<usize>, columns: std::ops::Range<usize>| {
+            move |y: usize, x: usize| {
+                if rows.contains(&y) && columns.contains(&x) {
+                    PINK
+                } else {
+                    [0; 4]
+                }
+            }
+        };
+        // Cut off at a column, and twice as fine as the face and the neck.
+        let mut ear = Layer::new(
+            "ears-l",
+            [0.0, 0.0, 12.0, 12.0],
+            Rgba8::from_fn(24, 24, band(6..18, 8..24)),
+        );
+        for (name, rows) in [("face", 3..6), ("neck", 6..9)] {
+            let tip = Rgba8::from_fn(12, 24, band(rows, 12..20));
+            let tip = Layer::new(name, [0.0, 0.0, 24.0, 12.0], tip);
+            absorb(&mut ear, &tip, name == "face");
+        }
+        for x in 9..38 {
+            for y in 7..17 {
+                assert_eq!(ear.image[(y, x)], PINK, "{x} {y}");
+            }
+            for y in [4, 19] {
+                assert_eq!(ear.image[(y, x)][3], 0, "{x} {y}");
+            }
+        }
+    }
 
     fn stack(neck_has_ear: bool) -> Stack {
         let face = Rgba8::from_fn(100, 160, |y, x| match (y, x) {
