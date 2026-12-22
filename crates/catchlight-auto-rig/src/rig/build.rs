@@ -1628,7 +1628,14 @@ impl<'a> Builder<'a> {
         let (mut children, mut turns) = if guided {
             // Members can share a spring chain, but two overlapping pieces
             // may sit at different depths at the same canvas coordinate.
-            let by_depth = |member| self.by_depth(member, follow.clone(), cells).into();
+            let (mut under, members): (Vec<_>, Vec<_>) = members
+                .into_iter()
+                .partition(|member| member.layer.continued().is_some());
+            let by_depth = |member: Part<'a>| {
+                let own = |part: &mut Part<'_>| part.layer.continued() == Some(&member.layer.name);
+                let below = under.extract_if(.., own).collect();
+                self.by_depth(member, below, follow.clone(), cells).into()
+            };
             (members.into_iter().map(by_depth).collect(), Vec::new())
         } else {
             (nodes(members), vec![follow])
@@ -1754,9 +1761,15 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Turns one layer by its depth map, and by `follow` where the map
-    /// leaves it open.
-    fn by_depth(&self, member: Part<'a>, follow: Deform<'a>, cells: (usize, usize)) -> Group<'a> {
+    /// Turns one layer and what carries it on `below` by its depth map, and
+    /// by `follow` where the map leaves it open.
+    fn by_depth(
+        &self,
+        member: Part<'a>,
+        below: Vec<Part<'a>>,
+        follow: Deform<'a>,
+        cells: (usize, usize),
+    ) -> Group<'a> {
         let (rig, a) = (self.rig, self.a);
         let layer = member.layer;
         let mut turn = follow.clone();
@@ -1783,7 +1796,7 @@ impl<'a> Builder<'a> {
             format!("{} Depth", layer.name),
             [turn],
             resolution,
-            vec![member.into()],
+            nodes(below.into_iter().chain([member]).collect()),
         )
     }
 
@@ -1954,7 +1967,7 @@ impl<'a> Builder<'a> {
             });
             let mapped = |part: &Part| self.rig.hair_depth.contains_key(&part.layer.name);
             let group = if headwear.iter().any(mapped) {
-                let by_depth = |part| self.by_depth(part, turned.clone(), (8, 10)).into();
+                let by_depth = |part| self.by_depth(part, vec![], turned.clone(), (8, 10)).into();
                 let layers = headwear.into_iter().map(by_depth).collect();
                 Group::new("Headwear", Vec::new(), (8, 10), layers)
             } else {
@@ -2630,6 +2643,43 @@ mod tests {
             assert!(apart.length() < 3.5, "{turn} {at:?}");
             assert!(at[0].distance(probes[0]) > 1.0, "{turn} {at:?}");
         }
+    }
+
+    #[test]
+    fn hair_carried_on_out_of_sight_turns_with_its_lock() {
+        use crate::rig::layers::UNDER;
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+
+        let mut stack = portrait();
+        let lock = Rgba8::from_fn(130, 140, |y, x| match (y, x) {
+            (0..40, _) | (40..125, 116..140) => [45, 30, 25, 255],
+            _ => [0; 4],
+        });
+        let mut under = solid(&format!("front hair{UNDER}"), [180., 130., 60., 60.]);
+        under.tag = "hair-shadow".into();
+        stack.layers.push(under);
+        stack
+            .layers
+            .push(Layer::new("front hair", [80., 30., 140., 130.], lock));
+        let stack = Stack::new(stack.world, stack.layers);
+        let mut rig = Rig::new(&stack, None).unwrap();
+        rig.find_hanging_hair();
+        assert!(rig.hair_depth.contains_key("front hair"));
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let parts = ["front-hair", "front-hair-under"].map(|id| NodeId::new(id).unwrap());
+        let rest = geometry(&model, &[], &parts).unwrap();
+        let yaw = ParamId::new("head_yaw").unwrap();
+        let ends = [-30., 30.].map(|turn| {
+            let posed = geometry(&model, &[(&yaw, turn)], &parts).unwrap();
+            let [lock, under] = parts.each_ref().map(|id| {
+                let tris = mesh(&model, id).unwrap().tris;
+                bind(&rest[id], &tris, &[dvec2(55., 55.)]).evaluate(&posed[id])[0].unwrap()
+            });
+            assert!(lock.distance(under) < 0.3, "{lock} {under}");
+            lock
+        });
+        assert!(ends[0].distance(ends[1]) > 1.0, "{ends:?}");
     }
 
     #[test]

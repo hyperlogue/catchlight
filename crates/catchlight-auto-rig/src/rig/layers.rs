@@ -87,6 +87,9 @@ impl Rect {
 
 pub const SOLID: f64 = 0.35;
 
+/// Ends the name of a hidden part that carries a layer's paint on.
+pub const UNDER: &str = " under";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HairPiece {
     Front,
@@ -109,7 +112,7 @@ impl HairPiece {
 
     #[must_use]
     pub fn of(layer: &Layer) -> Option<Self> {
-        match layer.name.as_str() {
+        match layer.continued().unwrap_or(&layer.name) {
             "fringe" => Some(Self::Fringe),
             "ponytail" => Some(Self::Ponytail),
             "side-hair-l" => Some(Self::Left),
@@ -179,6 +182,12 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// The layer whose paint this one carries on out of sight.
+    #[must_use]
+    pub fn continued(&self) -> Option<&str> {
+        self.name.strip_suffix(UNDER)
+    }
+
     #[must_use]
     pub fn new(name: impl Into<String>, place: Place, image: Rgba8) -> Self {
         let name = name.into();
@@ -435,7 +444,9 @@ pub(crate) fn with_head_guide(
     }
     if let Some(a) = &anchors {
         super::hair_backing::fit(&mut stack, a);
+        super::hair_backing::carry_on(&mut stack, a);
     }
+    let face_at = stack.position("face").unwrap_or(face_at);
     let face = &stack.layers[face_at];
     let sx = face.texels_per_unit().x;
     let face_alpha = face.image.alpha_unit();

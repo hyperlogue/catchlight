@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
-use super::layers::{HairPiece, Layer, Rect, Stack, onto};
+use super::layers::{HairPiece, Layer, Rect, Stack, UNDER, onto};
 use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{Blend, MAX_SIDE, Place};
 use crate::ops::color::luma;
@@ -41,6 +41,8 @@ const ROOT: f64 = 0.15;
 const LAP: f64 = 0.08;
 /// The same for the locks of long hair, which come out again below.
 const LAP_LONG: f64 = 0.4;
+/// Half the width of the cracks a cut can leave between hair and body.
+const CRACK: f64 = 0.008;
 
 pub fn fit(stack: &mut Stack, a: &Anchors) {
     let Some(index) = stack.position("back hair") else {
@@ -79,6 +81,118 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
         back.alpha = back.image.alpha_unit();
         back.place = frame.place;
     }
+}
+
+/// Front hair is often cut along the body it hangs behind, and would open a
+/// gap beside it as it swings. It goes on behind the body in parts of their
+/// own, which move with it.
+pub fn carry_on(stack: &mut Stack, a: &Anchors) {
+    let Some(index) = stack.position("back hair") else {
+        return;
+    };
+    let locks: Vec<_> = over(stack, index)
+        .filter(|l| hair_in_front(l) && !l.tag.contains("shadow"))
+        .collect();
+    let under: Vec<_> = locks
+        .into_iter()
+        .filter_map(|lock| carried_on(stack, index, lock, a))
+        .collect();
+    if !under.is_empty() {
+        let mut layers = std::mem::take(&mut stack.layers);
+        layers.splice(index + 1..=index, under);
+        *stack = Stack::new(stack.world, layers);
+    }
+}
+
+fn carried_on(stack: &Stack, index: usize, lock: &Layer, a: &Anchors) -> Option<Layer> {
+    let [x, y, w, h] = lock.place;
+    let from = (dvec2(x, y) - LAP_LONG * a.rx).max(DVec2::ZERO);
+    let to = (dvec2(x + w, y + h) + LAP_LONG * a.rx).min(stack.world);
+    let place = [from.x, from.y, to.x - from.x, to.y - from.y];
+    let maps = Maps::read(stack, index, place, a);
+    let added = maps.beside_body(lock, a)?;
+    let tones = tones(stack, index, &maps)?;
+    let seam = widest(&added);
+    let found = seam.map(|&share| share > 0.0).bounds()?;
+    let corner = from + dvec2(found.x0 as f64, found.y0 as f64) / maps.scale;
+    let texels = lock.texels_per_unit().min(DVec2::splat(2.0));
+    let size = dvec2(found.w() as f64, found.h() as f64) / maps.scale;
+    let shape = (size * texels).ceil();
+    let size = shape / texels;
+    let others = covers(stack, index).filter(|l| !hair_in_front(l));
+    let (head, body) = others.partition(|l| of_head(l));
+    let sight = Sight {
+        own: lock,
+        head,
+        body,
+        crack: CRACK * a.rx,
+    };
+    let paint = Grid::par_from_fn(shape.y as usize, shape.x as usize, |y, x| {
+        let p = corner + dvec2(x as f64 + 0.5, y as f64 + 0.5) / texels;
+        let share = maps.at(&seam, p);
+        if share * 255.0 < 0.5 {
+            return [0; 4];
+        }
+        let alpha = share * sight.hides(p).max(sight.cracked(p));
+        let cell = (p - maps.origin) * maps.scale - 0.5;
+        let [r, g, b] = sample::at_rgb(&tones, cell.y, cell.x, Edge::Nearest);
+        [r, g, b, 255.0 * alpha].map(|v| v.round() as u8)
+    });
+    let mut under = Layer::new(
+        format!("{}{UNDER}", lock.name),
+        [corner.x, corner.y, size.x, size.y],
+        paint,
+    );
+    under.tag = "hair-shadow".to_owned();
+    Some(under)
+}
+
+/// Each cell's most among itself and its neighbours, for the soft pixels
+/// along a cut.
+fn widest(added: &Grid<f64>) -> Grid<f64> {
+    let (h, w) = added.shape();
+    let near = |v: usize, n: usize| v.saturating_sub(1)..(v + 2).min(n);
+    Grid::from_fn(h, w, |y, x| {
+        let around = near(y, h).flat_map(|y| near(x, w).map(move |x| (y, x)));
+        around.map(|at| added[at]).fold(0.0, f64::max)
+    })
+}
+
+/// What new paint beside a layer hides under.
+struct Sight<'a> {
+    own: &'a Layer,
+    head: Vec<&'a Layer>,
+    body: Vec<&'a Layer>,
+    /// How far from both sides a crack between them can lie, in pixels.
+    crack: f64,
+}
+
+impl Sight<'_> {
+    /// How well new paint hides at `p`.
+    fn hides(&self, p: DVec2) -> f64 {
+        // Where hair and cover share an edge, little else shows already.
+        let own = self.own.sample(p);
+        let bare = bare(&self.head, p) * bare(&self.body, p);
+        smoothstep((0.04 + 0.8 * own - bare * (1.0 - own)) / 0.03) * smoothstep((1.0 - bare) / 0.07)
+    }
+
+    /// Whether `p` lies in a crack between the layer and the body.
+    fn cracked(&self, p: DVec2) -> f64 {
+        let (mut most, mut least) = (0.0f64, 1.0f64);
+        for y in -2..=2 {
+            for x in -2..=2 {
+                let p = p + dvec2(f64::from(x), f64::from(y)) * (0.5 * self.crack);
+                most = most.max(self.own.sample(p));
+                least = least.min(bare(&self.body, p));
+            }
+        }
+        smoothstep((most.min(1.0 - least) - 0.5) / 0.25)
+    }
+}
+
+/// How much of `p` the layers leave open.
+fn bare(layers: &[&Layer], p: DVec2) -> f64 {
+    layers.iter().map(|layer| 1.0 - layer.sample(p)).product()
 }
 
 /// Whether hair in view reaches so far below the shoulders that it rests on
@@ -139,6 +253,11 @@ fn hair_in_front(layer: &Layer) -> bool {
 /// The skin that turns with the head, and the neck under it.
 fn of_head(layer: &Layer) -> bool {
     matches!(layer.tag.as_str(), "face" | "ears" | "neck") || layer.tag.starts_with("ears-")
+}
+
+/// The solid layers over the back hair, but for headwear.
+fn covers(stack: &Stack, index: usize) -> impl Iterator<Item = &Layer> {
+    over(stack, index).filter(|layer| layer.tag != "headwear")
 }
 
 /// The solid layers painted over the back hair.
@@ -240,14 +359,16 @@ impl Frame {
         tones: Option<&Grid<[f64; 3]>>,
     ) -> (Option<Rgba8>, Option<Grid<[f32; 4]>>) {
         let image = &stack.layers[index].image;
-        let covers: Vec<_> = over(stack, index).filter(|l| l.tag != "headwear").collect();
+        let (head, body) = covers(stack, index).partition(|l| hair_in_front(l) || of_head(l));
+        let sight = Sight {
+            own: &stack.layers[index],
+            head,
+            body,
+            crack: CRACK * CELLS / maps.scale,
+        };
         let (step, [top, _, left, _]) = (self.texel(), self.pads);
         // The soft pixels of the cut belong with the paint beside them.
-        let seam = Grid::from_fn(added.h(), added.w(), |y, x| {
-            let near = |v: usize, n: usize| v.saturating_sub(1)..(v + 2).min(n);
-            let around = near(y, added.h()).flat_map(|y| near(x, added.w()).map(move |x| (y, x)));
-            around.map(|at| added[at]).fold(0.0, f64::max)
-        });
+        let seam = widest(added);
         let own = |y: usize, x: usize| {
             let (y, x) = (y.wrapping_sub(top), x.wrapping_sub(left));
             let within = y < image.h() && x < image.w();
@@ -273,16 +394,13 @@ impl Frame {
             let Some(tones) = tones else {
                 return (pixel, lost);
             };
-            let share = maps.at(if pixel[3] > 0 { &seam } else { added }, p);
-            if share * 255.0 < 0.5 || pixel[3] == 255 {
+            let near = maps.at(&seam, p);
+            if near * 255.0 < 0.5 || pixel[3] == 255 {
                 return (pixel, lost);
             }
-            let bare: f64 = covers.iter().map(|l| 1.0 - l.sample(p)).product();
             let own = f64::from(pixel[3]) / 255.0;
-            // Where hair and cover share an edge, little else shows already.
-            let hidden = smoothstep((0.04 + 0.8 * own - bare * (1.0 - own)) / 0.03)
-                * smoothstep((1.0 - bare) / 0.07);
-            let under = (1.0 - own) * share * hidden;
+            let share = if own > 0.0 { near } else { maps.at(added, p) };
+            let under = (1.0 - own) * (share * sight.hides(p)).max(near * sight.cracked(p));
             if under * 255.0 < 0.5 {
                 return (pixel, lost);
             }
@@ -315,6 +433,9 @@ struct Maps {
     hair: Mask,
     head: Mask,
     body: Mask,
+    /// Where only the body hides the back hair, and the cracks a cut can
+    /// leave along it.
+    behind: Mask,
     /// How deep inside the figure's outline each cell lies, in cells.
     depth: Grid<f64>,
 }
@@ -344,6 +465,9 @@ impl Maps {
         let head = merged(&of_head);
         let body = merged(&|l| !hair_in_front(l) && !of_head(l) && l.tag != "headwear");
         let back = solid(&stack.layers[index]);
+        let beside = |mask: &Mask| dilate(mask, &square(3), 1);
+        let crack = beside(&hair.or(&back)).and(&beside(&body)).and_not(&back);
+        let behind = body.or(&crack).and_not(&hair.or(&head));
         let open = hair.or(&head).or(&body).or(&back).not();
         let depth = if open.any() {
             let slit = SLIT * CELLS;
@@ -359,6 +483,7 @@ impl Maps {
             hair,
             head,
             body,
+            behind,
             depth,
         }
     }
@@ -371,6 +496,12 @@ impl Maps {
     // Hair ends in a clean edge, so the paint does too.
     fn inside(&self, at: (usize, usize)) -> f64 {
         smoothstep((self.depth[at] / CELLS - INSET) / 0.05 + 0.5)
+    }
+
+    /// Whether a cell lies nearer to the hair, `far` cells off, than to the
+    /// background.
+    fn known(&self, at: (usize, usize), far: f64) -> f64 {
+        smoothstep((self.depth[at] - far) / (0.025 * CELLS) + 0.5)
     }
 
     /// The middle of a cell, aligned to the head's tilt.
@@ -399,26 +530,20 @@ impl Maps {
         dilate(&locks, &square(3), out as usize + 1).and(&shown)
     }
 
-    /// The cells where only the body hides the back hair.
-    fn behind(&self) -> Mask {
-        self.body.and_not(&self.hair.or(&self.head))
-    }
-
     /// Where to paint more back hair behind the body, if the hair in view
     /// stops at its edge.
     fn under_body(&self, long: bool) -> Grid<f64> {
-        let behind = self.behind();
+        let behind = &self.behind;
         let (h, w) = behind.shape();
         let shown = self.in_view(2.0);
-        let seam = dilate(&shown, &square(3), 1).and(&behind);
+        let seam = dilate(&shown, &square(3), 1).and(behind);
         let goes_on = seam.and(&self.back).points().len();
         if 2 * goes_on >= seam.points().len() {
             return Grid::new(h, w, 0.0);
         }
         let tips = shown.points().last().map_or(0.0, |&(y, _)| y as f64);
         let hair = sample::distance(&self.hair.or(&shown).not());
-        let [from_tips, from_locks] =
-            [shown, self.in_view(4.0)].map(|from| through(&behind, &from));
+        let [from_tips, from_locks] = [shown, self.in_view(4.0)].map(|from| through(behind, &from));
         Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
             if !behind[at] {
@@ -432,10 +557,47 @@ impl Maps {
             } else {
                 0.0
             };
-            // Not nearer to the background than to the hair.
-            let known = smoothstep((self.depth[at] - hair[at]) / (0.1 * CELLS) + 0.5);
-            near(from_tips[at], LAP, 0.04).max(lock) * known
+            near(from_tips[at], LAP, 0.04).max(lock) * self.known(at, hair[at])
         })
+    }
+
+    /// Where a lock of front hair that was cut along the body goes on behind
+    /// it, if it was.
+    fn beside_body(&self, lock: &Layer, a: &Anchors) -> Option<Grid<f64>> {
+        let behind = &self.behind;
+        let (h, w) = behind.shape();
+        let cover = self.head.or(&self.body);
+        let shown = Mask::from_fn(h, w, |y, x| {
+            let p = self.origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) / self.scale;
+            !cover[(y, x)] && lock.sample(p) > 0.5
+        });
+        let far = sample::distance(&cover.not()).map(|&far| far >= 2.0);
+        let locks = dilate(&far.and(&shown), &square(3), 3).and(&shown);
+        // A lock that passes in front of the body is whole.
+        let within = sample::distance(&cover).map(|&deep| deep > 3.0);
+        let passing = dilate(&self.hair.and(&within), &square(3), 5);
+        let seam = dilate(&locks, &square(3), 1).and(behind);
+        let cut = seam.and_not(&passing);
+        if (cut.points().len() as f64) < 0.3 * CELLS {
+            return None;
+        }
+        let side = |at| usize::from(self.aligned(a, at).x > a.axis);
+        let mut tips = [0.0; 2];
+        for at in cut.points() {
+            tips[side(at)] = at.0 as f64;
+        }
+        let from = through(behind, &cut);
+        let hair = sample::distance(&self.hair.not());
+        Some(Grid::from_fn(h, w, |y, x| {
+            let at = (y, x);
+            if !behind[at] {
+                return 0.0;
+            }
+            let taper = smoothstep((tips[side(at)] - y as f64) / (0.6 * CELLS));
+            let near = smoothstep((LAP_LONG * taper - from[at] / CELLS) / 0.025);
+            // A lock can leave the body's edge for a little and come back.
+            near * self.known(at, hair[at] - 0.08 * CELLS)
+        }))
     }
 
     /// Where to paint more back hair under the edges of hair and skin, as
@@ -479,7 +641,7 @@ impl Maps {
         } else {
             Grid::new(h, w, f64::INFINITY)
         };
-        let behind = self.behind();
+        let behind = &self.behind;
         Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
             // Long hair swings out from behind the body.
@@ -524,7 +686,7 @@ fn through(within: &Mask, starts: &Mask) -> Grid<f64> {
 /// Gives the paint taken off the back hair to the layer whose soft edge it
 /// showed through, so the drawing at rest stays as it was.
 fn hand_over(stack: &mut Stack, index: usize, place: Place, removed: &Grid<[f32; 4]>) {
-    let covers = || over(stack, index).filter(|l| l.tag != "headwear");
+    let covers = || covers(stack, index);
     let given = par::map(&covers().collect::<Vec<_>>(), |layer| {
         let Some((window, within)) = layer.window(place) else {
             return (layer.rank, Vec::new());
@@ -796,6 +958,76 @@ mod tests {
         let widths = [240.0, 300.0, 310.0].map(width);
         assert!(widths[0] > widths[1] && widths[1] > widths[2], "{widths:?}");
         same_at_rest(&cut, &after);
+    }
+
+    /// `stack` with a plain top that fills `place`.
+    fn dressed(mut stack: Stack, place: Place) -> Stack {
+        let top = Rgba8::new(place[3] as usize, place[2] as usize, [9, 9, 9, 255]);
+        for layer in &mut stack.layers {
+            if matches!(layer.name.as_str(), "topwear" | "torso") {
+                *layer = Layer::new("torso", place, top.clone());
+            }
+        }
+        Stack::new(stack.world, stack.layers)
+    }
+
+    #[test]
+    fn a_crack_between_hair_and_body_closes_and_a_gap_does_not() {
+        let hair = Layer::new(
+            "back hair",
+            [0.0, 0.0, 20.0, 20.0],
+            Rgba8::new(20, 20, REAR),
+        );
+        for (left, closes) in [(22.0, 1.0), (30.0, 0.0)] {
+            let body = Layer::new("torso", [left, 0.0, 20.0, 20.0], Rgba8::new(20, 20, REAR));
+            let sight = Sight {
+                own: &hair,
+                head: Vec::new(),
+                body: vec![&body],
+                crack: 1.5,
+            };
+            let p = dvec2(21.0, 10.0);
+            assert_eq!([sight.hides(p), sight.cracked(p)], [0.0, closes]);
+            // Beside the body alone.
+            assert_eq!(sight.cracked(dvec2(left + 21.0, 10.0)), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_lock_cut_along_the_body_goes_on_behind_it_unless_it_passes_in_front() {
+        let carried = |wide: usize| {
+            let hair = Rgba8::from_fn(
+                300,
+                240,
+                |y, x| {
+                    if y < 20 || x < wide { LOCK } else { [0; 4] }
+                },
+            );
+            let rear = Rgba8::new(150, 78, REAR);
+            let rear = Layer::new("back hair", [111.0, 25.0, 78.0, 150.0], rear);
+            let front = Layer::new("front hair", [30.0, 35.0, 240.0, 300.0], hair);
+            let before = dressed(portrait(rear, front), [70.0, 170.0, 160.0, 200.0]);
+            let mut after = before.clone();
+            carry_on(&mut after, &frame::measure(&before).unwrap());
+            same_at_rest(&before, &after);
+            after
+        };
+        let cut = carried(40);
+        let mut layers = cut.layers.iter();
+        let under = layers.find(|layer| layer.continued() == Some("front hair"));
+        let under = under.unwrap();
+        assert_eq!(under.rank, cut.position("back hair").unwrap() + 1);
+        assert!(under.sample(dvec2(74.5, 230.5)) > 0.95);
+        for (x, y) in [(150.5, 230.5), (74.5, 345.5)] {
+            assert!(under.sample(dvec2(x, y)) < 0.05, "{x} {y}");
+        }
+        let passing = carried(80);
+        assert!(
+            passing
+                .layers
+                .iter()
+                .all(|layer| layer.continued().is_none())
+        );
     }
 
     #[test]

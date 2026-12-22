@@ -10,7 +10,7 @@ use glam::{DMat2, DVec2, dvec2};
 
 use super::hair_regions::{self, Chain, Guide, Layer, Link, Section};
 use super::hair_ties::Ties;
-use super::layers::{HairPiece, Rect};
+use super::layers::{HairPiece, Rect, UNDER};
 use super::motion_fit;
 use super::parts::PartMesh;
 use super::sway_map::Maps;
@@ -161,7 +161,7 @@ fn parts_under(model: &Model, group: &NodeId) -> Vec<NodeId> {
 fn is_paint(model: &Model, part: &NodeId) -> bool {
     model.node(part).is_some_and(|node| {
         let name = node.properties.name.as_str();
-        !name.to_lowercase().contains("shadow") && !name.ends_with(" under")
+        !name.to_lowercase().contains("shadow") && !name.ends_with(UNDER)
     })
 }
 
