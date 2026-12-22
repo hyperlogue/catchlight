@@ -398,7 +398,7 @@ impl Character {
         timing.stage("preparation");
         let file = document(&rig)?;
         let mut timing = crate::Timings::start();
-        let maps = Maps::resolve(&self.hair_sway, &rig.stack, &rig.anchors, &file);
+        let maps = Maps::resolve(&self.hair_sway, &rig, &file);
         let mut model = Model::from_clm_file(&file)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
         timing.stage("model loading and mouth fit");

@@ -44,13 +44,43 @@ pub fn gather(stack: &mut Stack) {
             }
         }
     }
+    for tag in ["ears-r", "ears-l"] {
+        if let Some(at) = plain(stack, tag) {
+            let chips = chips(stack, at);
+            clear(&mut stack.layers[at], &chips);
+        }
+    }
 }
 
 fn plain(stack: &Stack, tag: &str) -> Option<usize> {
-    stack.position(tag).filter(|&at| {
-        let layer = &stack.layers[at];
-        layer.opacity == 1.0 && layer.blend == Blend::Normal && layer.masks.is_empty()
-    })
+    stack
+        .position(tag)
+        .filter(|&at| is_plain(&stack.layers[at]))
+}
+
+fn is_plain(layer: &Layer) -> bool {
+    layer.opacity == 1.0 && layer.blend == Blend::Normal && layer.masks.is_empty()
+}
+
+/// Small pieces of an ear's layer that hang on to nothing and that the
+/// drawing hides. They were cut from what lies beside the ear.
+fn chips(stack: &Stack, at: usize) -> Mask {
+    let ear = &stack.layers[at];
+    let labels = label(&ear.alpha.map(|&alpha| alpha > 0.0), true);
+    let areas = labels.areas();
+    let largest = areas.iter().copied().max().unwrap_or(0);
+    let small = |k: usize| 10 * areas[k - 1] < largest;
+    let covers = stack.layers[at + 1..]
+        .iter()
+        .filter(|layer| is_plain(layer));
+    let covers: Vec<_> = covers.collect();
+    let shown = Mask::from_fn(ear.image.h(), ear.image.w(), |y, x| {
+        let k = labels.map[(y, x)] as usize;
+        let p = ear.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        k > 0 && small(k) && covers.iter().all(|cover| cover.sample(p) < 0.9)
+    });
+    let shown = labels.counts(&shown);
+    labels.mask_where(|k| small(k) && 20 * shown[k - 1] < areas[k - 1])
 }
 
 fn clear(layer: &mut Layer, mask: &Mask) {
@@ -324,6 +354,30 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_chip_beside_an_ear_goes_only_if_the_drawing_hides_it() {
+        let ear = Rgba8::from_fn(60, 40, |y, x| match (y, x) {
+            (20..60, 10..40) => PINK,
+            (0..8, 0..8) => SHADE,
+            _ => [0; 4],
+        });
+        let lock = |alpha| Rgba8::new(10, 10, [90, 50, 40, alpha]);
+        let kept = |alpha| {
+            let mut stack = Stack::new(
+                dvec2(400.0, 400.0),
+                vec![
+                    Layer::new("ears-l", [160.0, 130.0, 40.0, 60.0], ear.clone()),
+                    Layer::new("front hair", [159.0, 129.0, 10.0, 10.0], lock(alpha)),
+                ],
+            );
+            let chips = chips(&stack, 0);
+            clear(&mut stack.layers[0], &chips);
+            [(4, 4), (30, 20)].map(|at| stack.layers[0].image[at][3] > 0)
+        };
+        assert_eq!(kept(255), [false, true]);
+        assert_eq!(kept(0), [true, true]);
     }
 
     #[test]

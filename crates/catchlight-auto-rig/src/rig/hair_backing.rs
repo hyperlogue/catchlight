@@ -31,6 +31,9 @@ const INSET: f64 = 0.2;
 const THIN: f64 = 0.1;
 /// Slits between strands up to twice this wide do not count as the outline.
 const SLIT: f64 = 0.12;
+/// How far hair in view goes on, at any height, under the piece it was cut
+/// along.
+const CUT: f64 = 0.2;
 /// How much of its own hidden root a lock in view keeps.
 const ROOT: f64 = 0.15;
 /// How far hair in view goes on behind the body. Any more would show past
@@ -434,6 +437,7 @@ impl Maps {
         let locks = dilate(&self.hair.and_not(&skin), &square(3), 1);
         let starts = self.back.or(&skin.and_not(&self.hair).and(&locks));
         let along = through(&hidden, &starts);
+        let cut = through(&hidden, &self.in_view(1.0));
         let (hair, skin) = par::join(|| sample::distance(&self.hair), || sample::distance(&skin));
         let [top, bottom] = [a.eye_y - 0.5 * a.ry, a.chin_y + 1.1 * a.rx];
         Grid::from_fn(h, w, |y, x| {
@@ -449,7 +453,8 @@ impl Maps {
             let half =
                 smoothstep((deep - along[at] / CELLS) / 0.05) * smoothstep((deep - THIN) / 0.05);
             let above = smoothstep((hem - height) / (0.05 * a.rx));
-            smoothstep((1.0 - away) / 0.15) * self.inside(at).max(half) * smoothstep(ends) * above
+            let ends = smoothstep(ends).max(smoothstep((CUT - cut[at] / CELLS) / 0.05));
+            smoothstep((1.0 - away) / 0.15) * self.inside(at).max(half) * ends * above
         })
     }
 

@@ -257,6 +257,9 @@ const NOD: f64 = 12.0;
 const PAST_TURN: f64 = 8.0;
 const PAST_NOD: f64 = 5.0;
 const LEAST: f64 = 0.4;
+/// How much of the angle it is drawn at such a head may add to a full turn or
+/// nod the other way, to get past the middle.
+const BACK: f64 = 0.35;
 /// Heads drawn this far from a pose, in degrees, give its silhouette about a
 /// third as much as one at the pose.
 const BLEND: f64 = 10.0;
@@ -443,7 +446,8 @@ impl Travel {
     fn toward(&self, home: &Home, node: Pose) -> (Pose, [f64; 2]) {
         let go = |sign: f64, from: f64, full: f64, past: f64| {
             let room = full + past.to_radians() - sign * from;
-            sign * (room / full).clamp(LEAST, 1.0)
+            let most = 1.0 + BACK * (-sign * from).max(0.0) / full;
+            sign * (room / full).clamp(LEAST, most)
         };
         let full = if node.pitch >= 0.0 {
             self.up
@@ -758,14 +762,14 @@ mod tests {
     }
 
     #[test]
-    fn a_head_drawn_turned_goes_less_far_on_that_way() {
+    fn a_head_drawn_turned_goes_less_far_on_that_way_and_farther_back() {
         let read = reading([-29.0, 0.0, 31.0], (-21.0, 1.0));
         let yaw = |node: f64| {
             let views = read.views.iter().filter(|view| view.node.yaw == node);
             views.map(|view| view.pose.yaw).next().unwrap()
         };
         assert!((-0.7..-0.4).contains(&yaw(-1.0)), "{}", yaw(-1.0));
-        assert_eq!(yaw(1.0), 1.0);
+        assert!((1.2..1.3).contains(&yaw(1.0)), "{}", yaw(1.0));
     }
 
     #[test]

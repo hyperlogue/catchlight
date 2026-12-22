@@ -133,6 +133,18 @@ fn blush_fade<'a>(layer: &Layer) -> Fade<'a> {
 
 /// How much of the head's turn or nod the slider plays, for a share tuning
 /// where 0 is unset.
+/// Maps -1..1 onto `-low..high`, 0 staying 0. A head drawn turned goes less
+/// far on that way: the pace changes gradually over the middle of the range,
+/// so it neither jumps at rest nor stalls at the near end.
+fn eased(v: f64, [low, high]: [f64; 2]) -> f64 {
+    const HALF: f64 = 0.5;
+    let more = (high - low) / (1.0 - 0.5 * HALF);
+    let slow = low - 0.25 * HALF * more;
+    let ramp = (v + HALF).clamp(0.0, 2.0 * HALF);
+    let past = (v - HALF).max(0.0);
+    slow * v + more * (ramp * ramp / (4.0 * HALF) - 0.25 * HALF + past)
+}
+
 fn played(share: f64) -> f64 {
     if share == 0.0 { 1.0 } else { share }
 }
@@ -152,6 +164,9 @@ pub struct Rig {
     neck_lean_override: bool,
     pub(crate) cast: crate::headgraph::shadow::Cast,
     pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
+    /// The row below which the back hair lies against the body, in the
+    /// head's frame.
+    pub(crate) hair_rest: Option<f64>,
     arms: arm_front::Split,
 }
 
@@ -213,6 +228,7 @@ impl Rig {
                 .flatten()
                 .map(|(&side, eye)| (side, eye.samples))
                 .collect(),
+            hair_rest: super::hair_backing::lies_below(&stack, &anchors),
             stack,
             anchors,
             tuning,
@@ -434,15 +450,12 @@ impl Rig {
     }
 
     /// The turn and nod that sliders at `keys` play, in shares of the full
-    /// ones. A head drawn turned goes less far on that way, so one curve
-    /// joins both ends without a change of pace at rest.
+    /// ones.
     fn angles(&self, keys: &[f64]) -> (f64, f64) {
         let [turn, nod] = self.track.as_ref().map_or([[1.0; 2]; 2], Track::reach);
-        let bent =
-            |v: f64, [low, high]: [f64; 2]| v * (f64::midpoint(high, low) + 0.5 * (high - low) * v);
         (
-            self.travel.x * bent(keys[0] / HEAD_YAW.max, turn),
-            self.travel.y * bent(keys[1] / HEAD_PITCH.max, nod),
+            self.travel.x * eased(keys[0] / HEAD_YAW.max, turn),
+            self.travel.y * eased(keys[1] / HEAD_PITCH.max, nod),
         )
     }
 
@@ -1666,6 +1679,24 @@ impl<'a> Builder<'a> {
                 .values()
                 .find(|ear| piece == HairPiece::Back && (ear.cx() - a.axis) * yaw > 0.0)
                 .map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)));
+            // Front hair that hangs behind an ear was cut along it. Nothing
+            // is painted where the two would part, so it stays with the ear.
+            let cut: Vec<_> = rig
+                .hair_depth
+                .values()
+                .filter_map(|g| g.behind.as_ref())
+                .collect();
+            let ears: Vec<_> = if piece == HairPiece::Back && !cut.is_empty() {
+                let ears = a.ears.values();
+                ears.map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let away = |ear: &Rect, p: DVec2| {
+                let out = p - p.clamp(dvec2(ear.x0, ear.y0), dvec2(ear.x1, ear.y1));
+                (out / dvec2(a.rx, a.ry)).length()
+            };
             // Behind the temples the rear sheet peels away from the common
             // crown and descends behind the ears.
             let rear = (!front).then(|| fields::hair_at(a, points, yaw, pitch, false, &rig.tuning));
@@ -1699,15 +1730,25 @@ impl<'a> Builder<'a> {
                     p + hair + (root - hair) * dvec2(0.35, 0.8) * across * down
                 };
                 // A cutout in the rear hair must recede behind the same ear.
-                let Some((ear, frame)) = far else {
-                    return moved;
-                };
-                let dx = (ear.x0 - p.x).max(p.x - ear.x1).max(0.0);
-                let dy = (ear.y0 - p.y).max(p.y - ear.y1).max(0.0);
-                let distance = (dx / a.rx).hypot(dy / a.ry);
                 // Spread the ear's retreat across the hidden cheek.
                 // A narrow transition inverts the rear mesh on a nod.
-                moved.lerp(frame.transform_point2(p), smoothstep(1.0 - distance / 0.75))
+                let mut moved = far.as_ref().map_or(moved, |(ear, frame)| {
+                    let hold = smoothstep(1.0 - away(ear, p) / 0.75);
+                    moved.lerp(frame.transform_point2(p), hold)
+                });
+                for (ear, frame) in &ears {
+                    let hold = smoothstep(1.0 - away(ear, p) / 0.4);
+                    if hold > 0.0 {
+                        let p = a.roll.to_canvas(p);
+                        let share = cut.iter().map(|cut| cut.at(p)).fold(0.0, f64::max);
+                        moved = moved.lerp(frame.transform_point2(points[i]), hold * share);
+                    }
+                }
+                // Hair lying on the body stays there.
+                let lying = rig
+                    .hair_rest
+                    .map_or(0.0, |rest| smoothstep((p.y - rest) / (0.5 * a.face.h())));
+                moved.lerp(p, lying)
             })
         })
     }
@@ -1733,13 +1774,8 @@ impl<'a> Builder<'a> {
                 let shift = rig.hair_surface(yaw, pitch)(pole);
                 let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
                 let open = (follow.field)(points, v);
-                map.project(
-                    points,
-                    open,
-                    || (rear.field)(points, v),
-                    front,
-                    resolution.0,
-                )
+                let hanging = || (rear.field)(points, v);
+                map.project(points, open, hanging, front, resolution.0)
             });
         }
         Group::new(
@@ -2537,6 +2573,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_slider_reaches_both_ends_at_a_pace_that_only_rises() {
+        for ends in [[1.0, 1.0], [0.4, 1.35], [1.35, 0.4]] {
+            assert_eq!(eased(0.0, ends), 0.0);
+            assert!((eased(-1.0, ends) + ends[0]).abs() < 1e-9);
+            assert!((eased(1.0, ends) - ends[1]).abs() < 1e-9);
+            let shares: Vec<f64> = (-20..=20)
+                .map(|i| eased(f64::from(i) / 20.0, ends))
+                .collect();
+            let mut pace: Vec<f64> = shares.windows(2).map(|p| 20.0 * (p[1] - p[0])).collect();
+            if ends[0] > ends[1] {
+                pace.reverse();
+            }
+            assert!(pace[0] > 0.5 * ends[0].min(ends[1]), "{pace:?}");
+            assert!(pace.windows(2).all(|p| p[1] > p[0] - 1e-9), "{pace:?}");
+        }
+    }
+
+    #[test]
+    fn hair_cut_along_an_ear_stays_with_it_as_the_head_turns() {
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+
+        // The lock comes down behind the ear, in the front hair's layer.
+        let mut stack = portrait();
+        let lock = Rgba8::from_fn(130, 140, |y, x| match (y, x) {
+            (0..40, _) | (40..60 | 80..125, 116..140) | (60..80, 126..140) => [45, 30, 25, 255],
+            _ => [0; 4],
+        });
+        stack
+            .layers
+            .push(Layer::new("front hair", [80., 30., 140., 130.], lock));
+        let stack = Stack::new(stack.world, stack.layers);
+        let mut rig = Rig::new(&stack, None).unwrap();
+        rig.find_hanging_hair();
+        assert!(rig.hair_depth["front hair"].behind.is_some());
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let parts = ["ears-l", "front-hair"].map(|id| NodeId::new(id).unwrap());
+        let rest = geometry(&model, &[], &parts).unwrap();
+        // Either side of the outline between them.
+        let probes = [dvec2(54., 98.), dvec2(58., 98.)];
+        let yaw = ParamId::new("head_yaw").unwrap();
+        for turn in [-30., 30.] {
+            let posed = geometry(&model, &[(&yaw, turn)], &parts).unwrap();
+            let at = [0, 1].map(|i| {
+                let id = &parts[i];
+                let track = bind(&rest[id], &mesh(&model, id).unwrap().tris, &probes[i..=i]);
+                track.evaluate(&posed[id])[0].unwrap()
+            });
+            let apart = at[1] - at[0] - (probes[1] - probes[0]);
+            // Without the ear's hold they part by almost 10.
+            assert!(apart.length() < 3.5, "{turn} {at:?}");
+            assert!(at[0].distance(probes[0]) > 1.0, "{turn} {at:?}");
+        }
+    }
+
+    #[test]
+    fn back_hair_that_lies_on_the_body_stays_there_as_the_head_turns() {
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+
+        let moved = |torso: Place| {
+            let mut stack = portrait();
+            for layer in &mut stack.layers {
+                match layer.tag.as_str() {
+                    "back hair" => *layer = solid("back hair", [80., 20., 140., 260.]),
+                    "topwear" => *layer = solid("torso", torso),
+                    _ => {}
+                }
+            }
+            let stack = Stack::new(stack.world, stack.layers);
+            let rig = Rig::new(&stack, None).unwrap();
+            let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+            let hair = NodeId::new("back-hair").unwrap();
+            let rest = geometry(&model, &[], [&hair]).unwrap();
+            let probes = [dvec2(60., 60.), dvec2(60., -65.)];
+            let track = bind(&rest[&hair], &mesh(&model, &hair).unwrap().tris, &probes);
+            let yaw = ParamId::new("head_yaw").unwrap();
+            let posed = geometry(&model, &[(&yaw, 30.)], [&hair]).unwrap();
+            let at = track.evaluate(&posed[&hair]);
+            [0, 1].map(|i| at[i].unwrap().distance(probes[i]))
+        };
+        let hidden = moved([60., 170., 180., 130.]);
+        assert!(hidden[0] > 1.0 && hidden[1] < 0.2, "{hidden:?}");
+        let clear = moved([110., 170., 80., 130.]);
+        assert!(clear[1] > 1.0, "{clear:?}");
     }
 
     #[test]

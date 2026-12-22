@@ -4,9 +4,8 @@ use catchlight_core::NodeId;
 use catchlight_core::formats::clm::{ClmFile, ClmNodeKind};
 use glam::{DVec2, dvec2};
 
-use super::frame::Anchors;
-use super::hair_backing;
-use super::layers::{Layer, Stack};
+use super::build::Rig;
+use super::layers::Layer;
 use super::tree::to_world;
 use crate::grid::{Grid, Rgba8};
 use crate::layers::Place;
@@ -90,16 +89,11 @@ impl Maps {
     /// Resample each map over its layer's final place for every part the
     /// export drew from that layer.
     #[must_use]
-    pub fn resolve(
-        maps: &BTreeMap<String, Map>,
-        stack: &Stack,
-        anchors: &Anchors,
-        file: &ClmFile,
-    ) -> Self {
-        let lies_below = hair_backing::lies_below(stack, anchors);
-        let world = |y| to_world(anchors.roll.to_canvas(dvec2(anchors.axis, y)), stack.world);
+    pub fn resolve(maps: &BTreeMap<String, Map>, rig: &Rig, file: &ClmFile) -> Self {
+        let (stack, a) = (&rig.stack, &rig.anchors);
+        let world = |y| to_world(a.roll.to_canvas(dvec2(a.axis, y)), stack.world);
         let mut out = Self {
-            lies_below: lies_below.map(|y| world(y).y),
+            lies_below: rig.hair_rest.map(|y| world(y).y),
             ..Self::default()
         };
         for (name, map) in maps {

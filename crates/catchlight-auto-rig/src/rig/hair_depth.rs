@@ -133,13 +133,22 @@ impl Guide {
         // the lower and upper envelopes at this slope. Their mean keeps
         // constant planes flat away from the join. Since the two slopes
         // sum to less than one, a depth discontinuity cannot reverse a
-        // triangle, even between sampled poses.
+        // triangle, even between sampled poses. A bare cell may fold: the
+        // locks on both sides of it keep their places instead.
         let mut high = low.clone();
         let count = points.len();
         let stride = cols + 1;
+        let bare: Vec<bool> = self.behind.as_ref().map_or_else(Vec::new, |behind| {
+            let cell = points[stride + 1].distance(points[0]);
+            points.iter().map(|&p| behind.is_bare(p, cell)).collect()
+        });
+        let free = |i: usize| bare.get(i).copied().unwrap_or(false);
         for step in [1, stride] {
             let limit = points[step].distance(points[0]) * dvec2(0.51, 0.36);
             let mut propagate = |i: usize, j: usize| {
+                if free(i) && free(j) {
+                    return;
+                }
                 low[i] = low[i].min(low[j] + limit);
                 high[i] = high[i].max(high[j] - limit);
             };
