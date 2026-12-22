@@ -133,7 +133,7 @@ fn carried_on(stack: &Stack, index: usize, lock: &Layer, a: &Anchors) -> Option<
         if share * 255.0 < 0.5 {
             return [0; 4];
         }
-        let alpha = share * sight.hides(p).max(sight.cracked(p));
+        let alpha = sight.hides(p, [share; 2]);
         let cell = (p - maps.origin) * maps.scale - 0.5;
         let [r, g, b] = sample::at_rgb(&tones, cell.y, cell.x, Edge::Nearest);
         [r, g, b, 255.0 * alpha].map(|v| v.round() as u8)
@@ -168,25 +168,33 @@ struct Sight<'a> {
 }
 
 impl Sight<'_> {
-    /// How well new paint hides at `p`.
-    fn hides(&self, p: DVec2) -> f64 {
+    /// How much new paint hides at `p`, up to `share`, or up to `near` in a
+    /// crack between the layer and the body.
+    fn hides(&self, p: DVec2, [share, near]: [f64; 2]) -> f64 {
         // Where hair and cover share an edge, little else shows already.
         let own = self.own.sample(p);
         let bare = bare(&self.head, p) * bare(&self.body, p);
-        smoothstep((0.04 + 0.8 * own - bare * (1.0 - own)) / 0.03) * smoothstep((1.0 - bare) / 0.07)
+        let hidden = smoothstep((0.04 + 0.8 * own - bare * (1.0 - own)) / 0.03)
+            * smoothstep((1.0 - bare) / 0.07);
+        if hidden == 1.0 {
+            share
+        } else {
+            (share * hidden).max(near * self.cracked(p))
+        }
     }
 
-    /// Whether `p` lies in a crack between the layer and the body.
     fn cracked(&self, p: DVec2) -> f64 {
-        let (mut most, mut least) = (0.0f64, 1.0f64);
-        for y in -2..=2 {
-            for x in -2..=2 {
-                let p = p + dvec2(f64::from(x), f64::from(y)) * (0.5 * self.crack);
-                most = most.max(self.own.sample(p));
-                least = least.min(bare(&self.body, p));
-            }
+        let around = |cover: &dyn Fn(DVec2) -> f64| {
+            let steps = [-1.0, -0.5, 0.0, 0.5, 1.0];
+            let at = steps.into_iter().flat_map(|y| steps.map(|x| dvec2(x, y)));
+            let covers = at.map(|step| cover(p + step * self.crack));
+            smoothstep((covers.fold(0.0, f64::max) - 0.5) / 0.25)
+        };
+        let hair = around(&|p| self.own.sample(p));
+        if hair == 0.0 {
+            return 0.0;
         }
-        smoothstep((most.min(1.0 - least) - 0.5) / 0.25)
+        hair.min(around(&|p| 1.0 - bare(&self.body, p)))
     }
 }
 
@@ -400,7 +408,7 @@ impl Frame {
             }
             let own = f64::from(pixel[3]) / 255.0;
             let share = if own > 0.0 { near } else { maps.at(added, p) };
-            let under = (1.0 - own) * (share * sight.hides(p)).max(near * sight.cracked(p));
+            let under = (1.0 - own) * sight.hides(p, [share, near]);
             if under * 255.0 < 0.5 {
                 return (pixel, lost);
             }
@@ -987,9 +995,9 @@ mod tests {
                 crack: 1.5,
             };
             let p = dvec2(21.0, 10.0);
-            assert_eq!([sight.hides(p), sight.cracked(p)], [0.0, closes]);
+            assert_eq!(sight.hides(p, [1.0; 2]), closes);
             // Beside the body alone.
-            assert_eq!(sight.cracked(dvec2(left + 21.0, 10.0)), 0.0);
+            assert_eq!(sight.hides(dvec2(left + 21.0, 10.0), [1.0; 2]), 0.0);
         }
     }
 
