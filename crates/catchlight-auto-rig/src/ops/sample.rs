@@ -1,4 +1,5 @@
 use super::filter::Edge;
+use super::par;
 use crate::grid::{Grid, Mask, Real, Window};
 
 fn place(at: f64, n: usize, edge: Edge) -> Option<([usize; 2], [f64; 2])> {
@@ -178,33 +179,27 @@ struct Site {
 fn features(mask: &Mask, (sy, sx): (f64, f64)) -> Grid<(i32, i32)> {
     let (h, w) = mask.shape();
     let mut rows = Grid::new(h, w, -1_i32);
+    let mut above = vec![-1_i32; w];
     for y in 0..h {
-        let at = y as i32;
-        for x in 0..w {
-            rows[(y, x)] = if !mask[(y, x)] {
-                at
-            } else if y > 0 {
-                rows[(y - 1, x)]
-            } else {
-                -1
-            };
+        let cells = rows.row_mut(y).iter_mut().zip(mask.row(y));
+        for ((row, &set), above) in cells.zip(&mut above) {
+            *above = if set { *above } else { y as i32 };
+            *row = *above;
         }
     }
     let mut below = vec![-1_i32; w];
     for y in (0..h).rev() {
         let at = y as i32;
-        for x in 0..w {
-            let above = rows[(y, x)];
-            if above == at {
-                below[x] = at;
-            } else if below[x] >= 0 && (above < 0 || below[x] - at < at - above) {
-                rows[(y, x)] = below[x];
-            }
+        for (row, below) in rows.row_mut(y).iter_mut().zip(&mut below) {
+            let above = *row;
+            let nearer = *below >= 0 && (above < 0 || *below - at < at - above);
+            *below = if above == at { at } else { *below };
+            *row = if above != at && nearer { *below } else { above };
         }
     }
     let mut out = Grid::new(h, w, (-1, 0));
-    let mut sites: Vec<Site> = Vec::with_capacity(w);
-    for y in 0..h {
+    let sites = || Vec::<Site>::with_capacity(w);
+    par::chunks(out.data_mut(), w, sites, |sites, y, out| {
         let at = y as i32;
         sites.clear();
         for (x, &row) in rows.row(y).iter().enumerate() {
@@ -224,11 +219,11 @@ fn features(mask: &Mask, (sy, sx): (f64, f64)) -> Grid<(i32, i32)> {
             sites.push(Site { x, y: row, off });
         }
         let Some((&first, rest)) = sites.split_first() else {
-            continue;
+            return;
         };
         let (mut held, mut rest) = (first, rest.iter().copied().peekable());
         let far = |site: Site, x: usize| site.off + ((site.x as f64 - x as f64) * sx).powi(2);
-        for (x, out) in out.row_mut(y).iter_mut().enumerate() {
+        for (x, out) in out.iter_mut().enumerate() {
             let mut best = far(held, x);
             while let Some(next) = rest.peek().copied() {
                 let reach = far(next, x);
@@ -240,12 +235,12 @@ fn features(mask: &Mask, (sy, sx): (f64, f64)) -> Grid<(i32, i32)> {
             }
             *out = (held.y, held.x as i32);
         }
-    }
+    });
     out
 }
 
 fn distances(found: &Grid<(i32, i32)>, (sy, sx): (f64, f64)) -> Grid<f64> {
-    Grid::from_fn(found.h(), found.w(), |y, x| {
+    Grid::par_from_fn(found.h(), found.w(), |y, x| {
         let (fy, fx) = found[(y, x)];
         let dy = (f64::from(fy) - y as f64) * sy;
         let dx = (f64::from(fx) - x as f64) * sx;
@@ -288,7 +283,7 @@ pub fn nearest(mask: &Mask) -> (Grid<f64>, Grid<(usize, usize)>) {
 pub fn nearest_scaled(mask: &Mask, sampling: (f64, f64)) -> (Grid<f64>, Grid<(usize, usize)>) {
     let found = features(mask, sampling);
     let last = mask.h().saturating_sub(1);
-    let cells = found.map(|&(y, x)| {
+    let cells = found.par_map(|&(y, x)| {
         (
             usize::try_from(y).unwrap_or(last),
             usize::try_from(x).unwrap_or(0),

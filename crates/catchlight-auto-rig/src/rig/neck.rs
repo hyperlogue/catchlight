@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::{DVec2, dvec2};
 
@@ -183,9 +183,9 @@ pub(super) fn apply_head_motion<'a>(
         let cells = 56;
         part.mesh = painted_grid(part.layer, cells);
         let diagonal = std::f64::consts::SQRT_2 * w.max(h) / cells as f64;
-        let collar = Rc::new(collar);
+        let collar = Arc::new(collar);
         motion = motion.map(|deform| {
-            let collar = Rc::clone(&collar);
+            let collar = Arc::clone(&collar);
             Deform::new(deform.axes, move |points, keys| {
                 let mut posed = (deform.field)(points, keys);
                 for (&p, q) in points.iter().zip(&mut posed) {

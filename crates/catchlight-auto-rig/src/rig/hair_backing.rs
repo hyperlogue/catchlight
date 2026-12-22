@@ -11,8 +11,8 @@ use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
 use super::layers::{HairPiece, Layer, Rect, Stack, onto};
-use crate::grid::{Grid, Mask};
-use crate::layers::{Blend, MAX_SIDE};
+use crate::grid::{Grid, Mask, Rgba8, Window};
+use crate::layers::{Blend, MAX_SIDE, Place};
 use crate::ops::color::luma;
 use crate::ops::filter::Edge;
 use crate::ops::math::{linspace, percentile_f32, smoothstep};
@@ -43,26 +43,38 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
     let Some(index) = stack.position("back hair") else {
         return;
     };
-    let Some(back) = widened(&stack.layers[index], stack.world, a).filter(plain) else {
+    let back = &stack.layers[index];
+    let Some(frame) = Frame::of(back, stack.world, a).filter(|_| plain(back)) else {
         return;
     };
-    let maps = Maps::read(stack, index, &back, a);
+    let maps = Maps::read(stack, index, frame.place, a);
     let long = rests_on_body(stack, a);
     let hem = if long { f64::INFINITY } else { maps.hem(a) };
     let (under_head, under_body) = par::join(|| maps.under_head(a, hem), || maps.under_body(long));
     let added = under_head.zip(&under_body, |a, b| a.max(*b));
     let kept = maps.kept(a, hem);
-    let tones = tones(stack, index, &back, &maps);
-    let (image, removed) = painted(stack, index, &back, &maps, &added, &kept, tones.as_ref());
+    let Some(window) = frame.touched(&maps, &added, &kept) else {
+        return;
+    };
+    let tones = tones(stack, index, &maps);
+    let (painted, removed) = frame.painted(
+        stack,
+        index,
+        &maps,
+        &window,
+        [&added, &kept],
+        tones.as_ref(),
+    );
     if let Some(removed) = removed {
-        hand_over(stack, index, &back, &removed);
+        hand_over(stack, index, frame.place_of(&window.texels), &removed);
     }
-    if let Some(image) = image {
-        stack.layers[index] = Layer {
-            alpha: image.alpha_unit(),
-            image,
-            ..back
-        };
+    if let Some(painted) = painted {
+        let back = &mut stack.layers[index];
+        back.image = frame.padded(&back.image);
+        back.image
+            .paste(window.texels.y0, window.texels.x0, &painted);
+        back.alpha = back.image.alpha_unit();
+        back.place = frame.place;
     }
 }
 
@@ -111,30 +123,152 @@ fn over(stack: &Stack, index: usize) -> impl Iterator<Item = &Layer> {
         .filter(move |layer| layer.rank > rank && plain(layer))
 }
 
-/// The back hair on a frame that also spans the head and the neck.
-fn widened(back: &Layer, world: DVec2, a: &Anchors) -> Option<Layer> {
-    let scale = back.texels_per_unit();
-    let corners = [a.eye_y - 0.5 * a.ry, a.chin_y + 1.1 * a.rx]
-        .map(|y| [-1.6, 1.6].map(|side| a.roll.to_canvas(dvec2(a.axis + side * a.rx, y))));
-    let head = Rect::of(corners.as_flattened());
-    let more = |missing: f64, scale: f64| (missing.max(0.0) * scale).ceil() as usize;
-    let [x, y, w, h] = back.place;
-    let left = more(x - head.x0.max(0.0), scale.x);
-    let top = more(y - head.y0.max(0.0), scale.y);
-    let right = more(head.x1.min(world.x) - x - w, scale.x);
-    let bottom = more(head.y1.min(world.y) - y - h, scale.y);
-    let image = back.image.pad(top, bottom, left, right, [0; 4]);
-    (image.h().max(image.w()) <= MAX_SIDE).then(|| Layer {
-        place: [
-            x - left as f64 / scale.x,
-            y - top as f64 / scale.y,
-            image.w() as f64 / scale.x,
-            image.h() as f64 / scale.y,
-        ],
-        alpha: image.alpha_unit(),
-        image,
-        ..back.clone()
-    })
+/// The back hair's frame, grown to span the head and the neck.
+struct Frame {
+    place: Place,
+    /// Texels along each axis.
+    size: (usize, usize),
+    /// Texels added above, below, left and right.
+    pads: [usize; 4],
+}
+
+/// The part of a frame to repaint.
+struct Touched {
+    texels: Window,
+    /// The cells of the maps that say so, and their neighbours.
+    cells: Mask,
+}
+
+impl Frame {
+    fn of(back: &Layer, world: DVec2, a: &Anchors) -> Option<Self> {
+        let scale = back.texels_per_unit();
+        let corners = [a.eye_y - 0.5 * a.ry, a.chin_y + 1.1 * a.rx]
+            .map(|y| [-1.6, 1.6].map(|side| a.roll.to_canvas(dvec2(a.axis + side * a.rx, y))));
+        let head = Rect::of(corners.as_flattened());
+        let more = |missing: f64, scale: f64| (missing.max(0.0) * scale).ceil() as usize;
+        let [x, y, w, h] = back.place;
+        let left = more(x - head.x0.max(0.0), scale.x);
+        let top = more(y - head.y0.max(0.0), scale.y);
+        let right = more(head.x1.min(world.x) - x - w, scale.x);
+        let bottom = more(head.y1.min(world.y) - y - h, scale.y);
+        let size = (back.image.h() + top + bottom, back.image.w() + left + right);
+        (size.0.max(size.1) <= MAX_SIDE).then(|| Self {
+            place: [
+                x - left as f64 / scale.x,
+                y - top as f64 / scale.y,
+                size.1 as f64 / scale.x,
+                size.0 as f64 / scale.y,
+            ],
+            size,
+            pads: [top, bottom, left, right],
+        })
+    }
+
+    fn padded(&self, image: &Rgba8) -> Rgba8 {
+        let [top, bottom, left, right] = self.pads;
+        image.pad(top, bottom, left, right, [0; 4])
+    }
+
+    fn texel(&self) -> DVec2 {
+        let [_, _, w, h] = self.place;
+        dvec2(w / self.size.1 as f64, h / self.size.0 as f64)
+    }
+
+    fn place_of(&self, window: &Window) -> Place {
+        let step = self.texel();
+        [
+            self.place[0] + window.x0 as f64 * step.x,
+            self.place[1] + window.y0 as f64 * step.y,
+            window.w() as f64 * step.x,
+            window.h() as f64 * step.y,
+        ]
+    }
+
+    /// Where the maps ask for more paint or for less.
+    fn touched(&self, maps: &Maps, added: &Grid<f64>, kept: &Grid<f64>) -> Option<Touched> {
+        let changes = added.zip(kept, |&added, &kept| added > 0.0 || kept < 1.0);
+        let cells = dilate(&changes, &square(3), 1);
+        let found = cells.bounds()?;
+        let step = self.texel() * maps.scale;
+        let end = |cell: usize, step: f64, n: usize| ((cell as f64 / step).ceil() as usize).min(n);
+        let texels = Window {
+            y0: (found.y0 as f64 / step.y) as usize,
+            y1: end(found.y1, step.y, self.size.0),
+            x0: (found.x0 as f64 / step.x) as usize,
+            x1: end(found.x1, step.x, self.size.1),
+        };
+        Some(Touched { texels, cells })
+    }
+
+    /// The back hair in `window` with more paint where `added` says and less
+    /// where `kept` does not, and the paint taken off, in premultiplied
+    /// colour. Either is missing where nothing changed.
+    fn painted(
+        &self,
+        stack: &Stack,
+        index: usize,
+        maps: &Maps,
+        Touched { texels, cells }: &Touched,
+        [added, kept]: [&Grid<f64>; 2],
+        tones: Option<&Grid<[f64; 3]>>,
+    ) -> (Option<Rgba8>, Option<Grid<[f32; 4]>>) {
+        let image = &stack.layers[index].image;
+        let covers: Vec<_> = over(stack, index).filter(|l| l.tag != "headwear").collect();
+        let (step, [top, _, left, _]) = (self.texel(), self.pads);
+        let own = |y: usize, x: usize| {
+            let (y, x) = (y.wrapping_sub(top), x.wrapping_sub(left));
+            let within = y < image.h() && x < image.w();
+            if within { image[(y, x)] } else { [0; 4] }
+        };
+        let repaint = |y: usize, x: usize| {
+            let (y, x) = (texels.y0 + y, texels.x0 + x);
+            let (mut pixel, mut lost) = (own(y, x), [0.0f32; 4]);
+            let p = maps.origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * step;
+            let cell = (p - maps.origin) * maps.scale;
+            if !cells[(cell.y as usize, cell.x as usize)] {
+                return (pixel, lost);
+            }
+            if pixel[3] > 0 {
+                let own = f64::from(pixel[3]) / 255.0;
+                let gone = own * (1.0 - maps.at(kept, p));
+                if gone * 255.0 >= 0.5 {
+                    let [r, g, b, _] = pixel.map(|v| f64::from(v) * gone);
+                    lost = [r, g, b, gone].map(|v| v as f32);
+                    pixel[3] = ((own - gone) * 255.0).round() as u8;
+                }
+            }
+            let Some(tones) = tones else {
+                return (pixel, lost);
+            };
+            let share = maps.at(added, p);
+            if share * 255.0 < 0.5 || pixel[3] == 255 {
+                return (pixel, lost);
+            }
+            let bare: f64 = covers.iter().map(|l| 1.0 - l.sample(p)).product();
+            let own = f64::from(pixel[3]) / 255.0;
+            let under = (1.0 - own) * share * smoothstep((0.04 - bare) / 0.03);
+            if under * 255.0 < 0.5 {
+                return (pixel, lost);
+            }
+            let tone = sample::at_rgb(tones, cell.y - 0.5, cell.x - 0.5, Edge::Nearest);
+            for (channel, tone) in pixel.iter_mut().zip(tone) {
+                let mixed = (own * f64::from(*channel) + under * tone) / (own + under);
+                *channel = mixed.round() as u8;
+            }
+            pixel[3] = ((own + under) * 255.0).round() as u8;
+            (pixel, lost)
+        };
+        let cells = Grid::par_from_fn(texels.h(), texels.w(), repaint);
+        let changed = |(y, x, cell): (usize, usize, &([u8; 4], [f32; 4]))| {
+            cell.0 != own(texels.y0 + y, texels.x0 + x)
+        };
+        let painted = cells
+            .cells()
+            .any(changed)
+            .then(|| cells.par_map(|cell| cell.0));
+        let shrank = cells.data().iter().any(|(_, lost)| lost[3] > 0.0);
+        (painted, shrank.then(|| cells.par_map(|cell| cell.1)))
+    }
 }
 
 /// What hides the back hair where, on a coarse grid over its frame.
@@ -150,8 +284,7 @@ struct Maps {
 }
 
 impl Maps {
-    fn read(stack: &Stack, index: usize, back: &Layer, a: &Anchors) -> Self {
-        let [x, y, w, h] = back.place;
+    fn read(stack: &Stack, index: usize, [x, y, w, h]: Place, a: &Anchors) -> Self {
         let (origin, scale) = (dvec2(x, y), CELLS / a.rx);
         let shape = (
             ((h * scale).ceil() as usize).max(1),
@@ -174,7 +307,7 @@ impl Maps {
         let hair = merged(&hair_in_front);
         let head = merged(&of_head);
         let body = merged(&|l| !hair_in_front(l) && !of_head(l) && l.tag != "headwear");
-        let back = solid(back);
+        let back = solid(&stack.layers[index]);
         let open = hair.or(&head).or(&body).or(&back).not();
         let depth = if open.any() {
             let slit = SLIT * CELLS;
@@ -349,122 +482,72 @@ fn through(within: &Mask, starts: &Mask) -> Grid<f64> {
     far
 }
 
-/// The back hair with more paint where `added` says and less where `kept`
-/// does not, and the paint taken off, in premultiplied colour.
-#[expect(clippy::type_complexity, reason = "either half can stay as it was")]
-fn painted(
-    stack: &Stack,
-    index: usize,
-    back: &Layer,
-    maps: &Maps,
-    added: &Grid<f64>,
-    kept: &Grid<f64>,
-    tones: Option<&Grid<[f64; 3]>>,
-) -> (Option<Grid<[u8; 4]>>, Option<Grid<[f32; 4]>>) {
-    let (h, w) = back.image.shape();
-    let covers: Vec<_> = over(stack, index).filter(|l| l.tag != "headwear").collect();
-    let (mut grew, mut shrank) = (false, false);
-    let mut image = back.image.clone();
-    let mut removed = Grid::new(h, w, [0.0f32; 4]);
-    let rows: Vec<usize> = (0..h).collect();
-    let rows = par::map(&rows, |&y| {
-        let mut row = back.image.row(y).to_vec();
-        let mut lost = vec![[0.0f32; 4]; w];
-        for (x, (pixel, lost)) in row.iter_mut().zip(&mut lost).enumerate() {
-            let p = back.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
-            if pixel[3] > 0 {
-                let own = f64::from(pixel[3]) / 255.0;
-                let gone = own * (1.0 - maps.at(kept, p));
-                if gone * 255.0 >= 0.5 {
-                    let [r, g, b, _] = pixel.map(|v| f64::from(v) * gone);
-                    *lost = [r, g, b, gone].map(|v| v as f32);
-                    pixel[3] = ((own - gone) * 255.0).round() as u8;
-                }
-            }
-            let Some(tones) = tones else { continue };
-            let share = maps.at(added, p);
-            if share * 255.0 < 0.5 || pixel[3] == 255 {
-                continue;
-            }
-            let bare: f64 = covers.iter().map(|l| 1.0 - l.sample(p)).product();
-            let own = f64::from(pixel[3]) / 255.0;
-            let under = (1.0 - own) * share * smoothstep((0.04 - bare) / 0.03);
-            if under * 255.0 < 0.5 {
-                continue;
-            }
-            let cell = (p - maps.origin) * maps.scale - 0.5;
-            let tone = sample::at_rgb(tones, cell.y, cell.x, Edge::Nearest);
-            for (channel, tone) in pixel.iter_mut().zip(tone) {
-                let mixed = (own * f64::from(*channel) + under * tone) / (own + under);
-                *channel = mixed.round() as u8;
-            }
-            pixel[3] = ((own + under) * 255.0).round() as u8;
-        }
-        (row, lost)
-    });
-    for (y, (row, lost)) in rows.into_iter().enumerate() {
-        shrank |= lost.iter().any(|lost| lost[3] > 0.0);
-        grew |= row != back.image.row(y);
-        image.row_mut(y).copy_from_slice(&row);
-        removed.row_mut(y).copy_from_slice(&lost);
-    }
-    ((grew || shrank).then_some(image), shrank.then_some(removed))
-}
-
 /// Gives the paint taken off the back hair to the layer whose soft edge it
 /// showed through, so the drawing at rest stays as it was.
-fn hand_over(stack: &mut Stack, index: usize, back: &Layer, removed: &Grid<[f32; 4]>) {
-    let layers: Vec<_> = over(stack, index)
-        .filter(|l| l.tag != "headwear")
-        .map(|l| l.rank)
-        .collect();
-    let given = par::map(&layers, |&rank| {
-        let at = stack.layers.iter().position(|l| l.rank == rank)?;
-        let layer = &stack.layers[at];
-        let paint = onto(removed, back.place, layer.place, layer.image.shape());
-        let mut image = layer.image.clone();
-        let mut changed = false;
+fn hand_over(stack: &mut Stack, index: usize, place: Place, removed: &Grid<[f32; 4]>) {
+    let covers = || over(stack, index).filter(|l| l.tag != "headwear");
+    let given = par::map(&covers().collect::<Vec<_>>(), |layer| {
+        let Some((window, within)) = layer.window(place) else {
+            return (layer.rank, Vec::new());
+        };
+        let paint = onto(removed, place, within, (window.h(), window.w()));
+        let mut pixels = Vec::new();
         for (y, x, &[r, g, b, alpha]) in paint.cells() {
-            let own = f32::from(layer.image[(y, x)][3]) / 255.0;
+            let at = (window.y0 + y, window.x0 + x);
+            let own = f32::from(layer.image[at][3]) / 255.0;
             let under = alpha * (1.0 - own);
             if under < 1.5 / 255.0 {
                 continue;
             }
-            let p = layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+            let p = layer.to_canvas(dvec2(at.1 as f64 + 0.5, at.0 as f64 + 0.5));
             let own_share = f64::from(own);
             let most = |other: &Layer| {
                 let share = other.sample(p);
-                other.rank == rank || share < own_share || share <= own_share && other.rank < rank
+                other.rank == layer.rank
+                    || share < own_share
+                    || share <= own_share && other.rank < layer.rank
             };
             // Where nothing covers it, a stray rim goes with the hair.
             let bare = own == 0.0 && !hair_in_front(layer);
-            if bare || !over(stack, index).filter(|l| l.tag != "headwear").all(most) {
+            if bare || !covers().all(most) {
                 continue;
             }
-            let pixel = &mut image[(y, x)];
+            let mut pixel = layer.image[at];
             let total = own + under;
             for (channel, new) in pixel.iter_mut().zip([r, g, b]) {
                 let mixed = (f32::from(*channel) * own + new * (1.0 - own)) / total;
                 *channel = mixed.round().clamp(0.0, 255.0) as u8;
             }
             pixel[3] = (total * 255.0).round() as u8;
-            changed = true;
+            pixels.push((at, pixel));
         }
-        changed.then_some((at, image))
+        (layer.rank, pixels)
     });
-    for (at, image) in given.into_iter().flatten() {
-        stack.layers[at].alpha = image.alpha_unit();
-        stack.layers[at].image = image;
+    for (rank, pixels) in given {
+        for layer in stack.layers.iter_mut().filter(|l| l.rank == rank) {
+            for &(at, pixel) in &pixels {
+                layer.image[at] = pixel;
+                layer.alpha[at] = f32::from(pixel[3]) / 255.0;
+            }
+        }
     }
 }
 
 /// The colour of the hair around each cell, no brighter than hair in shade.
-fn tones(stack: &Stack, index: usize, back: &Layer, maps: &Maps) -> Option<Grid<[f64; 3]>> {
+fn tones(stack: &Stack, index: usize, maps: &Maps) -> Option<Grid<[f64; 3]>> {
     let (h, w) = maps.hair.shape();
     let mut sums = Grid::new(h, w, [0.0; 4]);
     let mut bright = Vec::new();
     let mut gather = |layer: &Layer, wanted: &Mask, sums: &mut Grid<[f64; 4]>| {
-        for (y, x, &[r, g, b, alpha]) in layer.image.cells() {
+        // Four texels across a cell tell its colour.
+        let step = layer.texels_per_unit().min_element() / maps.scale / 4.0;
+        let step = step.max(1.0) as usize;
+        let (rows, columns) = layer.image.shape();
+        let texels = (0..rows)
+            .step_by(step)
+            .flat_map(|y| (0..columns).step_by(step).map(move |x| (y, x)));
+        for (y, x) in texels {
+            let [r, g, b, alpha] = layer.image[(y, x)];
             if alpha < 230 {
                 continue;
             }
@@ -480,7 +563,7 @@ fn tones(stack: &Stack, index: usize, back: &Layer, maps: &Maps) -> Option<Grid<
             }
         }
     };
-    gather(back, &maps.back, &mut sums);
+    gather(&stack.layers[index], &maps.back, &mut sums);
     let mut locks = Grid::new(h, w, [0.0; 4]);
     let bare = maps
         .hair
@@ -539,7 +622,6 @@ fn spread(sums: &Grid<[f64; 4]>) -> Grid<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::Rgba8;
     use crate::rig::frame;
 
     const REAR: [u8; 4] = [90, 50, 40, 255];

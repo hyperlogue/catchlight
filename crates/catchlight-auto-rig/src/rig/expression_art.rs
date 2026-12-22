@@ -409,7 +409,7 @@ pub fn mouth(
 
     let line = Line::new(art.open_corners, art.reference_width);
     let (upper, lower) = (Curve::new(&shape.upper), Curve::new(&shape.lower));
-    let shell = points.map(|p| {
+    let shell = points.par_map(|p| {
         let (top, bottom, _) = hole.edges(p.x);
         let t = along(p);
         let v = ((p.y - top) / (bottom - top).max(1e-6)).clamp(0.0, 1.0);
@@ -458,15 +458,16 @@ pub fn mouth(
         })
         .collect();
     let contour = KdTree::new(&contour);
-    for (pixel, p) in cavity.data_mut().iter_mut().zip(points.data()) {
+    let cover = points.par_map(|p| {
         let (top, bottom, _) = hole.edges(p.x);
         let inside = (0.0..=1.0).contains(&along(p)) && (top..=bottom).contains(&p.y);
-        pixel[3] = if inside {
+        if inside {
             1.0
         } else {
             1.0 - smoothstep(contour.nearest(*p).0 / texel) as f32
-        };
-    }
+        }
+    });
+    cavity.zip_apply(&cover, |pixel, &cover| pixel[3] = cover);
     let [left, right] = [line.start.x, line.start.x + line.run.x];
     // The sheet can end just above the upper teeth. Continue their paint
     // upwards so a broad grin never uncovers the top of that crop.

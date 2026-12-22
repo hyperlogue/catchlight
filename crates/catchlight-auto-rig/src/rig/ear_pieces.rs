@@ -175,22 +175,16 @@ fn beneath(stack: &Stack, at: usize) -> Grid<[f32; 4]> {
     let (h, w) = above.image.shape();
     let mut out = Grid::new(h, w, [0.0f32; 4]);
     for layer in &stack.layers[..at] {
-        let [x, y, width, height] = layer.place;
-        let [ax, ay, aw, ah] = above.place;
-        if x > ax + aw || y > ay + ah || x + width < ax || y + height < ay {
+        let Some((window, place)) = layer.window(above.place) else {
             continue;
-        }
+        };
         let masks: Vec<_> = layer
             .masks
             .iter()
             .filter_map(|name| stack.piece(name))
             .collect();
-        let paint = onto(
-            &premultiplied(&layer.image),
-            layer.place,
-            above.place,
-            (h, w),
-        );
+        let paint = premultiplied(&layer.image.crop(window));
+        let paint = onto(&paint, place, above.place, (h, w));
         for (y, x, &[r, g, b, alpha]) in paint.cells() {
             if alpha == 0.0 {
                 continue;

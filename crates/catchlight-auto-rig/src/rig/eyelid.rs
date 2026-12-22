@@ -67,13 +67,15 @@ fn edge_paint(
     let (place, points) = texels(roll, &bounds, 24.0 / unit)?;
     let skin = face.image.map(|p| p.map(|v| f32::from(v) / 255.0));
     let mut skin = onto(&skin, face.place, place, points.shape());
-    skin.zip_apply(&points, |pixel, p| {
+    let shares = points.par_map(|p| {
         let distance = (interp(p.x, xs, bottom) - p.y) / unit;
-        let alpha = (1.0 - smoothstep((distance - 0.18) / 0.35))
+        (1.0 - smoothstep((distance - 0.18) / 0.35))
             * (1.0 - smoothstep((-distance - 0.3) / 0.7))
             * smoothstep((p.x - first + unit) / unit)
-            * smoothstep((last + unit - p.x) / unit);
-        pixel[3] = (f64::from(pixel[3]) * alpha) as f32;
+            * smoothstep((last + unit - p.x) / unit)
+    });
+    skin.zip_apply(&shares, |pixel, share| {
+        pixel[3] = (f64::from(pixel[3]) * share) as f32;
     });
     let image = skin.map(|pixel| pixel.map(|v| (v * 255.0).round_ties_even() as u8));
     Ok(Layer::new(name, place, image))

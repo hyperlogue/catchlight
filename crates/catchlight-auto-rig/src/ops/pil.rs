@@ -430,9 +430,8 @@ fn decode(data: &[u8]) -> Result<DynamicImage> {
 pub fn decode_rgba(data: &[u8]) -> Result<Rgba8> {
     let image = decode(data)?.into_rgba8();
     let (w, h) = image.dimensions();
-    Ok(Grid::from_fn(h as usize, w as usize, |y, x| {
-        image.get_pixel(x as u32, y as u32).0
-    }))
+    let pixels = image.as_raw().as_chunks().0.to_vec();
+    Ok(Grid::from_vec(h as usize, w as usize, pixels).unwrap_or_default())
 }
 
 pub fn decode_rgb(data: &[u8]) -> Result<Rgb8> {

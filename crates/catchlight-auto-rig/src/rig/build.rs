@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use catchlight_core::MaskMode;
 use catchlight_core::formats::clm::ClmFile;
@@ -926,7 +926,7 @@ impl<'a> Lids<'a> {
 fn aligned<'a>(
     roll: Roll,
     axes: impl Into<Vec<Axis>>,
-    field: impl Fn(DVec2, &[f64]) -> DVec2 + 'a,
+    field: impl Fn(DVec2, &[f64]) -> DVec2 + Send + Sync + 'a,
 ) -> Deform<'a> {
     Deform::aligned(roll, axes, move |points, values| {
         points.iter().map(|&p| field(p, values)).collect()
@@ -973,13 +973,15 @@ impl<'a> Builder<'a> {
     }
 
     fn take_where(&mut self, detail: Detail, wanted: impl Fn(&Layer) -> bool) -> Vec<Part<'a>> {
-        let mut out = Vec::new();
-        for layer in &self.stack.layers {
-            if !self.claimed.contains(&*layer.name) && wanted(layer) {
-                out.push(self.part(layer, detail));
-            }
-        }
-        out
+        let layers = self.stack.layers.iter();
+        let layers: Vec<_> = layers
+            .filter(|layer| !self.claimed.contains(&*layer.name) && wanted(layer))
+            .collect();
+        self.claimed.extend(layers.iter().map(|layer| &*layer.name));
+        let height = self.a.face.h();
+        let meshes = par::map(&layers, |layer| Self::part_mesh(layer, detail, height));
+        let parts = layers.into_iter().zip(meshes);
+        parts.map(|(layer, mesh)| Part::new(layer, mesh)).collect()
     }
 
     fn take(&mut self, detail: Detail, tags: &[&str]) -> Vec<Part<'a>> {
@@ -994,12 +996,15 @@ impl<'a> Builder<'a> {
     fn aligned(
         &self,
         axes: impl Into<Vec<Axis>>,
-        field: impl Fn(DVec2, &[f64]) -> DVec2 + 'a,
+        field: impl Fn(DVec2, &[f64]) -> DVec2 + Send + Sync + 'a,
     ) -> Deform<'a> {
         aligned(self.a.roll, axes, field)
     }
 
-    fn turned(&self, field: impl Fn(&'a Rig, DVec2, f64, f64) -> DVec2 + 'a) -> Deform<'a> {
+    fn turned(
+        &self,
+        field: impl Fn(&'a Rig, DVec2, f64, f64) -> DVec2 + Send + Sync + 'a,
+    ) -> Deform<'a> {
         let rig = self.rig;
         self.aligned(turn_axes(), move |p, v| {
             let (yaw, pitch) = rig.angles(v);
@@ -1012,7 +1017,7 @@ impl<'a> Builder<'a> {
     fn tracked(
         &self,
         follow: Follow,
-        field: impl Fn(&'a Anchors, DVec2, f64, f64, &'a Tuning) -> DVec2 + 'a,
+        field: impl Fn(&'a Anchors, DVec2, f64, f64, &'a Tuning) -> DVec2 + Send + Sync + 'a,
     ) -> Deform<'a> {
         self.turned(move |rig, p, yaw, pitch| {
             field(&rig.anchors, p, yaw, pitch, &rig.tuning) + rig.correction(follow, p, yaw, pitch)
@@ -1178,13 +1183,13 @@ impl<'a> Builder<'a> {
         let aperture = lids.get("eye-aperture");
         if let Some((xs, bottom)) = aperture.and_then(|layer| eyelid::lower_edge(layer, &lids.roll))
         {
-            let edge = Rc::new(move |x| interp(x, &xs, &bottom));
+            let edge = Arc::new(move |x| interp(x, &xs, &bottom));
             let unit = lids.opening.w() / 50.0;
             for mut part in self.take_side(Detail::Feature, &["eyelid-edge"], side) {
                 lids.band(&mut part, 256, [1, 3, 1], |x| {
                     (edge(x) - unit, edge(x) + unit)
                 });
-                let (edge, closure) = (Rc::clone(&edge), lids.closure.clone());
+                let (edge, closure) = (Arc::clone(&edge), lids.closure.clone());
                 let closing = self.aligned(lids.axis(&UNIT), move |p, v| {
                     let shut = closure.y(p.x) - edge(p.x);
                     dvec2(p.x, p.y + shut * (1.0 - v[0]))
@@ -1417,12 +1422,12 @@ impl<'a> Builder<'a> {
             return None;
         }
         let jaw = super::jaw_shadow::Jaw::measure(self.stack.get("face")?, self.a)?;
-        let jaw = Rc::new(jaw);
+        let jaw = Arc::new(jaw);
         let rig = self.rig;
         let light = rig.cast;
         let cast_at = move |pitch| light.at(NECK_RESPONSE * pitch);
         let opening = rig.mouth.as_ref().map(|mouth| {
-            let jaw = Rc::clone(&jaw);
+            let jaw = Arc::clone(&jaw);
             let distance = JAW_DROP * mouth.hole.height();
             self.aligned([Axis::new(&mouth::OPEN, UNIT)], move |p, v| {
                 let caster = dvec2(p.x, jaw.height(p.x));
@@ -1646,7 +1651,11 @@ impl<'a> Builder<'a> {
     }
 
     /// How a sheet of hair turns with the head. `held` hair rides the skin.
-    fn hair_follow(&self, piece: HairPiece, held: impl Fn(DVec2) -> f64 + Sync + 'a) -> Deform<'a> {
+    fn hair_follow(
+        &self,
+        piece: HairPiece,
+        held: impl Fn(DVec2) -> f64 + Send + Sync + 'a,
+    ) -> Deform<'a> {
         let front = piece.front();
         let (rig, a) = (self.rig, self.a);
         Deform::aligned(a.roll, turn_axes(), move |points, v| {
@@ -1657,16 +1666,17 @@ impl<'a> Builder<'a> {
                 .values()
                 .find(|ear| piece == HairPiece::Back && (ear.cx() - a.axis) * yaw > 0.0)
                 .map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)));
-            par::map(points, |&p| {
+            // Behind the temples the rear sheet peels away from the common
+            // crown and descends behind the ears.
+            let rear = (!front).then(|| fields::hair_at(a, points, yaw, pitch, false, &rig.tuning));
+            par::range(points.len(), |i| {
+                let p = points[i];
                 let side = (p.x - a.axis).abs() / a.rx;
                 let mut hair = dome(p);
-                if !front {
-                    // Behind the temples the rear sheet peels away from
-                    // the common crown and descends behind the ears.
+                if let Some(rear) = &rear {
                     let height = (a.eye_y - a.crown_y).max(1.);
                     let behind = smoothstep((p.y - a.crown_y) / height - 0.25);
-                    let rear = fields::hair(a, p, yaw, pitch, false, &rig.tuning);
-                    hair = hair.lerp(rear, behind);
+                    hair = hair.lerp(rear[i], behind);
                 }
                 hair += rig.correction(Follow::Hair, p, yaw, pitch);
                 if piece != HairPiece::Back {
@@ -1758,7 +1768,7 @@ impl<'a> Builder<'a> {
         if strands.is_empty() {
             return None;
         }
-        let blend = Rc::new(Blend::new(&paint, &strands, step));
+        let blend = Arc::new(Blend::new(&paint, &strands, step));
         let shares = blend.weights(&paint);
         let key = piece.key();
         let (mut sensors, mut turns) = (Vec::new(), Vec::new());
@@ -1772,7 +1782,7 @@ impl<'a> Builder<'a> {
                 let reach = sheet::reach(&paint, &shares, &strands, k, j);
                 let id = format!("{key}_strand_{}_bend_{}", k + 1, j + 1);
                 let bend = param(id, -limit, limit, 0.0);
-                let (share, own) = (Rc::clone(&blend), strand.clone());
+                let (share, own) = (Arc::clone(&blend), strand.clone());
                 let axis = [Axis::new(&bend, sheet::keys(limit, reach))];
                 turns.push(Deform::aligned(roll, axis, move |points, v| {
                     let weights = share.weights(points);
@@ -1811,7 +1821,7 @@ impl<'a> Builder<'a> {
         joints: &[DVec2],
         link: usize,
         bend: &Param,
-        blend: &Rc<Blend>,
+        blend: &Arc<Blend>,
         strand: usize,
     ) -> Deform<'a> {
         let depth = motion_response::depth_param(bend, joints.len() - 1);
@@ -1826,7 +1836,7 @@ impl<'a> Builder<'a> {
         let distance = (5.0 * self.a.rx).max(2.0 * end);
         let rows: Vec<f64> = joints.iter().map(|p| p.y).collect();
         let axis = [Axis::new(&depth, [depth.min, 0.0, depth.max])];
-        let blend = Rc::clone(blend);
+        let blend = Arc::clone(blend);
         Deform::aligned(self.a.roll, axis, move |points, v| {
             let (sin, cos) = (PI * v[0]).sin_cos();
             let weights = blend.weights(points);

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::{DMat2, DVec2, dvec2};
 
@@ -155,7 +155,7 @@ impl Gaze {
         irises: &[Part<'_>],
         roll: &Roll,
         travel: Travel,
-    ) -> Option<Rc<Self>> {
+    ) -> Option<Arc<Self>> {
         let iris = irises.iter().find(|p| p.layer.tag.starts_with("irides-"))?;
         if travel.low.min(travel.high).min_element() < 0.0
             || travel.low.y.min(travel.high.y) == 0.0
@@ -209,7 +209,7 @@ impl Gaze {
             aperture,
         };
         let steady = irises.iter().all(|part| gaze.keeps_shape(part));
-        steady.then(|| Rc::new(gaze))
+        steady.then(|| Arc::new(gaze))
     }
 
     fn keeps_shape(&self, part: &Part<'_>) -> bool {
@@ -241,8 +241,8 @@ impl Gaze {
         p + self.basis * offset
     }
 
-    pub fn bind_iris<'a>(self: &Rc<Self>, part: &mut Part<'a>, drivers: &[Param; 2]) {
-        let (gaze, share) = (Rc::clone(self), share(part));
+    pub fn bind_iris<'a>(self: &Arc<Self>, part: &mut Part<'a>, drivers: &[Param; 2]) {
+        let (gaze, share) = (Arc::clone(self), share(part));
         let axes = drivers.each_ref().map(|driver| Axis::new(driver, KEYS));
         part.deforms.push(Deform::each(axes, move |p, v| {
             gaze.look(p, dvec2(v[0], v[1]), share)
@@ -250,7 +250,7 @@ impl Gaze {
     }
 
     pub fn bind_lid<'a>(
-        self: &Rc<Self>,
+        self: &Arc<Self>,
         part: &mut Part<'a>,
         drivers: &[Param; 2],
         opening: &Param,
@@ -260,7 +260,7 @@ impl Gaze {
             return;
         }
         for (axis, driver) in drivers.iter().enumerate() {
-            let gaze = Rc::clone(self);
+            let gaze = Arc::clone(self);
             let (low, high) = (self.travel.low[axis], self.travel.high[axis]);
             let along = self.basis.col(axis);
             let axes = [

@@ -5,12 +5,14 @@ use glam::{DVec2, dvec2};
 
 use super::frame::Roll;
 use super::layers::{Layer, Rect};
-use crate::grid::{Mask, Window};
+use crate::grid::{Mask, Rgba8, Window};
 use crate::ops::color::luma;
 use crate::ops::math::{arange, argmin, linspace};
 use crate::ops::mesh::{FIND_SIMPLEX_TOLERANCE, KdTree, Locator, Triangle, delaunay};
-use crate::ops::{cv, morph};
+use crate::ops::{cv, morph, par};
 
+/// Texels along a side that suffice to mesh a layer.
+const SHARPEST: usize = 1024;
 pub const COVER: f64 = 0.02;
 const MARGIN: usize = 3;
 const SPOKES: usize = 16;
@@ -250,9 +252,45 @@ pub fn mapped_onto(mesh: &PartMesh, layer: &Layer) -> PartMesh {
     }
 }
 
+/// `layer` at a share of its resolution, where a texel is as opaque as the
+/// most opaque one it stands for.
+fn shrunk(layer: &Layer, by: usize) -> Layer {
+    let (h, w) = layer.image.shape();
+    let (rows, cols) = (h.div_ceil(by), w.div_ceil(by));
+    let image = Rgba8::par_from_fn(rows, cols, |y, x| {
+        let (mut sum, mut most) = ([0; 4], 0);
+        for y in y * by..((y + 1) * by).min(h) {
+            for &[r, g, b, alpha] in &layer.image.row(y)[x * by..((x + 1) * by).min(w)] {
+                let weight = u32::from(alpha);
+                for (sum, value) in sum.iter_mut().zip([r, g, b, 1]) {
+                    *sum += u32::from(value) * weight;
+                }
+                most = most.max(alpha);
+            }
+        }
+        let [r, g, b] = [sum[0], sum[1], sum[2]].map(|v| (v / sum[3].max(1)) as u8);
+        [r, g, b, most]
+    });
+    let [x, y, width, height] = layer.place;
+    let grown = |length: f64, n: usize, of: usize| length * (n * by) as f64 / of as f64;
+    Layer {
+        tag: layer.tag.clone(),
+        ..Layer::new(
+            &*layer.name,
+            [x, y, grown(width, cols, w), grown(height, rows, h)],
+            image,
+        )
+    }
+}
+
 #[must_use]
 pub fn contour_mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMesh {
     let (rows, cols) = layer.alpha.shape();
+    let shrink = rows.max(cols) / SHARPEST;
+    if shrink > 1 {
+        let mesh = contour_mesh(&shrunk(layer, shrink), detail, hub);
+        return mapped_onto(&mesh, layer);
+    }
     let size = layer.size();
     let cover = layer.alpha.map(|&alpha| alpha > COVER as f32);
     let Some(window) = cover.bounds() else {
@@ -275,15 +313,19 @@ pub fn contour_mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMe
         x0: pad,
         x1: pad + cols,
     });
-    let mut points = outline(&grown, MARGIN as f64 / 2.0, step);
+    let (mut points, lines) = par::join(
+        || outline(&grown, MARGIN as f64 / 2.0, step),
+        || {
+            let hair = detail == Detail::Hair;
+            hair.then(|| lines(layer, &cv::erode(&cover, 5), step))
+        },
+    );
     for p in &mut points {
         *p -= pad as f64;
     }
-    if detail == Detail::Hair {
-        for mut line in lines(layer, &cv::erode(&cover, 5), step) {
-            farther_than(&mut line, &points, step / 3.0);
-            points.extend(line);
-        }
+    for mut line in lines.into_iter().flatten() {
+        farther_than(&mut line, &points, step / 3.0);
+        points.extend(line);
     }
     let (mut fill, fill_step) = if let Some(hub) = hub {
         (spokes(&points, layer.to_texel(hub)), step * 2.0)
@@ -718,6 +760,21 @@ mod tests {
         let grid = cut_mesh(&disc);
         assert!(covers(&disc, &grid));
         assert!(area(&grid) < 1100.0);
+    }
+
+    #[test]
+    fn a_dense_layer_is_meshed_from_a_smaller_copy() {
+        let coarse = disc();
+        let by = 3 * SHARPEST / coarse.image.h();
+        let (h, w) = coarse.image.shape();
+        let image = Rgba8::from_fn(h * by, w * by, |y, x| coarse.image[(y / by, x / by)]);
+        let dense = Layer::new("disc", coarse.place, image);
+        let mesh = contour_mesh(&dense, Detail::Hair, None);
+        assert!(covers(&dense, &mesh));
+        assert!(area(&mesh) < 1.3 * area(&contour_mesh(&coarse, Detail::Hair, None)));
+        for (vertex, uv) in mesh.verts.iter().zip(&mesh.uvs) {
+            assert!((dense.uv(*vertex) - *uv).length() < 1e-9);
+        }
     }
 
     #[test]

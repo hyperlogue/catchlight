@@ -2,7 +2,10 @@ use glam::{DVec2, dvec2};
 
 use super::frame::{Anchors, Outline};
 use super::layers::Rect;
+use crate::grid::Grid;
 use crate::ops::math::smoothstep;
+use crate::ops::par;
+use crate::ops::sample::Cubic;
 
 macro_rules! tuning {
     ($($(#[doc = $doc:literal])* $field:ident: $default:expr,)*) => {
@@ -431,6 +434,60 @@ pub fn hair(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, front: bool, t: &Tuning
         }
     }
     out / total
+}
+
+/// [`hair`] at many points. Its blur leaves nothing finer than itself, so a
+/// lattice stands in for points that lie denser, with every `STRIDE`th node
+/// a sample of the blur.
+#[must_use]
+pub fn hair_at(
+    a: &Anchors,
+    points: &[DVec2],
+    yaw: f64,
+    pitch: f64,
+    front: bool,
+    t: &Tuning,
+) -> Vec<DVec2> {
+    const STRIDE: usize = 4;
+    const BLURRED: usize = 2 * STRIDE;
+    const MARGIN: usize = BLURRED + 3;
+    let step = t.hair_blur * a.rx / STRIDE as f64;
+    let bounds = Rect::of(points);
+    let nodes = |length: f64| (length / step).ceil() + (2 * MARGIN + 1) as f64;
+    let (h, w) = (nodes(bounds.h()), nodes(bounds.w()));
+    let samples = (BLUR.len() * BLUR.len() * points.len()) as f64;
+    // Never so when nothing is blurred, or a bound is not finite.
+    let dense = h * w < samples;
+    if !dense {
+        return par::map(points, |&p| hair(a, p, yaw, pitch, front, t));
+    }
+    let pose = Pose::new(yaw, pitch, t);
+    let origin = dvec2(bounds.x0, bounds.y0) - step * MARGIN as f64;
+    let sharp = Grid::par_from_fn(h as usize, w as usize, |y, x| {
+        sharp_hair(
+            a,
+            origin + dvec2(x as f64, y as f64) * step,
+            &pose,
+            front,
+            t,
+        )
+    });
+    let total: f64 = BLUR.iter().map(|(_, weight)| weight).sum();
+    let blurred = |at: &dyn Fn(usize) -> DVec2| {
+        let samples = (0..).step_by(STRIDE).zip(BLUR);
+        samples
+            .map(|(i, (_, weight))| at(i) * weight)
+            .sum::<DVec2>()
+            / total
+    };
+    let (rows, columns) = (sharp.h() - 2 * BLURRED, sharp.w() - 2 * BLURRED);
+    let across = Grid::from_fn(sharp.h(), columns, |y, x| blurred(&|i| sharp[(y, x + i)]));
+    let down = Grid::from_fn(rows, columns, |y, x| blurred(&|i| across[(y + i, x)]));
+    let [dx, dy] = [0, 1].map(|axis| Cubic::new(&down.map(|shift| shift[axis])));
+    par::range(points.len(), |i| {
+        let at = (points[i] - origin) / step - BLURRED as f64;
+        dvec2(dx.at(at.y, at.x), dy.at(at.y, at.x))
+    })
 }
 
 fn sharp_hair(a: &Anchors, p: DVec2, pose: &Pose, front: bool, t: &Tuning) -> DVec2 {
@@ -950,6 +1007,25 @@ mod tests {
 
     fn mirrored(a: &Anchors, p: DVec2) -> DVec2 {
         dvec2(2.0 * a.cx - p.x, p.y)
+    }
+
+    #[test]
+    fn a_lattice_of_hair_stands_in_for_dense_points() {
+        let a = measure(&portrait()).unwrap();
+        let t = Tuning::default();
+        let points: Vec<DVec2> = (0..60 * 60)
+            .map(|i| dvec2(f64::from(i % 60), f64::from(i / 60)) / 59.0 * 4.0 - 2.0)
+            .map(|p| dvec2(a.axis + p.x * a.rx, a.eye_y + p.y * a.rx))
+            .collect();
+        for (yaw, pitch) in [(1.0, 0.0), (-0.7, 1.0), (0.4, -1.0)] {
+            let found = hair_at(&a, &points, yaw, pitch, false, &t);
+            for (&p, found) in points.iter().zip(found) {
+                let away = found.distance(hair(&a, p, yaw, pitch, false, &t));
+                assert!(away < 0.01 * a.rx, "{away} at {p}");
+            }
+        }
+        let still = hair_at(&a, &points, 0.0, 0.0, false, &t);
+        assert!(still.iter().all(|shift| shift.length() < 1e-9));
     }
 
     #[test]

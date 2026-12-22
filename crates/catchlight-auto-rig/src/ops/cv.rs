@@ -1,9 +1,10 @@
 use crate::grid::{Gray, Grid, Mask, Rgb8, Window};
+use crate::ops::par;
 use glam::DVec2;
 
 pub type Affine = [[f64; 3]; 2];
 
-pub trait Texel: Copy {
+pub trait Texel: Copy + Send + Sync {
     const ZERO: Self;
 
     #[must_use]
@@ -116,13 +117,12 @@ pub fn gaussian_blur<T: Texel>(image: &Grid<T>, sigma: f64, border: Border) -> G
         .map(|i| border.index(i as isize - reach as isize, w))
         .collect();
     let mut across = Grid::new(h, w, T::ZERO);
-    let mut padded = vec![T::ZERO; columns.len()];
-    for y in 0..h {
+    let padded = || vec![T::ZERO; columns.len()];
+    par::chunks(across.data_mut(), w, padded, |padded, y, out| {
         let row = image.row(y);
         for (value, x) in padded.iter_mut().zip(&columns) {
             *value = x.map_or(T::ZERO, |x| row[x]);
         }
-        let out = across.row_mut(y);
         for (value, &v) in out.iter_mut().zip(&padded[reach..]) {
             *value = v.scale(centre);
         }
@@ -132,23 +132,27 @@ pub fn gaussian_blur<T: Texel>(image: &Grid<T>, sigma: f64, border: Border) -> G
                 *value = value.add(a.add(b).scale(kernel[reach + k]));
             }
         }
-    }
+    });
     let blank = vec![T::ZERO; w];
     let source = |y: isize| border.index(y, h).map_or(&blank[..], |y| across.row(y));
     let mut down = Grid::new(h, w, T::ZERO);
-    for y in 0..h {
-        let out = down.row_mut(y);
-        for (value, &v) in out.iter_mut().zip(across.row(y)) {
-            *value = v.scale(centre);
-        }
-        for k in 1..=reach {
-            let above = source(y as isize - k as isize);
-            let below = source((y + k) as isize);
-            for (value, (&a, &b)) in out.iter_mut().zip(above.iter().zip(below)) {
-                *value = value.add(a.add(b).scale(kernel[reach + k]));
+    par::chunks(
+        down.data_mut(),
+        w,
+        || (),
+        |(), y, out| {
+            for (value, &v) in out.iter_mut().zip(across.row(y)) {
+                *value = v.scale(centre);
             }
-        }
-    }
+            for k in 1..=reach {
+                let above = source(y as isize - k as isize);
+                let below = source((y + k) as isize);
+                for (value, (&a, &b)) in out.iter_mut().zip(above.iter().zip(below)) {
+                    *value = value.add(a.add(b).scale(kernel[reach + k]));
+                }
+            }
+        },
+    );
     down
 }
 
@@ -683,7 +687,8 @@ pub fn invert_affine(m: &Affine) -> Affine {
     ]
 }
 
-fn bilinear<T: Texel>(image: &Grid<T>, x: f64, y: f64) -> T {
+#[must_use]
+pub fn bilinear<T: Texel>(image: &Grid<T>, x: f64, y: f64) -> T {
     let (h, w) = image.shape();
     let (left, top) = (x.floor(), y.floor());
     if !(left >= -1.0 && top >= -1.0 && left < w as f64 && top < h as f64) {
@@ -708,7 +713,11 @@ fn bilinear<T: Texel>(image: &Grid<T>, x: f64, y: f64) -> T {
 
 #[must_use]
 pub fn remap<T: Texel>(image: &Grid<T>, x: &Gray, y: &Gray) -> Grid<T> {
-    x.zip(y, |&x, &y| bilinear(image, f64::from(x), f64::from(y)))
+    assert_eq!(x.shape(), y.shape());
+    Grid::par_from_fn(x.h(), x.w(), |row, column| {
+        let at = (row, column);
+        bilinear(image, f64::from(x[at]), f64::from(y[at]))
+    })
 }
 
 fn apply(matrix: &Affine, y: usize, x: usize) -> [f64; 2] {

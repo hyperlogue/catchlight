@@ -1,6 +1,5 @@
-use std::cell::RefCell;
 use std::f64::consts::PI;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{DVec2, dvec2};
 
@@ -184,7 +183,7 @@ pub struct Blend {
     fade: f64,
     origin: DVec2,
     across: Grid<f64>,
-    last: RefCell<(Vec<DVec2>, Rc<Grid<f64>>)>,
+    last: Mutex<(Vec<DVec2>, Arc<Grid<f64>>)>,
 }
 
 impl Blend {
@@ -206,7 +205,7 @@ impl Blend {
             fade,
             origin,
             across,
-            last: RefCell::new((Vec::new(), Rc::new(Grid::new(0, strands.len(), 0.0)))),
+            last: Mutex::new((Vec::new(), Arc::new(Grid::new(0, strands.len(), 0.0)))),
         }
     }
 
@@ -219,16 +218,16 @@ impl Blend {
     }
 
     #[must_use]
-    pub fn weights(&self, points: &[DVec2]) -> Rc<Grid<f64>> {
-        let mut last = self.last.borrow_mut();
+    pub fn weights(&self, points: &[DVec2]) -> Arc<Grid<f64>> {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if last.0 != points {
             let mut out = Grid::new(points.len(), self.strands.len(), 0.0);
             for (i, &p) in points.iter().enumerate() {
                 self.weigh(p, out.row_mut(i));
             }
-            *last = (points.to_vec(), Rc::new(out));
+            *last = (points.to_vec(), Arc::new(out));
         }
-        Rc::clone(&last.1)
+        Arc::clone(&last.1)
     }
 
     fn weigh(&self, p: DVec2, out: &mut [f64]) {
@@ -366,7 +365,7 @@ mod tests {
         let paint = two_locks();
         let blend = Blend::new(&paint, &strands, 40.0);
         let weights = blend.weights(&paint);
-        assert!(Rc::ptr_eq(&weights, &blend.weights(&paint)));
+        assert!(Arc::ptr_eq(&weights, &blend.weights(&paint)));
         for i in 0..paint.len() {
             assert!((weights.row(i).iter().sum::<f64>() - 1.0).abs() < 1e-9);
         }

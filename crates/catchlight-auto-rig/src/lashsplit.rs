@@ -8,6 +8,7 @@ use crate::ops::color::{delta_e, luma, srgb_to_lab};
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{Graph, Polynomial, dijkstra, interp, linspace, median_f32, median_rgb};
 use crate::ops::morph::{cross, dilate, disk, erode, propagate};
+use crate::ops::par;
 use crate::ops::sample::distance;
 use crate::paint::nc_fill;
 
@@ -159,7 +160,7 @@ fn skin(layers: &Layers) -> Option<[f32; 3]> {
     let face = &layers.get("face")?.image;
     let solid = face.map(|pixel| pixel[3] > 250);
     let found = face.rgb().select(&solid);
-    let lab: Vec<_> = found.into_iter().map(srgb_to_lab).collect();
+    let lab = par::range(found.len(), |i| srgb_to_lab(found[i]));
     (!lab.is_empty()).then(|| median_rgb(&lab))
 }
 

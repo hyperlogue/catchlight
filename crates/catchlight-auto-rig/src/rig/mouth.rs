@@ -1,5 +1,5 @@
 use std::f64::consts::{PI, TAU};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::{DVec2, dvec2};
 
@@ -169,7 +169,7 @@ impl Mouth {
     fn deform<'a>(
         &self,
         axes: impl Into<Vec<Axis>>,
-        field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + 'a,
+        field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + Send + Sync + 'a,
     ) -> Deform<'a> {
         Deform::aligned(self.roll, axes, field)
     }
@@ -177,7 +177,7 @@ impl Mouth {
     fn shift<'a>(
         &self,
         axes: impl Into<Vec<Axis>>,
-        shift: impl Fn(&[f64]) -> DVec2 + 'a,
+        shift: impl Fn(&[f64]) -> DVec2 + Send + Sync + 'a,
     ) -> Deform<'a> {
         self.deform(axes, move |points, v| {
             let shift = shift(v);
@@ -644,7 +644,7 @@ impl Mouth {
                     "mouth-cavity" => Some(self.cavity(columns)),
                     _ => None,
                 });
-                let ribbon = ribbon.map(Rc::new);
+                let ribbon = ribbon.map(Arc::new);
                 let strip = ribbon.clone();
                 let drawn = move |points: &[DVec2], opening, width, form| {
                     let posed = |edges: &[DVec2]| posed(edges, opening, width, form);

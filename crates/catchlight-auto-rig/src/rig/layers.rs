@@ -1,7 +1,7 @@
 use glam::{DVec2, dvec2};
 
 use crate::facepaint::one_colour;
-use crate::grid::{Grid, Mask, Rgb, Rgba8};
+use crate::grid::{Grid, Mask, Rgb, Rgba8, Window};
 use crate::layers::{Blend, Layers, Place};
 use crate::ops::cv::{self, Border, Texel};
 use crate::ops::math::{self, smoothstep};
@@ -238,6 +238,27 @@ impl Layer {
         self.to_texel(point) / self.size()
     }
 
+    /// The texels that meet a frame, with one to spare around them, and the
+    /// place they take up.
+    #[must_use]
+    pub fn window(&self, [x, y, w, h]: Place) -> Option<(Window, Place)> {
+        let (rows, cols) = self.image.shape();
+        let [from, to] = [dvec2(x, y), dvec2(x + w, y + h)].map(|p| self.to_texel(p));
+        let start = |v: f64| (v - 1.0).floor().max(0.0) as usize;
+        let end = |v: f64, n: usize| ((v + 1.0).ceil().max(0.0) as usize).min(n);
+        let window = Window {
+            y0: start(from.y),
+            y1: end(to.y, rows),
+            x0: start(from.x),
+            x1: end(to.x, cols),
+        };
+        (window.y0 < window.y1 && window.x0 < window.x1).then(|| {
+            let [from, to] = [(window.x0, window.y0), (window.x1, window.y1)]
+                .map(|(x, y)| self.to_canvas(dvec2(x as f64, y as f64)));
+            (window, [from.x, from.y, to.x - from.x, to.y - from.y])
+        })
+    }
+
     #[must_use]
     pub fn solid_points(&self, threshold: f64) -> Vec<DVec2> {
         let threshold = threshold as f32;
@@ -434,7 +455,7 @@ pub(crate) fn with_head_guide(
         let cranium = Cranium::of(a);
         let crown = fields::crown_rows(a);
         let ease = (0.15 * (cranium.lobe - cranium.waist)).max(1.0);
-        Grid::from_fn(face.image.h(), face.image.w(), |y, x| {
+        Grid::par_from_fn(face.image.h(), face.image.w(), |y, x| {
             let p = a
                 .roll
                 .to_aligned(face.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)));
@@ -604,7 +625,7 @@ fn flat_skin(face: &Rgba8, inside: &Grid<f64>, depth: f64, sx: f64) -> Rgb {
 }
 
 fn side_face(face: &Rgba8, skin: &Rgb, inside: &Grid<f64>, depth: f64, sx: f64) -> Rgba8 {
-    Grid::from_fn(face.h(), face.w(), |y, x| {
+    Grid::par_from_fn(face.h(), face.w(), |y, x| {
         let d = inside[(y, x)];
         let line = ((1.2 * sx + sx - d) / sx).clamp(0.0, 1.0);
         let mut pixel = face[(y, x)];
@@ -648,9 +669,9 @@ pub fn onto<T: Texel>(image: &Grid<T>, from: Place, to: Place, (h, w): (usize, u
         let canvas = to[axis] + (i as f64 + 0.5) / (count as f64 / to[axis + 2]);
         ((canvas - from[axis]) * (texels as f64 / from[axis + 2]) - 0.5) as f32
     };
-    let xs = Grid::from_fn(h, w, |_, x| map(0, image.w(), w, x));
-    let ys = Grid::from_fn(h, w, |y, _| map(1, image.h(), h, y));
-    cv::remap(image, &xs, &ys)
+    let xs: Vec<f64> = (0..w).map(|x| map(0, image.w(), w, x).into()).collect();
+    let ys: Vec<f64> = (0..h).map(|y| map(1, image.h(), h, y).into()).collect();
+    Grid::par_from_fn(h, w, |y, x| cv::bilinear(image, xs[x], ys[y]))
 }
 
 #[must_use]
@@ -1212,6 +1233,21 @@ mod tests {
         assert_eq!(layer.sample(dvec2(9.7, 21.0)), 0.0);
         assert_eq!(layer.uv(dvec2(12.0, 21.0)), dvec2(0.5, 0.5));
         assert_eq!(layer.bbox(SOLID), Some(Rect::new(10.0, 20.0, 14.0, 22.0)));
+    }
+
+    #[test]
+    fn a_window_holds_what_a_frame_needs_of_a_layer() {
+        let image = Rgba8::from_fn(40, 60, |y, x| [x as u8, y as u8, 0, 255]);
+        let whole = Layer::new("neck", [5.0, 5.0, 30.0, 20.0], image);
+        let to = [8.3, 9.1, 6.0, 7.0];
+        let (window, place) = whole.window(to).unwrap();
+        assert!(window.w() < 20 && window.h() < 20);
+        let cut = onto(&floats(&whole.image.crop(window)), place, to, (30, 30));
+        let full = onto(&floats(&whole.image), whole.place, to, (30, 30));
+        for (a, b) in cut.data().iter().zip(full.data()) {
+            assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3));
+        }
+        assert!(whole.window([90.0, 5.0, 3.0, 3.0]).is_none());
     }
 
     #[test]

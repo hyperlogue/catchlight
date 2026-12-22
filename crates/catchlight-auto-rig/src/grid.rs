@@ -1,5 +1,7 @@
 use std::ops::{Index, IndexMut, Range};
 
+use crate::ops::par;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grid<T> {
     h: usize,
@@ -151,6 +153,27 @@ impl<T> Grid<T> {
             }
         }
         Self { h, w, data }
+    }
+
+    /// [`Self::from_fn`] on every core.
+    pub fn par_from_fn(h: usize, w: usize, f: impl Fn(usize, usize) -> T + Send + Sync) -> Self
+    where
+        T: Send,
+    {
+        let data = par::range(h * w, |i| f(i / w, i % w));
+        Self { h, w, data }
+    }
+
+    /// [`Self::map`] on every core.
+    pub fn par_map<U: Send>(&self, f: impl Fn(&T) -> U + Send + Sync) -> Grid<U>
+    where
+        T: Sync,
+    {
+        Grid {
+            h: self.h,
+            w: self.w,
+            data: par::range(self.data.len(), |i| f(&self.data[i])),
+        }
     }
 
     pub fn map<U>(&self, f: impl FnMut(&T) -> U) -> Grid<U> {

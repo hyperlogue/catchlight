@@ -8,11 +8,11 @@ use glam::dvec2;
 use serde::Deserialize;
 
 use crate::expressions::{decode, on_white, small_enough};
-use crate::grid::Rgb8;
+use crate::grid::{Rgb8, Rgba8};
 use crate::layers::{Blend, Layers, MAX_PIXELS, MAX_SIDE, Part, Place};
 use crate::ops::color::{linear_u8, srgb_u8};
 use crate::ops::label::label;
-use crate::ops::pil;
+use crate::ops::{par, pil};
 use crate::repair::neck_shadow_split;
 use crate::rig::layers::{Layer, Stack};
 use crate::rig::whole_limb;
@@ -101,22 +101,10 @@ impl Character {
         }
         let mut names = BTreeSet::new();
         let mut pixels = 0;
-        let mut layers = Vec::new();
-        let mut originals = BTreeMap::new();
-        let mut depths = Vec::new();
-        let mut sways = Vec::new();
-        let mut texture = |key: &str| {
-            let data = read(key)?;
-            let (rows, cols) = pil::shape(&data)?;
-            if rows > MAX_SIDE || cols > MAX_SIDE || pixels + rows * cols > MAX_PIXELS {
-                return Err(RigError::Source("the layers are too large".into()));
-            }
-            pixels += rows * cols;
-            pil::decode_rgba(&data)
-        };
-        for piece in layout.layers {
-            let name = piece.name;
-            if name.trim().is_empty() || !names.insert(name.clone()) {
+        let mut files = Vec::new();
+        for piece in &layout.layers {
+            let name = &piece.name;
+            if name.trim().is_empty() || !names.insert(name) {
                 return Err(RigError::Source(format!(
                     "empty or duplicate layer name {name:?}"
                 )));
@@ -132,7 +120,27 @@ impl Character {
                     "invalid placement or opacity for {name}"
                 )));
             }
-            let image = texture(&piece.file)?;
+            for key in std::iter::once(&piece.file).chain(&piece.drawn) {
+                let data = read(key)?;
+                let (rows, cols) = pil::shape(&data)?;
+                if rows > MAX_SIDE || cols > MAX_SIDE || pixels + rows * cols > MAX_PIXELS {
+                    return Err(RigError::Source("the layers are too large".into()));
+                }
+                pixels += rows * cols;
+                files.push(data);
+            }
+        }
+        let textures: Vec<Rgba8> = par::map(&files, |data| pil::decode_rgba(data))
+            .into_iter()
+            .collect::<Result<_>>()?;
+        let mut textures = textures.into_iter();
+        let mut layers = Vec::new();
+        let mut originals = BTreeMap::new();
+        let mut depths = Vec::new();
+        let mut sways = Vec::new();
+        for piece in layout.layers {
+            let name = piece.name;
+            let image = textures.next().unwrap_or_default();
             if let Some(key) = piece.hair_depth {
                 depths.push((name.clone(), key));
             }
@@ -143,11 +151,11 @@ impl Character {
             if let Some(tag) = piece.tag {
                 layer.tag = tag;
             }
-            layer.opacity = opacity;
+            layer.opacity = piece.opacity.unwrap_or(1.0);
             layer.blend = piece.blend.unwrap_or(Blend::Normal);
             layer.masks = piece.masks;
             if let Some(key) = piece.drawn {
-                let drawn = texture(&key)?;
+                let drawn = textures.next().unwrap_or_default();
                 if drawn.alpha() != layer.image.alpha() {
                     return Err(RigError::Source(format!(
                         "drawn texture {key} must keep the silhouette of {}",

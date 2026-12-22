@@ -31,7 +31,7 @@ pub fn texels(roll: &Roll, bounds: &Rect, density: f64) -> Result<(Place, Grid<D
         return Err(RigError::Rig(message));
     }
     let corner = dvec2(canvas.x0, canvas.y0);
-    let points = Grid::from_fn(size.y as usize, size.x as usize, |y, x| {
+    let points = Grid::par_from_fn(size.y as usize, size.x as usize, |y, x| {
         roll.to_aligned(corner + (dvec2(x as f64, y as f64) + 0.5) * extent / size)
     });
     Ok(([corner.x, corner.y, extent.x, extent.y], points))
@@ -479,7 +479,7 @@ impl Sheet {
             roll,
             place,
             texel,
-            texels: points.map(shade),
+            texels: points.par_map(shade),
             centre,
             width,
             height,
@@ -508,7 +508,7 @@ impl Sheet {
     fn tongue(&self, layer: &Layer, region: &Rect) -> Grid<[f64; 4]> {
         let region = self.roll.box_to_aligned(region);
         let source = Sampler::new(layer, true);
-        self.texels.map(|t| {
+        self.texels.par_map(|t| {
             let (dx, dy) = (t.p.x - self.centre, t.p.y - self.tongue_y);
             let x = region.cx() + dx / (0.72 * self.width) * region.w();
             let y = region.cy() + dy / self.height * region.h();
@@ -522,7 +522,7 @@ impl Sheet {
     fn lips(&self, layer: &Layer, line: fn(&Texel) -> f64) -> Grid<[f64; 4]> {
         let source = Sampler::new(layer, false);
         let [red, green, blue] = ink(layer);
-        self.texels.map(|t| {
+        self.texels.par_map(|t| {
             let [r, g, b, alpha] = source.at(t.source);
             let skin = alpha
                 * (1.0 - t.cavity)
@@ -544,7 +544,7 @@ impl Sheet {
             "mouth-cavity" => {
                 let source = Sampler::new(layer, true);
                 let texels = &self.texels;
-                texels.map(|t| recessed(t, source.at(t.source), t.cavity))
+                texels.par_map(|t| recessed(t, source.at(t.source), t.cavity))
             }
             "mouth" => self.lips(layer, |t| t.upper.max(t.lower)),
             "mouth-upper" => self.lips(layer, |t| t.upper),
@@ -553,7 +553,7 @@ impl Sheet {
             _ => region().map_or_else(
                 || {
                     let source = Sampler::new(layer, false);
-                    self.texels.map(|t| source.at(t.source))
+                    self.texels.par_map(|t| source.at(t.source))
                 },
                 |region| self.tongue(layer, &region),
             ),

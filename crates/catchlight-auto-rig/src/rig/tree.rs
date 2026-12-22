@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use catchlight_core::formats::clm::{
     ClmBinding, ClmBindingValues, ClmCell, ClmCells, ClmNode, ClmNodeKind, ClmParam, ClmSlot,
@@ -16,6 +16,7 @@ use super::{compact, meshing, sampling};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::ops::mesh::Triangle;
+use crate::ops::par;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
@@ -71,8 +72,8 @@ impl Axis {
     }
 }
 
-pub type Value<'a> = Rc<dyn Fn(&[f64]) -> f64 + 'a>;
-pub type Field<'a> = Rc<dyn Fn(&[DVec2], &[f64]) -> Vec<DVec2> + 'a>;
+pub type Value<'a> = Arc<dyn Fn(&[f64]) -> f64 + Send + Sync + 'a>;
+pub type Field<'a> = Arc<dyn Fn(&[DVec2], &[f64]) -> Vec<DVec2> + Send + Sync + 'a>;
 
 #[derive(Clone)]
 pub struct Deform<'a> {
@@ -90,15 +91,18 @@ impl fmt::Debug for Deform<'_> {
 impl<'a> Deform<'a> {
     pub fn new(
         axes: impl Into<Vec<Axis>>,
-        field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + 'a,
+        field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + Send + Sync + 'a,
     ) -> Self {
         Self {
             axes: axes.into(),
-            field: Rc::new(field),
+            field: Arc::new(field),
         }
     }
 
-    pub fn each(axes: impl Into<Vec<Axis>>, field: impl Fn(DVec2, &[f64]) -> DVec2 + 'a) -> Self {
+    pub fn each(
+        axes: impl Into<Vec<Axis>>,
+        field: impl Fn(DVec2, &[f64]) -> DVec2 + Send + Sync + 'a,
+    ) -> Self {
         Self::new(axes, move |points, values| {
             points.iter().map(|&p| field(p, values)).collect()
         })
@@ -107,7 +111,7 @@ impl<'a> Deform<'a> {
     pub fn aligned(
         roll: Roll,
         axes: impl Into<Vec<Axis>>,
-        field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + 'a,
+        field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + Send + Sync + 'a,
     ) -> Self {
         Self::new(axes, move |points, values| {
             let aligned: Vec<DVec2> = points.iter().map(|&p| roll.to_aligned(p)).collect();
@@ -116,16 +120,24 @@ impl<'a> Deform<'a> {
         })
     }
 
-    fn offsets(&self, points: &[DVec2]) -> impl Iterator<Item = Vec<DVec2>> {
-        combos(&self.axes).into_iter().map(move |values| {
-            let posed = (self.field)(points, &values);
-            posed.iter().zip(points).map(|(q, p)| *q - *p).collect()
-        })
+    /// The points at every combination of keys.
+    fn poses(&self, points: &[DVec2]) -> Vec<Vec<DVec2>> {
+        par::map(&combos(&self.axes), |values| (self.field)(points, values))
+    }
+
+    fn offsets(&self, points: &[DVec2]) -> Vec<Vec<DVec2>> {
+        let mut out = self.poses(points);
+        for posed in &mut out {
+            for (p, rest) in posed.iter_mut().zip(points) {
+                *p -= *rest;
+            }
+        }
+        out
     }
 
     #[must_use]
     pub fn sample(&self, points: &[DVec2]) -> (Vec<Axis>, ClmCells<Vec<f32>>) {
-        self.sample_offsets(self.offsets(points).collect())
+        self.sample_offsets(self.offsets(points))
     }
 
     fn sample_offsets(&self, mut probes: Vec<Vec<DVec2>>) -> (Vec<Axis>, ClmCells<Vec<f32>>) {
@@ -170,10 +182,13 @@ impl fmt::Debug for Fade<'_> {
 }
 
 impl<'a> Fade<'a> {
-    pub fn new(axes: impl Into<Vec<Axis>>, value: impl Fn(&[f64]) -> f64 + 'a) -> Self {
+    pub fn new(
+        axes: impl Into<Vec<Axis>>,
+        value: impl Fn(&[f64]) -> f64 + Send + Sync + 'a,
+    ) -> Self {
         Self {
             axes: axes.into(),
-            value: Rc::new(value),
+            value: Arc::new(value),
         }
     }
 }
@@ -331,10 +346,8 @@ pub fn opacity(fade: &Fade<'_>) -> ClmCells<f32> {
 
 fn envelope(points: &[DVec2], deforms: &[Deform<'_>]) -> Rect {
     let mut bounds = Rect::of(points);
-    for deform in deforms {
-        for values in combos(&deform.axes) {
-            bounds = bounds.union(&Rect::of(&(deform.field)(points, &values)));
-        }
+    for posed in deforms.iter().flat_map(|deform| deform.poses(points)) {
+        bounds = bounds.union(&Rect::of(&posed));
     }
     bounds
 }
@@ -378,7 +391,8 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
                 let points = &part.mesh.verts;
                 let mut bounds = Rect::of(points);
                 for deform in &part.deforms {
-                    let offsets = deform.offsets(points).map(|offset| Some(Rect::of(&offset)));
+                    let offsets = deform.offsets(points);
+                    let offsets = offsets.iter().map(|offset| Some(Rect::of(offset)));
                     if let Some(range) = Rect::union_all(offsets) {
                         bounds.x0 += range.x0;
                         bounds.y0 += range.y0;
@@ -414,18 +428,14 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
     let reach = if let (Some(out), Some(index), None) = (samples, slot, group.mesh_error) {
         let mut reach = Rect::of(&verts);
         for deform in &group.deforms {
-            let offsets = combos(&deform.axes)
-                .into_iter()
-                .map(|values| {
-                    let mut posed = (deform.field)(&verts, &values);
-                    reach = reach.union(&Rect::of(&posed));
-                    for (p, rest) in posed.iter_mut().zip(&verts) {
-                        *p -= *rest;
-                    }
-                    posed
-                })
-                .collect();
-            out[index].push(deform.sample_offsets(offsets));
+            let mut posed = deform.poses(&verts);
+            for points in &mut posed {
+                reach = reach.union(&Rect::of(points));
+                for (p, rest) in points.iter_mut().zip(&verts) {
+                    *p -= *rest;
+                }
+            }
+            out[index].push(deform.sample_offsets(posed));
         }
         reach
     } else {

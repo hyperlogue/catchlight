@@ -6,6 +6,7 @@ use super::layers::{Layer, Rect, SOLID, Stack};
 use crate::error::{Result, RigError};
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, percentile_inverted_cdf};
+use crate::ops::par;
 
 pub const SIDES: [&str; 2] = ["l", "r"];
 
@@ -194,22 +195,33 @@ fn silhouette(layer: &Layer, roll: Roll, cx: f64, half_width: f64) -> (Vec<DVec2
     let [x, y, w, h] = layer.place;
     let bounds = roll.box_to_aligned(&Rect::new(x, y, x + w, y + h));
     let low = bounds.y0.floor();
-    let mut rows = vec![(f64::INFINITY, f64::NEG_INFINITY); (bounds.y1.ceil() - low) as usize + 1];
-    let mut crown = f64::INFINITY;
+    let blank = vec![(f64::INFINITY, f64::NEG_INFINITY); (bounds.y1.ceil() - low) as usize + 1];
     let rotation = DVec2::from_angle(-roll.angle);
-    for y in 0..layer.alpha.h() {
-        for (x, &alpha) in layer.alpha.row(y).iter().enumerate() {
-            if alpha < SOLID as f32 {
-                continue;
+    let blocks: Vec<usize> = (0..layer.alpha.h()).step_by(256).collect();
+    let found = par::map(&blocks, |&from| {
+        let (mut rows, mut crown) = (blank.clone(), f64::INFINITY);
+        for y in from..(from + 256).min(layer.alpha.h()) {
+            for (x, &alpha) in layer.alpha.row(y).iter().enumerate() {
+                if alpha < SOLID as f32 {
+                    continue;
+                }
+                let point = layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+                let p = rotation.rotate(point - roll.pivot) + roll.pivot;
+                let row = &mut rows[(p.y.round_ties_even() - low) as usize];
+                row.0 = row.0.min(p.x);
+                row.1 = row.1.max(p.x);
+                if (p.x - cx).abs() < half_width {
+                    crown = crown.min(p.y);
+                }
             }
-            let point = layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
-            let p = rotation.rotate(point - roll.pivot) + roll.pivot;
-            let row = &mut rows[(p.y.round_ties_even() - low) as usize];
-            row.0 = row.0.min(p.x);
-            row.1 = row.1.max(p.x);
-            if (p.x - cx).abs() < half_width {
-                crown = crown.min(p.y);
-            }
+        }
+        (rows, crown)
+    });
+    let (mut rows, mut crown) = (blank, f64::INFINITY);
+    for (block, top) in found {
+        crown = crown.min(top);
+        for (row, found) in rows.iter_mut().zip(block) {
+            *row = (row.0.min(found.0), row.1.max(found.1));
         }
     }
     let mut points = Vec::new();
@@ -385,7 +397,7 @@ pub(crate) fn measure_about(stack: &Stack, axis: Option<DVec2>) -> Result<Anchor
         .iter()
         .filter(|l| l.tag == "face" || (l.tag.contains("hair") && !l.tag.contains("shadow")))
         .collect();
-    let rows = crate::ops::par::map(&layers, |l| silhouette(l, roll, axis, 0.3 * face.w() / 2.0));
+    let rows = par::map(&layers, |l| silhouette(l, roll, axis, 0.3 * face.w() / 2.0));
     let mut points = Vec::new();
     let mut front = Vec::new();
     let mut back = Vec::new();
