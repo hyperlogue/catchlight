@@ -10,14 +10,18 @@ use crate::layers::Blend;
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, linspace, median, median_rgb, smoothstep};
+use crate::ops::morph::close_1d;
 use crate::ops::sample;
 
-/// The ear is a separate drawing. Bridge from the crown to the jaw across the
-/// ear root, where tracing the visible reference silhouette would include it.
+/// The ear is a separate drawing. Bridge from the crown across the ear root,
+/// where tracing the visible reference silhouette would include it, to the
+/// outline drawn up from the jaw.
 struct Dome {
     centre: DVec2,
     angles: Vec<f64>,
     radii: [Vec<f64>; 2],
+    /// The angle each side's outline is drawn below.
+    drawn: [f64; 2],
 }
 
 impl Dome {
@@ -42,9 +46,25 @@ impl Dome {
             }
             Some(f64::midpoint(low, high))
         };
+        // Paint ends in ink at an outline, and bare where hair hid the rest.
+        let inked = |ray: DVec2, r: f64| {
+            let tones = |from: f64, to: f64| -> Vec<f64> {
+                let insets = linspace(from * a.rx, to * a.rx, 9);
+                let texels = insets.iter().filter_map(|&inset| {
+                    let at = face.to_texel(a.roll.to_canvas(centre + ray * (r - inset)));
+                    let at = at.min(face.size() - 1.0);
+                    let [r, g, b, alpha] = face.image[(at.y as usize, at.x as usize)];
+                    (alpha >= 128).then(|| luma([r, g, b].map(f32::from)).into())
+                });
+                texels.collect()
+            };
+            let (rim, skin) = (tones(0.0, 0.04), tones(0.06, 0.12));
+            let dark = rim.iter().copied().fold(f64::INFINITY, f64::min);
+            !skin.is_empty() && dark < 0.75 * median(&skin)
+        };
         let tall = (1.16 * a.rx).min(centre.y - a.crown_y);
         let mut extra: f64 = 0.0;
-        let mut trace = |left| -> Option<Vec<f64>> {
+        let mut trace = |left| -> Option<(Vec<f64>, f64)> {
             let sign = if left { -1.0 } else { 1.0 };
             let wide = a.head_outline.half(left, centre.y);
             let mut radii = Vec::with_capacity(angles.len());
@@ -68,7 +88,22 @@ impl Dome {
                 radii.push(r);
             }
             let first = angles.partition_point(|&u| u < -0.61);
-            let last = angles.partition_point(|&u| u < 0.77);
+            let jaw = angles.partition_point(|&u| u < 0.77);
+            let ink: Vec<_> = angles
+                .iter()
+                .zip(&radii)
+                .map(|(angle, &r)| {
+                    let (down, side) = angle.sin_cos();
+                    inked(dvec2(sign * side, down), r)
+                })
+                .collect();
+            let ink = close_1d(&ink, 3);
+            // An ear left on the face steps out from the cheek.
+            let cheek = (first + 8..=jaw).rev().take_while(|&i| {
+                ink[i] && radii[i] >= 0.5 * a.rx && radii[i] - radii[i + 1] < 0.025 * a.rx
+            });
+            let drawn = cheek.last();
+            let last = drawn.unwrap_or(jaw);
             let (start, end) = (radii[first], radii[last]);
             if end < 0.5 * a.rx {
                 return None;
@@ -85,10 +120,10 @@ impl Dome {
                     + (end - start) * smoothstep(t)
                     + t * (1.0 - t) * ((1.0 - t) * m0 - t * m1);
             }
-            Some(radii)
+            Some((radii, drawn.map_or(PI, |i| angles[i])))
         };
-        let right = trace(false)?;
-        let left = trace(true)?;
+        let (right, below_right) = trace(false)?;
+        let (left, below_left) = trace(true)?;
         // One continuous arc gives both sides the same position and
         // tangent at the top, including when the painted head is tilted.
         let arc: Vec<_> = left
@@ -107,12 +142,20 @@ impl Dome {
             centre,
             angles,
             radii,
+            drawn: [below_right, below_left],
         })
     }
 
     fn radius(&self, ray: DVec2) -> f64 {
         let angle = ray.y.atan2(ray.x.abs());
         interp(angle, &self.angles, &self.radii[usize::from(ray.x < 0.0)])
+    }
+
+    /// How far a point is from where the outline is drawn, from 0 to 1.
+    fn undrawn(&self, point: DVec2) -> f64 {
+        let ray = point - self.centre;
+        let drawn = self.drawn[usize::from(ray.x < 0.0)];
+        smoothstep((drawn - ray.y.atan2(ray.x.abs())) / 0.1)
     }
 
     fn depth(&self, point: DVec2) -> f64 {
@@ -277,7 +320,7 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option
         let p = a.roll.to_aligned(world);
         let flank = smoothstep(((p.x - dome.centre.x).abs() / a.rx - 0.57) / 0.26);
         let end = dome.centre.y + (0.06 + 0.77 * flank) * a.rx;
-        let fade = smoothstep((end - p.y) / (0.16 * a.rx));
+        let fade = smoothstep((end - p.y) / (0.16 * a.rx)) * dome.undrawn(p);
         if fade == 0.0 {
             return old;
         }
@@ -377,6 +420,7 @@ mod tests {
             centre: dvec2(a.axis, a.eye_y),
             angles: vec![-PI / 2.0, PI / 2.0],
             radii: [vec![radius; 2], vec![radius; 2]],
+            drawn: [PI; 2],
         };
         let offset = dvec2(80.0, 80.0);
         let scale = 65.0 / radius;
@@ -412,6 +456,38 @@ mod tests {
         assert!((pen * scale - 2.9).abs() < 0.6);
         assert!(ink[0] < 64.0 && ink[2] < 46.0);
         assert!(stroke(-1.0).is_none());
+    }
+
+    #[test]
+    fn the_skull_follows_a_hollow_cheek_only_where_its_outline_is_inked() {
+        let completed = |ink: [u8; 4]| {
+            let mut stack = cut();
+            let at = stack.position("face").unwrap();
+            let layer = &mut stack.layers[at];
+            for row in 50..90 {
+                layer.image.row_mut(row)[..12].fill([0; 4]);
+                layer.image.row_mut(row)[12..14].fill(ink);
+            }
+            layer.alpha = layer.image.alpha_unit();
+            let a = measure(&stack).unwrap();
+            (paint(&stack, &a, None).unwrap(), stack.layers.remove(at))
+        };
+        let (skull, face) = completed([60, 40, 35, 255]);
+        for y in 97..130 {
+            for x in 100..130 {
+                let p = dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let texel = |layer: &Layer| {
+                    let at = layer.to_texel(p);
+                    layer.image[(at.y as usize, at.x as usize)]
+                };
+                assert_eq!(texel(&skull), texel(&face), "{p}");
+            }
+        }
+        // The crown is still there for the hair to slide over.
+        assert!(skull.sample(dvec2(150.0, 50.0)) > 0.98);
+        let (skull, face) = completed([230, 190, 170, 255]);
+        let hollow = dvec2(109.5, 96.5);
+        assert!(face.sample(hollow) < 0.01 && skull.sample(hollow) > 0.98);
     }
 
     #[test]
