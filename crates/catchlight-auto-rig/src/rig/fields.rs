@@ -502,7 +502,9 @@ fn stretch(angle: f64, depth: f64) -> f64 {
 
 fn shell_edge(a: &Anchors, x: f64, y: f64, pose: &Pose, t: &Tuning) -> DVec2 {
     let half = a.outline.half(x < 0.0, y);
-    let dx = sign(x) * x.abs().min(half) * (stretch(pose.turn, t.shell_depth) - 1.0);
+    let wide = |turn| stretch(turn, t.shell_depth);
+    let widen = wide(a.facing + pose.turn) / wide(a.facing) - 1.0;
+    let dx = sign(x) * x.abs().min(half) * widen;
     let behind = 1.0 - smoothstep((y - a.cy) / (0.3 * a.ry).max(1.0) + 0.5);
     let dy = (y - a.cy).min(0.0) * (stretch(pose.tilt, t.crown_depth) - 1.0)
         + t.crown_back * a.ry * pose.tilt.sin() * behind;
@@ -515,8 +517,10 @@ pub fn face(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 }
 
 fn side_shift(a: &Anchors, p: DVec2, yaw: f64, t: &Tuning) -> f64 {
-    let near = -sign(yaw) * (p.x - a.axis) / near_half(a, p, yaw);
-    skull_side(a, p, yaw, t) * smoothstep((near - 0.35) / 0.5)
+    let x = p.x - a.axis;
+    let half = a.head_outline.half(x < 0.0, p.y).max(1.0);
+    let swing = sign(x) * half * Turned::new(a, x, yaw, t).near(t);
+    swing * skull_hold(a, p) * smoothstep((x.abs() / half - 0.35) / 0.5)
 }
 
 /// The back of the head seen as a ball on each side: the rest skull above
@@ -615,7 +619,9 @@ pub fn ball(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 
 fn ball_shift(a: &Anchors, p: DVec2, yaw: f64, t: &Tuning) -> f64 {
     let x = p.x - a.axis;
-    if x * yaw >= 0.0 {
+    let turned = Turned::new(a, x, yaw, t);
+    let shown = turned.shown();
+    if shown == 0.0 {
         return 0.0;
     }
     let shift = side_shift(a, p, yaw, t);
@@ -623,10 +629,10 @@ fn ball_shift(a: &Anchors, p: DVec2, yaw: f64, t: &Tuning) -> f64 {
     if p.y <= cranium.equator {
         return shift;
     }
-    let left = yaw > 0.0;
-    let rest = near_half(a, p, yaw);
+    let left = x < 0.0;
+    let rest = a.head_outline.half(left, p.y).max(1.0);
     let full = (cranium.half(left, p.y) / rest).clamp(1.0, 2.0);
-    let swell = x * (full - 1.0) * yaw.abs() * smoothstep((x.abs() / rest - 0.35) / 0.5);
+    let swell = x * (full - 1.0) * shown * smoothstep((x.abs() / rest - 0.35) / 0.5);
     let hidden = shift * on_ball(a, p);
     hidden + (shift + swell - hidden) * cranium.above_lobe(p.y)
 }
@@ -675,12 +681,13 @@ pub const EAR_SWING: f64 = 0.4;
 /// between the face and the head's side.
 #[must_use]
 pub fn ear(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
-    let tuck = if (p.x - a.axis) * yaw > 0.0 {
-        t.ear_tuck
-    } else {
-        EAR_SWING
-    };
-    skin(a, p, yaw, pitch, t) + dvec2(skull_side(a, p, yaw, t) * tuck, 0.0)
+    let x = p.x - a.axis;
+    let half = |left| a.head_outline.half(left, p.y).max(1.0);
+    let turned = Turned::new(a, x, yaw, t);
+    let swing = EAR_SWING * half(x < 0.0) * turned.near(t);
+    let tuck = t.ear_tuck * half(x >= 0.0) * turned.far(t);
+    let out = sign(x) * (swing - tuck) * skull_hold(a, p);
+    skin(a, p, yaw, pitch, t) + dvec2(out, 0.0)
 }
 
 /// Carry the helix, concha and lobe as one plane attached to the cheek.
@@ -711,7 +718,8 @@ pub(super) fn ear_frame(
         .atan2(chord.dot(posed))
         .clamp(-0.30, 0.30);
     let turn = tuning.turn_degrees.to_radians() * yaw;
-    let width = (turn.cos() - sign * 0.30 * turn.sin()).clamp(0.45, 1.25);
+    let shown = |turn: f64| (turn.cos() - sign * 0.30 * turn.sin()).clamp(0.45, 1.25);
+    let width = shown(a.facing + turn) / shown(a.facing);
     let linear = glam::DMat2::from_angle(tilt) * glam::DMat2::from_diagonal(dvec2(width, 1.0));
     glam::DAffine2::from_mat2_translation(linear, joint + follow(joint) - linear * joint)
 }
@@ -763,17 +771,56 @@ pub fn head_placement(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -
     )
 }
 
-fn near_half(a: &Anchors, p: DVec2, yaw: f64) -> f64 {
-    a.head_outline.half(yaw > 0.0, p.y).max(1.0)
+/// How far the head shows one of its sides before and after a turn. The
+/// drawing may already turn it.
+struct Turned {
+    side: f64,
+    /// Radians, to the viewer's right.
+    from: f64,
+    to: f64,
+    full: f64,
 }
 
-fn skull_side(a: &Anchors, p: DVec2, yaw: f64, t: &Tuning) -> f64 {
-    let turn = t.turn_degrees.to_radians() * yaw;
-    let widen = stretch(turn, t.head_depth) - turn.cos();
+impl Turned {
+    /// The side at `x` from the axis.
+    fn new(a: &Anchors, x: f64, yaw: f64, t: &Tuning) -> Self {
+        let full = t.turn_degrees.to_radians();
+        Self {
+            side: sign(x),
+            from: a.facing,
+            to: a.facing + full * yaw,
+            full,
+        }
+    }
+
+    fn change(&self, side: f64, of: impl Fn(f64) -> f64) -> f64 {
+        let at = |turn: f64| if side * turn < 0.0 { of(turn) } else { 0.0 };
+        at(self.to) - at(self.from)
+    }
+
+    /// How much more of the head's depth comes out on this side, in half
+    /// widths of the head.
+    fn near(&self, t: &Tuning) -> f64 {
+        self.change(self.side, |turn| stretch(turn, t.head_depth) - turn.cos())
+    }
+
+    /// How much more of it this side hides.
+    fn far(&self, t: &Tuning) -> f64 {
+        self.change(-self.side, |turn| stretch(turn, t.head_depth) - turn.cos())
+    }
+
+    /// How much farther the head turns this side to the viewer, in full
+    /// turns.
+    fn shown(&self) -> f64 {
+        self.change(self.side, f64::abs) / self.full.max(f64::MIN_POSITIVE)
+    }
+}
+
+/// The skull's side stays with the jaw below the ears.
+fn skull_hold(a: &Anchors, p: DVec2) -> f64 {
     let ears = a.ears.values().map(|ear| ear.y1).reduce(f64::max);
     let bottom = ears.unwrap_or(a.mouth_y);
-    let hold = 1.0 - smoothstep((p.y - bottom) / (a.chin_y - bottom).max(1.0));
-    -sign(yaw) * near_half(a, p, yaw) * widen * hold
+    1.0 - smoothstep((p.y - bottom) / (a.chin_y - bottom).max(1.0))
 }
 
 fn down_from_crown(a: &Anchors, p: DVec2) -> f64 {
@@ -1050,12 +1097,26 @@ mod tests {
             let p = dvec2(x, a.eye_y);
             (ear(&a, p, yaw, 0.0, &t) - skin(&a, p, yaw, 0.0, &t)).x
         };
-        let side = |x: f64, yaw: f64| skull_side(&a, dvec2(x, a.eye_y), yaw, &t);
         let (left, right) = (a.axis - a.rx, a.axis + a.rx);
-        assert!(side(left, 1.0).abs() > 1e-3);
-        assert!((ear(left, 1.0) - EAR_SWING * side(left, 1.0)).abs() < 1e-9);
-        assert!((ear(right, 1.0) - t.ear_tuck * side(right, 1.0)).abs() < 1e-9);
+        let side = side_shift(&a, dvec2(left, a.eye_y), 1.0, &t);
+        assert!(side < -1e-3);
+        assert!((ear(left, 1.0) - EAR_SWING * side).abs() < 1e-9);
+        assert!((ear(right, 1.0) - t.ear_tuck * side).abs() < 1e-9);
         assert!(ear(left, 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_ear_turned_to_the_viewer_tucks_only_once_the_head_turns_past_the_front() {
+        let mut a = measure(&portrait()).unwrap();
+        let t = Tuning::default();
+        let p = dvec2(a.axis + a.rx, a.eye_y);
+        let tuck = |a: &Anchors, yaw: f64| (ear(a, p, yaw, 0.0, &t) - skin(a, p, yaw, 0.0, &t)).x;
+        let whole = tuck(&a, 1.0);
+        a.facing = -t.turn_degrees.to_radians();
+        assert_eq!(tuck(&a, 0.0), 0.0);
+        // Turned back to the front, it loses only the swing it was drawn with.
+        assert!((0.0..0.3).contains(&(tuck(&a, 1.0) / whole)));
+        assert!(tuck(&a, 2.0) / whole > 1.0);
     }
 
     #[test]

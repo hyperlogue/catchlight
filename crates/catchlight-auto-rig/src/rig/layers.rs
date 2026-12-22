@@ -382,148 +382,6 @@ pub fn with_side_face(stack: Stack) -> Stack {
     with_head_guide(stack, anchors, None)
 }
 
-// A foreground lock can cover the entire cut edge of the rear paint.
-// The two surfaces turn at different depths, exposing the crop at the ear.
-// Only extend the continuous nape under opaque foreground paint. A gap in
-// either silhouette, such as the centre of a curl, ends the overlap.
-fn hair_overlap(stack: &Stack, a: &frame::Anchors) -> Option<(usize, Layer)> {
-    let index = stack.position("back hair")?;
-    let back = &stack.layers[index];
-    let front = stack.get("front hair")?;
-    if front.opacity < 1.
-        || front.blend != Blend::Normal
-        || !front.masks.is_empty()
-        || front.rank <= back.rank
-    {
-        return None;
-    }
-    let (f, b) = (front.bbox(SOLID)?, back.bbox(SOLID)?);
-    // A bob ends around the neck. Longer sheets fall separately beyond
-    // the shoulders so their negative space can be intentional.
-    if f.y1.min(b.y1) < a.chin_y || b.y1 > a.chin_y + a.ry || f.w().min(b.w()) < a.rx {
-        return None;
-    }
-    let scale = back.texels_per_unit();
-    let radius = a.rx * scale.x;
-    let margin = (0.44 * radius).ceil().min(back.image.w() as f64 / 3.) as usize;
-    if margin < 2 || back.image.w() + 2 * margin > crate::layers::MAX_SIDE {
-        return None;
-    }
-    // Sample a blurred band of solid rear paint. Reflecting
-    // individual strokes at the cut would turn one highlight into a zigzag.
-    let size =
-        |length: usize, unit: f64| (length as f64 * 24. / unit).ceil().clamp(1., 384.) as usize;
-    let (h, w) = (
-        size(back.image.h(), a.rx * scale.y),
-        size(back.image.w(), radius),
-    );
-    let mut tones = Grid::new(h, w, [0.; 4]);
-    for (j, i, &[r, g, b, alpha]) in back.image.cells() {
-        if alpha > 180 {
-            let at = &mut tones[(j * h / back.image.h(), i * w / back.image.w())];
-            *at = at.add([f64::from(r), f64::from(g), f64::from(b), 1.]);
-        }
-    }
-    let tones = crate::ops::filter::gaussian_rgb(&tones, 3.5);
-    let centre = back.to_texel(dvec2(a.axis, a.cy)).x.floor() as isize;
-    let mut image = back.image.pad(0, 0, margin, margin, [0; 4]);
-    let mut changed = false;
-    let mut ends = vec![None; image.w()];
-    for row in (0..back.image.h()).rev() {
-        let at = |x: isize| back.to_canvas(dvec2(x as f64 + 0.5, row as f64 + 0.5));
-        let height = (at(centre).y - a.eye_y) / (a.chin_y - a.eye_y).max(1.);
-        let gain = smoothstep((height + 0.44) / 0.30) * smoothstep((1.55 - height) / 0.25);
-        let alpha = |x: isize| back.alpha.row(row).get(x as usize).copied().unwrap_or(0.);
-        if gain == 0. || alpha(centre) < 0.8 {
-            continue;
-        }
-        for side in [-1, 1] {
-            let mut edge = centre;
-            while alpha(edge + side) > 0.73 {
-                edge += side;
-            }
-            let reach = edge.abs_diff(centre) as f64 / radius;
-            if !(0.30..1.55).contains(&reach) {
-                continue;
-            }
-            let limit = (margin as f64 * gain).ceil() as isize;
-            let first = (0..limit).find(|&d| front.sample(at(edge + side * d)) > 0.97);
-            let Some(first) = first.filter(|&d| d as f64 <= 0.06 * radius) else {
-                continue;
-            };
-            let stop = (first..limit)
-                .find(|&d| front.sample(at(edge + side * d)) < 0.97)
-                .unwrap_or(limit);
-            if ((stop - first) as f64) < 0.05 * radius {
-                continue;
-            }
-            let x = edge as f64 - side as f64 * radius * 0.16;
-            let colour = sample::at_rgb(
-                &tones,
-                (row as f64 + 0.5) * h as f64 / back.image.h() as f64 - 0.5,
-                (x + 0.5) * w as f64 / back.image.w() as f64 - 0.5,
-                crate::ops::filter::Edge::Nearest,
-            );
-            if colour[3] < 1e-6 {
-                continue;
-            }
-            // Continue behind the feathered edge of the original cut so
-            // its partial alpha cannot show through as a fine line.
-            let mut start = first;
-            while start as f64 > -0.12 * radius
-                && front.sample(at(edge + side * (start - 1))) > 0.97
-            {
-                start -= 1;
-            }
-            for d in start..stop {
-                let pos = (margin as isize + edge + side * d) as usize;
-                let pixel = &mut image[(row, pos)];
-                if pixel[3] == 255 {
-                    continue;
-                }
-                let reach = d as f64 / radius;
-                let shade = 0.82 + 0.12 * smoothstep(reach / 0.4);
-                let opacity = f64::from(pixel[3]) / 255.;
-                // At the tips a square cutoff across the hidden patch
-                // becomes a ledge on a turn. Taper into the nape.
-                let last = *ends[pos].get_or_insert(row);
-                let above = (last - row) as f64 / (scale.y * a.rx);
-                let taper = smoothstep((above - 0.30 * reach.max(0.)) / 0.055);
-                let finish = 1. - smoothstep((height - 0.90) / 0.13) * (1. - taper);
-                let fill = (1. - opacity)
-                    * finish
-                    * smoothstep((stop - d) as f64 / (0.045 * radius).max(1.));
-                if fill == 0. {
-                    continue;
-                }
-                for channel in 0..3 {
-                    pixel[channel] = ((opacity * f64::from(pixel[channel])
-                        + fill * shade * colour[channel] / colour[3])
-                        / (opacity + fill))
-                        .round() as u8;
-                }
-                pixel[3] = ((opacity + fill) * 255.).round() as u8;
-                changed = true;
-            }
-        }
-    }
-    if !changed {
-        return None;
-    }
-    let mut place = back.place;
-    place[0] -= margin as f64 / scale.x;
-    place[2] = image.w() as f64 / scale.x;
-    Some((
-        index,
-        Layer {
-            place,
-            alpha: image.alpha_unit(),
-            image,
-            ..back.clone()
-        },
-    ))
-}
-
 pub(crate) fn with_head_guide(
     mut stack: Stack,
     mut anchors: Option<frame::Anchors>,
@@ -554,8 +412,8 @@ pub(crate) fn with_head_guide(
     {
         super::ear::trim_double_line(&mut stack.layers[face_at]);
     }
-    if let Some((index, hair)) = anchors.as_ref().and_then(|a| hair_overlap(&stack, a)) {
-        stack.layers[index] = hair;
+    if let Some(a) = &anchors {
+        super::hair_backing::fit(&mut stack, a);
     }
     let face = &stack.layers[face_at];
     let sx = face.texels_per_unit().x;
@@ -1118,13 +976,56 @@ fn neck_cap(neck: &Layer, face: &Layer, head: Rect) -> Option<Layer> {
     })
 }
 
+/// `capped` where the head hides the neck, easing back to the drawn neck
+/// towards the paint in view. A raised jaw leaves the side of the throat bare.
+fn shown_as_drawn(stack: &Stack, neck: &Layer, mut capped: Layer, height: f64) -> Layer {
+    let (h, w) = capped.image.shape();
+    let extra = h - neck.image.h();
+    let over: Vec<_> = stack
+        .layers
+        .iter()
+        .filter(|l| l.rank > neck.rank && l.opacity == 1.0 && l.blend == Blend::Normal)
+        .filter(|l| l.masks.is_empty())
+        .collect();
+    let hidden = Mask::from_fn(h, w, |y, x| {
+        let p = capped.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        over.iter().any(|layer| layer.sample(p) > 0.95)
+    });
+    if !hidden.not().any() {
+        return capped;
+    }
+    let depth = sample::distance(&hidden);
+    let ease = 0.03 * height * neck.texels_per_unit().y;
+    for (y, x, &depth) in depth.cells() {
+        let share = smoothstep(depth / ease) as f32;
+        let drawn = if y < extra {
+            [0; 4]
+        } else {
+            neck.image[(y - extra, x)]
+        };
+        let pixel = &mut capped.image[(y, x)];
+        let (new, old) = (
+            f32::from(pixel[3]) * share,
+            f32::from(drawn[3]) * (1.0 - share),
+        );
+        let total = new + old;
+        for c in 0..3 {
+            let mixed = f32::from(pixel[c]) * new + f32::from(drawn[c]) * old;
+            pixel[c] = (mixed / total.max(1.0)).round() as u8;
+        }
+        pixel[3] = total.round() as u8;
+        capped.alpha[(y, x)] = total / 255.0;
+    }
+    capped
+}
+
 fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let index = stack.position("neck")?;
     let (neck, face) = (&stack.layers[index], stack.get("face")?);
     neck.bbox(SOLID)?;
     let bounds = face.bbox(SOLID)?;
-    if let Some(neck) = neck_cap(neck, face, bounds) {
-        return Some((index, neck));
+    if let Some(capped) = neck_cap(neck, face, bounds) {
+        return Some((index, shown_as_drawn(stack, neck, capped, bounds.h())));
     }
     // A small or interrupted layer may lack a reliable throat section.
     // Follow only the outlines that are present in that case.
@@ -1304,48 +1205,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cropped_nape_extends_under_the_locks_without_filling_a_curl() {
-        let mut layers = frame::tests::portrait().layers;
-        let paint = Rgba8::from_fn(150, 78, |_, x| {
-            [90, 50, 40, if (2..=75).contains(&x) { 255 } else { 210 }]
-        });
-        let rear = Layer::new("back hair", [111., 25., 78., 150.], paint);
-        layers[0] = rear.clone();
-        let curls = Rgba8::from_fn(150, 140, |y, x| {
-            let open = y > 65 && ((40..100).contains(&x) || (19..23).contains(&x));
-            if open { [0; 4] } else { [110, 70, 50, 255] }
-        });
-        let front = Layer::new("front hair", [80., 35., 140., 150.], curls);
-        layers.push(front.clone());
-        let stack = Stack::new(dvec2(300., 400.), layers);
-        let mut multiplied = stack.clone();
-        multiplied.layers.last_mut().unwrap().blend = Blend::Multiply;
-        let shown = with_side_face(multiplied);
-        assert_eq!(shown.get("back hair").unwrap().image, rear.image);
-
-        let stack = with_side_face(stack);
-        let extended = stack.get("back hair").unwrap();
-        for x in [106., 194.] {
-            let p = dvec2(x, 130.);
-            assert_eq!(rear.sample(p), 0.);
-            assert_eq!(extended.sample(p), 1.);
-        }
-        assert_eq!(extended.sample(dvec2(112.5, 130.5)), 1.);
-        assert_eq!(extended.sample(dvec2(106.5, 174.5)), 0.);
-        for x in [95., 101.] {
-            assert_eq!(extended.sample(dvec2(x, 130.)), 0.);
-        }
-        for y in 25..175 {
-            for x in 75..225 {
-                let p = dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5);
-                if front.sample(p) == 0. {
-                    assert_eq!(extended.sample(p), rear.sample(p), "{p}");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn sampling_fades_to_nothing_at_the_border() {
         let layer = layer("face", [10.0, 20.0, 4.0, 2.0], (4, 8), [0, 0, 0, 255]);
         assert_eq!(layer.sample(dvec2(12.0, 21.0)), 1.0);
@@ -1503,7 +1362,9 @@ mod tests {
             }
         });
         let neck = Layer::new("neck", [0., 96., 140., 96.], image.clone());
-        let stack = with_neck_under_face(Stack::new(dvec2(140., 192.), vec![neck, face]));
+        let ear = |x| layer("ears", [x, 100., 11., 26.], (26, 11), skin);
+        let layers = vec![neck, ear(21.), ear(108.), face];
+        let stack = with_neck_under_face(Stack::new(dvec2(140., 192.), layers));
         let neck = stack.get("neck").unwrap();
         let added = neck.image.h() - image.h();
         // The cap reaches one third of the way down the head, with

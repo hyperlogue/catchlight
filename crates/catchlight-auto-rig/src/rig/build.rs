@@ -12,6 +12,7 @@ use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{self, Feature, Override, Tuning};
 use super::frame::{self, Anchors, Roll, SIDES};
 use super::gaze_rotation::{self, Gaze, Travel};
+use super::hair_behind::Behind;
 use super::head_track::{Follow, Track};
 use super::layers::{
     FACE_COVER, FACE_LINE, FACE_OUT, FEATURES, HEADBACK, HairPiece, Layer, REST_BLUSH, Rect, SOLID,
@@ -233,6 +234,23 @@ impl Rig {
         self
     }
 
+    /// Finds the front hair that hangs behind the head, to turn it with the
+    /// back hair.
+    pub(crate) fn find_hanging_hair(&mut self) {
+        let front = |l: &&Layer| {
+            HairPiece::of(l).is_some_and(HairPiece::front) && !l.tag.contains("shadow")
+        };
+        for layer in self.stack.layers.iter().filter(front) {
+            let Some(behind) = Behind::read(&self.stack, &self.anchors, layer) else {
+                continue;
+            };
+            self.hair_depth
+                .entry(layer.name.clone())
+                .and_modify(|guide| guide.behind = Some(behind.clone()))
+                .or_insert_with(|| super::hair_depth::Guide::hanging(behind));
+        }
+    }
+
     /// Sample the fitted keyforms within the single-image rig's playback
     /// angles, where no share is set. Calibration still covers the full
     /// poses in the guide.
@@ -433,8 +451,8 @@ impl Rig {
     fn temple(&self, p: DVec2, yaw: f64) -> f64 {
         let a = &self.anchors;
         let turn = self.tuning.turn_degrees.to_radians() * yaw;
-        let side = turn.signum();
-        let across = side * (p.x - a.axis) / a.rx;
+        let side = (p.x - a.axis).signum();
+        let across = (p.x - a.axis).abs() / a.rx;
         if turn == 0.0 || across <= 0.35 || self.stack.get(FACE_OUT).is_none() {
             return 0.0;
         }
@@ -443,9 +461,15 @@ impl Rig {
         let Some(eye) = own.or_else(|| a.eyes.values().next()) else {
             return 0.0;
         };
-        let depth = (a.rx * (1.0 - turn.cos()))
-            .min(0.14 * eye.opening.w())
-            .min(0.08 * a.rx);
+        let hidden = |turn: f64| {
+            let far = if side * turn > 0.0 {
+                1.0 - turn.cos()
+            } else {
+                0.0
+            };
+            (a.rx * far).min(0.14 * eye.opening.w()).min(0.08 * a.rx)
+        };
+        let depth = hidden(a.facing + turn) - hidden(a.facing);
         let height = (0.7 * eye.opening.w()).clamp(0.26 * a.rx, 0.36 * a.rx);
         let row = (p.y - eye.opening.cy()) / height;
         -side * depth * smoothstep((across - 0.35) / 0.55) * (-row * row).exp()
@@ -1580,7 +1604,52 @@ impl<'a> Builder<'a> {
         };
         let held =
             move |p: DVec2| gap.map_or(0.0, |(from, to)| smoothstep((p.y - from) / (to - from)));
-        let follow = Deform::aligned(a.roll, turn_axes(), move |points, v| {
+        let follow = self.hair_follow(piece, held);
+        let guided = hanging.iter().any(|l| rig.hair_depth.contains_key(&l.name));
+        let (mut children, mut turns) = if guided {
+            // Members can share a spring chain, but two overlapping pieces
+            // may sit at different depths at the same canvas coordinate.
+            let by_depth = |member| self.by_depth(member, follow.clone(), cells).into();
+            (members.into_iter().map(by_depth).collect(), Vec::new())
+        } else {
+            (nodes(members), vec![follow])
+        };
+        if hanging.is_empty() {
+            return Group::new(format!("{name} Follow"), turns, cells, children);
+        }
+        // A cheek lock has no painted connection to the fringe. A spring
+        // running down from the crown swings it off the jaw in motion.
+        let free = |deform: Deform<'a>| {
+            Deform::new(deform.axes, move |points, v| {
+                let mut moved = (deform.field)(points, v);
+                for (q, &p) in moved.iter_mut().zip(points) {
+                    let down = (a.roll.to_aligned(p).y - a.eye_y) / a.ry;
+                    let free = smoothstep((down + 0.52) / 0.30) * (1.0 - held(p));
+                    *q = p.lerp(*q, free);
+                }
+                moved
+            })
+        };
+        let (sensor, lift) = self.lift(piece);
+        let lift = free(lift);
+        if let Some(strands) = self.strands(piece, &hanging, paint) {
+            let cells = (cells.0.max(strands.cells.0), cells.1.max(strands.cells.1));
+            let name = format!("{name} Strands");
+            let turns = strands.turns.into_iter().map(free).collect::<Vec<_>>();
+            children = vec![Group::new(name, turns, cells, children).into()];
+            children.extend(strands.sensors.into_iter().map(Node::from));
+        }
+        children.push(sensor.into());
+        let name = format!("{name} Follow");
+        turns.push(lift);
+        Group::new(name, turns, cells, children)
+    }
+
+    /// How a sheet of hair turns with the head. `held` hair rides the skin.
+    fn hair_follow(&self, piece: HairPiece, held: impl Fn(DVec2) -> f64 + Sync + 'a) -> Deform<'a> {
+        let front = piece.front();
+        let (rig, a) = (self.rig, self.a);
+        Deform::aligned(a.roll, turn_axes(), move |points, v| {
             let (yaw, pitch) = rig.angles(v);
             let dome = rig.hair_surface(yaw, pitch);
             let far = a
@@ -1630,45 +1699,7 @@ impl<'a> Builder<'a> {
                 // A narrow transition inverts the rear mesh on a nod.
                 moved.lerp(frame.transform_point2(p), smoothstep(1.0 - distance / 0.75))
             })
-        });
-        let guided = hanging.iter().any(|l| rig.hair_depth.contains_key(&l.name));
-        let (mut children, mut turns) = if guided {
-            // Members can share a spring chain, but two overlapping pieces
-            // may sit at different depths at the same canvas coordinate.
-            let by_depth = |member| self.by_depth(member, follow.clone(), cells).into();
-            (members.into_iter().map(by_depth).collect(), Vec::new())
-        } else {
-            (nodes(members), vec![follow])
-        };
-        if hanging.is_empty() {
-            return Group::new(format!("{name} Follow"), turns, cells, children);
-        }
-        // A cheek lock has no painted connection to the fringe. A spring
-        // running down from the crown swings it off the jaw in motion.
-        let free = |deform: Deform<'a>| {
-            Deform::new(deform.axes, move |points, v| {
-                let mut moved = (deform.field)(points, v);
-                for (q, &p) in moved.iter_mut().zip(points) {
-                    let down = (a.roll.to_aligned(p).y - a.eye_y) / a.ry;
-                    let free = smoothstep((down + 0.52) / 0.30) * (1.0 - held(p));
-                    *q = p.lerp(*q, free);
-                }
-                moved
-            })
-        };
-        let (sensor, lift) = self.lift(piece);
-        let lift = free(lift);
-        if let Some(strands) = self.strands(piece, &hanging, paint) {
-            let cells = (cells.0.max(strands.cells.0), cells.1.max(strands.cells.1));
-            let name = format!("{name} Strands");
-            let turns = strands.turns.into_iter().map(free).collect::<Vec<_>>();
-            children = vec![Group::new(name, turns, cells, children).into()];
-            children.extend(strands.sensors.into_iter().map(Node::from));
-        }
-        children.push(sensor.into());
-        let name = format!("{name} Follow");
-        turns.push(lift);
-        Group::new(name, turns, cells, children)
+        })
     }
 
     /// Turns one layer by its depth map, and by `follow` where the map
@@ -1685,12 +1716,20 @@ impl<'a> Builder<'a> {
                     .clamp(12., 144.) as usize
             };
             resolution = (step(layer.place[2]), step(layer.place[3]));
+            let rear = self.hair_follow(HairPiece::Back, |_| 0.0);
             turn = Deform::new(turn_axes(), move |points, v| {
                 let (yaw, pitch) = rig.angles(v);
                 let pole = dvec2(a.axis, a.eye_y);
                 let shift = rig.hair_surface(yaw, pitch)(pole);
                 let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
-                map.project(points, (follow.field)(points, v), front, resolution.0)
+                let open = (follow.field)(points, v);
+                map.project(
+                    points,
+                    open,
+                    || (rear.field)(points, v),
+                    front,
+                    resolution.0,
+                )
             });
         }
         Group::new(

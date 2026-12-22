@@ -92,6 +92,9 @@ pub struct Anchors {
     /// the viewer, and off it by the nose's lead on one drawn turned. The
     /// outlines and `rx` reach out from here.
     pub axis: f64,
+    /// How far the drawing itself turns the head, in radians to the viewer's
+    /// right.
+    pub facing: f64,
     pub cy: f64,
     pub rx: f64,
     pub ry: f64,
@@ -439,6 +442,7 @@ pub(crate) fn measure_about(stack: &Stack, axis: Option<DVec2>) -> Result<Anchor
         face,
         cx,
         axis,
+        facing: 0.0,
         cy,
         rx: (axis - face.x0).max(face.x1 - axis),
         ry: (cy - face.y0).max(face.y1 - cy),

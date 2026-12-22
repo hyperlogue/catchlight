@@ -1,5 +1,6 @@
 use glam::{DVec2, dvec2};
 
+use super::hair_behind::Behind;
 use super::layers::Layer;
 use crate::grid::{Grid, Rgba8};
 use crate::ops::{filter, math::smoothstep, sample};
@@ -11,6 +12,8 @@ pub struct Guide {
     field: Grid<[f64; 2]>,
     origin: DVec2,
     scale: DVec2,
+    /// The hair that hangs behind the head, whatever the map says.
+    pub behind: Option<Behind>,
 }
 
 impl Guide {
@@ -83,20 +86,42 @@ impl Guide {
             field,
             origin: dvec2(x, y),
             scale,
+            behind: None,
         }
     }
 
+    /// Hair with no depth map, some of it behind the head.
+    pub fn hanging(behind: Behind) -> Self {
+        Self {
+            field: Grid::new(1, 1, [0.0; 2]),
+            origin: DVec2::ZERO,
+            scale: DVec2::ONE,
+            behind: Some(behind),
+        }
+    }
+
+    /// Moves `points` by the map. `base` places the points it leaves open,
+    /// and `rear` those that hang behind the head.
     pub fn project(
         &self,
         points: &[DVec2],
         base: Vec<DVec2>,
+        rear: impl FnOnce() -> Vec<DVec2>,
         front: DVec2,
         cols: usize,
     ) -> Vec<DVec2> {
         let mut low = Vec::with_capacity(points.len());
-        for (&p, q) in points.iter().zip(base) {
+        let rear = self.behind.as_ref().map(|behind| (behind, rear()));
+        for (i, (&p, mut q)) in points.iter().zip(base).enumerate() {
             let uv = (p - self.origin) * self.scale - 0.5;
-            let [weight, depth] = sample::at_rgb(&self.field, uv.y, uv.x, filter::Edge::Nearest);
+            let [mut weight, mut depth] =
+                sample::at_rgb(&self.field, uv.y, uv.x, filter::Edge::Nearest);
+            if let Some((behind, rear)) = &rear {
+                let share = behind.at(p);
+                q = q.lerp(rear[i], share);
+                weight *= 1.0 - share;
+                depth *= 1.0 - share;
+            }
             // The visible rear surface is closer to the axis than the
             // tips of the fringe projecting in front of the brows.
             let z = if depth < 0. { depth * 0.77 } else { depth };

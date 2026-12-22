@@ -90,7 +90,8 @@ impl Character {
                 layer.name
             )));
         }
-        let stack = crate::rig::whole_limb::split_hands(stack);
+        let mut stack = crate::rig::whole_limb::split_hands(stack);
+        crate::rig::ear_pieces::gather(&mut stack);
         let anchors = frame::measure(&stack)?;
         Ok(Self {
             picture,
@@ -238,7 +239,8 @@ impl Character {
             frame::measure_about(&self.stack, axis)?,
             bald.as_ref(),
         );
-        let anchors = frame::measure_about(&stack, axis)?;
+        let mut anchors = frame::measure_about(&stack, axis)?;
+        anchors.facing = read.home.map_or(0.0, |home| home.yaw);
         // Keep the guide fit independent of the playback nod limit. Its
         // starting angles also serve as priors for the landmark solver.
         let start = fields::Tuning {
@@ -392,6 +394,7 @@ impl Character {
             Rig::tuned(&stack, Some(guides), &self.tuning)?
         };
         rig.hair_depth = self.hair_depth;
+        rig.find_hanging_hair();
         timing.stage("preparation");
         let file = document(&rig)?;
         let mut timing = crate::Timings::start();
