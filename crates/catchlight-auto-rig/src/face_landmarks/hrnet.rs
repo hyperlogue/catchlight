@@ -3,11 +3,11 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use serde::Deserialize;
 
 use crate::error::{Result, RigError};
-use crate::ops::par;
 
 pub const INPUT: usize = 256;
 pub const HEAT: usize = 64;
@@ -15,15 +15,26 @@ pub const CHANNELS: usize = 28;
 const WIDTHS: [usize; 4] = [18, 36, 72, 144];
 const EPS: f64 = 1e-5;
 
-/// Rows of output computed together; packed weights interleave this many.
+/// Outputs summed together, a band; packed weights interleave this many.
 const MR: usize = 6;
+/// Pixels, or Winograd tiles, computed together.
 const NR: usize = 16;
-const BLOCKS_PER_TASK: usize = 4;
-const COLUMNS_PER_TASK: usize = 128;
-const DEPTH_BLOCK: usize = 256;
+type Lanes = [f32; NR];
+/// The most lanes of a panel, for it to stay in the L1 cache as weights stream past.
+const DEPTH: usize = 256;
+/// Panels packed together. Planes lie far apart, so a visit to one should take
+/// more than a panel's pixels.
+const PANELS: usize = 8;
+/// Side of a Winograd tile's output; its input is two wider.
+const TILE: usize = 4;
+const POINTS: usize = (TILE + 2) * (TILE + 2);
+/// Side of a square of `NR` tiles.
+const SQUARE: usize = 16;
+/// Multiplications worth a task of their own, some 100 µs.
+const TASK: usize = 1 << 22;
 
 /// A channel-major feature map, `data[(c * h + y) * w + x]`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Map {
     pub c: usize,
     pub h: usize,
@@ -37,51 +48,70 @@ impl Map {
         &self.data[c * n..(c + 1) * n]
     }
 
-    fn sum(mut self, other: &Self) -> Self {
-        for (a, b) in self.data.iter_mut().zip(&other.data) {
-            *a += b;
+    /// Takes a new shape; what it then holds is arbitrary.
+    fn reshape(&mut self, c: usize, h: usize, w: usize) {
+        let n = c * h * w;
+        (self.c, self.h, self.w) = (c, h, w);
+        if self.data.capacity() < n {
+            self.data = vec![0.0; n];
+        } else {
+            self.data.resize(n, 0.0);
         }
-        self
     }
 
-    fn relu(mut self) -> Self {
+    fn clamp(&mut self) {
         for v in &mut self.data {
             *v = v.max(0.0);
         }
-        self
     }
+}
 
-    /// Bilinear, `align_corners=False`, as `torch.nn.functional.interpolate`.
-    pub fn resized(&self, h: usize, w: usize) -> Self {
-        let taps = |from: usize, to: usize| -> Vec<(usize, usize, f32)> {
-            let scale = from as f32 / to as f32;
-            (0..to)
-                .map(|i| {
-                    let at = ((i as f32 + 0.5) * scale - 0.5).max(0.0);
-                    let lo = (at as usize).min(from - 1);
-                    (lo, (lo + 1).min(from - 1), at - lo as f32)
-                })
-                .collect()
-        };
-        let (ys, xs) = (taps(self.h, h), taps(self.w, w));
-        let mut data = Vec::with_capacity(self.c * h * w);
-        for c in 0..self.c {
-            let plane = self.plane(c);
-            for &(y0, y1, ty) in &ys {
-                let (r0, r1) = (&plane[y0 * self.w..], &plane[y1 * self.w..]);
-                data.extend(xs.iter().map(|&(x0, x1, tx)| {
-                    let top = r0[x0] + (r0[x1] - r0[x0]) * tx;
-                    let bottom = r1[x0] + (r1[x1] - r1[x0]) * tx;
-                    top + (bottom - top) * ty
-                }));
+/// Adds `x`, resized to the size of `y`, to `y`: bilinear, `align_corners=False`,
+/// as `torch.nn.functional.interpolate`.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    multiversion::multiversion(targets("x86_64+avx2"))
+)]
+fn add_resized(x: &Map, y: &mut Map) {
+    let taps = |from: usize, to: usize| -> Vec<(usize, usize, f32)> {
+        let scale = from as f32 / to as f32;
+        (0..to)
+            .map(|i| {
+                let at = ((i as f32 + 0.5) * scale - 0.5).max(0.0);
+                let lo = (at as usize).min(from - 1);
+                (lo, (lo + 1).min(from - 1), at - lo as f32)
+            })
+            .collect()
+    };
+    let (ys, xs) = (taps(x.h, y.h), taps(x.w, y.w));
+    let mut across = vec![0.0; x.h * y.w];
+    for (c, plane) in y.data.chunks_exact_mut(y.h * y.w).enumerate() {
+        let rows = x.plane(c).chunks_exact(x.w);
+        for (row, across) in rows.zip(across.chunks_exact_mut(y.w)) {
+            for (v, &(x0, x1, t)) in across.iter_mut().zip(&xs) {
+                *v = row[x0] + (row[x1] - row[x0]) * t;
             }
         }
-        Self {
-            c: self.c,
-            h,
-            w,
-            data,
+        for (line, &(y0, y1, t)) in plane.chunks_exact_mut(y.w).zip(&ys) {
+            let (top, bottom) = (&across[y0 * y.w..], &across[y1 * y.w..]);
+            for ((v, top), bottom) in line.iter_mut().zip(top).zip(bottom) {
+                *v += top + (bottom - top) * t;
+            }
         }
+    }
+}
+
+/// Runs `f` on every item, each worth a task of its own.
+fn each<T: Send>(items: &mut [T], f: impl Fn(usize, &mut T) + Send + Sync) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if items.len() > 1 {
+        use rayon::prelude::*;
+        let items = items.par_iter_mut().enumerate();
+        items.for_each(|(i, item)| f(i, item));
+        return;
+    }
+    for (i, item) in items.iter_mut().enumerate() {
+        f(i, item);
     }
 }
 
@@ -146,20 +176,28 @@ impl<'a> Tensors<'a> {
             .collect())
     }
 
-    fn conv(&self, conv: &str, bn: &str, out: usize, inp: usize, k: usize) -> Result<Conv> {
-        self.folded(conv, false, Some(bn), out, inp, k)
+    fn conv(
+        &self,
+        conv: &str,
+        bn: &str,
+        out: usize,
+        inp: usize,
+        (k, stride): (usize, usize),
+    ) -> Result<Conv> {
+        let (weights, bias) = self.folded(conv, false, Some(bn), &[out, inp, k, k])?;
+        Ok(Conv::new(&weights, &bias, out, inp, (k, stride)))
     }
 
+    /// Weights and biases, with the batch norm's in them.
     fn folded(
         &self,
         conv: &str,
         biased: bool,
         bn: Option<&str>,
-        out: usize,
-        inp: usize,
-        k: usize,
-    ) -> Result<Conv> {
-        let mut weights = self.get(&format!("{conv}.weight"), &[out, inp, k, k])?;
+        shape: &[usize; 4],
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let mut weights = self.get(&format!("{conv}.weight"), shape)?;
+        let out = shape[0];
         let mut bias = if biased {
             self.get(&format!("{conv}.bias"), &[out])?
         } else {
@@ -169,7 +207,7 @@ impl<'a> Tensors<'a> {
             let part = |p: &str| self.get(&format!("{bn}.{p}"), &[out]);
             let (gamma, beta) = (part("weight")?, part("bias")?);
             let (mean, var) = (part("running_mean")?, part("running_var")?);
-            let row = inp * k * k;
+            let row = weights.len() / out;
             for o in 0..out {
                 let scale = f64::from(gamma[o]) / (f64::from(var[o]) + EPS).sqrt();
                 for w in &mut weights[o * row..(o + 1) * row] {
@@ -179,271 +217,440 @@ impl<'a> Tensors<'a> {
                     (f64::from(beta[o]) + (f64::from(bias[o]) - f64::from(mean[o])) * scale) as f32;
             }
         }
-        Ok(Conv::new(&weights, &bias, out, inp, k))
+        Ok((weights, bias))
     }
 }
 
-/// A square convolution with padding `k / 2`, weights packed for [`gemm`].
+/// A square convolution with padding `k / 2`.
 #[derive(Debug, Clone)]
 pub struct Conv {
     out: usize,
     inp: usize,
     k: usize,
     stride: usize,
-    /// `[out / MR][inp * k * k][MR]`, rows past `out` zero.
-    packed: Vec<f32>,
+    /// Runs as Winograd's F(4x4, 3x3), as in Lavin and Gray's "Fast Algorithms for
+    /// Convolutional Neural Networks".
+    winograd: bool,
+    /// `[band][channel * k * k + tap][MR]`, or for Winograd `[point][band][channel][MR]`;
+    /// zero past the last output.
+    packed: Vec<[f32; MR]>,
     bias: Vec<f32>,
 }
 
 impl Conv {
-    pub fn new(weights: &[f32], bias: &[f32], out: usize, inp: usize, k: usize) -> Self {
+    pub fn new(
+        weights: &[f32],
+        bias: &[f32],
+        out: usize,
+        inp: usize,
+        (k, stride): (usize, usize),
+    ) -> Self {
+        // The network's wider ones run on 8 x 8 maps, only four tiles: most lanes would
+        // idle, and Winograd's weights are four times the size.
+        let winograd = (k, stride) == (3, 1) && out * inp <= 100 * 100;
+        let bands = out.div_ceil(MR);
         let depth = inp * k * k;
-        let blocks = out.div_ceil(MR);
-        let mut packed = vec![0.0; blocks * depth * MR];
-        for o in 0..out {
-            let (q, r) = (o / MR, o % MR);
-            for (d, &w) in weights[o * depth..(o + 1) * depth].iter().enumerate() {
-                packed[(q * depth + d) * MR + r] = w;
+        let lanes = |band: usize, d: usize| -> [f32; MR] {
+            std::array::from_fn(|r| *weights.get((band * MR + r) * depth + d).unwrap_or(&0.0))
+        };
+        let mut packed;
+        if winograd {
+            packed = vec![[0.0; MR]; POINTS * bands * inp];
+            for i in 0..bands * inp {
+                let (band, c) = (i / inp, i % inp);
+                let kernels = std::array::from_fn(|tap| lanes(band, c * 9 + tap));
+                for (point, lanes) in transformed(kernels).iter().enumerate() {
+                    packed[point * bands * inp + i] = *lanes;
+                }
             }
+        } else {
+            packed = (0..bands * depth)
+                .map(|i| lanes(i / depth, i % depth))
+                .collect();
         }
-        let mut padded = bias.to_vec();
-        padded.resize(blocks * MR, 0.0);
         Self {
             out,
             inp,
             k,
-            stride: 1,
+            stride,
+            winograd,
             packed,
-            bias: padded,
+            bias: bias.to_vec(),
         }
     }
 
-    #[must_use]
-    pub const fn strided(mut self) -> Self {
-        self.stride = 2;
-        self
+    /// Leaves the convolution of `x` in `y`, clamped at zero if asked.
+    pub fn run(&self, x: &Map, y: &mut Map, relu: bool) {
+        let (h, w) = (x.h.div_ceil(self.stride), x.w.div_ceil(self.stride));
+        y.reshape(self.out, h, w);
+        self.apply(x, y, Finish { add: false, relu });
     }
 
-    pub fn run(&self, x: &Map, add: Option<&Map>, relu: bool) -> Map {
-        debug_assert_eq!(x.c, self.inp);
-        let pad = self.k / 2;
-        let h = (x.h + 2 * pad - self.k) / self.stride + 1;
-        let w = (x.w + 2 * pad - self.k) / self.stride + 1;
-        let depth = self.inp * self.k * self.k;
-        let (source, starts, row): (Cow<'_, [f32]>, Vec<usize>, usize) = match (self.k, self.stride)
-        {
-            (1, 1) => (
-                Cow::Borrowed(&x.data[..]),
-                (0..depth).map(|d| d * h * w).collect(),
-                w,
-            ),
-            // Each tap's column is a run of the zero-padded input when the
-            // output keeps the padded width; the two extra columns are dropped.
-            (3, 1) => {
-                let row = w + 2;
-                let plane = (h + 2) * row;
-                let starts = (0..depth)
-                    .map(|d| d / 9 * plane + d % 9 / 3 * row + d % 3)
-                    .collect();
-                (Cow::Owned(padded(x)), starts, row)
-            }
-            _ => (
-                Cow::Owned(im2col(x, self.k, self.stride, h, w)),
-                (0..depth).map(|d| d * h * w).collect(),
-                w,
-            ),
+    /// Adds the convolution of `x` to `y`, then clamps at zero if asked.
+    pub fn add(&self, x: &Map, y: &mut Map, relu: bool) {
+        self.apply(x, y, Finish { add: true, relu });
+    }
+
+    /// Adds the convolution of `x`, resized to the size of `y`, to `y`.
+    fn add_resized(&self, x: &Map, y: &mut Map) {
+        let mut small = Map::default();
+        self.run(x, &mut small, false);
+        add_resized(&small, y);
+    }
+
+    fn apply(&self, x: &Map, y: &mut Map, finish: Finish) {
+        let (h, w) = (x.h.div_ceil(self.stride), x.w.div_ceil(self.stride));
+        debug_assert_eq!((x.c, y.c, y.h, y.w), (self.inp, self.out, h, w));
+        // A task takes whole rows of every plane, or for Winograd of squares.
+        let (side, columns) = if self.winograd {
+            (SQUARE, h.div_ceil(SQUARE) * w.div_ceil(SQUARE) * NR)
+        } else {
+            (1, h * w)
         };
-        let out = Out {
-            m: self.out,
-            h,
-            w,
-            row,
-        };
-        let data = gemm(
-            &self.packed,
-            &self.bias,
-            &source,
-            &starts,
-            out,
-            add.map(|a| &a.data[..]),
-            relu,
-        );
-        Map {
-            c: self.out,
-            h,
-            w,
-            data,
-        }
-    }
-}
-
-/// Each plane framed by one zero pixel, then two zeros so the last tap's run
-/// stays inside.
-fn padded(x: &Map) -> Vec<f32> {
-    let row = x.w + 2;
-    let mut out = vec![0.0; x.c * (x.h + 2) * row + 2];
-    for (c, plane) in out.chunks_exact_mut((x.h + 2) * row).enumerate() {
-        let source = x.plane(c);
-        for (y, line) in plane.chunks_exact_mut(row).skip(1).take(x.h).enumerate() {
-            line[1..=x.w].copy_from_slice(&source[y * x.w..(y + 1) * x.w]);
-        }
-    }
-    out
-}
-
-/// Rows `(c * k + ky) * k + kx`, columns `y * w + x`, as the weights lay out.
-fn im2col(x: &Map, k: usize, stride: usize, h: usize, w: usize) -> Vec<f32> {
-    let pad = k / 2;
-    let mut out = vec![0.0; x.c * k * k * h * w];
-    for (c, part) in out.chunks_exact_mut(k * k * h * w).enumerate() {
-        let plane = x.plane(c);
-        for (tap, rows) in part.chunks_exact_mut(h * w).enumerate() {
-            let (ky, kx) = (tap / k, tap % k);
-            for (oy, row) in rows.chunks_exact_mut(w).enumerate() {
-                let Some(iy) = (oy * stride + ky).checked_sub(pad).filter(|&y| y < x.h) else {
-                    continue;
-                };
-                let source = &plane[iy * x.w..(iy + 1) * x.w];
-                for (ox, value) in row.iter_mut().enumerate() {
-                    if let Some(&v) = (ox * stride + kx)
-                        .checked_sub(pad)
-                        .and_then(|ix| source.get(ix))
-                    {
-                        *value = v;
-                    }
-                }
+        let tasks = (columns * self.packed.len() * MR / TASK).max(1);
+        let rows = h.div_ceil(side).div_ceil(tasks) * side;
+        let mut parts: Vec<Vec<&mut [f32]>> = Vec::new();
+        parts.resize_with(h.div_ceil(rows), || Vec::with_capacity(self.out));
+        for plane in y.data.chunks_exact_mut(h * w) {
+            for (part, rows) in parts.iter_mut().zip(plane.chunks_mut(rows * w)) {
+                part.push(rows);
             }
         }
-    }
-    out
-}
-
-/// The product's shape: `m` maps of `h x w`, computed `row` columns wide.
-#[derive(Debug, Clone, Copy)]
-struct Out {
-    m: usize,
-    h: usize,
-    w: usize,
-    row: usize,
-}
-
-impl Out {
-    /// Runs of computed columns `[c0, c0 + len)` that land in the map:
-    /// `(offset in the run, index in a plane, length)`.
-    fn kept(self, c0: usize, len: usize) -> Vec<(usize, usize, usize)> {
-        let mut runs = Vec::new();
-        let mut col = c0;
-        while col < c0 + len {
-            let (y, x) = (col / self.row, col % self.row);
-            let end = ((y + 1) * self.row).min(c0 + len);
-            if x < self.w {
-                let stop = (y * self.row + self.w).min(end);
-                runs.push((col - c0, y * self.w + x, stop - col));
+        each(&mut parts, |i, part| {
+            if self.winograd {
+                winograd(self, x, i * rows, part, finish);
+            } else if w < NR {
+                direct::<{ NR / 2 }>(self, x, i * rows, part, finish);
+            } else {
+                direct::<NR>(self, x, i * rows, part, finish);
             }
-            col = end;
-        }
-        runs
+        });
     }
 }
 
-/// `out[o][p] = bias[o] + Σ_d a[o][d] · b[starts[d] + p] (+ add[o][p])`, then
-/// clamped at zero if asked; `a` packed as [`Conv::packed`].
-fn gemm(
-    a: &[f32],
-    bias: &[f32],
-    b: &[f32],
-    starts: &[usize],
-    out: Out,
-    add: Option<&[f32]>,
-    relu: bool,
-) -> Vec<f32> {
-    let (depth, n, plane) = (starts.len(), out.h * out.row, out.h * out.w);
-    let columns: Vec<_> = (0..n)
-        .step_by(COLUMNS_PER_TASK)
-        .map(|start| {
-            let w = COLUMNS_PER_TASK.min(n - start);
-            (start, w, out.kept(start, w))
-        })
-        .collect();
-    let mut data = vec![0.0; out.m * plane];
-    // Each worker owns whole output planes. Reuse the same accumulator for
-    // successive column blocks and scatter only the unpadded runs.
-    let compute = |(block, channels): (usize, &mut [f32])| {
-        let mut rows = [0.0; MR * COLUMNS_PER_TASK];
-        for &(c0, w, ref kept) in &columns {
-            for (offset, chunk) in channels.chunks_mut(MR * plane).enumerate() {
-                let q = block * BLOCKS_PER_TASK + offset;
-                let rows = &mut rows[..MR * w];
-                for (r, row) in rows.chunks_exact_mut(w).enumerate() {
-                    row.fill(bias[q * MR + r]);
-                }
-                let packed = &a[q * depth * MR..(q + 1) * depth * MR];
-                for d0 in (0..depth).step_by(DEPTH_BLOCK) {
-                    let d1 = (d0 + DEPTH_BLOCK).min(depth);
-                    kernel(&packed[d0 * MR..d1 * MR], b, &starts[d0..d1], c0, w, rows);
-                }
-                for (r, dest) in chunk.chunks_exact_mut(plane).enumerate() {
-                    let o = q * MR + r;
-                    for &(j, at, len) in kept {
-                        let run = &mut dest[at..at + len];
-                        run.copy_from_slice(&rows[r * w + j..r * w + j + len]);
-                        if let Some(add) = add {
-                            for (v, a) in run.iter_mut().zip(&add[o * plane + at..]) {
-                                *v += a;
-                            }
-                        }
-                        if relu {
-                            for v in run {
-                                *v = v.max(0.0);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+/// `G g Gᵀ` of `MR` kernels: their values at the points 0, ±1, ±2 and infinity
+/// of both axes.
+fn transformed(g: [[f32; MR]; 9]) -> [[f32; MR]; POINTS] {
+    const G: [[f64; 3]; 6] = [
+        [1.0 / 4.0, 0.0, 0.0],
+        [-1.0 / 6.0, -1.0 / 6.0, -1.0 / 6.0],
+        [-1.0 / 6.0, 1.0 / 6.0, -1.0 / 6.0],
+        [1.0 / 24.0, 1.0 / 12.0, 1.0 / 6.0],
+        [1.0 / 24.0, -1.0 / 12.0, 1.0 / 6.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let dot = |a: &[f64; 3], b: [&[f64; MR]; 3]| -> [f64; MR] {
+        std::array::from_fn(|r| a[0] * b[0][r] + a[1] * b[1][r] + a[2] * b[2][r])
     };
-    let size = MR * BLOCKS_PER_TASK * plane;
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        data.par_chunks_mut(size).enumerate().for_each(compute);
-    }
-    #[cfg(target_arch = "wasm32")]
-    data.chunks_mut(size).enumerate().for_each(compute);
-    data
+    let g = g.map(|g| g.map(f64::from));
+    let down: [[[f64; MR]; 3]; 6] =
+        std::array::from_fn(|i| std::array::from_fn(|x| dot(&G[i], [&g[x], &g[3 + x], &g[6 + x]])));
+    std::array::from_fn(|p| dot(&G[p % 6], down[p / 6].each_ref()).map(|v| v as f32))
 }
 
-/// Accumulates `MR` rows of `w` columns:
-/// `rows[r][x] += Σ_d a[d][r] · b[starts[d] + c0 + x]`.
+/// Computes the rows from `first` on into `planes`, those rows of each output.
+fn winograd(conv: &Conv, x: &Map, first: usize, planes: &mut [&mut [f32]], finish: Finish) {
+    let bands = conv.out.div_ceil(MR);
+    // One more than needed: panels a power of two apart would share cache sets.
+    let pitch = x.c + 1;
+    let mut points = vec![[0.0; NR]; POINTS * pitch];
+    let mut sums = vec![[[0.0; NR]; MR]; POINTS * bands];
+    for top in (0..planes[0].len() / x.w).step_by(SQUARE) {
+        for left in (0..x.w).step_by(SQUARE) {
+            to_points(x, first + top, left, pitch, &mut points);
+            for ((weights, panel), sums) in conv
+                .packed
+                .chunks_exact(bands * x.c)
+                .zip(points.chunks_exact(pitch))
+                .zip(sums.chunks_exact_mut(bands))
+            {
+                multiply(weights, x.c, &panel[..x.c], true, sums);
+            }
+            from_points(&sums, &conv.bias, finish, x.w, top, left, planes);
+        }
+    }
+}
+
+/// The input transform of a square's tiles, to `points[point * pitch + channel]`:
+/// down on adjacent pixels, then across on tiles.
 #[cfg_attr(
     not(target_arch = "wasm32"),
     multiversion::multiversion(targets("x86_64+avx2"))
 )]
-fn kernel(a: &[f32], b: &[f32], starts: &[usize], c0: usize, w: usize, rows: &mut [f32]) {
-    let full = w - w % NR;
-    for x in (0..full).step_by(NR) {
-        let mut acc = [[0.0f32; NR]; MR];
-        for (weights, &start) in a.as_chunks::<MR>().0.iter().zip(starts) {
-            let Some(column) = b[start + c0 + x..].first_chunk::<NR>() else {
-                break;
-            };
-            for (acc, &weight) in acc.iter_mut().zip(weights) {
-                for (v, &c) in acc.iter_mut().zip(column) {
-                    *v += weight * c;
+fn to_points(x: &Map, top: usize, left: usize, pitch: usize, points: &mut [Lanes]) {
+    // The square and a pixel around it, zero outside the map; wider for whole vectors.
+    let mut window = [[0.0; 24]; SQUARE + 2];
+    let mut lines = [[[0.0; 24]; 6]; TILE];
+    for c in 0..x.c {
+        let plane = x.plane(c);
+        for (i, line) in window.iter_mut().enumerate() {
+            let y = (top + i).wrapping_sub(1);
+            if y >= x.h {
+                continue;
+            }
+            let pixels = &plane[y * x.w..(y + 1) * x.w];
+            if left > 0 {
+                line[0] = pixels[left - 1];
+            }
+            let pixels = &pixels[left..];
+            if let Some(whole) = pixels.first_chunk::<SQUARE>() {
+                line[1..=SQUARE].copy_from_slice(whole);
+                if let Some(&after) = pixels.get(SQUARE) {
+                    line[SQUARE + 1] = after;
                 }
+            } else {
+                line[1..=pixels.len()].copy_from_slice(pixels);
             }
         }
-        for (r, acc) in acc.iter().enumerate() {
-            for (v, a) in rows[r * w + x..r * w + x + NR].iter_mut().zip(acc) {
-                *v += a;
+        for (r, lines) in lines.iter_mut().enumerate() {
+            forward(std::array::from_fn(|i| &window[r * TILE + i]), lines);
+        }
+        for i in 0..6 {
+            let mut d = [[0.0; NR]; 6];
+            for r in 0..TILE {
+                for t in 0..TILE {
+                    for j in 0..6 {
+                        d[j][r * TILE + t] = lines[r][i][t * TILE + j];
+                    }
+                }
+            }
+            let mut v = [[0.0; NR]; 6];
+            forward(d.each_ref(), &mut v);
+            for (j, v) in v.iter().enumerate() {
+                points[(i * 6 + j) * pitch + c] = *v;
             }
         }
     }
-    for x in full..w {
-        for (weights, &start) in a.as_chunks::<MR>().0.iter().zip(starts) {
-            let c = b[start + c0 + x];
-            for (r, &weight) in weights.iter().enumerate() {
-                rows[r * w + x] += weight * c;
+}
+
+/// One axis of the input transform, `Bᵀ d`.
+#[inline(always)]
+fn forward<const N: usize>(d: [&[f32; N]; 6], v: &mut [[f32; N]; 6]) {
+    for x in 0..N {
+        let (even1, odd1) = (d[4][x] - 4.0 * d[2][x], d[3][x] - 4.0 * d[1][x]);
+        let (even2, odd2) = (d[4][x] - d[2][x], 2.0 * (d[3][x] - d[1][x]));
+        v[0][x] = 4.0 * d[0][x] - 5.0 * d[2][x] + d[4][x];
+        v[1][x] = even1 + odd1;
+        v[2][x] = even1 - odd1;
+        v[3][x] = even2 + odd2;
+        v[4][x] = even2 - odd2;
+        v[5][x] = 4.0 * d[1][x] - 5.0 * d[3][x] + d[5][x];
+    }
+}
+
+/// The output transform of a square's tiles, from `sums[point * bands + band]` to
+/// `planes`, `w` wide.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    multiversion::multiversion(targets("x86_64+avx2"))
+)]
+fn from_points(
+    sums: &[[Lanes; MR]],
+    bias: &[f32],
+    finish: Finish,
+    w: usize,
+    top: usize,
+    left: usize,
+    planes: &mut [&mut [f32]],
+) {
+    let bands = planes.len().div_ceil(MR);
+    let mut down = [[[0.0; NR]; TILE]; 6];
+    let mut tiles = [[[0.0; NR]; TILE]; TILE];
+    let mut lines = [[0.0; NR]; SQUARE];
+    for (o, (plane, &bias)) in planes.iter_mut().zip(bias).enumerate() {
+        for (i, down) in down.iter_mut().enumerate() {
+            let point = |j: usize| &sums[(i * 6 + j) * bands + o / MR][o % MR];
+            inverse(std::array::from_fn(point), down);
+        }
+        for (x, tiles) in tiles.iter_mut().enumerate() {
+            inverse(std::array::from_fn(|i| &down[i][x]), tiles);
+        }
+        for r in 0..TILE {
+            for t in 0..TILE {
+                for x in 0..TILE {
+                    for y in 0..TILE {
+                        lines[r * TILE + y][t * TILE + x] = tiles[x][y][r * TILE + t];
+                    }
+                }
+            }
+        }
+        for (line, row) in lines.iter().zip(plane.chunks_exact_mut(w).skip(top)) {
+            finish.apply(line, bias, &mut row[left..]);
+        }
+    }
+}
+
+/// One axis of the output transform, `Aᵀ m`.
+#[inline(always)]
+fn inverse(m: [&Lanes; 6], y: &mut [Lanes; TILE]) {
+    for x in 0..NR {
+        let (even1, odd1) = (m[1][x] + m[2][x], m[1][x] - m[2][x]);
+        let (even2, odd2) = (m[3][x] + m[4][x], m[3][x] - m[4][x]);
+        y[0][x] = m[0][x] + even1 + even2;
+        y[1][x] = odd1 + 2.0 * odd2;
+        y[2][x] = even1 + 4.0 * even2;
+        y[3][x] = odd1 + 8.0 * odd2 + m[5][x];
+    }
+}
+
+/// As [`winograd`], but summing over all taps, for runs of `N` pixels.
+fn direct<const N: usize>(
+    conv: &Conv,
+    x: &Map,
+    first: usize,
+    planes: &mut [&mut [f32]],
+    finish: Finish,
+) {
+    let w = x.w.div_ceil(conv.stride);
+    let taps = conv.k * conv.k;
+    let depth = x.c * taps;
+    let channels = x.c.div_ceil(depth.div_ceil(DEPTH));
+    let bands = conv.out.div_ceil(MR);
+    let runs: Vec<(usize, usize)> = (0..planes[0].len() / w)
+        .flat_map(|y| (0..w).step_by(N).map(move |left| (y, left)))
+        .collect();
+    let mut packed = vec![[0.0; NR]; PANELS * channels * taps];
+    let mut sums = vec![[[0.0; NR]; MR]; PANELS * bands];
+    for runs in runs.chunks(PANELS * NR / N) {
+        for c0 in (0..x.c).step_by(channels) {
+            let some = c0..(c0 + channels).min(x.c);
+            let panel = some.len() * taps;
+            pack::<N>(conv, x, some, first, runs, &mut packed);
+            let panels = packed.chunks_exact(panel).take(runs.len().div_ceil(NR / N));
+            for (panel, sums) in panels.zip(sums.chunks_exact_mut(bands)) {
+                multiply(&conv.packed[c0 * taps..], depth, panel, c0 == 0, sums);
+            }
+        }
+        scatter::<N>(&sums, &conv.bias, finish, w, runs, planes);
+    }
+}
+
+/// Copies what every tap of `channels` reads for `runs`, each up to `N` pixels of a
+/// row, to `packed[panel][channel * k * k + tap]`.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    multiversion::multiversion(targets("x86_64+avx2"))
+)]
+fn pack<const N: usize>(
+    conv: &Conv,
+    x: &Map,
+    channels: Range<usize>,
+    first: usize,
+    runs: &[(usize, usize)],
+    packed: &mut [Lanes],
+) {
+    let (k, stride, pad) = (conv.k, conv.stride, conv.k / 2);
+    let depth = channels.len() * k * k;
+    let (top, bottom) = (runs[0].0, runs[runs.len() - 1].0);
+    let (height, width) = ((bottom - top) * stride + k, x.w + 2 * pad);
+    // The rows read in a frame of zeros, and room for a run to read past the last.
+    let mut rows = vec![0.0; height * width + N * stride];
+    for (channel, c) in channels.enumerate() {
+        let plane = x.plane(c);
+        for (i, row) in rows.chunks_exact_mut(width).take(height).enumerate() {
+            let y = ((first + top) * stride + i).wrapping_sub(pad);
+            if y < x.h {
+                row[pad..pad + x.w].copy_from_slice(&plane[y * x.w..(y + 1) * x.w]);
+            }
+        }
+        for tap in 0..k * k {
+            let rows = &rows[tap / k * width + tap % k..];
+            let panels = packed[channel * k * k + tap..].iter_mut().step_by(depth);
+            for (lanes, runs) in panels.zip(runs.chunks(NR / N)) {
+                let lanes = lanes.as_chunks_mut::<N>().0;
+                for (lanes, &(y, left)) in lanes.iter_mut().zip(runs) {
+                    let row = &rows[((y - top) * width + left) * stride..];
+                    if stride == 1 {
+                        lanes.copy_from_slice(&row[..N]);
+                    } else {
+                        let row = &row[..2 * N - 1];
+                        *lanes = std::array::from_fn(|i| row[2 * i]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Takes `sums[panel * bands + band]` to `runs` of `N` pixels in `planes`, `w` wide.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    multiversion::multiversion(targets("x86_64+avx2"))
+)]
+fn scatter<const N: usize>(
+    sums: &[[Lanes; MR]],
+    bias: &[f32],
+    finish: Finish,
+    w: usize,
+    runs: &[(usize, usize)],
+    planes: &mut [&mut [f32]],
+) {
+    let bands = planes.len().div_ceil(MR);
+    for (o, (plane, &bias)) in planes.iter_mut().zip(bias).enumerate() {
+        for (sums, runs) in sums.chunks_exact(bands).zip(runs.chunks(NR / N)) {
+            let sums = sums[o / MR][o % MR].as_chunks::<N>().0;
+            for (sums, &(y, left)) in sums.iter().zip(runs) {
+                let row = &mut plane[y * w..(y + 1) * w];
+                finish.apply(sums, bias, &mut row[left..]);
+            }
+        }
+    }
+}
+
+/// A panel times every band's weights, which lie `depth` apart:
+/// `sums[band][r][x] = Σ_d weights[band][d][r] · panel[d][x]`, added to what is
+/// there unless `fresh`.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    multiversion::multiversion(targets("x86_64+avx2"))
+)]
+fn multiply(
+    weights: &[[f32; MR]],
+    depth: usize,
+    panel: &[Lanes],
+    fresh: bool,
+    sums: &mut [[Lanes; MR]],
+) {
+    for (weights, sums) in weights.chunks(depth).zip(sums) {
+        let mut acc = if fresh { [[0.0; NR]; MR] } else { *sums };
+        for (weights, lanes) in weights.iter().zip(panel) {
+            for (acc, &weight) in acc.iter_mut().zip(weights) {
+                for (v, &x) in acc.iter_mut().zip(lanes) {
+                    *v += weight * x;
+                }
+            }
+        }
+        *sums = acc;
+    }
+}
+
+/// How sums become outputs: added to what is there, clamped at zero.
+#[derive(Clone, Copy)]
+struct Finish {
+    add: bool,
+    relu: bool,
+}
+
+impl Finish {
+    /// Finishes a row's next `N` pixels, or as many as are left.
+    #[inline(always)]
+    fn apply<const N: usize>(self, sums: &[f32; N], bias: f32, row: &mut [f32]) {
+        if let Some(row) = row.first_chunk_mut::<N>() {
+            // Computed aside, or the compiler fears `row` overlaps `sums` and goes scalar.
+            let mut y = if self.add { *row } else { [0.0; N] };
+            for (y, s) in y.iter_mut().zip(sums) {
+                *y += s + bias;
+            }
+            if self.relu {
+                y = y.map(|y| y.max(0.0));
+            }
+            *row = y;
+        } else {
+            for (y, s) in row.iter_mut().zip(sums) {
+                *y = if self.add { *y } else { 0.0 } + (s + bias);
+                if self.relu {
+                    *y = y.max(0.0);
+                }
             }
         }
     }
@@ -458,12 +665,14 @@ struct Bottleneck {
 }
 
 impl Bottleneck {
-    fn run(&self, x: &Map) -> Map {
-        let y = self.reduce.run(x, None, true);
-        let y = self.middle.run(&y, None, true);
-        let shortcut = self.shortcut.as_ref().map(|s| s.run(x, None, false));
-        self.expand
-            .run(&y, Some(shortcut.as_ref().unwrap_or(x)), true)
+    fn run(&self, x: &mut Map, [a, b]: &mut [Map; 2]) {
+        self.reduce.run(x, a, true);
+        self.middle.run(a, b, true);
+        if let Some(shortcut) = &self.shortcut {
+            shortcut.run(x, a, false);
+            std::mem::swap(x, a);
+        }
+        self.expand.add(b, x, true);
     }
 }
 
@@ -471,9 +680,9 @@ impl Bottleneck {
 struct Basic(Conv, Conv);
 
 impl Basic {
-    fn run(&self, x: &Map) -> Map {
-        let y = self.0.run(x, None, true);
-        self.1.run(&y, Some(x), true)
+    fn run(&self, x: &mut Map, spare: &mut Map) {
+        self.0.run(x, spare, true);
+        self.1.add(spare, x, true);
     }
 }
 
@@ -481,20 +690,22 @@ impl Basic {
 enum Fuse {
     Same,
     Up(Conv),
-    Down(Vec<Conv>),
+    Down(Vec<Conv>, Conv),
 }
 
 impl Fuse {
-    fn run(&self, x: &Map, (h, w): (usize, usize)) -> Option<Map> {
+    fn add(&self, x: &Map, y: &mut Map) {
         match self {
-            Self::Same => None,
-            Self::Up(conv) => Some(conv.run(x, None, false).resized(h, w)),
-            Self::Down(convs) => {
-                let mut y = Cow::Borrowed(x);
-                for (i, conv) in convs.iter().enumerate() {
-                    y = Cow::Owned(conv.run(&y, None, i + 1 < convs.len()));
+            Self::Same => {}
+            Self::Up(conv) => conv.add_resized(x, y),
+            Self::Down(first, last) => {
+                let mut x = Cow::Borrowed(x);
+                for conv in first {
+                    let mut next = Map::default();
+                    conv.run(&x, &mut next, true);
+                    x = Cow::Owned(next);
                 }
-                Some(y.into_owned())
+                last.add(&x, y, false);
             }
         }
     }
@@ -515,8 +726,8 @@ impl Module {
                     .map(|k| {
                         let at = format!("{name}.branches.{b}.{k}");
                         Ok(Basic(
-                            t.conv(&format!("{at}.conv1"), &format!("{at}.bn1"), c, c, 3)?,
-                            t.conv(&format!("{at}.conv2"), &format!("{at}.bn2"), c, c, 3)?,
+                            t.conv(&format!("{at}.conv1"), &format!("{at}.bn1"), c, c, (3, 1))?,
+                            t.conv(&format!("{at}.conv2"), &format!("{at}.bn2"), c, c, (3, 1))?,
                         ))
                     })
                     .collect::<Result<_>>()
@@ -534,24 +745,26 @@ impl Module {
                                 &format!("{at}.1"),
                                 WIDTHS[i],
                                 WIDTHS[j],
-                                1,
+                                (1, 1),
                             )?),
-                            std::cmp::Ordering::Less => Fuse::Down(
-                                (0..i - j)
-                                    .map(|k| {
-                                        let out =
-                                            if k + 1 == i - j { WIDTHS[i] } else { WIDTHS[j] };
-                                        Ok(t.conv(
-                                            &format!("{at}.{k}.0"),
-                                            &format!("{at}.{k}.1"),
-                                            out,
-                                            WIDTHS[j],
-                                            3,
-                                        )?
-                                        .strided())
-                                    })
-                                    .collect::<Result<_>>()?,
-                            ),
+                            std::cmp::Ordering::Less => {
+                                let conv = |k: usize, out: usize| {
+                                    t.conv(
+                                        &format!("{at}.{k}.0"),
+                                        &format!("{at}.{k}.1"),
+                                        out,
+                                        WIDTHS[j],
+                                        (3, 2),
+                                    )
+                                };
+                                let last = i - j - 1;
+                                Fuse::Down(
+                                    (0..last)
+                                        .map(|k| conv(k, WIDTHS[j]))
+                                        .collect::<Result<_>>()?,
+                                    conv(last, WIDTHS[i])?,
+                                )
+                            }
                         })
                     })
                     .collect::<Result<_>>()
@@ -560,24 +773,22 @@ impl Module {
         Ok(Self { branches, fuse })
     }
 
-    fn run(&self, x: &[Map]) -> Vec<Map> {
-        let indices: Vec<usize> = (0..self.branches.len()).collect();
-        let x = par::map(&indices, |&b| {
-            let mut y = Cow::Borrowed(&x[b]);
+    /// Runs every branch of `x` in place, using a map each of `spare`.
+    fn run(&self, x: &mut [Map], spare: &mut [Map]) {
+        let mut pairs: Vec<_> = x.iter_mut().zip(&mut *spare).collect();
+        each(&mut pairs, |b, (x, spare)| {
             for block in &self.branches[b] {
-                y = Cow::Owned(block.run(&y));
+                block.run(x, spare);
             }
-            y.into_owned()
         });
-        par::map(&indices, |&i| {
-            let size = (x[i].h, x[i].w);
-            self.fuse[i]
-                .iter()
-                .zip(&x)
-                .filter_map(|(f, x)| f.run(x, size))
-                .fold(x[i].clone(), |sum, y| sum.sum(&y))
-                .relu()
-        })
+        each(spare, |i, y| {
+            y.data.copy_from_slice(&x[i].data);
+            for (fuse, x) in self.fuse[i].iter().zip(&*x) {
+                fuse.add(x, y);
+            }
+            y.clamp();
+        });
+        x.swap_with_slice(spare);
     }
 }
 
@@ -589,17 +800,17 @@ pub struct Hrnet {
     layer1: Vec<Bottleneck>,
     transitions: [Conv; 4],
     stages: [Vec<Module>; 3],
-    head: [Conv; 2],
+    /// Each branch's part of the head's first convolution.
+    join: [Conv; 4],
+    head: Conv,
 }
 
 impl Hrnet {
     pub fn load(bytes: &[u8]) -> Result<Self> {
         let t = Tensors::parse(bytes)?;
         let stem = [
-            t.conv("backbone.conv1", "backbone.bn1", 64, 3, 3)?
-                .strided(),
-            t.conv("backbone.conv2", "backbone.bn2", 64, 64, 3)?
-                .strided(),
+            t.conv("backbone.conv1", "backbone.bn1", 64, 3, (3, 2))?,
+            t.conv("backbone.conv2", "backbone.bn2", 64, 64, (3, 2))?,
         ];
         let layer1 = (0..4)
             .map(|b| {
@@ -615,9 +826,9 @@ impl Hrnet {
                     )
                 };
                 Ok(Bottleneck {
-                    reduce: conv(1, 64, inp, 1)?,
-                    middle: conv(2, 64, 64, 3)?,
-                    expand: conv(3, 256, 64, 1)?,
+                    reduce: conv(1, 64, inp, (1, 1))?,
+                    middle: conv(2, 64, 64, (3, 1))?,
+                    expand: conv(3, 256, 64, (1, 1))?,
                     shortcut: (b == 0)
                         .then(|| {
                             t.conv(
@@ -625,7 +836,7 @@ impl Hrnet {
                                 &format!("{at}.downsample.1"),
                                 256,
                                 64,
-                                1,
+                                (1, 1),
                             )
                         })
                         .transpose()?,
@@ -638,32 +849,29 @@ impl Hrnet {
                 "backbone.transition1.0.1",
                 18,
                 256,
-                3,
+                (3, 1),
             )?,
             t.conv(
                 "backbone.transition1.1.0.0",
                 "backbone.transition1.1.0.1",
                 36,
                 256,
-                3,
-            )?
-            .strided(),
+                (3, 2),
+            )?,
             t.conv(
                 "backbone.transition2.2.0.0",
                 "backbone.transition2.2.0.1",
                 72,
                 36,
-                3,
-            )?
-            .strided(),
+                (3, 2),
+            )?,
             t.conv(
                 "backbone.transition3.3.0.0",
                 "backbone.transition3.3.0.1",
                 144,
                 72,
-                3,
-            )?
-            .strided(),
+                (3, 2),
+            )?,
         ];
         let stage = |s: usize, modules: usize| {
             (0..modules)
@@ -671,62 +879,76 @@ impl Hrnet {
                 .collect::<Result<Vec<_>>>()
         };
         let wide: usize = WIDTHS.iter().sum();
-        let head = [
-            t.folded(
-                "keypoint_head.final_layer.0",
-                true,
-                Some("keypoint_head.final_layer.1"),
-                wide,
-                wide,
-                1,
-            )?,
-            t.folded("keypoint_head.final_layer.3", true, None, CHANNELS, wide, 1)?,
-        ];
+        let at = "keypoint_head.final_layer";
+        let bn = format!("{at}.1");
+        let (weights, mut bias) =
+            t.folded(&format!("{at}.0"), true, Some(&bn), &[wide, wide, 1, 1])?;
+        // The head upsamples the branches, then convolves them as one map. Either order
+        // gives the same sums, so convolve first, on fewer pixels, and add the bias once.
+        let mut from = 0;
+        let join = WIDTHS.map(|width| {
+            let rows = weights.chunks_exact(wide);
+            let part: Vec<f32> = rows
+                .flat_map(|row| &row[from..from + width])
+                .copied()
+                .collect();
+            let conv = Conv::new(&part, &bias, wide, width, (1, 1));
+            from += width;
+            bias.fill(0.0);
+            conv
+        });
+        let (weights, bias) = t.folded(&format!("{at}.3"), true, None, &[CHANNELS, wide, 1, 1])?;
+        let head = Conv::new(&weights, &bias, CHANNELS, wide, (1, 1));
         Ok(Self {
             stem,
             layer1,
             transitions,
             stages: [stage(2, 1)?, stage(3, 4)?, stage(4, 3)?],
+            join,
             head,
         })
     }
 
-    pub fn run(&self, x: &Map) -> Map {
-        let x = self.stem[0].run(x, None, true);
-        let mut x = self.stem[1].run(&x, None, true);
+    pub fn run(&self, picture: &Map) -> Map {
+        // The stem's map becomes `x` in the first block. Room in it for the head's map
+        // spares the page faults of another.
+        let wide = Map {
+            data: vec![0.0; self.head.inp * HEAT * HEAT],
+            ..Map::default()
+        };
+        let (mut x, mut spare) = (Map::default(), [wide, Map::default()]);
+        self.stem[0].run(picture, &mut spare[0], true);
+        self.stem[1].run(&spare[0], &mut x, true);
         for block in &self.layer1 {
-            x = block.run(&x);
+            block.run(&mut x, &mut spare);
         }
         let [keep, down1, down2, down3] = &self.transitions;
-        let mut y = vec![keep.run(&x, None, true), down1.run(&x, None, true)];
+        let mut y = vec![Map::default(); 2];
+        keep.run(&x, &mut y[0], true);
+        down1.run(&x, &mut y[1], true);
+        let mut spare = Vec::new();
         for (stage, down) in self.stages.iter().zip([None, Some(down2), Some(down3)]) {
             if let Some(down) = down
                 && let Some(last) = y.last()
             {
-                let next = down.run(last, None, true);
+                let mut next = Map::default();
+                down.run(last, &mut next, true);
                 y.push(next);
             }
+            spare.resize_with(y.len(), Map::default);
             for module in stage {
-                y = module.run(&y);
+                module.run(&mut y, &mut spare);
             }
         }
-        let (h, w) = (y[0].h, y[0].w);
-        let mut data = Vec::with_capacity(self.head[0].inp * h * w);
-        for (i, branch) in y.iter().enumerate() {
-            if i == 0 {
-                data.extend_from_slice(&branch.data);
-            } else {
-                data.extend(branch.resized(h, w).data);
-            }
+        let [keep, up @ ..] = &self.join;
+        keep.run(&y[0], &mut x, false);
+        for (conv, y) in up.iter().zip(&y[1..]) {
+            conv.add_resized(y, &mut x);
         }
-        let joined = Map {
-            c: self.head[0].inp,
-            h,
-            w,
-            data,
-        };
-        let hidden = self.head[0].run(&joined, None, true);
-        self.head[1].run(&hidden, None, false)
+        x.clamp();
+        let mut heat = Map::default();
+        self.head.run(&x, &mut heat, false);
+        heat
     }
 }
 
@@ -748,7 +970,14 @@ mod tests {
             .iter()
             .flat_map(|d| across.iter().map(move |a| d + a))
             .collect();
-        assert_eq!(x.resized(4, 4).data, expected);
+        let mut y = Map {
+            c: 1,
+            h: 4,
+            w: 4,
+            data: vec![0.0; 16],
+        };
+        add_resized(&x, &mut y);
+        assert_eq!(y.data, expected);
     }
 
     #[test]
@@ -761,8 +990,9 @@ mod tests {
         };
         let mut weights = vec![1.0; 9];
         weights.extend([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
-        let conv = Conv::new(&weights, &[0.0, 0.5], 2, 1, 3).strided();
-        let y = conv.run(&x, None, false);
+        let conv = Conv::new(&weights, &[0.0, 0.5], 2, 1, (3, 2));
+        let mut y = Map::default();
+        conv.run(&x, &mut y, false);
         assert_eq!((y.c, y.h, y.w), (2, 2, 2));
         assert_eq!(y.data, [10.0, 24.0, 51.0, 90.0, 0.5, 2.5, 8.5, 10.5]);
     }
@@ -799,34 +1029,58 @@ mod tests {
 
     #[test]
     fn every_convolution_path_matches_a_direct_sum() {
-        let (inp, out) = (3, 5);
-        let x = Map {
-            c: inp,
-            h: 7,
-            w: 11,
-            data: (0..inp * 77).map(|v| (v % 13) as f32 - 6.0).collect(),
-        };
-        let bias: Vec<f32> = (0..out).map(|v| v as f32 - 2.0).collect();
-        for (k, stride) in [(1, 1), (3, 1), (3, 2)] {
+        let (plain, winograd, strided) = ((1, 1), (3, 1), (3, 2));
+        let mut cases = Vec::new();
+        for shape in [plain, winograd, strided] {
+            let sizes = [(1, 1), (3, 2), (7, 11), (8, 8), (16, 16), (18, 67)];
+            cases.extend(sizes.map(|size| (5, 3, shape, size)));
+        }
+        // Deep enough to be summed in parts.
+        cases.extend([(7, 300, plain, (3, 20)), (7, 40, strided, (7, 11))]);
+        // Too wide for Winograd.
+        cases.extend([(103, 101, winograd, (3, 5)), (103, 101, winograd, (2, 19))]);
+        // Enough work for several tasks.
+        cases.push((64, 40, plain, (64, 64)));
+        cases.push((40, 40, winograd, (130, 3)));
+        cases.push((66, 16, strided, (65, 67)));
+
+        for (out, inp, (k, stride), (h, w)) in cases {
+            let x = Map {
+                c: inp,
+                h,
+                w,
+                data: (0..inp * h * w).map(|v| (v % 13) as f32 - 6.0).collect(),
+            };
+            let bias: Vec<f32> = (0..out).map(|v| v as f32 - 2.0).collect();
             let weights: Vec<f32> = (0..out * inp * k * k)
                 .map(|v| ((v * 7) % 11) as f32 / 4.0 - 1.0)
                 .collect();
-            let mut conv = Conv::new(&weights, &bias, out, inp, k);
-            if stride == 2 {
-                conv = conv.strided();
-            }
-            let expected = naive(&x, &weights, &bias, out, k, stride);
-            let residual = Map {
-                data: (0..expected.data.len()).map(|v| (v % 3) as f32).collect(),
-                ..expected
+            let conv = Conv::new(&weights, &bias, out, inp, (k, stride));
+            let sums = naive(&x, &weights, &bias, out, k, stride);
+            let before = Map {
+                data: (0..sums.data.len()).map(|v| (v % 3) as f32).collect(),
+                ..sums
             };
-            assert_eq!(conv.run(&x, None, false), expected, "k{k} s{stride}");
-            let summed = expected.sum(&residual).relu();
-            assert_eq!(
-                conv.run(&x, Some(&residual), true),
-                summed,
-                "k{k} s{stride}"
-            );
+            // These sums are exact in single precision, but for Winograd's thirds.
+            let tolerance = if conv.winograd { 1e-3 } else { 0.0 };
+            for (add, relu) in [(false, true), (true, false), (true, true)] {
+                let mut y = before.clone();
+                if add {
+                    conv.add(&x, &mut y, relu);
+                } else {
+                    conv.run(&x, &mut y, relu);
+                }
+                assert_eq!((y.c, y.h, y.w), (out, sums.h, sums.w));
+                for (i, y) in y.data.iter().enumerate() {
+                    let sum = sums.data[i] + if add { before.data[i] } else { 0.0 };
+                    let expected = if relu { sum.max(0.0) } else { sum };
+                    assert!(
+                        (y - expected).abs() <= tolerance,
+                        "{out}x{inp} k{k} s{stride} on {h}x{w}, add {add}, relu {relu}: \
+                         {y} at {i}, not {expected}"
+                    );
+                }
+            }
         }
     }
 }
