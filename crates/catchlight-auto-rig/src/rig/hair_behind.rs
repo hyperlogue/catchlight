@@ -14,6 +14,7 @@ use crate::grid::{Grid, Mask};
 use crate::layers::Blend;
 use crate::ops::color::srgb_to_lab;
 use crate::ops::filter::{Edge, gaussian, gaussian_rgb};
+use crate::ops::math::smoothstep;
 use crate::ops::{par, sample};
 
 /// Cells across a face radius. Ink between two locks stays visible.
@@ -24,17 +25,32 @@ const INK: f32 = 0.6;
 const CROWN: f64 = 0.35;
 /// How far, in cells, hair may lap over the outline it was cut along.
 const SEAM: f64 = 2.0;
+/// How near, in cells, hair that was cut along skin comes to it.
+const CUT: f64 = 2.3;
 /// How softly the hair behind passes into the hair in front, in face radii.
 const SOFT: f64 = 0.05;
+/// How far the jaw carries the hair that was cut along it, in face radii. The
+/// jaw and the back of the head move apart by up to a third of one, which
+/// takes this much hair to even out.
+const HOLD: f64 = 0.8;
+/// How far from where the head cut it hair swings less, in face radii. Any
+/// nearer, and a swing toward the head squeezes the hair in between.
+const STILL: f64 = 1.0;
 
 /// The share of the hair at each place that hangs behind the head.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Behind {
     share: Grid<f64>,
+    /// How far each cell lies from hair that was cut along the jaw, and along
+    /// the jaw or an ear, in face radii.
+    jaw: Grid<f64>,
+    head: Grid<f64>,
     /// How far each cell lies from any paint, in cells.
     bare: Grid<f64>,
     origin: DVec2,
     scale: f64,
+    /// Cells across a face radius.
+    unit: f64,
 }
 
 impl Behind {
@@ -90,7 +106,7 @@ impl Behind {
             } else {
                 // The neck is painted on under the hair beside it, so its
                 // hidden part tells nothing.
-                (!neck[at] && edge[at] <= 2.3 && height > -0.05 * a.rx).then_some(true)
+                (!neck[at] && edge[at] <= CUT && height > -0.05 * a.rx).then_some(true)
             }
         };
         let behind = nearest(&paint, &hair, seed);
@@ -101,17 +117,60 @@ impl Behind {
             behind[lock[(y, x)]] && height(y, x) >= -CROWN * a.rx
         });
         let share = gaussian(&behind.to_gray(), SOFT * a.rx * scale).map(|&v| f64::from(v));
+        let unit = a.rx * scale;
+        // How far each cell lies from hair that was cut along such skin.
+        let beside = |fits: &dyn Fn(&Layer) -> bool| {
+            let skin = sample::distance(&cover(fits).and_not(&hair).not());
+            let cut = Mask::from_fn(shape.0, shape.1, |y, x| {
+                behind[(y, x)] && hair[(y, x)] && skin[(y, x)] <= CUT
+            });
+            if cut.any() {
+                sample::distance(&cut.not()).map(|&far| far / unit)
+            } else {
+                Grid::new(shape.0, shape.1, f64::MAX)
+            }
+        };
+        let jaw = beside(&|l| l.tag == "face");
+        let head = beside(&|l| l.tag == "face" || l.tag.starts_with("ears"));
         (area > 0.01).then(|| Self {
             share,
+            jaw,
+            head,
             bare: sample::distance(&paint.map(|p| p[3] < 0.05)),
             origin,
             scale,
+            unit,
         })
     }
 
     pub fn at(&self, p: DVec2) -> f64 {
+        self.sample(&self.share, p)
+    }
+
+    /// How much of the jaw's motion the hair at `p` takes. Hair that was cut
+    /// along the jaw is drawn over it, and would slide across it with any
+    /// other. Up at the eyes nothing is left of it.
+    pub fn hold(&self, a: &Anchors, p: DVec2) -> f64 {
+        let down = (a.roll.to_aligned(p).y - a.eye_y) / (a.chin_y - a.eye_y);
+        smoothstep(down / 0.4) * (1.0 - smoothstep(self.away(&self.jaw, p) / HOLD))
+    }
+
+    /// How much of its swing the hair at `p` loses: all of it where the head
+    /// cut it, so that it does not swing over the face.
+    pub fn still(&self, p: DVec2) -> f64 {
+        1.0 - smoothstep(self.away(&self.head, p) / STILL)
+    }
+
+    /// A distance at `p`, which grows on outside the cells.
+    fn away(&self, field: &Grid<f64>, p: DVec2) -> f64 {
+        let size = dvec2(field.w() as f64, field.h() as f64) / self.scale;
+        let near = p.clamp(self.origin, self.origin + size);
+        self.sample(field, p) + near.distance(p) * self.scale / self.unit
+    }
+
+    fn sample(&self, field: &Grid<f64>, p: DVec2) -> f64 {
         let cell = (p - self.origin) * self.scale - 0.5;
-        sample::at(&self.share, cell.y, cell.x, Edge::Nearest)
+        sample::at(field, cell.y, cell.x, Edge::Nearest)
     }
 
     /// Whether the layer is known to have no paint within `reach` of `p`.
@@ -249,7 +308,7 @@ mod tests {
 
     /// A lock over the cheek, and hair cut off along the ear and the
     /// shoulder, in one layer.
-    fn read() -> Behind {
+    fn read() -> (Behind, Anchors) {
         let mut layers = portrait().layers;
         let hair = Rgba8::from_fn(160, 150, |y, x| match (y, x) {
             (0..20, _) | (20..110, 35..45) => [110, 70, 50, 255],
@@ -259,12 +318,28 @@ mod tests {
         layers.push(Layer::new("front hair", [80.0, 20.0, 150.0, 160.0], hair));
         let stack = Stack::new(dvec2(300.0, 400.0), layers);
         let a = frame::measure(&stack).unwrap();
-        Behind::read(&stack, &a, stack.get("front hair").unwrap()).unwrap()
+        let behind = Behind::read(&stack, &a, stack.get("front hair").unwrap());
+        (behind.unwrap(), a)
+    }
+
+    #[test]
+    fn hair_swings_less_the_nearer_to_where_the_head_cut_it() {
+        let (behind, a) = read();
+        // It was cut along the ear, and does not come near the jaw.
+        for y in [100.0, 130.0, 160.0] {
+            assert_eq!(behind.hold(&a, dvec2(212.0, y)), 0.0);
+        }
+        let down = [111.0, 125.0, 140.0, 155.0, 170.0].map(|y| behind.still(dvec2(206.0, y)));
+        assert!(down[0] > 0.95 && down[4] == 0.0, "{down:?}");
+        assert!(down.is_sorted_by(|a, b| a > b), "{down:?}");
+        // The same goes for what lies outside the layer.
+        assert!(behind.still(dvec2(229.0, 111.0)) > 0.5);
+        assert!(behind.still(dvec2(255.0, 111.0)) < 0.01);
     }
 
     #[test]
     fn hair_cut_along_an_outline_hangs_behind_and_a_lock_over_the_cheek_does_not() {
-        let behind = read();
+        let (behind, _) = read();
         assert!(behind.at(dvec2(120.0, 100.0)) < 0.1);
         assert!(behind.at(dvec2(212.0, 150.0)) > 0.9);
         // Between them the nearer one decides.
@@ -279,7 +354,7 @@ mod tests {
 
     #[test]
     fn locks_that_move_apart_keep_their_places_across_bare_cells() {
-        let guide = Guide::hanging(read());
+        let guide = Guide::hanging(read().0);
         let (rows, columns) = (20, 30);
         let points: Vec<DVec2> = (0..=rows)
             .flat_map(|y| (0..=columns).map(move |x| (x, y)))

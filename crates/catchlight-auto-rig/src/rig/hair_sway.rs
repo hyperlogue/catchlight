@@ -336,6 +336,8 @@ pub struct Hair {
     mapped: Vec<bool>,
     /// The height below which the piece lies against the body.
     lies_below: Option<f64>,
+    /// How much of its swing each of the group's vertices loses to the head.
+    still: Vec<f64>,
 }
 
 impl Hair {
@@ -404,6 +406,7 @@ impl Hair {
         let tris = mesh(model, group)?.tris;
         let ties = Ties::new(points, &tris, &mask, (origin, step), face.w());
         let lies_below = maps.lies_below.filter(|_| piece == HairPiece::Back);
+        let still = points.iter().map(|&p| maps.still(piece, p)).collect();
         if let Some(rest) = lies_below {
             // Swing it as if it ended there.
             for y in 0..mask.h() {
@@ -467,6 +470,7 @@ impl Hair {
             held,
             mapped,
             lies_below,
+            still,
         }))
     }
 
@@ -647,7 +651,7 @@ impl Hair {
             let lying = self
                 .lies_below
                 .map_or(0.0, |rest| smoothstep((rest - p.y) / (LYING * scalp.h())));
-            let hold = hold * (1.0 - 0.7 * lying);
+            let hold = hold * (1.0 - 0.7 * lying) * (1.0 - self.still[i]);
             // Where a sway map is trusted, it alone decides what is held.
             *share *= sway
                 .as_ref()

@@ -580,6 +580,15 @@ impl Rig {
         }
     }
 
+    /// The front hair that hangs behind the head, by the piece it belongs to.
+    pub(super) fn cut_hair(&self) -> Vec<(HairPiece, &Behind)> {
+        let cut = |layer: &Layer| {
+            let behind = self.hair_depth.get(&layer.name)?.behind.as_ref()?;
+            Some((HairPiece::of(layer)?, behind))
+        };
+        self.stack.layers.iter().filter_map(cut).collect()
+    }
+
     fn turned_ear(&self, ear: &Rect, yaw: f64, pitch: f64) -> glam::DAffine2 {
         let (a, t) = (&self.anchors, &self.tuning);
         let mut frame = fields::ear_frame(a, ear, yaw, t, |p| {
@@ -1644,13 +1653,19 @@ impl<'a> Builder<'a> {
             return Group::new(format!("{name} Follow"), turns, cells, children);
         }
         // A cheek lock has no painted connection to the fringe. A spring
-        // running down from the crown swings it off the jaw in motion.
+        // running down from the crown swings it off the jaw in motion, and
+        // hair that was cut along the jaw swings over it.
+        let mut cut = rig.cut_hair();
+        cut.retain(|(own, _)| *own == piece);
         let free = |deform: Deform<'a>| {
+            let cut = cut.clone();
             Deform::new(deform.axes, move |points, v| {
                 let mut moved = (deform.field)(points, v);
                 for (q, &p) in moved.iter_mut().zip(points) {
                     let down = (a.roll.to_aligned(p).y - a.eye_y) / a.ry;
-                    let free = smoothstep((down + 0.52) / 0.30) * (1.0 - held(p));
+                    let caught = cut.iter().map(|(_, cut)| cut.still(p));
+                    let caught = caught.fold(0.0, f64::max);
+                    let free = smoothstep((down + 0.52) / 0.30) * (1.0 - held(p)) * (1.0 - caught);
                     *q = p.lerp(*q, free);
                 }
                 moved
@@ -1682,6 +1697,7 @@ impl<'a> Builder<'a> {
         Deform::aligned(a.roll, turn_axes(), move |points, v| {
             let (yaw, pitch) = rig.angles(v);
             let dome = rig.hair_surface(yaw, pitch);
+            let scalp = rig.scalp();
             let far = a
                 .ears
                 .values()
@@ -1689,11 +1705,7 @@ impl<'a> Builder<'a> {
                 .map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)));
             // Front hair that hangs behind an ear was cut along it. Nothing
             // is painted where the two would part, so it stays with the ear.
-            let cut: Vec<_> = rig
-                .hair_depth
-                .values()
-                .filter_map(|g| g.behind.as_ref())
-                .collect();
+            let cut: Vec<_> = rig.cut_hair().into_iter().map(|(_, cut)| cut).collect();
             let ears: Vec<_> = if piece == HairPiece::Back && !cut.is_empty() {
                 let ears = a.ears.values();
                 ears.map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)))
@@ -1751,6 +1763,11 @@ impl<'a> Builder<'a> {
                         let share = cut.iter().map(|cut| cut.at(p)).fold(0.0, f64::max);
                         moved = moved.lerp(frame.transform_point2(points[i]), hold * share);
                     }
+                }
+                let hold = cut.iter().map(|cut| cut.hold(a, a.roll.to_canvas(p)));
+                let hold = hold.fold(0.0, f64::max);
+                if hold > 0.0 {
+                    moved = moved.lerp(p + scalp(p, yaw, pitch), hold);
                 }
                 // Hair lying on the body stays there.
                 let lying = rig
@@ -2643,6 +2660,91 @@ mod tests {
             assert!(apart.length() < 3.5, "{turn} {at:?}");
             assert!(at[0].distance(probes[0]) > 1.0, "{turn} {at:?}");
         }
+    }
+
+    /// A lock drawn over the face that ends where the jaw covers it.
+    fn cut_along_the_jaw() -> Stack {
+        let mut stack = portrait();
+        let lock = Rgba8::from_fn(130, 140, |y, x| {
+            let jaw = dvec2((x as f64 - 69.5) / 50., (y as f64 - 69.5) / 60.);
+            match (y, x) {
+                (0..40, _) => [45, 30, 25, 255],
+                (40..125, 80..140) if jaw.length() >= 1. => [45, 30, 25, 255],
+                _ => [0; 4],
+            }
+        });
+        stack
+            .layers
+            .push(Layer::new("front hair", [80., 30., 140., 130.], lock));
+        Stack::new(stack.world, stack.layers)
+    }
+
+    #[test]
+    fn hair_cut_along_the_jaw_stays_with_it_as_the_head_moves() {
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+
+        let stack = cut_along_the_jaw();
+        let mut rig = Rig::new(&stack, None).unwrap();
+        rig.find_hanging_hair();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let parts = ["face", "front-hair"].map(|id| NodeId::new(id).unwrap());
+        let rest = geometry(&model, &[], &parts).unwrap();
+        // Either side of the outline between them.
+        for jaw in [dvec2(38., 62.), dvec2(32., 52.)] {
+            let probes = [jaw * 0.98, jaw * 1.02];
+            for (param, value) in [
+                ("head_yaw", -30.),
+                ("head_yaw", 30.),
+                ("head_pitch", -30.),
+                ("head_pitch", 30.),
+            ] {
+                let id = ParamId::new(param).unwrap();
+                let posed = geometry(&model, &[(&id, value)], &parts).unwrap();
+                let at = [0, 1].map(|i| {
+                    let part = &parts[i];
+                    let tris = mesh(&model, part).unwrap().tris;
+                    let track = bind(&rest[part], &tris, &probes[i..=i]);
+                    track.evaluate(&posed[part])[0].unwrap()
+                });
+                let apart = at[1] - at[0] - (probes[1] - probes[0]);
+                // Without the jaw's hold they slide by almost 9 on a turn and
+                // by over 7 on a nod.
+                assert!(apart.length() < 1.5, "{param} {value} {at:?}");
+                assert!(at[0].distance(probes[0]) > 1.0, "{param} {value} {at:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hair_cut_along_the_jaw_does_not_swing_over_it() {
+        use crate::rig::hair_sway::install;
+        use crate::rig::material::bind;
+        use crate::rig::sway_map::Maps;
+        use crate::rigmeasure::{geometry, hair_responses, mesh};
+
+        let stack = cut_along_the_jaw();
+        let mut rig = Rig::new(&stack, None).unwrap();
+        rig.find_hanging_hair();
+        let file = document(&rig).unwrap();
+        let part = NodeId::new("front-hair").unwrap();
+        // On the jaw, and out at the other side of the lock.
+        let probes = [dvec2(38., 62.) * 1.02, dvec2(68., 50.)];
+        let swung = |maps: &Maps| {
+            let mut model = Loaded::from_clm_file(&file).unwrap();
+            install(&mut model, 1., 1., maps).unwrap();
+            let rest = geometry(&model, &[], [&part]).unwrap();
+            let track = bind(&rest[&part], &mesh(&model, &part).unwrap().tris, &probes);
+            let springs = hair_responses(&model);
+            let pose: Vec<_> = springs.iter().map(|(_, id, _)| (id, 1.)).collect();
+            let posed = geometry(&model, &pose, [&part]).unwrap();
+            let at = track.evaluate(&posed[&part]);
+            [0, 1].map(|i| at[i].unwrap().distance(probes[i]))
+        };
+        let free = swung(&Maps::default());
+        let held = swung(&Maps::resolve(&BTreeMap::new(), &rig, &file));
+        assert!(free[0] > 10.0 && held[0] < 1.0, "{free:?} {held:?}");
+        assert!(held[1] > 0.6 * free[1], "{free:?} {held:?}");
     }
 
     #[test]

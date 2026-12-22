@@ -5,7 +5,8 @@ use catchlight_core::formats::clm::{ClmFile, ClmNodeKind};
 use glam::{DVec2, dvec2};
 
 use super::build::Rig;
-use super::layers::Layer;
+use super::hair_behind::Behind;
+use super::layers::{HairPiece, Layer};
 use super::tree::to_world;
 use crate::grid::{Grid, Rgba8};
 use crate::layers::Place;
@@ -83,6 +84,8 @@ pub struct Maps {
     parts: BTreeMap<NodeId, Texture>,
     /// The world height below which the back hair lies against the body.
     pub lies_below: Option<f64>,
+    /// The front hair that hangs behind the head, on a canvas of this size.
+    cut: (Vec<(HairPiece, Behind)>, DVec2),
 }
 
 impl Maps {
@@ -94,6 +97,13 @@ impl Maps {
         let world = |y| to_world(a.roll.to_canvas(dvec2(a.axis, y)), stack.world);
         let mut out = Self {
             lies_below: rig.hair_rest.map(|y| world(y).y),
+            cut: (
+                rig.cut_hair()
+                    .into_iter()
+                    .map(|(piece, cut)| (piece, cut.clone()))
+                    .collect(),
+                stack.world,
+            ),
             ..Self::default()
         };
         for (name, map) in maps {
@@ -108,6 +118,16 @@ impl Maps {
             }
         }
         out
+    }
+
+    /// How much of its swing a piece's hair at a world point loses where the
+    /// head cut it.
+    #[must_use]
+    pub fn still(&self, piece: HairPiece, p: DVec2) -> f64 {
+        let (cut, canvas) = &self.cut;
+        let p = dvec2(p.x + canvas.x / 2., canvas.y / 2. - p.y);
+        let own = cut.iter().filter(|(own, _)| *own == piece);
+        own.map(|(_, cut)| cut.still(p)).fold(0., f64::max)
     }
 
     #[must_use]
