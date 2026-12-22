@@ -420,7 +420,8 @@ pub(crate) fn measure_about(stack: &Stack, axis: Option<DVec2>) -> Result<Anchor
         // the chest in front of the projection camera.
         (Some(lower), Some(upper)) if lower.y0 < shortest && upper.y1 < lower.y1 => upper.y1,
         (Some(lower), _) => lower.y0,
-        (None, Some(torso)) => torso.y1,
+        // A figure drawn in one piece goes on below its waist.
+        (None, Some(torso)) => torso.y1.min(face0.y1 + 1.65 * face0.h()),
         (None, None) => shoulder_y + face0.h() * 1.5,
     };
 

@@ -2,7 +2,8 @@
 //! often painted only up to that outline, and the pieces would part over the
 //! background as they turn at different depths. Along the figure's own
 //! outline it is often a copy of the locks before it, and would show beside
-//! them as a second edge.
+//! them as a second edge. Behind the body it can be hair that the drawing
+//! does not have.
 
 use std::collections::VecDeque;
 
@@ -14,7 +15,7 @@ use crate::grid::{Grid, Mask};
 use crate::layers::{Blend, MAX_SIDE};
 use crate::ops::color::luma;
 use crate::ops::filter::Edge;
-use crate::ops::math::{percentile_f32, smoothstep};
+use crate::ops::math::{linspace, percentile_f32, smoothstep};
 use crate::ops::morph::{dilate, square};
 use crate::ops::{par, sample};
 
@@ -32,6 +33,11 @@ const THIN: f64 = 0.1;
 const SLIT: f64 = 0.12;
 /// How much of its own hidden root a lock in view keeps.
 const ROOT: f64 = 0.15;
+/// How far hair in view goes on behind the body. Any more would show past
+/// its own tips once the head tilts away.
+const LAP: f64 = 0.08;
+/// The same for the locks of long hair, which come out again below.
+const LAP_LONG: f64 = 0.4;
 
 pub fn fit(stack: &mut Stack, a: &Anchors) {
     let Some(index) = stack.position("back hair") else {
@@ -41,8 +47,10 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
         return;
     };
     let maps = Maps::read(stack, index, &back, a);
-    let added = maps.added(a);
-    let kept = maps.kept();
+    let long = rests_on_body(stack, a);
+    let hem = if long { f64::INFINITY } else { maps.hem(a) };
+    let added = maps.added(a, hem);
+    let kept = maps.kept(a, hem);
     let tones = tones(stack, index, &back, &maps);
     let (image, removed) = painted(stack, index, &back, &maps, &added, &kept, tones.as_ref());
     if let Some(removed) = removed {
@@ -55,6 +63,29 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
             ..back
         };
     }
+}
+
+/// Whether hair in view reaches so far below the shoulders that it rests on
+/// the body, instead of hanging clear of it.
+pub fn rests_on_body(stack: &Stack, a: &Anchors) -> bool {
+    let hair = |layer: &&Layer| HairPiece::of(layer).is_some();
+    let layers = || stack.layers.iter().filter(|layer| layer.opacity > 0.0);
+    let ends = layers()
+        .filter(hair)
+        .flat_map(|layer| [layer.place[0], layer.place[0] + layer.place[2]]);
+    let (x0, x1) = ends.fold((f64::INFINITY, f64::NEG_INFINITY), |(x0, x1), x| {
+        (x0.min(x), x1.max(x))
+    });
+    let across = linspace(x0, x1, 256);
+    [0.5, 0.6, 0.7].iter().any(|low| {
+        let y = a.shoulder_y + low * a.face.h();
+        across.iter().any(|&x| {
+            let shown = layers().filter(|layer| layer.sample(dvec2(x, y)) > 0.5);
+            shown
+                .max_by_key(|layer| layer.rank)
+                .is_some_and(|l| hair(&l))
+        })
+    })
 }
 
 fn plain(layer: &Layer) -> bool {
@@ -172,12 +203,51 @@ impl Maps {
         smoothstep((self.depth[at] / CELLS - INSET) / 0.05 + 0.5)
     }
 
+    /// The middle of a cell, aligned to the head's tilt.
+    fn aligned(&self, a: &Anchors, (y, x): (usize, usize)) -> DVec2 {
+        let p = dvec2(x as f64 + 0.5, y as f64 + 0.5) / self.scale;
+        a.roll.to_aligned(self.origin + p)
+    }
+
+    /// The row where the hair in view ends beside the neck. Short hair goes
+    /// no lower behind it.
+    fn hem(&self, a: &Anchors) -> f64 {
+        let shown = self.hair.or(&self.in_view(2.0)).points().into_iter();
+        let beside = shown
+            .map(|at| self.aligned(a, at))
+            .filter(|p| (p.x - a.axis).abs() < 1.3 * a.rx);
+        beside.map(|p| p.y).fold(a.chin_y, f64::max)
+    }
+
+    /// The back hair nothing hides, where it comes out at least `out` cells.
+    fn in_view(&self, out: f64) -> Mask {
+        let cover = self.hair.or(&self.head).or(&self.body);
+        let far = sample::distance(&cover.not());
+        let shown = self.back.and_not(&cover);
+        // The rim of a copy also shows, but never strays from the original.
+        let locks = far.map(|&far| far >= out).and(&shown);
+        dilate(&locks, &square(3), out as usize + 1).and(&shown)
+    }
+
+    /// The cells where only the body hides the back hair.
+    fn behind(&self) -> Mask {
+        self.body.and_not(&self.hair.or(&self.head))
+    }
+
+    /// How sure it is that there is hair behind the body, `hair` cells from
+    /// any in view. A lean slides the body off it, and what comes out where
+    /// none is in view was never there.
+    fn known(&self, at: (usize, usize), hair: f64) -> f64 {
+        smoothstep((self.depth[at] - hair) / (0.1 * CELLS) + 0.5)
+    }
+
     /// Where to paint more back hair: under the edges of hair and skin, as
     /// far as the two slide apart.
-    fn added(&self, a: &Anchors) -> Grid<f64> {
+    fn added(&self, a: &Anchors, hem: f64) -> Grid<f64> {
+        let long = hem.is_infinite();
         let skin = self.head.or(&self.body);
-        // The head carries the back hair along. Behind the body it would
-        // slide out over the shoulder.
+        let behind = self.behind();
+        let [from_tips, from_locks] = [2.0, 4.0].map(|out| through(&behind, &self.in_view(out)));
         let hidden = self.hair.or(&self.head);
         let (h, w) = hidden.shape();
         let locks = dilate(&self.hair.and_not(&skin), &square(3), 1);
@@ -187,38 +257,54 @@ impl Maps {
         let [top, bottom] = [a.eye_y - 0.5 * a.ry, a.chin_y + 1.1 * a.rx];
         Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
+            if behind[at] {
+                let near = |far: f64, lap: f64| smoothstep((lap - far / CELLS) / 0.04);
+                let lock = if long {
+                    near(from_locks[at], LAP_LONG)
+                } else {
+                    0.0
+                };
+                return near(from_tips[at], LAP).max(lock) * self.known(at, hair[at]);
+            }
             if !hidden[at] {
                 return 0.0;
             }
-            let p = self.origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) / self.scale;
-            let height = a.roll.to_aligned(p).y;
+            let height = self.aligned(a, at).y;
             let ends = ((height - top) / 0.3).min((bottom - height) / 0.5) / a.rx;
             let away = hair[at].max(skin[at]).max(along[at]) / (SLIDE * CELLS);
             // A thin lock hides hair as far as its middle.
             let deep = self.depth[at] / CELLS;
             let half =
                 smoothstep((deep - along[at] / CELLS) / 0.05) * smoothstep((deep - THIN) / 0.05);
-            smoothstep((1.0 - away) / 0.15) * self.inside(at).max(half) * smoothstep(ends)
+            let above = smoothstep((hem - height) / (0.05 * a.rx));
+            smoothstep((1.0 - away) / 0.15) * self.inside(at).max(half) * smoothstep(ends) * above
         })
     }
 
     /// How much of the back hair to keep. Hidden along the figure's outline
     /// it only repeats what hides it.
-    fn kept(&self) -> Grid<f64> {
-        let cover = self.hair.or(&self.head).or(&self.body);
-        let far = sample::distance(&cover.not());
-        let shown = self.back.and_not(&cover);
-        // The rim of a copy also shows, but never strays from the original.
-        let lock = far.map(|&far| far >= 2.0).and(&shown);
-        let lock = dilate(&lock, &square(3), 3).and(&shown);
-        let from = if lock.any() {
-            sample::distance(&lock.not())
+    fn kept(&self, a: &Anchors, hem: f64) -> Grid<f64> {
+        let long = hem.is_infinite();
+        let locks = self.in_view(2.0);
+        let (h, w) = locks.shape();
+        let from = if locks.any() {
+            sample::distance(&locks.not())
         } else {
-            Grid::new(cover.h(), cover.w(), f64::INFINITY)
+            Grid::new(h, w, f64::INFINITY)
         };
-        Grid::from_fn(cover.h(), cover.w(), |y, x| {
-            let root = 1.0 - smoothstep(from[(y, x)] / (ROOT * CELLS) - 1.0);
-            root.max(self.inside((y, x)))
+        let behind = self.behind();
+        let hair = sample::distance(&self.hair.or(&locks).not());
+        Grid::from_fn(h, w, |y, x| {
+            let at = (y, x);
+            let root = 1.0 - smoothstep(from[at] / (ROOT * CELLS) - 1.0);
+            let known = if !behind[at] {
+                smoothstep((hem - self.aligned(a, at).y) / (0.05 * a.rx))
+            } else if long {
+                self.known(at, hair[at])
+            } else {
+                0.0
+            };
+            root.max(self.inside(at).min(known))
         })
     }
 }
@@ -259,9 +345,7 @@ fn painted(
     tones: Option<&Grid<[f64; 3]>>,
 ) -> (Option<Grid<[u8; 4]>>, Option<Grid<[f32; 4]>>) {
     let (h, w) = back.image.shape();
-    let covers: Vec<_> = over(stack, index)
-        .filter(|l| hair_in_front(l) || of_head(l))
-        .collect();
+    let covers: Vec<_> = over(stack, index).filter(|l| l.tag != "headwear").collect();
     let (mut grew, mut shrank) = (false, false);
     let mut image = back.image.clone();
     let mut removed = Grid::new(h, w, [0.0f32; 4]);

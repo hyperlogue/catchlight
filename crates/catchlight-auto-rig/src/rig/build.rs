@@ -1928,7 +1928,8 @@ impl<'a> Builder<'a> {
             .rig
             .neck_bend()
             .map_or(chin, |(top, root)| dvec2(chin.x, f64::midpoint(top, root)));
-        let reach = (a.chin_y - a.mouth_y) * 6.0;
+        let rests = super::hair_backing::rests_on_body(self.stack, a);
+        let reach = if rests { 0.6 } else { 1.3 } * a.face.h();
         let hold = tuning.hair_roll_hold / 100.0;
         let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
             let degrees = v[0] / 30.0 * tuning.roll_degrees;
@@ -2041,7 +2042,10 @@ impl<'a> Builder<'a> {
         }
         let (motion, tuning) = (&self.rig.body, self.tuning);
         let (cells, rows, rib) = match role {
-            Role::Head => ((2, 2), Vec::new(), vec![motion.rib_y()]),
+            Role::Head => {
+                let rows = motion.hanging_rows();
+                ((8, 10), rows.clone(), rows)
+            }
             Role::Torso | Role::Arm(_) => {
                 let rows = motion.guide_rows().to_vec();
                 ((16, 36), rows.clone(), rows)
