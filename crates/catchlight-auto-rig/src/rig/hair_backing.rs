@@ -15,7 +15,7 @@ use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{Blend, MAX_SIDE, Place};
 use crate::ops::color::luma;
 use crate::ops::filter::Edge;
-use crate::ops::math::{linspace, percentile_f32, smoothstep};
+use crate::ops::math::{arange, linspace, percentile_f32, smoothstep};
 use crate::ops::morph::{dilate, square};
 use crate::ops::{par, sample};
 
@@ -99,6 +99,30 @@ pub fn rests_on_body(stack: &Stack, a: &Anchors) -> bool {
                 .is_some_and(|l| hair(&l))
         })
     })
+}
+
+/// The row below which the back hair lies hidden against the body, if none of
+/// it shows there. It has nothing to swing clear of.
+pub fn lies_below(stack: &Stack, a: &Anchors) -> Option<f64> {
+    let back = &stack.layers[stack.position("back hair")?];
+    let bounds = a.roll.box_to_aligned(&back.bbox(0.5)?);
+    let from = a.shoulder_y;
+    let step = a.rx / 20.0;
+    let rows = arange(from, bounds.y1, step);
+    let (mut found, mut shown) = (0, 0);
+    for p in rows.iter().flat_map(|&y| {
+        let across = arange(bounds.x0, bounds.x1, step);
+        across.into_iter().map(move |x| dvec2(x, y))
+    }) {
+        let p = a.roll.to_canvas(p);
+        if back.sample(p) > 0.5 {
+            found += 1;
+            let covers = stack.layers.iter().filter(|l| l.rank > back.rank);
+            let mut covers = covers.filter(|l| plain(l));
+            shown += usize::from(!covers.any(|l| l.sample(p) > 0.5));
+        }
+    }
+    (found > 0 && 25 * shown < found).then_some(from)
 }
 
 fn plain(layer: &Layer) -> bool {
@@ -732,6 +756,26 @@ mod tests {
         for x in [75.0, 150.0, 224.0] {
             assert_eq!(at(&after, "back hair", x, 280.0), 1.0);
         }
+    }
+
+    #[test]
+    fn hair_lies_on_the_body_only_when_none_of_it_shows_past_it() {
+        let shows = long_haired(true);
+        let a = frame::measure(&shows).unwrap();
+        assert_eq!(lies_below(&shows, &a), None);
+        let mut hidden = shows;
+        for layer in &mut hidden.layers {
+            if layer.tag == "topwear" {
+                *layer = Layer::new(
+                    "torso",
+                    [25.0, 165.0, 250.0, 200.0],
+                    Rgba8::new(200, 250, [9, 9, 9, 255]),
+                );
+            }
+        }
+        let hidden = Stack::new(hidden.world, hidden.layers);
+        let a = frame::measure(&hidden).unwrap();
+        assert_eq!(lies_below(&hidden, &a), Some(a.shoulder_y));
     }
 
     #[test]

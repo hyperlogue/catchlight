@@ -176,6 +176,9 @@ fn tangent(local: &[DVec2], world: &[DVec2]) -> DMat2 {
 
 const LARGEST_MASK: f64 = 1e8;
 
+/// How far down the body, in face heights, hair that lies on it settles.
+const LYING: f64 = 0.8;
+
 #[derive(Debug)]
 struct Paint {
     part: NodeId,
@@ -327,6 +330,8 @@ pub struct Hair {
     held: Vec<bool>,
     /// Columns whose swinging length the maps measure.
     mapped: Vec<bool>,
+    /// The height below which the piece lies against the body.
+    lies_below: Option<f64>,
 }
 
 impl Hair {
@@ -391,6 +396,15 @@ impl Hair {
             });
         }
         let front = piece.front();
+        let lies_below = maps.lies_below.filter(|_| piece == HairPiece::Back);
+        if let Some(rest) = lies_below {
+            // Swing it as if it ended there.
+            for y in 0..mask.h() {
+                if origin.y + (y as f64 + 0.5) * step < rest {
+                    mask.row_mut(y).fill(0);
+                }
+            }
+        }
         let layout = hair_regions::layout(&mask, origin, step, face.cx(), face.w(), front);
         let Some(mut layout) = layout else {
             return Ok(None);
@@ -443,6 +457,7 @@ impl Hair {
             field,
             held,
             mapped,
+            lies_below,
         }))
     }
 
@@ -607,6 +622,11 @@ impl Hair {
                 smoothstep((down - 0.35) / 0.75)
             };
             let hold = if held { 0.0 } else { hold };
+            // What lies on the body follows the hair above it less and less.
+            let lying = self
+                .lies_below
+                .map_or(0.0, |rest| smoothstep((rest - p.y) / (LYING * scalp.h())));
+            let hold = hold * (1.0 - 0.7 * lying);
             // Where a sway map is trusted, it alone decides what is held.
             *share *= sway
                 .as_ref()
@@ -1394,6 +1414,21 @@ mod tests {
             let first = &responses[&chain.links[0].xy];
             assert!((f64::from(first.period_s) - long).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn hair_that_lies_on_the_body_travels_no_farther_than_at_the_shoulders() {
+        let (free, loose) = swayed_back_hair(&Maps::default(), true);
+        let mut maps = Maps::default();
+        maps.lies_below = Some(-60.0);
+        let (hair, travel) = swayed_back_hair(&maps, true);
+        for (guide, free) in hair.layout.guides.iter().zip(&free.layout.guides) {
+            assert!(guide.tip().y > -70.0 && guide.length < free.length);
+        }
+        assert!(hair.timing().0 < free.timing().0);
+        let tips = -1e3..-150.0;
+        assert!(most(&travel, tips.clone()) < 0.5 * most(&travel, -75.0..-45.0));
+        assert!(most(&travel, tips.clone()) < 0.4 * most(&loose, tips));
     }
 
     #[test]

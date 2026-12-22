@@ -4,7 +4,10 @@ use catchlight_core::NodeId;
 use catchlight_core::formats::clm::{ClmFile, ClmNodeKind};
 use glam::{DVec2, dvec2};
 
+use super::frame::Anchors;
+use super::hair_backing;
 use super::layers::{Layer, Stack};
+use super::tree::to_world;
 use crate::grid::{Grid, Rgba8};
 use crate::layers::Place;
 use crate::ops::{filter, sample};
@@ -76,17 +79,29 @@ pub struct Texture {
 }
 
 /// The hair sway maps a fit reads, keyed by model part.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Maps {
     parts: BTreeMap<NodeId, Texture>,
+    /// The world height below which the back hair lies against the body.
+    pub lies_below: Option<f64>,
 }
 
 impl Maps {
     /// Resample each map over its layer's final place for every part the
     /// export drew from that layer.
     #[must_use]
-    pub fn resolve(maps: &BTreeMap<String, Map>, stack: &Stack, file: &ClmFile) -> Self {
-        let mut out = Self::default();
+    pub fn resolve(
+        maps: &BTreeMap<String, Map>,
+        stack: &Stack,
+        anchors: &Anchors,
+        file: &ClmFile,
+    ) -> Self {
+        let lies_below = hair_backing::lies_below(stack, anchors);
+        let world = |y| to_world(anchors.roll.to_canvas(dvec2(anchors.axis, y)), stack.world);
+        let mut out = Self {
+            lies_below: lies_below.map(|y| world(y).y),
+            ..Self::default()
+        };
         for (name, map) in maps {
             let Some(layer) = stack.layers.iter().find(|layer| &layer.name == name) else {
                 continue;
