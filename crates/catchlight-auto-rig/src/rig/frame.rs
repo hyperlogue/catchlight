@@ -67,7 +67,18 @@ pub struct Outline {
 impl Outline {
     #[must_use]
     pub fn half(&self, left: bool, y: f64) -> f64 {
-        interp(y, &self.ys, if left { &self.left } else { &self.right })
+        let side = if left { &self.left } else { &self.right };
+        // Measured outlines have one sample per pixel. A supplied outline
+        // can have irregular rows, so verify the interval before using it.
+        let i = (y - self.ys[0]) as usize;
+        if i < self.ys.len() - 1
+            && self.ys[i] <= y
+            && y < self.ys[i + 1]
+            && self.ys[i + 1] - self.ys[i] == 1.0
+        {
+            return side[i] + (side[i + 1] - side[i]) * (y - self.ys[i]);
+        }
+        interp(y, &self.ys, side)
     }
 }
 
@@ -445,6 +456,23 @@ pub(crate) mod tests {
     fn layer(name: &str, place: Place) -> Layer {
         let size = (place[3] as usize, place[2] as usize);
         Layer::new(name, place, Rgba8::new(size.0, size.1, [90, 80, 70, 255]))
+    }
+
+    #[test]
+    fn half_width_matches_interpolation_on_pixel_and_irregular_rows() {
+        for ys in [vec![-1., 0., 1., 2.], vec![-1., -0.25, 0.75, 2.]] {
+            let shape = Outline {
+                ys,
+                left: vec![3., 7., 2., 1.],
+                right: vec![2., 5., 1., 4.],
+            };
+            for i in -16..=24 {
+                let y = f64::from(i) / 8.;
+                for (left, side) in [(true, &shape.left), (false, &shape.right)] {
+                    assert_eq!(shape.half(left, y), interp(y, &shape.ys, side));
+                }
+            }
+        }
     }
 
     #[test]

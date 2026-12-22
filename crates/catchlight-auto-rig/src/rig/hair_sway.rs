@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use catchlight_core::{
     BindingKey, BindingParams, BindingTarget, Model, ModelBinding, ModelError, ModelNode,
@@ -898,14 +899,34 @@ fn unused(maps: &Maps) {
 pub(crate) struct Calibration {
     candidate: Model,
     hair: Vec<Hair>,
-    parts: BTreeSet<NodeId>,
+    check: Trials,
     folds: FoldRows,
     reference: f64,
 }
 
-fn verify(model: &mut Model, parts: &BTreeSet<NodeId>) -> Result<FoldRows> {
-    let folds = motion_fit::all_folds(model, parts)?;
-    motion_fit::fit_envelope(model, folds, true)
+// Changing a chain's gains, damping or range leaves its zero-response
+// deformation at zero. Keep the reference local to this set of meshes.
+struct Trials {
+    parts: BTreeSet<NodeId>,
+    poses: [OnceLock<crate::rigmeasure::FoldReference>; 2],
+}
+
+impl Trials {
+    fn folds(&self, model: &Model, parts: &BTreeSet<NodeId>) -> Result<FoldRows> {
+        let run = |release: bool| {
+            let poses = &self.poses[usize::from(release)];
+            // A reduced trial may read the full reference, never populate it.
+            let shared = (poses.get().is_some() || parts == &self.parts).then_some(poses);
+            crate::rigmeasure::measure_folds(model, parts, release, |_, _| {}, shared)
+        };
+        let (burst, release) = crate::ops::par::join(|| run(false), || run(true));
+        Ok(motion_fit::combined_folds(burst?, &release?))
+    }
+
+    fn verify(&self, model: &mut Model) -> Result<FoldRows> {
+        let folds = self.folds(model, &self.parts)?;
+        motion_fit::fit_envelope_with(model, folds, |model, parts| self.folds(model, parts))
+    }
 }
 
 pub fn fit(
@@ -941,14 +962,18 @@ pub(crate) fn calibrate(
     if hair.is_empty() {
         return Ok(None);
     }
-    let mut folds = verify(&mut candidate, &parts)?;
+    let check = Trials {
+        parts,
+        poses: Default::default(),
+    };
+    let mut folds = check.verify(&mut candidate)?;
     if motion_fit::any_squeezed(&folds) {
         tracing::warn!("using the original hair rig after the painted strand fit failed");
         unused(maps);
         return Ok(None);
     }
     if let Some(mut upper) = attenuate_upper(&candidate, &hair)? {
-        let trial = verify(&mut upper, &parts)?;
+        let trial = check.verify(&mut upper)?;
         if motion_fit::any_squeezed(&trial) {
             tracing::warn!("keeping the strand weights after the upper shaft compressed");
         } else {
@@ -958,7 +983,7 @@ pub(crate) fn calibrate(
     Ok(Some(Calibration {
         candidate,
         hair,
-        parts,
+        check,
         folds,
         reference,
     }))
@@ -968,14 +993,13 @@ impl Calibration {
     pub(crate) fn at(&self, amplitude: f64, maps: &Maps) -> Result<Option<(Model, FoldRows)>> {
         let reference = self.reference;
         debug_assert_eq!(reference, motion_fit::calibration_amplitude(amplitude));
-        let parts = &self.parts;
         let hair = &self.hair;
         let mut candidate = self.candidate.clone();
         let folds = if amplitude == reference {
             self.folds.clone()
         } else {
             motion_fit::scale_fitted(&mut candidate, amplitude / reference)?;
-            let folds = verify(&mut candidate, parts)?;
+            let folds = self.check.verify(&mut candidate)?;
             if motion_fit::any_squeezed(&folds) {
                 unused(maps);
                 return Ok(None);
@@ -984,13 +1008,13 @@ impl Calibration {
         };
         let mut sections = tune_sections(&candidate, hair)?;
         if let Some(fringe) = move_fringe_hinges(&sections, hair)? {
-            let trial = motion_fit::all_folds(&fringe, parts)?;
+            let trial = self.check.folds(&fringe, &self.check.parts)?;
             if !motion_fit::any_squeezed(&trial) {
                 return Ok(Some((fringe, trial)));
             }
             tracing::warn!("keeping the fringe hinges after a mesh compressed");
         }
-        let trial = verify(&mut sections, parts)?;
+        let trial = self.check.verify(&mut sections)?;
         if !motion_fit::any_squeezed(&trial) {
             return Ok(Some((sections, trial)));
         }
@@ -1034,6 +1058,26 @@ mod tests {
         assert_eq!(upper_response(1.0, 0.0), 1.0);
         assert!((upper_response(2.0, 0.2) - 0.7).abs() < 1e-12);
         assert_eq!(upper_response(2.0, 0.9), 1.0);
+    }
+
+    #[test]
+    fn cached_poses_match_independent_playback_after_retuning() -> Result<()> {
+        let mut model = hair(0.1, 0.02)?;
+        let hair = install(&mut model, 4.0, 1.0, &Maps::default())?;
+        let trials = Trials {
+            parts: hair_parts(&model),
+            poses: Default::default(),
+        };
+        let first = trials.folds(&model, &trials.parts)?;
+        assert!(!first.is_empty());
+        assert!(trials.poses.iter().all(|p| p.get().is_some()));
+        motion_fit::scale_fitted(&mut model, 0.6)?;
+        let tuned = tune_sections(&model, &hair)?;
+        assert_eq!(
+            trials.folds(&tuned, &trials.parts)?,
+            motion_fit::all_folds(&tuned, &trials.parts)?
+        );
+        Ok(())
     }
 
     #[test]

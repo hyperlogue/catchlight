@@ -326,10 +326,20 @@ fn trial_parts(
         .collect()
 }
 
-pub fn fit_envelope(
+pub fn fit_envelope(model: &mut Model, folds: FoldRows, include_release: bool) -> Result<FoldRows> {
+    fit_envelope_with(model, folds, |model, parts| {
+        if include_release {
+            all_folds(model, parts)
+        } else {
+            hair_folds(model, parts, false)
+        }
+    })
+}
+
+pub(super) fn fit_envelope_with(
     model: &mut Model,
     mut folds: FoldRows,
-    include_release: bool,
+    measure: impl Fn(&Model, &BTreeSet<NodeId>) -> Result<FoldRows>,
 ) -> Result<FoldRows> {
     let original = model.clone();
     let responses = painted_responses(model);
@@ -347,11 +357,7 @@ pub fn fit_envelope(
             parts = trial_parts(model, &folds, &responses, &affected);
             previous = affected;
         }
-        let mut trial = if include_release {
-            all_folds(&candidate, &parts)?
-        } else {
-            hair_folds(&candidate, &parts, false)?
-        };
+        let mut trial = measure(&candidate, &parts)?;
         for (id, folds) in &folds {
             trial.entry(id.clone()).or_insert(*folds);
         }

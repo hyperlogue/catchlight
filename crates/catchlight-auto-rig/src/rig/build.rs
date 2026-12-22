@@ -920,22 +920,26 @@ struct Builder<'a> {
 impl<'a> Builder<'a> {
     fn part(&mut self, layer: &'a Layer, detail: Detail) -> Part<'a> {
         self.claimed.insert(&layer.name);
+        Part::new(layer, Self::part_mesh(layer, detail, self.a.face.h()))
+    }
+
+    fn part_mesh(layer: &Layer, detail: Detail, face_height: f64) -> PartMesh {
         if layer.tag == "hair-shadow" {
-            return Part::new(layer, cut_mesh(layer));
+            return cut_mesh(layer);
         }
         if matches!(layer.tag.as_str(), "eyebrow-l" | "eyebrow-r")
             && let Some(mesh) = super::parts::brow_mesh(layer)
         {
-            return Part::new(layer, mesh);
+            return mesh;
         }
         // Match cell size across the face and its ink. A contour triangulation
         // can fold thin slivers of paint even when the skin turns smoothly.
         if detail == Detail::Skin {
             let [_, _, w, h] = layer.place;
-            let cells = (24.0 * w.max(h) / self.a.face.h()).ceil().clamp(8.0, 24.0);
-            return Part::new(layer, painted_grid(layer, cells as usize));
+            let cells = (24.0 * w.max(h) / face_height).ceil().clamp(8.0, 24.0);
+            return painted_grid(layer, cells as usize);
         }
-        Part::new(layer, mesh(layer, detail, None))
+        mesh(layer, detail, None)
     }
 
     fn take_where(&mut self, detail: Detail, wanted: impl Fn(&Layer) -> bool) -> Vec<Part<'a>> {
@@ -1526,16 +1530,39 @@ impl<'a> Builder<'a> {
         out
     }
 
-    fn hair(&mut self, piece: HairPiece) -> Option<Group<'a>> {
+    fn hair_groups(&mut self) -> Vec<Node<'a>> {
+        let layers: Vec<_> = self
+            .stack
+            .layers
+            .iter()
+            .filter_map(|layer| {
+                let piece = HairPiece::of(layer)?;
+                self.claimed.insert(&layer.name).then_some((piece, layer))
+            })
+            .collect();
+        let height = self.a.face.h();
+        let meshes = par::map(&layers, |(_, layer)| {
+            Self::part_mesh(layer, Detail::Hair, height)
+        });
+        let mut pieces = BTreeMap::<HairPiece, Vec<_>>::new();
+        for ((piece, layer), mesh) in layers.into_iter().zip(meshes) {
+            pieces
+                .entry(piece)
+                .or_default()
+                .push(Part::new(layer, mesh));
+        }
+        HairPiece::ALL
+            .into_iter()
+            .filter_map(|piece| Some(self.hair(piece, pieces.remove(&piece)?).into()))
+            .collect()
+    }
+
+    fn hair(&self, piece: HairPiece, members: Vec<Part<'a>>) -> Group<'a> {
         let front = piece.front();
         let name = piece.label();
         let cells = if front { (32, 36) } else { (24, 36) };
-        let members = self.take_where(Detail::Hair, |layer| HairPiece::of(layer) == Some(piece));
         let layers = members.iter().map(|part| part.layer);
         let hanging: Vec<&Layer> = layers.filter(|l| !l.tag.contains("shadow")).collect();
-        if members.is_empty() {
-            return None;
-        }
         let (rig, a) = (self.rig, self.a);
         let paint = coverage(&hanging);
         let gap = if piece == HairPiece::Front {
@@ -1606,7 +1633,7 @@ impl<'a> Builder<'a> {
             (nodes(members), vec![follow])
         };
         if hanging.is_empty() {
-            return Some(Group::new(format!("{name} Follow"), turns, cells, children));
+            return Group::new(format!("{name} Follow"), turns, cells, children);
         }
         // A cheek lock has no painted connection to the fringe. A spring
         // running down from the crown swings it off the jaw in motion.
@@ -1633,7 +1660,7 @@ impl<'a> Builder<'a> {
         children.push(sensor.into());
         let name = format!("{name} Follow");
         turns.push(lift);
-        Some(Group::new(name, turns, cells, children))
+        Group::new(name, turns, cells, children)
     }
 
     /// Turns one layer by its depth map, and by `follow` where the map
@@ -1817,9 +1844,7 @@ impl<'a> Builder<'a> {
     fn head(&mut self) -> Result<Group<'a>> {
         let mut children: Vec<Node<'a>> = Vec::new();
         children.extend(self.headback().map(Node::from));
-        for piece in HairPiece::ALL {
-            children.extend(self.hair(piece).map(Node::from));
-        }
+        children.extend(self.hair_groups());
         children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();
         let features = self.features(&mut face.children)?;

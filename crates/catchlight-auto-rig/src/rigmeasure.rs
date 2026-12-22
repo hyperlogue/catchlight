@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::sync::{Arc, OnceLock};
 
 use catchlight_core::formats::clm::ClmIndices;
 use catchlight_core::geometry::{EvaluatedGeometry, EvaluatedMesh};
@@ -432,73 +433,131 @@ pub(crate) fn measuring<'a>(model: &Model, parts: impl IntoIterator<Item = &'a N
     puppet
 }
 
+type Areas = Vec<Vec<f64>>;
+
+pub(crate) struct FoldReference {
+    parts: BTreeMap<NodeId, usize>,
+    base: Areas,
+    samples: Vec<Arc<Areas>>,
+}
+
 pub(crate) fn inspect_hair_folds(
     model: &Model,
     parts: &BTreeSet<NodeId>,
     release: bool,
+    on_fold: impl FnMut(&NodeId, usize),
+) -> Result<FoldRows> {
+    measure_folds(model, parts, release, on_fold, None)
+}
+
+/// Record the pose without springs while running the first trial. Replays
+/// must use the same meshes, clip inputs and bindings at zero response.
+pub(crate) fn measure_folds(
+    model: &Model,
+    parts: &BTreeSet<NodeId>,
+    release: bool,
     mut on_fold: impl FnMut(&NodeId, usize),
+    cache: Option<&OnceLock<FoldReference>>,
 ) -> Result<FoldRows> {
     let springs = measuring(model, parts);
-    let mut pose_only = springs.clone();
-    pose_only.set_motion_responses_enabled(false);
-    pose_only.tick(model, 0.0);
-    let areas_at = |puppet: &Puppet| -> Result<Vec<Vec<f64>>> {
+    let areas_at = |puppet: &Puppet| -> Result<Areas> {
         let frame = EvaluatedGeometry::new(model, puppet)?;
         parts.iter().map(|part| areas(&frame.mesh(part)?)).collect()
     };
-    let base = areas_at(&pose_only)?;
-    let mut rows = vec![Folds::default(); parts.len()];
+
     let clip = if release {
         hair_release(model)
     } else {
         hair_burst(model)
     };
-    let puppets = [springs, pose_only];
+    let measurement = Measurement::Geometry {
+        every: HAIR_BURST_EVERY,
+    };
+    let saved = cache.and_then(OnceLock::get);
+    let slots: Vec<_> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| saved.map_or(i, |s| s.parts[part]))
+        .collect();
+    let mut rows = vec![Folds::default(); parts.len()];
+    let mut assess = |springs: &Puppet, base: &Areas, reference: &Areas| -> Result<()> {
+        let posed = EvaluatedGeometry::new(model, springs)?;
+        for ((part, row), &slot) in parts.iter().zip(&mut rows).zip(&slots) {
+            let (base, pose_only) = (&base[slot], &reference[slot]);
+            let (mut flipped, mut squeezed) = (0, 0);
+            let posed = areas(&posed.mesh(part)?)?;
+            for (index, ((posed, &pose), &base)) in
+                posed.into_iter().zip(pose_only).zip(base).enumerate()
+            {
+                if base.abs() <= 1e-6 {
+                    continue;
+                }
+                if let Some(fold) = spring_fold(posed / base, pose / base) {
+                    if fold.flipped || fold.squeezed {
+                        on_fold(part, index);
+                    }
+                    flipped += usize::from(fold.flipped);
+                    squeezed += usize::from(fold.squeezed);
+                }
+            }
+            row.flipped = row.flipped.max(flipped);
+            row.squeezed = row.squeezed.max(squeezed);
+            row.frames_flipped += usize::from(flipped > 0);
+        }
+        Ok(())
+    };
+    if let Some(saved) = saved {
+        play_beside(model, &clip, [springs], measurement, |index, [springs]| {
+            assess(
+                springs,
+                &saved.base,
+                &saved.samples[index / HAIR_BURST_EVERY],
+            )
+        })?;
+        return Ok(parts.iter().cloned().zip(rows).collect());
+    }
+
+    let mut pose_only = springs.clone();
+    pose_only.set_motion_responses_enabled(false);
+    pose_only.tick(model, 0.0);
+    let base = areas_at(&pose_only)?;
     // The release holds its final pose for eight seconds. Its springs
     // still move, but identical clip inputs leave the reference areas fixed.
     let mut last = Vec::new();
-    let mut reference = Vec::new();
+    let mut reference = Arc::new(Vec::new());
+    // Bound extra memory for large custom meshes even if every pose differs.
+    let frames = clip.length.div_ceil(HAIR_BURST_EVERY);
+    let cache = cache.filter(|_| {
+        base.iter().map(Vec::len).sum::<usize>()
+            <= 32 * 1024 * 1024 / size_of::<f64>() / (frames + 1)
+    });
+    let mut samples = Vec::new();
     play_beside(
         model,
         &clip,
-        puppets,
-        Measurement::Geometry {
-            every: HAIR_BURST_EVERY,
-        },
+        [springs, pose_only],
+        measurement,
         |_, [springs, pose_only]| {
-            let posed = EvaluatedGeometry::new(model, springs)?;
             let values = || clip.lanes.iter().map(|(id, _)| pose_only.param_value(id));
             if reference.is_empty() || values().ne(last.iter().copied()) {
-                reference = areas_at(pose_only)?;
+                reference = Arc::new(areas_at(pose_only)?);
                 last.clear();
                 last.extend(values());
             }
-            for (((part, base), row), pose_only) in
-                parts.iter().zip(&base).zip(&mut rows).zip(&reference)
-            {
-                let (mut flipped, mut squeezed) = (0, 0);
-                let posed = areas(&posed.mesh(part)?)?;
-                for (index, ((posed, &pose), &base)) in
-                    posed.into_iter().zip(pose_only).zip(base).enumerate()
-                {
-                    if base.abs() <= 1e-6 {
-                        continue;
-                    }
-                    if let Some(fold) = spring_fold(posed / base, pose / base) {
-                        if fold.flipped || fold.squeezed {
-                            on_fold(part, index);
-                        }
-                        flipped += usize::from(fold.flipped);
-                        squeezed += usize::from(fold.squeezed);
-                    }
-                }
-                row.flipped = row.flipped.max(flipped);
-                row.squeezed = row.squeezed.max(squeezed);
-                row.frames_flipped += usize::from(flipped > 0);
+            if cache.is_some() {
+                samples.push(Arc::clone(&reference));
             }
-            Ok(())
+            assess(springs, &base, &reference)
         },
     )?;
+    if let Some(cache) = cache {
+        let parts = parts.iter().cloned().zip(0..).collect();
+        let _ = cache.set(FoldReference {
+            parts,
+            base,
+            samples,
+        });
+    }
     Ok(parts.iter().cloned().zip(rows).collect())
 }
 
