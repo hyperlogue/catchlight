@@ -86,7 +86,12 @@ impl Outline {
 pub struct Anchors {
     pub roll: Roll,
     pub face: Rect,
+    /// The face's middle line at the eyes and nose.
     pub cx: f64,
+    /// The axis the head turns about: the middle line of a head drawn facing
+    /// the viewer, and off it by the nose's lead on one drawn turned. The
+    /// outlines and `rx` reach out from here.
+    pub axis: f64,
     pub cy: f64,
     pub rx: f64,
     pub ry: f64,
@@ -264,6 +269,12 @@ fn opening<'a>(stack: &'a Stack, side: &str) -> Option<&'a Layer> {
 }
 
 pub fn measure(stack: &Stack) -> Result<Anchors> {
+    measure_about(stack, None)
+}
+
+/// [`measure`] for a head drawn turned, with `axis` a canvas point on the
+/// axis it turns about.
+pub(crate) fn measure_about(stack: &Stack, axis: Option<DVec2>) -> Result<Anchors> {
     let missing = || RigError::Rig("the rig needs a face layer to place the head".to_owned());
     let face_layer = stack
         .get("face")
@@ -360,7 +371,9 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         (None, Some(mouth)) => eye_centre.x * 0.82 + mouth.cx() * 0.18,
         (None, None) => eye_centre.x,
     };
-    let cx = cx.clamp(face.x0 + face.w() * 0.3, face.x1 - face.w() * 0.3);
+    let inner = |x: f64| x.clamp(face.x0 + face.w() * 0.3, face.x1 - face.w() * 0.3);
+    let cx = inner(cx);
+    let axis = axis.map_or(cx, |p| inner(roll.to_aligned(p).x));
     let cy = (eye_centre.y + (mouth_y - eye_centre.y) * 0.38)
         .clamp(face.y0 + face.h() * 0.3, face.y0 + face.h() * 0.62);
 
@@ -369,7 +382,7 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         .iter()
         .filter(|l| l.tag == "face" || (l.tag.contains("hair") && !l.tag.contains("shadow")))
         .collect();
-    let rows = crate::ops::par::map(&layers, |l| silhouette(l, roll, cx, 0.3 * face.w() / 2.0));
+    let rows = crate::ops::par::map(&layers, |l| silhouette(l, roll, axis, 0.3 * face.w() / 2.0));
     let mut points = Vec::new();
     let mut front = Vec::new();
     let mut back = Vec::new();
@@ -389,11 +402,11 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
     if !crown_y.is_finite() {
         crown_y = face.y0 - 0.4 * face.h();
     }
-    let head_outline = outline(&points, cx, &face, true);
+    let head_outline = outline(&points, axis, &face, true);
     points.extend(front);
-    let front_outline = outline(&points, cx, &face, false);
+    let front_outline = outline(&points, axis, &face, false);
     points.extend(back);
-    let outline = outline(&points, cx, &face, false);
+    let outline = outline(&points, axis, &face, false);
 
     let torso = stack.bbox(&["topwear"]);
     let shoulder_y = torso.map_or_else(|| face0.y1 + face0.h() * 0.2, |torso| torso.y0);
@@ -418,13 +431,16 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
             mouth_y,
             |best, y| if across(y) > across(best) { y } else { best },
         );
-    let jaw = [true, false].map(|left| head_outline.half(left, jaw_y));
+    let lead = cx - axis;
+    let jaw = [(true, lead), (false, -lead)]
+        .map(|(left, lead)| (head_outline.half(left, jaw_y) + lead).max(1.0));
     Ok(Anchors {
         roll,
         face,
         cx,
+        axis,
         cy,
-        rx: (cx - face.x0).max(face.x1 - cx),
+        rx: (axis - face.x0).max(face.x1 - axis),
         ry: (cy - face.y0).max(face.y1 - cy),
         eye_y: eye_centre.y,
         mouth_y,

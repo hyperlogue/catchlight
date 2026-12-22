@@ -36,17 +36,9 @@ const KNOBS: [(&str, f64, f64); 23] = [
     ("cheek_bulge", 0.0, 0.6),
     ("chin_relief", 0.0, 1.0),
 ];
-/// The furthest a view's turn or nod may be fitted, in shares of the full.
-const POSE: f64 = 1.75;
-/// A view's pose moved a whole share of the full turn or nod costs this
-/// share of the eye-to-chin height, as a miss.
-const POSE_PRIOR: f64 = 0.1;
 /// A view turned or nodded this share of the full turn or nod is clearly
 /// turned or nodded.
 const CLEAR: f64 = 0.25;
-/// The most times the views are sorted again into those that set the full
-/// turn and nod.
-const SORTS: usize = 3;
 /// A face outline point slides along the outline, so it counts for less.
 const OUTLINE_WEIGHT: f64 = 0.5;
 /// A tuning moved across its whole range costs this share of the eye-to-chin
@@ -57,7 +49,8 @@ const SOFT: f64 = 0.03;
 const STEP: f64 = 1e-4;
 const ROUNDS: usize = 60;
 
-/// The pose a view is fitted at, and the one its cell asks for.
+/// The pose a view of the head graph is drawn at, in shares of the full turn
+/// and nod, and the one its cell asks for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewPose {
     pub cell: Pose,
@@ -89,17 +82,6 @@ impl ViewPose {
         let drawn = self.drawn_as();
         self.cell.yaw * drawn.yaw < 0.0 || self.cell.pitch * drawn.pitch < 0.0
     }
-
-    /// The pose the rig is measured against the view at: its cell's, which
-    /// the rig follows the view to, or where a misdrawn view is drawn.
-    #[must_use]
-    pub fn shown(&self) -> Pose {
-        if self.misdrawn() {
-            self.pose
-        } else {
-            self.cell
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -110,7 +92,7 @@ pub struct HeadFit {
     pub after: f64,
     /// The miss once the face's tracked motion is added, where it is.
     pub tracked: Option<f64>,
-    /// Each view's pose, in the order the graph's views are read.
+    /// The pose each view of the graph is drawn at.
     pub views: Vec<ViewPose>,
 }
 
@@ -132,24 +114,6 @@ impl HeadFit {
                 )
             })
             .collect()
-    }
-
-    /// The ways no view turns or nods the head.
-    #[must_use]
-    pub fn uncovered(&self) -> Vec<&'static str> {
-        let shown = |test: fn(Pose) -> bool| self.views.iter().any(|view| test(view.drawn_as()));
-        [
-            (shown(|p| p.yaw < 0.0), "no view turns to the viewer's left"),
-            (
-                shown(|p| p.yaw > 0.0),
-                "no view turns to the viewer's right",
-            ),
-            (shown(|p| p.pitch > 0.0), "no view nods up"),
-            (shown(|p| p.pitch < 0.0), "no view nods down"),
-        ]
-        .into_iter()
-        .filter_map(|(shown, missing)| (!shown).then_some(missing))
-        .collect()
     }
 }
 
@@ -176,31 +140,6 @@ fn posed(
     moved + fields::head_placement(a, moved, yaw, pitch, t)
 }
 
-/// `raw` scaled so the views `sorted` turns, nods up and nods down are turned
-/// and nodded the full way on average, which leaves the tuning's degrees the
-/// only measure of the full turn and nod.
-fn normalised(raw: &[Pose], sorted: &[Pose]) -> Vec<Pose> {
-    let mean = |pick: fn(Pose) -> f64, of: fn(Pose) -> bool| {
-        let shares: Vec<f64> = raw
-            .iter()
-            .zip(sorted)
-            .filter(|&(_, &sort)| of(sort))
-            .map(|(&pose, _)| pick(pose).abs())
-            .collect();
-        let mean = shares.iter().sum::<f64>() / shares.len().max(1) as f64;
-        if mean > 1e-3 { mean } else { 1.0 }
-    };
-    let turn = mean(|p| p.yaw, |p| p.yaw != 0.0);
-    let up = mean(|p| p.pitch, |p| p.pitch > 0.0);
-    let down = mean(|p| p.pitch, |p| p.pitch < 0.0);
-    raw.iter()
-        .map(|pose| Pose {
-            yaw: pose.yaw / turn,
-            pitch: pose.pitch / if pose.pitch >= 0.0 { up } else { down },
-        })
-        .collect()
-}
-
 struct Problem<'a> {
     a: &'a Anchors,
     rest: Vec<DVec2>,
@@ -221,105 +160,49 @@ impl Problem<'_> {
         tuning
     }
 
-    /// The views' poses, sorted as `sorted`, after the tuning in `unit`.
-    fn poses(&self, unit: &[f64], sorted: &[Pose]) -> Vec<Pose> {
-        let share = |unit: f64| (2.0 * unit - 1.0) * POSE;
-        let raw: Vec<Pose> = unit[self.knobs.len()..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&[yaw, pitch]| Pose {
-                yaw: share(yaw),
-                pitch: share(pitch),
-            })
-            .collect();
-        normalised(&raw, sorted)
-    }
-
-    fn unit(&self, tuning: &Tuning, poses: &[Pose]) -> Vec<f64> {
-        let unit = |&(key, low, high): &(&str, f64, f64)| {
-            (tuning.value(key).unwrap_or(low) - low) / (high - low)
-        };
-        let share = |share: f64| (share / POSE).mul_add(0.5, 0.5).clamp(0.0, 1.0);
+    fn unit(&self, tuning: &Tuning) -> Vec<f64> {
         self.knobs
             .iter()
-            .map(unit)
-            .chain(
-                poses
-                    .iter()
-                    .flat_map(|pose| [share(pose.yaw), share(pose.pitch)]),
-            )
+            .map(|&(key, low, high)| (tuning.value(key).unwrap_or(low) - low) / (high - low))
             .collect()
     }
 
-    /// `view`'s misses at `pose` on the aligned canvas, x then y, weighted.
-    fn view_misses(&self, view: &View, pose: Pose, tuning: &Tuning, weighted: bool) -> Vec<f64> {
+    /// Each view's misses on the aligned canvas, x then y, weighted.
+    fn misses(&self, tuning: &Tuning, weighted: bool) -> Vec<f64> {
         let mut out = Vec::new();
-        for (point, (seen, &rest)) in view.points.iter().zip(&self.rest).enumerate() {
-            let Some((at, trust)) = *seen else {
-                continue;
-            };
-            let weight = match (weighted, feature(point)) {
-                (false, _) => 1.0,
-                (true, Some(_)) => trust,
-                (true, None) => trust * OUTLINE_WEIGHT,
-            };
-            let miss =
-                posed(self.a, point, rest, pose, tuning, self.track) - self.a.roll.to_aligned(at);
-            out.extend([miss.x * weight, miss.y * weight]);
+        for view in self.views {
+            for (point, (seen, &rest)) in view.points.iter().zip(&self.rest).enumerate() {
+                let Some((at, trust)) = *seen else {
+                    continue;
+                };
+                let weight = match (weighted, feature(point)) {
+                    (false, _) => 1.0,
+                    (true, Some(_)) => trust,
+                    (true, None) => trust * OUTLINE_WEIGHT,
+                };
+                let miss = posed(self.a, point, rest, view.pose, tuning, self.track)
+                    - self.a.roll.to_aligned(at);
+                out.extend([miss.x * weight, miss.y * weight]);
+            }
         }
         out
     }
 
-    fn misses(&self, tuning: &Tuning, poses: &[Pose], weighted: bool) -> Vec<f64> {
-        self.views
-            .iter()
-            .zip(poses)
-            .flat_map(|(view, &pose)| self.view_misses(view, pose, tuning, weighted))
-            .collect()
-    }
-
-    fn residual(&self, unit: &[f64], home: &[f64], sorted: &[Pose]) -> Vec<f64> {
-        let mut out = self.misses(&self.tuning(unit), &self.poses(unit, sorted), true);
-        let height = self.a.chin_y - self.a.eye_y;
-        let priors = std::iter::repeat_n(PRIOR * height, self.knobs.len())
-            .chain(std::iter::repeat(POSE_PRIOR * height * 2.0 * POSE));
+    fn residual(&self, unit: &[f64], home: &[f64]) -> Vec<f64> {
+        let mut out = self.misses(&self.tuning(unit), true);
+        let prior = PRIOR * (self.a.chin_y - self.a.eye_y);
         out.extend(
             unit.iter()
                 .zip(home)
-                .zip(priors)
-                .map(|((unit, home), prior)| prior * (unit - home)),
+                .map(|(unit, home)| prior * (unit - home)),
         );
         out
     }
 
-    fn rms(&self, tuning: &Tuning, poses: &[Pose]) -> f64 {
-        let misses = self.misses(tuning, poses, false);
+    fn rms(&self, tuning: &Tuning) -> f64 {
+        let misses = self.misses(tuning, false);
         let points = (misses.len() / 2).max(1) as f64;
         (misses.iter().map(|miss| miss * miss).sum::<f64>() / points).sqrt()
-    }
-
-    /// Each view at whichever of the graph's nine poses `tuning` carries the
-    /// rest landmarks nearest to it, its own cell's on a tie.
-    fn nearest(&self, tuning: &Tuning) -> Vec<Pose> {
-        self.views
-            .iter()
-            .map(|view| {
-                let miss = |pose: Pose| -> f64 {
-                    let misses = self.view_misses(view, pose, tuning, true);
-                    misses.iter().map(|miss| miss * miss).sum()
-                };
-                let mut best = (view.cell, miss(view.cell));
-                for cell in 0..9 {
-                    let pose = Pose::of_cell(cell / 3, cell % 3);
-                    let found = miss(pose);
-                    if found < best.1 {
-                        best = (pose, found);
-                    }
-                }
-                best.0
-            })
-            .collect()
     }
 }
 
@@ -427,9 +310,8 @@ fn minimise(residual: impl Fn(&[f64]) -> Vec<f64> + Sync, start: &[f64], soft: f
     at
 }
 
-/// The tuning and the views' poses that best carry `rest`, the head's
-/// landmarks on the canvas, to where each of `views` draws them, starting
-/// from `start`.
+/// The tuning that best carries `rest`, the head's landmarks on the canvas, to
+/// where each of `views` shows them, starting from `start`.
 #[must_use]
 pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) -> HeadFit {
     let knobs = KNOBS
@@ -447,90 +329,39 @@ pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) 
         knobs,
         track: None,
     };
-    let cells: Vec<Pose> = views.iter().map(|view| view.cell).collect();
-    let before = problem.rms(start, &cells);
-    let nearest = problem.nearest(start);
-    let home = problem.unit(start, &nearest);
-    let (mut found, mut sorted) = (home.clone(), nearest);
-    // Which views set the full turn and nod is only known once they are
-    // fitted.
-    for round in 1..=SORTS {
-        found = minimise(
-            |unit| problem.residual(unit, &home, &sorted),
-            &found,
-            SOFT * a.ry,
-        );
-        let poses = problem.poses(&found, &sorted);
-        let nodes: Vec<Pose> = poses.iter().map(|pose| pose.node()).collect();
-        if nodes == sorted || round == SORTS {
-            break;
-        }
-        found = problem.unit(&problem.tuning(&found), &poses);
-        sorted = nodes;
-    }
-    // A shallow but legible nod can round to the middle row in every
-    // column. That leaves no view defining a full nod in this direction,
-    // so playback would extrapolate well past every measured pose.
-    let poses = problem.poses(&found, &sorted);
-    let mut anchored = false;
-    for direction in [-1.0, 1.0] {
-        if sorted.iter().any(|pose| pose.pitch == direction) {
-            continue;
-        }
-        for (node, pose) in sorted.iter_mut().zip(&poses) {
-            if direction * pose.pitch >= CLEAR {
-                node.pitch = direction;
-                anchored = true;
-            }
-        }
-    }
-    if anchored {
-        found = minimise(
-            |unit| problem.residual(unit, &home, &sorted),
-            &found,
-            SOFT * a.ry,
-        );
-    }
+    let before = problem.rms(start);
+    let home = problem.unit(start);
+    let found = minimise(|unit| problem.residual(unit, &home), &home, SOFT * a.ry);
     let fitted = problem.tuning(&found);
-    let poses = problem.poses(&found, &sorted);
-    let after = problem.rms(&fitted, &poses);
-    let posed = |poses: &[Pose]| {
-        cells
-            .iter()
-            .zip(poses)
-            .map(|(&cell, &pose)| ViewPose { cell, pose })
-            .collect()
-    };
-    if after >= before {
-        return HeadFit {
-            tuning: Vec::new(),
-            before,
-            after: before,
-            tracked: None,
-            views: posed(&cells),
-        };
-    }
-    let changed = problem.knobs.iter().filter_map(|&(key, ..)| {
-        let value = fitted.value(key)?;
-        (Some(value) != start.value(key)).then(|| Override::new(key, value))
-    });
-    HeadFit {
-        tuning: changed.collect(),
+    let after = problem.rms(&fitted);
+    let mut fit = HeadFit {
+        tuning: Vec::new(),
         before,
-        after,
+        after: before,
         tracked: None,
-        views: posed(&poses),
+        views: Vec::new(),
+    };
+    if after < before {
+        fit.after = after;
+        fit.tuning = problem
+            .knobs
+            .iter()
+            .filter_map(|&(key, ..)| {
+                let value = fitted.value(key)?;
+                (Some(value) != start.value(key)).then(|| Override::new(key, value))
+            })
+            .collect();
     }
+    fit
 }
 
 /// The landmarks' RMS miss on the canvas once `track` corrects the head's
-/// motion under `t`, each view shown at its pose in `poses`.
+/// motion under `t`.
 #[must_use]
 pub fn tracked_miss(
     a: &Anchors,
     rest: &[DVec2; POINTS],
     views: &[View],
-    poses: &[Pose],
     t: &Tuning,
     track: &Track,
 ) -> f64 {
@@ -542,7 +373,7 @@ pub fn tracked_miss(
         knobs: Vec::new(),
         track: Some(track),
     };
-    problem.rms(t, poses)
+    problem.rms(t)
 }
 
 #[cfg(test)]
@@ -592,16 +423,17 @@ pub(crate) mod tests {
         points
     }
 
-    /// The view in `cell` drawn as `drawn` poses the head at `pose`.
+    /// The view toward `node` as `drawn` poses the head at `pose`.
     pub fn view(
         a: &Anchors,
         rest: &[DVec2; POINTS],
         drawn: &Tuning,
-        cell: Pose,
+        node: Pose,
         pose: Pose,
     ) -> View {
         View {
-            cell,
+            node,
+            pose,
             points: std::array::from_fn(|point| {
                 let at = posed(a, point, rest[point], pose, drawn, None);
                 Some((a.roll.to_canvas(at), 1.0))
@@ -610,12 +442,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// The eight turned and nodded views, each drawn at its cell's pose.
+    /// The eight turned and nodded views, each the full way.
     pub fn views(a: &Anchors, rest: &[DVec2; POINTS], drawn: &Tuning) -> Vec<View> {
-        drawn_at(a, rest, drawn, |cell| cell)
+        drawn_at(a, rest, drawn, |node| node)
     }
 
-    /// The eight turned and nodded views, each drawn at `pose` of its cell's.
+    /// The eight turned and nodded views, each at `pose` of its node's.
     pub fn drawn_at(
         a: &Anchors,
         rest: &[DVec2; POINTS],
@@ -628,8 +460,8 @@ pub(crate) mod tests {
                 if yaw == 0.0 && pitch == 0.0 {
                     continue;
                 }
-                let cell = Pose { yaw, pitch };
-                views.push(view(a, rest, drawn, cell, pose(cell)));
+                let node = Pose { yaw, pitch };
+                views.push(view(a, rest, drawn, node, pose(node)));
             }
         }
         views
@@ -639,32 +471,6 @@ pub(crate) mod tests {
         let mut tuning = start.clone();
         tuning.apply(&fit.tuning);
         tuning
-    }
-
-    #[test]
-    fn a_shallow_but_readable_nod_sets_the_end_of_travel() {
-        let a = frame::measure(&portrait()).unwrap();
-        let marks = rest(&a);
-        let start = Tuning {
-            nod_degrees: 25.0,
-            nod_down: 0.3,
-            ..fields::single_image_tuning(&a)
-        };
-        let views = drawn_at(&a, &marks, &start, |cell| Pose {
-            pitch: if cell.pitch > 0.0 { 0.42 } else { cell.pitch },
-            ..cell
-        });
-        let fit = fit(&a, &marks, &views, &start);
-        let up = Pose {
-            yaw: 0.0,
-            pitch: 1.0,
-        };
-        let view = views.iter().find(|view| view.cell == up).unwrap();
-        let shown = posed(&a, 2, marks[2], up, &fitted(&start, &fit), None);
-        let drawn = view.points[2].unwrap().0;
-        assert!(fit.uncovered().is_empty());
-        assert!((pose_of(&fit, up).pitch - 1.0).abs() < 0.1);
-        assert!(shown.distance(drawn) < 1.0, "{shown:?} vs {drawn:?}");
     }
 
     #[test]
@@ -697,7 +503,8 @@ pub(crate) mod tests {
         assert_eq!((fit.tuning.len(), fit.after), (0, fit.before));
     }
 
-    fn drawn() -> (Anchors, Tuning, Tuning) {
+    #[test]
+    fn a_head_that_goes_less_far_one_way_is_fitted_where_it_goes() {
         let a = frame::measure(&portrait()).unwrap();
         let start = fields::single_image_tuning(&a);
         let drawn = Tuning {
@@ -706,98 +513,40 @@ pub(crate) mod tests {
             nod_down: 0.7,
             ..start
         };
-        (a, start, drawn)
-    }
-
-    fn pose_of(fit: &HeadFit, cell: Pose) -> Pose {
-        fit.views
-            .iter()
-            .find(|view| view.cell == cell)
-            .unwrap()
-            .pose
-    }
-
-    fn near(found: Pose, wanted: Pose, within: f64) {
-        assert!(
-            (found.yaw - wanted.yaw).abs() < within && (found.pitch - wanted.pitch).abs() < within,
-            "{found:?} is not {wanted:?}"
-        );
-    }
-
-    #[test]
-    fn a_view_drawn_turned_the_other_way_is_fitted_where_it_is_drawn() {
-        let (a, start, drawn) = drawn();
         let rest = rest(&a);
-        let mirrored = |cell: Pose| Pose {
-            yaw: -cell.yaw,
-            ..cell
+        let short = |node: Pose| Pose {
+            yaw: node.yaw * if node.yaw < 0.0 { 0.5 } else { 1.0 },
+            ..node
         };
-        let up_right = Pose {
-            yaw: 1.0,
-            pitch: 1.0,
-        };
-        let faulty = drawn_at(&a, &rest, &drawn, |cell| {
-            if cell == up_right {
-                mirrored(cell)
-            } else {
-                cell
-            }
-        });
-        let fit = fit(&a, &rest, &faulty, &start);
-        near(
-            pose_of(&fit, up_right),
-            Pose {
-                yaw: -1.0,
-                pitch: 1.0,
-            },
-            0.1,
-        );
-        let clean = super::fit(&a, &rest, &views(&a, &rest, &drawn), &start);
-        assert!(
-            fit.after < 1.5 * clean.after + 0.05,
-            "{} against {}",
-            fit.after,
-            clean.after
-        );
+        let fit = fit(&a, &rest, &drawn_at(&a, &rest, &drawn, short), &start);
         let found = fitted(&start, &fit);
-        assert!((found.turn_degrees - 30.0).abs() < 2.0, "{found:?}");
-        assert_eq!(
-            fit.misdrawn(),
-            [
-                "top-right view is drawn as top-left: turned -1.00 and nodded +1.00 of the full turn and nod"
-            ]
-        );
-        assert_eq!(clean.misdrawn(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn columns_drawn_turned_apart_are_each_fitted_where_they_are() {
-        let (a, start, drawn) = drawn();
-        let rest = rest(&a);
-        let apart = |cell: Pose| Pose {
-            yaw: cell.yaw * if cell.yaw < 0.0 { 0.8 } else { 1.2 },
-            ..cell
-        };
-        let fit = fit(&a, &rest, &drawn_at(&a, &rest, &drawn, apart), &start);
-        for view in &fit.views {
-            near(view.pose, apart(view.cell), 0.05);
-        }
-        let found = fitted(&start, &fit);
-        assert!((found.turn_degrees - 30.0).abs() < 1.0, "{found:?}");
+        assert!((found.turn_degrees - 30.0).abs() < 1.5, "{found:?}");
         assert!(fit.after < 0.1 * fit.before, "{fit:?}");
     }
 
     #[test]
-    fn a_graph_with_no_head_turned_one_way_is_not_covered() {
-        let (a, start, drawn) = drawn();
-        let rest = rest(&a);
-        let leftward = |cell: Pose| Pose {
-            yaw: -cell.yaw.abs(),
-            ..cell
+    fn a_view_drawn_the_other_way_is_named() {
+        let cell = Pose {
+            yaw: 1.0,
+            pitch: 1.0,
         };
-        let fit = fit(&a, &rest, &drawn_at(&a, &rest, &drawn, leftward), &start);
-        assert_eq!(fit.uncovered(), ["no view turns to the viewer's right"]);
-        let clean = super::fit(&a, &rest, &views(&a, &rest, &drawn), &start);
-        assert_eq!(clean.uncovered(), Vec::<&str>::new());
+        let drawn = |yaw| ViewPose {
+            cell,
+            pose: Pose { yaw, pitch: 1.0 },
+        };
+        let fit = |yaw| HeadFit {
+            tuning: Vec::new(),
+            before: 0.0,
+            after: 0.0,
+            tracked: None,
+            views: vec![drawn(yaw)],
+        };
+        assert_eq!(
+            fit(-1.0).misdrawn(),
+            [
+                "top-right view is drawn as top-left: turned -1.00 and nodded +1.00 of the full turn and nod"
+            ]
+        );
+        assert_eq!(fit(0.9).misdrawn(), Vec::<String>::new());
     }
 }

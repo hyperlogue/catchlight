@@ -415,10 +415,16 @@ impl Rig {
         (base.unwrap_or(join_y), 0.5 * first)
     }
 
+    /// The turn and nod that sliders at `keys` play, in shares of the full
+    /// ones. A head drawn turned goes less far on that way, so one curve
+    /// joins both ends without a change of pace at rest.
     fn angles(&self, keys: &[f64]) -> (f64, f64) {
+        let [turn, nod] = self.track.as_ref().map_or([[1.0; 2]; 2], Track::reach);
+        let bent =
+            |v: f64, [low, high]: [f64; 2]| v * (f64::midpoint(high, low) + 0.5 * (high - low) * v);
         (
-            self.travel.x * keys[0] / HEAD_YAW.max,
-            self.travel.y * keys[1] / HEAD_PITCH.max,
+            self.travel.x * bent(keys[0] / HEAD_YAW.max, turn),
+            self.travel.y * bent(keys[1] / HEAD_PITCH.max, nod),
         )
     }
 
@@ -428,7 +434,7 @@ impl Rig {
         let a = &self.anchors;
         let turn = self.tuning.turn_degrees.to_radians() * yaw;
         let side = turn.signum();
-        let across = side * (p.x - a.cx) / a.rx;
+        let across = side * (p.x - a.axis) / a.rx;
         if turn == 0.0 || across <= 0.35 || self.stack.get(FACE_OUT).is_none() {
             return 0.0;
         }
@@ -488,7 +494,7 @@ impl Rig {
         let a = &self.anchors;
         let (top, brow) = fields::crown_rows(a);
         let seam = self.track.as_ref().map_or(top, |track| {
-            top + track.forehead.offset(a, dvec2(a.cx, top)).y * self.tuning.head_track
+            top + track.forehead.offset(a, dvec2(a.axis, top)).y * self.tuning.head_track
         });
         move |p, yaw, pitch| {
             let shell = self.shell(p, yaw, pitch);
@@ -507,8 +513,8 @@ impl Rig {
     fn hair_surface(&self, yaw: f64, pitch: f64) -> impl Fn(DVec2) -> DVec2 + '_ {
         let (a, t) = (&self.anchors, &self.tuning);
         let height = (a.eye_y - a.crown_y).max(1.);
-        let forehead = dvec2(a.cx, a.eye_y - 0.55 * height);
-        let brow = dvec2(a.cx, fields::crown_rows(a).1);
+        let forehead = dvec2(a.axis, a.eye_y - 0.55 * height);
+        let brow = dvec2(a.axis, fields::crown_rows(a).1);
         let turn = (t.turn_degrees * yaw).to_radians();
         let front = fields::feature(a, Feature::Brow, brow, yaw, pitch, t)
             + self.correction(Follow::Feature(Feature::Brow), brow, yaw, pitch)
@@ -528,7 +534,7 @@ impl Rig {
             // Continue its depth down hanging locks, with no change in slope.
             let v = ((a.eye_y - p.y).max(0.) / (a.eye_y - forehead.y)).powi(2);
             let section = front.lerp(root, 2. * v / (1. + v));
-            let x = p.x - a.cx;
+            let x = p.x - a.axis;
             let u = x / half[usize::from(x < 0.)];
             let depth = (-1.25 * u * u).exp();
             let shift = t.shift_x / 100. * a.rx * yaw * t.hair_shift;
@@ -1422,7 +1428,7 @@ impl<'a> Builder<'a> {
                     (_, true) => down,
                     _ => 1.0,
                 };
-                shown * cast_at(rig.travel.y * v[0] / HEAD_PITCH.max).opacity
+                shown * cast_at(rig.angles(&[0.0, v[0]]).1).opacity
             })
         };
         let chest = self.stack.get(super::jaw_shadow::CHEST).map(|copy| {
@@ -1469,11 +1475,13 @@ impl<'a> Builder<'a> {
             part.fades.push(blush_fade(part.layer));
         }
         let mut lines = self.take_where(Detail::Skin, |layer| layer.tag.starts_with(FACE_LINE));
-        let degrees = self.tuning.turn_degrees * self.rig.travel.x;
         for part in &mut lines {
             if part.layer.tag.contains(FACE_COVER) {
+                let right = part.layer.tag.ends_with('r');
+                let end = if right { HEAD_YAW.max } else { HEAD_YAW.min };
+                let turned = self.rig.angles(&[end, 0.0]).0.abs();
                 part.fades
-                    .push(cheek_fade(part.layer.tag.ends_with('r'), degrees));
+                    .push(cheek_fade(right, self.tuning.turn_degrees * turned));
             }
         }
         let mut members = self.take(Detail::Skin, &FACE_TAGS);
@@ -1484,7 +1492,7 @@ impl<'a> Builder<'a> {
             let rig = self.rig;
             mask.deforms
                 .push(self.aligned([Axis::new(&HEAD_YAW, YAW_KEYS)], move |p, v| {
-                    let yaw = rig.travel.x * v[0] / HEAD_YAW.max;
+                    let (yaw, _) = rig.angles(&[v[0], 0.0]);
                     p + dvec2(rig.temple(p, yaw) / 3.0, 0.0)
                 }));
             members.push(mask);
@@ -1578,10 +1586,10 @@ impl<'a> Builder<'a> {
             let far = a
                 .ears
                 .values()
-                .find(|ear| piece == HairPiece::Back && (ear.cx() - a.cx) * yaw > 0.0)
+                .find(|ear| piece == HairPiece::Back && (ear.cx() - a.axis) * yaw > 0.0)
                 .map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)));
             par::map(points, |&p| {
-                let side = (p.x - a.cx).abs() / a.rx;
+                let side = (p.x - a.axis).abs() / a.rx;
                 let mut hair = dome(p);
                 if !front {
                     // Behind the temples the rear sheet peels away from
@@ -1679,7 +1687,7 @@ impl<'a> Builder<'a> {
             resolution = (step(layer.place[2]), step(layer.place[3]));
             turn = Deform::new(turn_axes(), move |points, v| {
                 let (yaw, pitch) = rig.angles(v);
-                let pole = dvec2(a.cx, a.eye_y);
+                let pole = dvec2(a.axis, a.eye_y);
                 let shift = rig.hair_surface(yaw, pitch)(pole);
                 let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
                 map.project(points, (follow.field)(points, v), front, resolution.0)
@@ -1775,7 +1783,7 @@ impl<'a> Builder<'a> {
         let length = joints[link].distance(joints[link + 1]);
         let direction = (joints[link + 1] - joints[link]) / length;
         let (start, end) = (arc[link], arc[arc.len() - 1]);
-        let centre = dvec2(self.a.cx, self.a.eye_y);
+        let centre = dvec2(self.a.axis, self.a.eye_y);
         let distance = (5.0 * self.a.rx).max(2.0 * end);
         let rows: Vec<f64> = joints.iter().map(|p| p.y).collect();
         let axis = [Axis::new(&depth, [depth.min, 0.0, depth.max])];
@@ -1797,7 +1805,7 @@ impl<'a> Builder<'a> {
 
     fn lift(&self, layer: HairPiece) -> (Sensor, Deform<'a>) {
         let (rx, top) = (self.a.rx, self.a.face.y0 - LIFT_SENSOR * self.a.rx);
-        let root = self.a.roll.to_canvas(dvec2(self.a.cx, top));
+        let root = self.a.roll.to_canvas(dvec2(self.a.axis, top));
         let limit = strand::LIFT_LIMIT;
         let param = param(format!("{}_lift", layer.key()), -limit, limit, 0.0);
         let shape = if layer.front() {
@@ -2118,7 +2126,7 @@ fn cheek_locks(paint: &[DVec2], a: &Anchors) -> Option<(f64, f64)> {
         .rposition(|row| row[1].y - row[0].y > (0.06 * a.ry).max(1.0))?;
     let on_cheek = |&p: &DVec2| {
         let p = a.roll.to_aligned(p);
-        let side = (p.x - a.cx).abs() / a.rx;
+        let side = (p.x - a.axis).abs() / a.rx;
         (a.eye_y..a.chin_y).contains(&p.y) && (0.4..1.2).contains(&side)
     };
     paint[end + 1..]
@@ -2440,14 +2448,7 @@ mod tests {
         let mut rig = Rig::new(&stack, None).unwrap();
         let marks = rest(&rig.anchors);
         let poses = views(&rig.anchors, &marks, &rig.tuning);
-        rig.track = crate::rig::head_track::track(
-            &rig.anchors,
-            &marks,
-            &poses,
-            &[false; 8],
-            None,
-            &rig.tuning,
-        );
+        rig.track = crate::rig::head_track::track(&rig.anchors, &marks, &poses, None, &rig.tuning);
         let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
         let front = NodeId::new("front-hair").unwrap();
         let rest = geometry(&model, &[], [&front]).unwrap();
@@ -2595,12 +2596,11 @@ mod tests {
                 let v = ((y + crop) as f64 + 0.5 - 105.) / 55.;
                 u * u + v * v < 1.
             });
-            let front = Silhouette::new(mask, DVec2::X, dvec2(0., -(crop as f64)));
+            let front = Silhouette::new(&mask, DVec2::X, dvec2(0., -(crop as f64)));
             let mut track = crate::rig::head_track::track(
                 &rig.anchors,
                 &marks,
                 &poses,
-                &[false; 8],
                 Some(&front),
                 &rig.tuning,
             )
@@ -2651,14 +2651,7 @@ mod tests {
         let mut rig = Rig::new(&stack, None).unwrap();
         let marks = rest(&rig.anchors);
         let poses = views(&rig.anchors, &marks, &rig.tuning);
-        rig.track = crate::rig::head_track::track(
-            &rig.anchors,
-            &marks,
-            &poses,
-            &[false; 8],
-            None,
-            &rig.tuning,
-        );
+        rig.track = crate::rig::head_track::track(&rig.anchors, &marks, &poses, None, &rig.tuning);
         let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
         let neck = NodeId::new("neck").unwrap();
         let neutral = geometry(&model, &[], [&neck]).unwrap();
@@ -2683,7 +2676,7 @@ mod tests {
         let lift = probe.evaluate(&raised[&face])[0].unwrap().y - tip.y;
         let drawn = poses
             .iter()
-            .find(|view| view.cell.yaw == 0. && view.cell.pitch == 1.)
+            .find(|view| view.node.yaw == 0. && view.node.pitch == 1.)
             .unwrap();
         let rise = marks[2].y - drawn.points[2].unwrap().0.y;
         assert!((lift - rise).abs() < 1.0, "{lift} vs {rise}");
@@ -2757,14 +2750,8 @@ mod tests {
             let mut rig = Rig::new(&stack, None).unwrap();
             let marks = rest(&rig.anchors);
             let poses = views(&rig.anchors, &marks, &rig.tuning);
-            rig.track = crate::rig::head_track::track(
-                &rig.anchors,
-                &marks,
-                &poses,
-                &[false; 8],
-                None,
-                &rig.tuning,
-            );
+            rig.track =
+                crate::rig::head_track::track(&rig.anchors, &marks, &poses, None, &rig.tuning);
             let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
             let neutral = geometry(&model, &[], [&neck]).unwrap();
             let points = [dvec2(-edge, 46.5), dvec2(edge, 46.5), dvec2(0., 49.)];
@@ -2822,14 +2809,8 @@ mod tests {
             if guided {
                 let marks = rest(&rig.anchors);
                 let poses = views(&rig.anchors, &marks, &rig.tuning);
-                rig.track = crate::rig::head_track::track(
-                    &rig.anchors,
-                    &marks,
-                    &poses,
-                    &[false; 8],
-                    None,
-                    &rig.tuning,
-                );
+                rig.track =
+                    crate::rig::head_track::track(&rig.anchors, &marks, &poses, None, &rig.tuning);
             }
             let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
             let neutral = geometry(&model, &[], [&neck]).unwrap();

@@ -22,7 +22,7 @@ struct Dome {
 
 impl Dome {
     fn measure(a: &Anchors, face: &Layer, guide: Option<&Silhouette>) -> Option<Self> {
-        let centre = dvec2(a.cx, a.eye_y - 0.32 * a.rx);
+        let centre = dvec2(a.axis, a.eye_y - 0.32 * a.rx);
         if a.rx < 4.0 || face.sample(a.roll.to_canvas(centre)) < 0.8 {
             return None;
         }
@@ -374,7 +374,7 @@ mod tests {
         let a = measure(&cut()).unwrap();
         let radius = a.rx;
         let dome = Dome {
-            centre: dvec2(a.cx, a.eye_y),
+            centre: dvec2(a.axis, a.eye_y),
             angles: vec![-PI / 2.0, PI / 2.0],
             radii: [vec![radius; 2], vec![radius; 2]],
         };
@@ -400,9 +400,10 @@ mod tests {
             });
             let centre = a.roll.to_canvas(dome.centre);
             Front::new(
-                Silhouette::new(mask.clone(), dvec2(scale, 0.0), offset - centre * scale),
+                Silhouette::new(&mask, dvec2(scale, 0.0), offset - centre * scale),
                 &graph,
             )
+            .unwrap()
         };
         let stroke = |width| dome.guide_stroke(&a, &guide(width), [234.0, 199.0, 171.0]);
         let (pencil, _) = stroke(1.0).unwrap();
@@ -423,9 +424,10 @@ mod tests {
             dx * dx + dy * dy <= 1.0
         });
         let guide = Front::new(
-            Silhouette::new(mask, dvec2(1.0, 0.0), DVec2::ZERO),
+            Silhouette::new(&mask, dvec2(1.0, 0.0), DVec2::ZERO),
             &Rgb8::new(600, 900, [230, 190, 170]),
-        );
+        )
+        .unwrap();
         let result = paint(&stack, &a, Some(&guide)).unwrap();
         let original = stack.get("face").unwrap();
         assert!(original.sample(dvec2(150.0, 43.0)) < 0.01);

@@ -286,7 +286,7 @@ impl Surface {
 }
 
 fn surface(a: &Anchors, p: DVec2, pose: &Pose, t: &Tuning, shape: &Surface) -> DVec2 {
-    let x = p.x - a.cx;
+    let x = p.x - a.axis;
     let u = x / a.rx;
     let radius = t.nod_radius * a.ry;
     let y = p.y - (a.cy - t.nod_up * a.ry);
@@ -435,7 +435,7 @@ pub fn hair(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, front: bool, t: &Tuning
 
 fn sharp_hair(a: &Anchors, p: DVec2, pose: &Pose, front: bool, t: &Tuning) -> DVec2 {
     let (turn_sin, turn_cos) = pose.turn.sin_cos();
-    let x = p.x - a.cx;
+    let x = p.x - a.axis;
     let side = smoothstep((x.abs() / a.rx - t.lock_side) / 0.25);
     let hang_y = if front { a.eye_y } else { a.cy };
     let y = p.y - side * fold(p.y - hang_y, 0.3 * a.ry);
@@ -515,7 +515,7 @@ pub fn face(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 }
 
 fn side_shift(a: &Anchors, p: DVec2, yaw: f64, t: &Tuning) -> f64 {
-    let near = -sign(yaw) * (p.x - a.cx) / near_half(a, p, yaw);
+    let near = -sign(yaw) * (p.x - a.axis) / near_half(a, p, yaw);
     skull_side(a, p, yaw, t) * smoothstep((near - 0.35) / 0.5)
 }
 
@@ -602,7 +602,7 @@ impl Cranium {
     /// Whether the ball, cut from the face at rest, holds `p` on the face.
     #[must_use]
     pub fn holds(&self, a: &Anchors, p: DVec2) -> bool {
-        p.y <= self.lobe || (p.x - a.cx).abs() <= self.half(p.x < a.cx, p.y)
+        p.y <= self.lobe || (p.x - a.axis).abs() <= self.half(p.x < a.axis, p.y)
     }
 }
 
@@ -614,7 +614,7 @@ pub fn ball(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 }
 
 fn ball_shift(a: &Anchors, p: DVec2, yaw: f64, t: &Tuning) -> f64 {
-    let x = p.x - a.cx;
+    let x = p.x - a.axis;
     if x * yaw >= 0.0 {
         return 0.0;
     }
@@ -675,7 +675,7 @@ pub const EAR_SWING: f64 = 0.4;
 /// between the face and the head's side.
 #[must_use]
 pub fn ear(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
-    let tuck = if (p.x - a.cx) * yaw > 0.0 {
+    let tuck = if (p.x - a.axis) * yaw > 0.0 {
         t.ear_tuck
     } else {
         EAR_SWING
@@ -693,11 +693,11 @@ pub(super) fn ear_frame(
     tuning: &Tuning,
     follow: impl Fn(DVec2) -> DVec2,
 ) -> glam::DAffine2 {
-    let left = ear.cx() < a.cx;
+    let left = ear.cx() < a.axis;
     let sign = if left { -1.0 } else { 1.0 };
     let root = |y| {
         dvec2(
-            (a.cx + sign * a.head_outline.half(left, y)).clamp(ear.x0, ear.x1),
+            (a.axis + sign * a.head_outline.half(left, y)).clamp(ear.x0, ear.x1),
             y,
         )
     };
@@ -725,11 +725,11 @@ pub(super) fn seat_ear(
     mut frame: glam::DAffine2,
     face: impl Fn(DVec2) -> DVec2,
 ) -> glam::DAffine2 {
-    let left = ear.cx() < a.cx;
+    let left = ear.cx() < a.axis;
     let side = if left { -1.0 } else { 1.0 };
     let root = [0.24, 0.5, 0.76].map(|t| {
         let y = ear.y0 + t * ear.h();
-        dvec2(a.cx + side * a.head_outline.half(left, y), y)
+        dvec2(a.axis + side * a.head_outline.half(left, y), y)
     });
     let contact = root
         .iter()
@@ -998,7 +998,7 @@ mod tests {
         let t = Tuning::default();
         for left in [false, true] {
             let sign = if left { -1.0 } else { 1.0 };
-            let x = a.cx + sign * a.rx;
+            let x = a.axis + sign * a.rx;
             let shape = Rect::new(x - 8.0, a.eye_y - 8.0, x + 8.0, a.eye_y + 14.0);
             let joint = dvec2(shape.cx() - sign * 0.12 * shape.w(), shape.cy());
             for yaw in [-1.0, 0.0, 1.0] {
@@ -1051,7 +1051,7 @@ mod tests {
             (ear(&a, p, yaw, 0.0, &t) - skin(&a, p, yaw, 0.0, &t)).x
         };
         let side = |x: f64, yaw: f64| skull_side(&a, dvec2(x, a.eye_y), yaw, &t);
-        let (left, right) = (a.cx - a.rx, a.cx + a.rx);
+        let (left, right) = (a.axis - a.rx, a.axis + a.rx);
         assert!(side(left, 1.0).abs() > 1e-3);
         assert!((ear(left, 1.0) - EAR_SWING * side(left, 1.0)).abs() < 1e-9);
         assert!((ear(right, 1.0) - t.ear_tuck * side(right, 1.0)).abs() < 1e-9);
@@ -1102,7 +1102,7 @@ mod tests {
         assert!(steps.windows(2).all(|pair| pair[1] <= pair[0] + 1e-9));
         assert!((steps[0] - width).abs() < 1e-9 && steps[20] < 1e-6);
         assert!(ball.holds(&a, dvec2(a.face.x0, ball.lobe - 1.0)));
-        assert!(!ball.holds(&a, dvec2(a.cx - width, ball.bottom - 1.0)));
+        assert!(!ball.holds(&a, dvec2(a.axis - width, ball.bottom - 1.0)));
     }
 
     #[test]
@@ -1112,8 +1112,8 @@ mod tests {
         let ball_at = Cranium::of(&a);
         let y = ball_at.waist;
         let (left, right) = (
-            dvec2(a.cx - 0.95 * a.head_outline.half(true, y), y),
-            dvec2(a.cx + 0.95 * a.head_outline.half(false, y), y),
+            dvec2(a.axis - 0.95 * a.head_outline.half(true, y), y),
+            dvec2(a.axis + 0.95 * a.head_outline.half(false, y), y),
         );
         let swell = |p: DVec2, yaw: f64| (ball(&a, p, yaw, 0.0, &t) - face(&a, p, yaw, 0.0, &t)).x;
         assert!(swell(left, 1.0) <= 0.0);
@@ -1122,16 +1122,16 @@ mod tests {
         assert!(swell(left, 0.0).abs() < 1e-12);
         let miss = |distance: f64| {
             let y = ball_at.lobe - distance * (ball_at.lobe - ball_at.waist);
-            let p = dvec2(a.cx - a.head_outline.half(true, y), y);
+            let p = dvec2(a.axis - a.head_outline.half(true, y), y);
             ball(&a, p, 1.0, 0.0, &t).distance(skin(&a, p, 1.0, 0.0, &t))
         };
         // Halving the distance to a tangent join closes more than half
         // the remaining gap between the two outlines.
         assert!(miss(0.04) < 0.5 * miss(0.08));
-        let top = dvec2(a.cx - 0.5 * a.rx, ball_at.equator - 1.0);
+        let top = dvec2(a.axis - 0.5 * a.rx, ball_at.equator - 1.0);
         assert!(swell(top, 1.0).abs() < 1e-12);
         let jaw = dvec2(
-            a.cx - 0.9 * a.head_outline.half(true, ball_at.bottom),
+            a.axis - 0.9 * a.head_outline.half(true, ball_at.bottom),
             ball_at.bottom,
         );
         assert!((ball(&a, jaw, 1.0, 0.0, &t) - skin(&a, jaw, 1.0, 0.0, &t)).length() < 1e-12);

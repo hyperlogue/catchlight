@@ -425,7 +425,7 @@ fn hair_overlap(stack: &Stack, a: &frame::Anchors) -> Option<(usize, Layer)> {
         }
     }
     let tones = crate::ops::filter::gaussian_rgb(&tones, 3.5);
-    let centre = back.to_texel(dvec2(a.cx, a.cy)).x.floor() as isize;
+    let centre = back.to_texel(dvec2(a.axis, a.cy)).x.floor() as isize;
     let mut image = back.image.pad(0, 0, margin, margin, [0; 4]);
     let mut changed = false;
     let mut ends = vec![None; image.w()];
@@ -541,7 +541,10 @@ pub(crate) fn with_head_guide(
     {
         bounds = face.bbox(SOLID).unwrap_or(bounds);
         stack.layers[face_at] = face;
-        anchors = frame::measure(&stack).ok();
+        let axis = anchors
+            .as_ref()
+            .map(|a| a.roll.to_canvas(dvec2(a.axis, a.eye_y)));
+        anchors = frame::measure_about(&stack, axis).ok();
     }
     if guide.is_some()
         && stack
