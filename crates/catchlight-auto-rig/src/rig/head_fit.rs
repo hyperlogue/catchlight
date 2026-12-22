@@ -8,7 +8,7 @@ use super::frame::Anchors;
 use super::head_track::{Follow, Track, feature};
 use crate::face_landmarks::POINTS;
 use crate::headgraph::{Pose, View};
-use crate::ops::math::least_squares;
+use crate::ops::par;
 
 /// Each tuning a fit may move, and the range it stays in.
 const KNOBS: [(&str, f64, f64); 23] = [
@@ -328,29 +328,57 @@ fn cost(residual: &[f64], soft: f64) -> f64 {
     residual.iter().map(each).sum()
 }
 
+/// Solve the augmented system by Householder QR. Each free column has a
+/// positive damping entry in its own row, so the system has full column rank.
+fn damped_step(mut columns: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Vec<f64> {
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    for k in 0..columns.len() {
+        let (left, right) = columns.split_at_mut(k + 1);
+        let v = &mut left[k][k..];
+        let diagonal = -dot(v, v).sqrt().copysign(v[0]);
+        v[0] -= diagonal;
+        let scale = -1.0 / (diagonal * v[0]);
+        for column in right.iter_mut().chain(std::iter::once(&mut rhs)) {
+            let tail = &mut column[k..];
+            let factor = scale * dot(v, tail);
+            for (x, &y) in tail.iter_mut().zip(v.iter()) {
+                *x -= factor * y;
+            }
+        }
+        v[0] = diagonal;
+    }
+    rhs.truncate(columns.len());
+    for (k, column) in columns.iter().enumerate().rev() {
+        rhs[k] /= column[k];
+        let x = rhs[k];
+        for (b, &a) in rhs[..k].iter_mut().zip(column) {
+            *b -= a * x;
+        }
+    }
+    rhs
+}
+
 /// Levenberg-Marquardt inside the unit box, on a soft-L1 loss.
-fn minimise(residual: impl Fn(&[f64]) -> Vec<f64>, start: &[f64], soft: f64) -> Vec<f64> {
+fn minimise(residual: impl Fn(&[f64]) -> Vec<f64> + Sync, start: &[f64], soft: f64) -> Vec<f64> {
     let mut at = start.to_vec();
     let mut misses = residual(&at);
     let mut best = cost(&misses, soft);
     let mut damping = 1e-3;
+    let knobs: Vec<_> = (0..at.len()).collect();
     for _ in 0..ROUNDS {
         let weights: Vec<f64> = misses
             .iter()
             .map(|r| (1.0 + (r / soft).powi(2)).powf(-0.25))
             .collect();
-        let slopes: Vec<Vec<f64>> = (0..at.len())
-            .map(|knob| {
-                let (mut low, mut high) = (at.clone(), at.clone());
-                low[knob] = (at[knob] - STEP).max(0.0);
-                high[knob] = (at[knob] + STEP).min(1.0);
-                let span = high[knob] - low[knob];
-                let (low, high) = (residual(&low), residual(&high));
-                let slope =
-                    |((low, high), weight): ((&f64, &f64), &f64)| (high - low) / span * weight;
-                low.iter().zip(&high).zip(&weights).map(slope).collect()
-            })
-            .collect();
+        let slopes: Vec<Vec<f64>> = par::map(&knobs, |&knob| {
+            let (mut low, mut high) = (at.clone(), at.clone());
+            low[knob] = (at[knob] - STEP).max(0.0);
+            high[knob] = (at[knob] + STEP).min(1.0);
+            let span = high[knob] - low[knob];
+            let (low, high) = (residual(&low), residual(&high));
+            let slope = |((low, high), weight): ((&f64, &f64), &f64)| (high - low) / span * weight;
+            low.iter().zip(&high).zip(&weights).map(slope).collect()
+        });
         let target: Vec<f64> = misses.iter().zip(&weights).map(|(r, w)| -r * w).collect();
         let free: Vec<usize> = (0..at.len())
             .filter(|&knob| {
@@ -377,9 +405,9 @@ fn minimise(residual: impl Fn(&[f64]) -> Vec<f64>, start: &[f64], soft: f64) -> 
             }
             let mut padded = target.clone();
             padded.resize(target.len() + free.len(), 0.0);
-            let step = least_squares(&columns, &[padded], f64::EPSILON * target.len() as f64);
+            let step = damped_step(columns, padded);
             let mut trial = at.clone();
-            for (&knob, step) in free.iter().zip(&step[0]) {
+            for (&knob, step) in free.iter().zip(&step) {
                 trial[knob] = (at[knob] + step).clamp(0.0, 1.0);
             }
             let found = residual(&trial);
@@ -521,6 +549,16 @@ pub fn tracked_miss(
 pub(crate) mod tests {
     use super::*;
     use crate::rig::frame::{self, tests::portrait};
+
+    #[test]
+    fn damped_step_matches_the_minimum_norm_solver_for_nearly_parallel_columns() {
+        let columns = vec![vec![1., 2., 3., 1e-4, 0.], vec![1., 2., 3.00001, 0., 1e-4]];
+        let rhs = vec![2., 3., 4., 0., 0.];
+        let expected = crate::ops::math::least_squares(&columns, std::slice::from_ref(&rhs), 1e-12);
+        for (found, want) in damped_step(columns, rhs).iter().zip(&expected[0]) {
+            assert!((found - want).abs() < 1e-7, "{found} != {want}");
+        }
+    }
 
     pub fn rest(a: &Anchors) -> [DVec2; POINTS] {
         let at = |u: f64, v: f64| DVec2::new(a.cx + u * a.rx, a.eye_y + v * (a.chin_y - a.eye_y));

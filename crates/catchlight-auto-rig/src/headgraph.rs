@@ -8,7 +8,7 @@ use glam::{DVec2, dvec2};
 use crate::error::{Result, RigError};
 use crate::face_landmarks::{Landmarks, POINTS};
 use crate::grid::{Grid, Mask, Rgb8, Window};
-use crate::ops::{morph, pil};
+use crate::ops::{morph, par, pil};
 use crate::rig::frame::Anchors;
 use crate::rig::layers::Rect;
 
@@ -309,23 +309,30 @@ fn head(graph: &Rgb8, cell: &Rect, inside: DVec2) -> Option<Mask> {
 
 /// Reads `graph`, drawn from `frame` by [`PROMPT`]. `locate` finds the
 /// face inside a region of a picture.
-pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landmarks) -> Reading {
+pub fn read(
+    graph: &Rgb8,
+    frame: &Frame,
+    locate: impl Fn(&Rgb8, &Rect) -> Landmarks + Sync,
+) -> Reading {
+    let (w, h) = (graph.w() as f64 / 3.0, graph.h() as f64 / 3.0);
+    let cell = |row: usize, column: usize| {
+        let (x, y) = (column as f64 * w, row as f64 * h);
+        Rect::new(x, y, x + w, y + h)
+    };
+    let (mut rest, found) = par::join(
+        || locate(&frame.picture, &whole(&frame.picture)),
+        || {
+            let cells: [Rect; 9] = std::array::from_fn(|i| cell(i / 3, i % 3));
+            par::map(&cells, |region| locate(graph, region))
+        },
+    );
     let mut doubts = Vec::new();
-    let mut rest = locate(&frame.picture, &whole(&frame.picture));
     if mean_score(&rest) < FACE {
         doubts.push("no face is found in the drawing".to_owned());
     }
     for point in &mut rest {
         point.at = frame.origin + point.at / frame.scale;
     }
-    let (w, h) = (graph.w() as f64 / 3.0, graph.h() as f64 / 3.0);
-    let cell = |row: usize, column: usize| {
-        let (x, y) = (column as f64 * w, row as f64 * h);
-        Rect::new(x, y, x + w, y + h)
-    };
-    let found: Vec<Landmarks> = (0..9)
-        .map(|at| locate(graph, &cell(at / 3, at % 3)))
-        .collect();
     let middle = &found[4];
     if mean_score(middle) < FACE {
         doubts.push("no face is found in the middle view".to_owned());

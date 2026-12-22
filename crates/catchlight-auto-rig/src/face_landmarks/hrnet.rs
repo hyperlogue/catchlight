@@ -16,9 +16,9 @@ const WIDTHS: [usize; 4] = [18, 36, 72, 144];
 const EPS: f64 = 1e-5;
 
 /// Rows of output computed together; packed weights interleave this many.
-const MR: usize = 4;
-const NR: usize = 8;
-const QUADS_PER_TASK: usize = 4;
+const MR: usize = 6;
+const NR: usize = 16;
+const BLOCKS_PER_TASK: usize = 4;
 const COLUMNS_PER_TASK: usize = 128;
 const DEPTH_BLOCK: usize = 256;
 
@@ -198,8 +198,8 @@ pub struct Conv {
 impl Conv {
     pub fn new(weights: &[f32], bias: &[f32], out: usize, inp: usize, k: usize) -> Self {
         let depth = inp * k * k;
-        let quads = out.div_ceil(MR);
-        let mut packed = vec![0.0; quads * depth * MR];
+        let blocks = out.div_ceil(MR);
+        let mut packed = vec![0.0; blocks * depth * MR];
         for o in 0..out {
             let (q, r) = (o / MR, o % MR);
             for (d, &w) in weights[o * depth..(o + 1) * depth].iter().enumerate() {
@@ -207,7 +207,7 @@ impl Conv {
             }
         }
         let mut padded = bias.to_vec();
-        padded.resize(quads * MR, 0.0);
+        padded.resize(blocks * MR, 0.0);
         Self {
             out,
             inp,
@@ -358,62 +358,67 @@ fn gemm(
     relu: bool,
 ) -> Vec<f32> {
     let (depth, n, plane) = (starts.len(), out.h * out.row, out.h * out.w);
-    let quads = out.m.div_ceil(MR);
-    let tasks: Vec<(usize, usize)> = (0..quads)
-        .step_by(QUADS_PER_TASK)
-        .flat_map(|q| (0..n).step_by(COLUMNS_PER_TASK).map(move |c| (q, c)))
+    let columns: Vec<_> = (0..n)
+        .step_by(COLUMNS_PER_TASK)
+        .map(|start| {
+            let w = COLUMNS_PER_TASK.min(n - start);
+            (start, w, out.kept(start, w))
+        })
         .collect();
-    let tiles = par::map(&tasks, |&(q0, c0)| {
-        let q1 = (q0 + QUADS_PER_TASK).min(quads);
-        let w = COLUMNS_PER_TASK.min(n - c0);
-        let kept = out.kept(c0, w);
-        let mut tile = vec![0.0; (q1 - q0) * MR * w];
-        for (q, rows) in (q0..q1).zip(tile.chunks_exact_mut(MR * w)) {
-            for (r, row) in rows.chunks_exact_mut(w).enumerate() {
-                row.fill(bias[q * MR + r]);
-            }
-            let packed = &a[q * depth * MR..(q + 1) * depth * MR];
-            for d0 in (0..depth).step_by(DEPTH_BLOCK) {
-                let d1 = (d0 + DEPTH_BLOCK).min(depth);
-                kernel(&packed[d0 * MR..d1 * MR], b, &starts[d0..d1], c0, w, rows);
-            }
-            for (r, row) in rows.chunks_exact_mut(w).enumerate() {
-                let o = q * MR + r;
-                for &(j, at, len) in &kept {
-                    let run = &mut row[j..j + len];
-                    if let Some(add) = add.and_then(|add| add.get(o * plane + at..)) {
-                        for (v, a) in run.iter_mut().zip(add) {
-                            *v += a;
-                        }
-                    }
-                    if relu {
-                        for v in run {
-                            *v = v.max(0.0);
-                        }
-                    }
-                }
-            }
-        }
-        tile
-    });
     let mut data = vec![0.0; out.m * plane];
-    for (&(q0, c0), tile) in tasks.iter().zip(&tiles) {
-        let w = COLUMNS_PER_TASK.min(n - c0);
-        let kept = out.kept(c0, w);
-        for (r, row) in tile.chunks_exact(w).enumerate() {
-            let o = q0 * MR + r;
-            if o < out.m {
-                for &(j, at, len) in &kept {
-                    data[o * plane + at..o * plane + at + len].copy_from_slice(&row[j..j + len]);
+    // Each worker owns whole output planes. Reuse the same accumulator for
+    // successive column blocks and scatter only the unpadded runs.
+    let compute = |(block, channels): (usize, &mut [f32])| {
+        let mut rows = [0.0; MR * COLUMNS_PER_TASK];
+        for &(c0, w, ref kept) in &columns {
+            for (offset, chunk) in channels.chunks_mut(MR * plane).enumerate() {
+                let q = block * BLOCKS_PER_TASK + offset;
+                let rows = &mut rows[..MR * w];
+                for (r, row) in rows.chunks_exact_mut(w).enumerate() {
+                    row.fill(bias[q * MR + r]);
+                }
+                let packed = &a[q * depth * MR..(q + 1) * depth * MR];
+                for d0 in (0..depth).step_by(DEPTH_BLOCK) {
+                    let d1 = (d0 + DEPTH_BLOCK).min(depth);
+                    kernel(&packed[d0 * MR..d1 * MR], b, &starts[d0..d1], c0, w, rows);
+                }
+                for (r, dest) in chunk.chunks_exact_mut(plane).enumerate() {
+                    let o = q * MR + r;
+                    for &(j, at, len) in kept {
+                        let run = &mut dest[at..at + len];
+                        run.copy_from_slice(&rows[r * w + j..r * w + j + len]);
+                        if let Some(add) = add {
+                            for (v, a) in run.iter_mut().zip(&add[o * plane + at..]) {
+                                *v += a;
+                            }
+                        }
+                        if relu {
+                            for v in run {
+                                *v = v.max(0.0);
+                            }
+                        }
+                    }
                 }
             }
         }
+    };
+    let size = MR * BLOCKS_PER_TASK * plane;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        data.par_chunks_mut(size).enumerate().for_each(compute);
     }
+    #[cfg(target_arch = "wasm32")]
+    data.chunks_mut(size).enumerate().for_each(compute);
     data
 }
 
 /// Accumulates `MR` rows of `w` columns:
 /// `rows[r][x] += Σ_d a[d][r] · b[starts[d] + c0 + x]`.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    multiversion::multiversion(targets("x86_64+avx2"))
+)]
 fn kernel(a: &[f32], b: &[f32], starts: &[usize], c0: usize, w: usize, rows: &mut [f32]) {
     let full = w - w % NR;
     for x in (0..full).step_by(NR) {
