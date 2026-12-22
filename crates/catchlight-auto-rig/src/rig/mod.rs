@@ -22,6 +22,7 @@ pub(crate) mod hair_depth;
 pub(crate) mod hair_flow;
 pub mod hair_regions;
 pub mod hair_sway;
+mod hair_ties;
 pub mod head_fit;
 pub mod head_track;
 mod interior;

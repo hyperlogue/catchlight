@@ -9,6 +9,7 @@ use catchlight_core::{
 use glam::{DMat2, DVec2, dvec2};
 
 use super::hair_regions::{self, Chain, Guide, Layer, Link, Section};
+use super::hair_ties::Ties;
 use super::layers::{HairPiece, Rect};
 use super::motion_fit;
 use super::parts::PartMesh;
@@ -321,6 +322,9 @@ pub struct Hair {
     parts: Vec<NodeId>,
     paint: Vec<Paint>,
     layout: Layer,
+    ties: Ties,
+    /// Each column's share of the group's vertices.
+    shares: Grid<f64>,
     face: Vec<DVec2>,
     face_width: f64,
     world: Geometry,
@@ -396,6 +400,9 @@ impl Hair {
             });
         }
         let front = piece.front();
+        let points = &world[group];
+        let tris = mesh(model, group)?.tris;
+        let ties = Ties::new(points, &tris, &mask, (origin, step), face.w());
         let lies_below = maps.lies_below.filter(|_| piece == HairPiece::Back);
         if let Some(rest) = lies_below {
             // Swing it as if it ended there.
@@ -448,6 +455,8 @@ impl Hair {
             piece,
             group: group.clone(),
             paint,
+            shares: ties.even(&layout.shares(points)),
+            ties,
             layout,
             face: outline,
             face_width: face.w(),
@@ -461,8 +470,20 @@ impl Hair {
         }))
     }
 
-    /// The period and damping every chain of the piece swings with. With
-    /// sway maps, those of the column that swings longest, since most
+    /// The period and damping of a guide's chain. Locks of one piece stay
+    /// halfway in step, since neighbours out of phase fold the sheet they
+    /// are painted on.
+    fn pace(&self, guide: &Guide) -> (f64, f64) {
+        let (period, damping) = self.timing();
+        let halfway = |a: f64, b: f64| (a * b).sqrt();
+        (
+            halfway(period, guide.period),
+            halfway(damping, guide.damping),
+        )
+    }
+
+    /// The period and damping the piece swings with as a whole. With sway
+    /// maps, those of the column that swings longest, since most
     /// columns of a piece can be short fringe beside one long tail.
     fn timing(&self) -> (f64, f64) {
         let swinging = (0..self.layout.guides.len()).filter(|&column| !self.held[column]);
@@ -569,7 +590,7 @@ impl Hair {
         }
         let prefix = format!("{}_chain_{}", self.piece.key(), column + 1);
         let root = self.root(model, &prefix, guide)?;
-        let timing = self.timing();
+        let timing = self.pace(guide);
         let gain = amplitude * (0.40 / timing.0).powf(0.65);
         let input = |source, gain: f64| ResponseInput {
             source,
@@ -592,7 +613,7 @@ impl Hair {
         let mut inputs = [xy, z];
         let mut parents = [self.group.clone(), self.group.clone()];
         let points = &self.world[&self.group];
-        let mut shares = self.layout.shares(points).column(column);
+        let mut shares = self.shares.column(column);
         let sway: Option<Vec<(f64, f64)>> = self
             .field
             .as_ref()
@@ -712,7 +733,32 @@ impl Hair {
     }
 }
 
+/// Triangles that fold, by part and index.
+type Spots = BTreeSet<(NodeId, usize)>;
+
 impl Hair {
+    /// Hold the sheet together where it folds.
+    fn stiffen(&mut self, model: &Model, spots: &Spots) -> Result<()> {
+        let mut folds = Vec::new();
+        for part in &self.parts {
+            let own: Vec<_> = spots.iter().filter(|(on, _)| on == part).collect();
+            if own.is_empty() {
+                continue;
+            }
+            let (points, tris) = (&self.world[part], mesh(model, part)?.tris);
+            let middle = |&&(_, triangle): &&(NodeId, usize)| {
+                tris[triangle].iter().map(|&i| points[i]).sum::<DVec2>() / 3.0
+            };
+            folds.extend(own.iter().map(middle));
+        }
+        if !folds.is_empty() {
+            self.ties.stiffen(&folds);
+            let shares = self.layout.shares(&self.world[&self.group]);
+            self.shares = self.ties.even(&shares);
+        }
+        Ok(())
+    }
+
     /// Replace the piece's strands among the `old` responses with chains
     /// fitted to its guides.
     fn sway(
@@ -730,6 +776,7 @@ impl Hair {
                 model.delete_node(id)?;
             }
         }
+        self.chains.clear();
         for column in 0..self.layout.guides.len() {
             let chain = self.chain(model, column, amplitude, damping)?;
             if !chain.links.is_empty() {
@@ -760,6 +807,12 @@ fn lift(binding: &ModelBinding) -> Option<(HairPiece, &NodeId)> {
 }
 
 pub fn install(model: &mut Model, amplitude: f64, damping: f64, maps: &Maps) -> Result<Vec<Hair>> {
+    let mut hair = survey(model, maps)?;
+    swing_all(model, &mut hair, amplitude, damping)?;
+    Ok(hair)
+}
+
+fn survey(model: &Model, maps: &Maps) -> Result<Vec<Hair>> {
     let groups: BTreeMap<_, _> = model
         .bindings()
         .filter_map(lift)
@@ -769,18 +822,21 @@ pub fn install(model: &mut Model, amplitude: f64, damping: f64, maps: &Maps) -> 
     if model.node(&face).is_none() {
         return Ok(Vec::new());
     }
-    let old = hair_responses(model);
-    let mut installed = Vec::new();
+    let mut found = Vec::new();
     for (piece, group) in groups {
-        let Some(mut hair) = Hair::painted(model, piece, &group, &face, maps)? else {
-            continue;
-        };
+        found.extend(Hair::painted(model, piece, &group, &face, maps)?);
+    }
+    Ok(found)
+}
+
+fn swing_all(model: &mut Model, hair: &mut Vec<Hair>, amplitude: f64, damping: f64) -> Result<()> {
+    let old = hair_responses(model);
+    for hair in hair.iter_mut() {
         hair.sway(model, &old, amplitude, damping)?;
-        installed.push(hair);
     }
     // A piece its maps hold throughout keeps only its lift.
-    installed.retain(|hair| !hair.chains.is_empty() || hair.field.is_some());
-    Ok(installed)
+    hair.retain(|hair| !hair.chains.is_empty() || hair.field.is_some());
+    Ok(())
 }
 
 #[must_use]
@@ -916,6 +972,10 @@ fn unused(maps: &Maps) {
     }
 }
 
+/// How often to hold a sheet together where it folds before letting the
+/// whole piece swing less.
+const STIFFENINGS: usize = 3;
+
 pub(crate) struct Calibration {
     candidate: Model,
     hair: Vec<Hair>,
@@ -943,8 +1003,30 @@ impl Trials {
         Ok(motion_fit::combined_folds(burst?, &release?))
     }
 
+    /// The folds over every part, and the triangles that make them.
+    fn spots(&self, model: &Model) -> Result<(FoldRows, Spots)> {
+        let run = |release: bool| -> Result<(FoldRows, Spots)> {
+            let mut spots = Spots::new();
+            let mut fold = |part: &NodeId, triangle: usize| {
+                spots.insert((part.clone(), triangle));
+            };
+            let poses = Some(&self.poses[usize::from(release)]);
+            let rows =
+                crate::rigmeasure::measure_folds(model, &self.parts, release, &mut fold, poses)?;
+            Ok((rows, spots))
+        };
+        let (burst, release) = crate::ops::par::join(|| run(false), || run(true));
+        let ((burst, mut spots), (release, others)) = (burst?, release?);
+        spots.extend(others);
+        Ok((motion_fit::combined_folds(burst, &release), spots))
+    }
+
     fn verify(&self, model: &mut Model) -> Result<FoldRows> {
         let folds = self.folds(model, &self.parts)?;
+        self.fit(model, folds)
+    }
+
+    fn fit(&self, model: &mut Model, folds: FoldRows) -> Result<FoldRows> {
         motion_fit::fit_envelope_with(model, folds, |model, parts| self.folds(model, parts))
     }
 }
@@ -975,18 +1057,30 @@ pub(crate) fn calibrate(
     if parts.is_empty() {
         return Ok(None);
     }
-    let mut candidate = model.clone();
+    let mut base = model.clone();
     let reference = motion_fit::calibration_amplitude(amplitude);
-    motion_fit::scale_responses(&mut candidate, reference, damping)?;
-    let hair = install(&mut candidate, reference, damping, maps)?;
-    if hair.is_empty() {
-        return Ok(None);
-    }
+    motion_fit::scale_responses(&mut base, reference, damping)?;
+    let mut hair = survey(&base, maps)?;
     let check = Trials {
         parts,
         poses: Default::default(),
     };
-    let mut folds = check.verify(&mut candidate)?;
+    let mut rounds = 0..STIFFENINGS;
+    let (mut candidate, folds) = loop {
+        let mut candidate = base.clone();
+        swing_all(&mut candidate, &mut hair, reference, damping)?;
+        if hair.is_empty() {
+            return Ok(None);
+        }
+        let (folds, spots) = check.spots(&candidate)?;
+        if spots.is_empty() || rounds.next().is_none() {
+            break (candidate, folds);
+        }
+        for hair in &mut hair {
+            hair.stiffen(&base, &spots)?;
+        }
+    };
+    let mut folds = check.fit(&mut candidate, folds)?;
     if motion_fit::any_squeezed(&folds) {
         tracing::warn!("using the original hair rig after the painted strand fit failed");
         unused(maps);
@@ -1144,17 +1238,19 @@ mod tests {
     }
 
     #[test]
-    fn every_lock_of_a_piece_keeps_one_timing() {
+    fn locks_of_a_piece_stay_halfway_in_step() {
         let mut model = hair(0.1, 0.02).unwrap();
         let installed = install(&mut model, 5.0, 1.0, &Maps::default()).unwrap();
         let responses: BTreeMap<_, _> = hair_responses(&model)
             .into_iter()
             .map(|(_, param, response)| (param, response))
             .collect();
-        let (period, damping) = installed[0].layout.timing();
+        let shared = installed[0].layout.timing();
         let chains = &installed[0].chains;
         assert!(chains.len() > 1 && chains.iter().all(|chain| chain.links.len() > 2));
         for chain in chains {
+            let period = (shared.0 * chain.guide.period).sqrt();
+            let damping = (shared.1 * chain.guide.damping).sqrt();
             for (k, link) in chain.links.iter().enumerate() {
                 let (xy, z) = (&responses[&link.xy], &responses[&link.z]);
                 let (quicker, calmer) = if k == 0 {
@@ -1412,7 +1508,8 @@ mod tests {
             .collect();
         for chain in &hair.chains {
             let first = &responses[&chain.links[0].xy];
-            assert!((f64::from(first.period_s) - long).abs() < 1e-6);
+            let between = (long * chain.guide.period).sqrt();
+            assert!((f64::from(first.period_s) - between).abs() < 1e-6);
         }
     }
 
