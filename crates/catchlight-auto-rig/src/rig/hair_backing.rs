@@ -242,6 +242,12 @@ impl Frame {
         let image = &stack.layers[index].image;
         let covers: Vec<_> = over(stack, index).filter(|l| l.tag != "headwear").collect();
         let (step, [top, _, left, _]) = (self.texel(), self.pads);
+        // The soft pixels of the cut belong with the paint beside them.
+        let seam = Grid::from_fn(added.h(), added.w(), |y, x| {
+            let near = |v: usize, n: usize| v.saturating_sub(1)..(v + 2).min(n);
+            let around = near(y, added.h()).flat_map(|y| near(x, added.w()).map(move |x| (y, x)));
+            around.map(|at| added[at]).fold(0.0, f64::max)
+        });
         let own = |y: usize, x: usize| {
             let (y, x) = (y.wrapping_sub(top), x.wrapping_sub(left));
             let within = y < image.h() && x < image.w();
@@ -267,13 +273,16 @@ impl Frame {
             let Some(tones) = tones else {
                 return (pixel, lost);
             };
-            let share = maps.at(added, p);
+            let share = maps.at(if pixel[3] > 0 { &seam } else { added }, p);
             if share * 255.0 < 0.5 || pixel[3] == 255 {
                 return (pixel, lost);
             }
             let bare: f64 = covers.iter().map(|l| 1.0 - l.sample(p)).product();
             let own = f64::from(pixel[3]) / 255.0;
-            let under = (1.0 - own) * share * smoothstep((0.04 - bare) / 0.03);
+            // Where hair and cover share an edge, little else shows already.
+            let hidden = smoothstep((0.04 + 0.8 * own - bare * (1.0 - own)) / 0.03)
+                * smoothstep((1.0 - bare) / 0.07);
+            let under = (1.0 - own) * share * hidden;
             if under * 255.0 < 0.5 {
                 return (pixel, lost);
             }
@@ -415,16 +424,17 @@ impl Maps {
             if !behind[at] {
                 return 0.0;
             }
-            let near = |far: f64, lap: f64| smoothstep((lap - far / CELLS) / 0.04);
-            let above = smoothstep((tips - y as f64) / (0.4 * CELLS));
+            let near = |far: f64, lap: f64, soft: f64| smoothstep((lap - far / CELLS) / soft);
+            // It narrows to a tip of its own.
+            let taper = smoothstep((tips - y as f64) / (0.6 * CELLS));
             let lock = if long {
-                near(from_locks[at], LAP_LONG) * above
+                near(from_locks[at], LAP_LONG * taper, 0.025)
             } else {
                 0.0
             };
             // Not nearer to the background than to the hair.
             let known = smoothstep((self.depth[at] - hair[at]) / (0.1 * CELLS) + 0.5);
-            near(from_tips[at], LAP).max(lock) * known
+            near(from_tips[at], LAP, 0.04).max(lock) * known
         })
     }
 
@@ -761,6 +771,31 @@ mod tests {
         for x in [75.0, 150.0, 224.0] {
             assert_eq!(at(&after, "back hair", x, 280.0), 1.0);
         }
+    }
+
+    #[test]
+    fn hidden_hair_joins_the_cut_without_a_line_and_ends_in_a_tip() {
+        let mut cut = long_haired(false);
+        // Hair and body share the soft pixels between them.
+        for (tag, column) in [("back hair", 40), ("torso", 0)] {
+            let layer = cut.layers.iter_mut().find(|l| l.name == tag).unwrap();
+            for y in 0..layer.image.h() {
+                layer.image[(y, column)] = [90, 50, 40, 128];
+            }
+            layer.alpha = layer.image.alpha_unit();
+        }
+        let after = fitted(&cut);
+        for y in [200.0, 230.0, 260.0] {
+            assert!(at(&cut, "back hair", 70.0, y) < 0.6);
+            assert!(at(&after, "back hair", 70.0, y) > 0.95, "{y}");
+        }
+        let width = |y: f64| {
+            let hidden = (71..140).filter(|&x| at(&after, "back hair", f64::from(x), y) > 0.5);
+            hidden.count()
+        };
+        let widths = [240.0, 300.0, 310.0].map(width);
+        assert!(widths[0] > widths[1] && widths[1] > widths[2], "{widths:?}");
+        same_at_rest(&cut, &after);
     }
 
     #[test]
