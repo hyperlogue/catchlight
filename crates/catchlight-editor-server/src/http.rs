@@ -611,6 +611,7 @@ fn texture(state: &ServerState, id: &str, tex: &str) -> Response {
             let (mime, name) = match encoding {
                 TextureEncoding::Png => ("image/png", "png"),
                 TextureEncoding::Tga => ("image/x-tga", "tga"),
+                TextureEncoding::Webp => ("image/webp", "webp"),
             };
             Response::new(200, "OK")
                 .with("Content-Type", mime)

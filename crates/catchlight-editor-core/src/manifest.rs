@@ -329,6 +329,7 @@ impl ModelManifestExt for Model {
             let id = format!("tex{i}");
             let ext = match self.texture(tid).map(|t| t.encoding) {
                 Some(TextureEncoding::Tga) => "tga",
+                Some(TextureEncoding::Webp) => "webp",
                 _ => "png",
             };
             textures.push(ManifestTexture {
@@ -549,6 +550,7 @@ pub fn image_dims_as(
     let format = match encoding {
         TextureEncoding::Png => image::ImageFormat::Png,
         TextureEncoding::Tga => image::ImageFormat::Tga,
+        TextureEncoding::Webp => image::ImageFormat::WebP,
     };
     image::ImageReader::with_format(Cursor::new(bytes), format).into_dimensions()
 }

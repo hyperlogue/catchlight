@@ -563,7 +563,7 @@ pub enum Command {
     TextureList {
         session: SessionId,
     },
-    /// A texture's bytes as the model stores them, PNG or TGA, as the
+    /// A texture's bytes as the model stores them, PNG, TGA or WebP, as the
     /// reply's payload.
     #[serde(rename = "texture_get")]
     #[command(ServerQuery, payload)]

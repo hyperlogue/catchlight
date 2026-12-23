@@ -19,7 +19,7 @@ use crate::workbench::{Refusal, Workbench};
 pub const NO_TEXTURES: EmptyState = EmptyState {
     icon: "part",
     title: "No textures",
-    text: "Import PNG or TGA images to add part textures.",
+    text: "Import PNG, TGA or WebP images to add part textures.",
 };
 
 pub const NO_MATCHING_ARTWORK: EmptyState = EmptyState {

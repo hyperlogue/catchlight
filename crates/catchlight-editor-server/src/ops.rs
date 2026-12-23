@@ -372,8 +372,11 @@ pub fn fragment_under(mut file: clm::ClmFile, parent: &NodeId) -> Result<Model, 
 }
 
 pub fn encoding_from_path(path: &str) -> CoreTextureEncoding {
-    if path.to_ascii_lowercase().ends_with(".tga") {
+    let path = path.to_ascii_lowercase();
+    if path.ends_with(".tga") {
         CoreTextureEncoding::Tga
+    } else if path.ends_with(".webp") {
+        CoreTextureEncoding::Webp
     } else {
         CoreTextureEncoding::Png
     }

@@ -22,6 +22,7 @@ pub enum TextureError {
 pub enum TextureFormat {
     Png,
     Tga,
+    Webp,
 }
 
 impl TextureFormat {
@@ -30,6 +31,7 @@ impl TextureFormat {
         match self {
             Self::Png => image::ImageFormat::Png,
             Self::Tga => image::ImageFormat::Tga,
+            Self::Webp => image::ImageFormat::WebP,
         }
     }
 }
@@ -543,6 +545,57 @@ mod tests {
             prepare_textures(&[wrong_format], 0, ROOMY, budget),
             Err(TextureError::Decode(_))
         ));
+    }
+
+    /// A soft ramp each way, faded in from the left where `faded`.
+    fn ramp(width: u32, height: u32, faded: bool) -> image::RgbaImage {
+        image::RgbaImage::from_fn(width, height, |x, y| {
+            let across = (x * 255 / (width - 1)) as u8;
+            let down = (y * 255 / (height - 1)) as u8;
+            image::Rgba([
+                across / 2 + 60,
+                down / 2 + 60,
+                90,
+                if faded { across } else { 255 },
+            ])
+        })
+    }
+
+    #[test]
+    fn webp_decodes_lossy_and_lossless_with_and_without_alpha() {
+        let (width, height) = (48, 32);
+        for (lossless, faded) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("lossless {lossless}, faded {faded}");
+            let picture = ramp(width, height, faded);
+            let webp = webp::Encoder::from_rgba(&picture, width, height)
+                .encode_simple(lossless, 90.0)
+                .unwrap();
+            let webp = EncodedTexture {
+                format: TextureFormat::Webp,
+                data: webp.to_vec().into(),
+                premultiplied: false,
+            };
+            let mut wanted = picture.clone().into_raw();
+            premultiply_linear_into_srgb_inplace(&mut wanted);
+
+            assert_eq!(webp.dimensions().unwrap(), (width, height), "{what}");
+            let decoded = webp.decode().unwrap();
+            assert_eq!((decoded.width, decoded.height), (width, height), "{what}");
+            let off = if lossless { 0 } else { 12 };
+            for (got, wanted) in decoded.rgba.chunks(4).zip(wanted.chunks(4)) {
+                assert_eq!(got[3], wanted[3], "{what}: alpha is stored exactly");
+                assert!(
+                    got.iter().zip(wanted).all(|(a, b)| a.abs_diff(*b) <= off),
+                    "{what}: {got:?} for {wanted:?}"
+                );
+            }
+            let alpha = faded.then(|| picture.pixels().map(|p| p.0[3]).collect());
+            assert_eq!(
+                webp.decode_alpha().unwrap(),
+                (width, height, alpha),
+                "{what}"
+            );
+        }
     }
 
     /// Header states `width` x `height`; the image data is not a deflate stream,

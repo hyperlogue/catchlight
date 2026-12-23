@@ -117,7 +117,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     );
     assert_eq!(
         (import.title, import.dialog, import.extensions),
-        (None, "Import artwork", &["png", "tga"][..])
+        (None, "Import artwork", &["png", "tga", "webp"][..])
     );
     let status = wb.status_bar();
     assert_eq!(status.title, "No model open");

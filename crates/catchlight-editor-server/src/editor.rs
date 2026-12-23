@@ -574,6 +574,7 @@ impl Editor {
                     content_type: match info.encoding {
                         TextureEncoding::Png => "image/png",
                         TextureEncoding::Tga => "image/x-tga",
+                        TextureEncoding::Webp => "image/webp",
                     },
                     bytes,
                 });

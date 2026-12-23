@@ -37,6 +37,26 @@ fn assert_categories_add_up(report: &storage::Report) {
 }
 
 #[test]
+fn a_webp_reports_its_size_from_the_header_alone() {
+    let mut model = common::decode(&common::fixture("welded_seam"));
+    let mut webp = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_fn(100, 50, |x, y| image::Rgba([x as u8, y as u8, 0, 255]))
+        .write_to(&mut webp, image::ImageFormat::WebP)
+        .unwrap();
+    let mut webp = webp.into_inner();
+    // Past the RIFF, chunk and image headers; no pixel can be decoded.
+    webp[26..].fill(0xff);
+    assert!(image::load_from_memory(&webp).is_err());
+    model.textures[0].encoding = clm::TextureEncoding::Webp;
+    model.textures[0].data = webp;
+    let bytes = clm::encode(&model.doc, &model.textures, &model.extensions).unwrap();
+    let report = storage::inspect(&bytes, Path::new("example.clm")).unwrap();
+    let id = model.textures[0].id.as_str();
+    let texture = report.textures.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(texture.dimensions, Some([100, 50]));
+}
+
+#[test]
 fn canonical_categories_partition_every_byte_without_decoding_textures() {
     let mut model = common::decode(&common::fixture("welded_seam"));
     // No pixels or CRCs: a decoder would reject it.

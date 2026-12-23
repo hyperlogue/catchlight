@@ -10,8 +10,8 @@ use crate::route::{Call, Route};
 
 #[derive(Subcommand)]
 pub enum TextureCmd {
-    /// Add a PNG/TGA texture and make a part draw it, in one edit. A texture
-    /// the part was the last to draw goes with it.
+    /// Add a PNG, TGA or WebP texture and make a part draw it, in one edit. A
+    /// texture the part was the last to draw goes with it.
     Add {
         node: NodeId,
         path: String,
@@ -21,7 +21,7 @@ pub enum TextureCmd {
     },
     /// List the session's textures.
     List,
-    /// Save a texture's bytes as the model stores them, PNG or TGA.
+    /// Save a texture's bytes as the model stores them, PNG, TGA or WebP.
     Get {
         texture: TexId,
         /// Where the file is written.
@@ -52,9 +52,12 @@ pub fn route(action: &TextureCmd) -> Route<'_> {
     }
 }
 
-fn encoding_of(path: &str) -> TextureEncoding {
-    if path.to_ascii_lowercase().ends_with(".tga") {
+pub fn encoding_of(path: &str) -> TextureEncoding {
+    let path = path.to_ascii_lowercase();
+    if path.ends_with(".tga") {
         TextureEncoding::Tga
+    } else if path.ends_with(".webp") {
+        TextureEncoding::Webp
     } else {
         TextureEncoding::Png
     }

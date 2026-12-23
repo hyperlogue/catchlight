@@ -638,8 +638,8 @@ class Client:
     def texture_bytes(
         self, session: SessionId, texture: TexId, *, out: str | os.PathLike[str] | None = None,
     ) -> bytes:
-        """A texture's bytes as the model stores them, PNG or TGA; written to
-        `out` too when given."""
+        """A texture's bytes as the model stores them, PNG, TGA or WebP;
+        written to `out` too when given."""
         body, payload = self.send_with(TextureGet(session=session, texture=texture))
         if not isinstance(body, ResponseBodyTextureBytes) or payload is None:
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"texture_get answered {body!r}")
@@ -2448,9 +2448,13 @@ def _structure_attachments(
 
 
 def _encoding_of(path: Path) -> TextureEncoding:
-    if path.suffix.lower() == ".tga":
-        return TextureEncoding.TGA
-    return TextureEncoding.PNG
+    match path.suffix.lower():
+        case ".tga":
+            return TextureEncoding.TGA
+        case ".webp":
+            return TextureEncoding.WEBP
+        case _:
+            return TextureEncoding.PNG
 
 
 def _texture_references(manifest: bytes, source: Path) -> list[str]:

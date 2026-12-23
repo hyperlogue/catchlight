@@ -664,7 +664,11 @@ fn a_parts_artwork_is_replaced_from_a_file_on_a_job() {
         .workbench
         .replace_artwork(session, node.clone(), dir.path().join("face.jpg"))
         .unwrap_err();
-    assert!(refusal.message.starts_with("Choose PNG or TGA artwork."));
+    assert!(
+        refusal
+            .message
+            .starts_with("Choose PNG, TGA or WebP artwork.")
+    );
     std::fs::write(&file, b"not a targa").unwrap();
     bench
         .workbench

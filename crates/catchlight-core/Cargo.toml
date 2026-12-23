@@ -33,6 +33,9 @@ ts-rs = { workspace = true, optional = true }
 
 schemars = { workspace = true, optional = true }
 
+[dev-dependencies]
+webp.workspace = true
+
 [features]
 schema = ["dep:schemars"]
 # Emit TypeScript declarations for the types the editor protocol re-exports —

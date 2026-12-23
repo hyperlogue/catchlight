@@ -803,7 +803,7 @@ impl Workbench {
                 .enabled(self.can_import_artwork(active)),
             title: None,
             dialog: "Import artwork",
-            extensions: &["png", "tga"],
+            extensions: &["png", "tga", "webp"],
         }
     }
 

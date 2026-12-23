@@ -1111,7 +1111,7 @@ class TextureList:
 
 @dataclass(frozen=True, kw_only=True)
 class TextureGet:
-    """A texture's bytes as the model stores them, PNG or TGA, as the
+    """A texture's bytes as the model stores them, PNG, TGA or WebP, as the
     reply's payload.
     """
 
@@ -4182,6 +4182,7 @@ class BlendMode(StrEnum):
 class TextureEncoding(StrEnum):
     PNG = "png"
     TGA = "tga"
+    WEBP = "webp"
 
 
 class TextureAlpha(StrEnum):

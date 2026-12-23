@@ -141,6 +141,7 @@ pub enum TextureEncoding {
     #[default]
     Png,
     Tga,
+    Webp,
 }
 
 impl From<TextureEncoding> for catchlight_core::formats::clm::TextureEncoding {
@@ -148,6 +149,7 @@ impl From<TextureEncoding> for catchlight_core::formats::clm::TextureEncoding {
         match encoding {
             TextureEncoding::Png => Self::Png,
             TextureEncoding::Tga => Self::Tga,
+            TextureEncoding::Webp => Self::Webp,
         }
     }
 }
@@ -158,6 +160,7 @@ impl From<catchlight_core::formats::clm::TextureEncoding> for TextureEncoding {
         match encoding {
             E::Png => Self::Png,
             E::Tga => Self::Tga,
+            E::Webp => Self::Webp,
         }
     }
 }

@@ -298,11 +298,15 @@ fn independent_sessions_do_not_share_a_command_lock() {
 }
 
 fn one_pixel_png(rgba: [u8; 4]) -> Vec<u8> {
+    one_pixel(rgba, image::ImageFormat::Png)
+}
+
+fn one_pixel(rgba: [u8; 4], format: image::ImageFormat) -> Vec<u8> {
     let image = image::RgbaImage::from_raw(1, 1, rgba.to_vec()).expect("1x1");
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(image)
-        .write_to(&mut out, image::ImageFormat::Png)
-        .expect("encode png");
+        .write_to(&mut out, format)
+        .expect("encode");
     out.into_inner()
 }
 
@@ -882,30 +886,42 @@ fn a_texture_comes_back_as_the_bytes_the_model_stores() {
         },
     ))));
     let part = new_part(&ed, s, 2);
-    let png = one_pixel_png([9, 8, 7, 255]);
-    let (tex, _) = ed
-        .add_texture_bytes(s, &part, CoreTextureEncoding::Png, png.clone())
-        .expect("upload");
-    let (reply, payload) = ed.handle_with(
-        req(
-            4,
-            Command::TextureGet {
-                session: s,
-                texture: tex.clone(),
-            },
+    let rgba = [9, 8, 7, 255];
+    for (encoding, bytes, mime) in [
+        (TextureEncoding::Png, one_pixel_png(rgba), "image/png"),
+        (
+            TextureEncoding::Webp,
+            one_pixel(rgba, image::ImageFormat::WebP),
+            "image/webp",
         ),
-        Attachments::none(),
-    );
-    match reply {
-        Reply::Ok {
-            body: ResponseBody::TextureBytes { texture },
-            ..
-        } => assert_eq!((texture.id, texture.width, texture.height), (tex, 1, 1)),
-        other => panic!("{other:?}"),
+    ] {
+        let (tex, _) = ed
+            .add_texture_bytes(s, &part, encoding.into(), bytes.clone())
+            .expect("upload");
+        let (reply, payload) = ed.handle_with(
+            req(
+                4,
+                Command::TextureGet {
+                    session: s,
+                    texture: tex.clone(),
+                },
+            ),
+            Attachments::none(),
+        );
+        match reply {
+            Reply::Ok {
+                body: ResponseBody::TextureBytes { texture },
+                ..
+            } => assert_eq!(
+                (texture.id, texture.width, texture.height, texture.encoding),
+                (tex, 1, 1, encoding)
+            ),
+            other => panic!("{other:?}"),
+        }
+        let payload = payload.expect("the texture's bytes");
+        assert_eq!(payload.content_type, mime);
+        assert_eq!(payload.bytes, bytes);
     }
-    let payload = payload.expect("the texture's bytes");
-    assert_eq!(payload.content_type, "image/png");
-    assert_eq!(payload.bytes, png);
     assert!(matches!(
         ed.handle(req(
             5,

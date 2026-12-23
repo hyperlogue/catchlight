@@ -168,6 +168,7 @@ pub fn from_inx_model(model: &InxModel) -> Result<ClmFile, ImportError> {
             encoding: match t.format {
                 TextureFormat::Png => TextureEncoding::Png,
                 TextureFormat::Tga => TextureEncoding::Tga,
+                TextureFormat::Webp => TextureEncoding::Webp,
             },
             alpha: TextureAlpha::PremultipliedSrgb,
             data: t.data.to_vec(),

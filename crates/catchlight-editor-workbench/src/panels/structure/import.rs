@@ -16,7 +16,7 @@ use crate::workbench::{Refusal, Workbench};
 
 /// Said when a file is not artwork (`importArtwork`).
 pub const ARTWORK_ONLY: &str =
-    "Choose PNG or TGA artwork. Open a .clp project or a .clm model to load a complete one.";
+    "Choose PNG, TGA or WebP artwork. Open a .clp project or a .clm model to load a complete one.";
 
 /// The mesh an imported part starts with: a 2 × 2 grid over its art.
 const IMPORT_GRID: u32 = 2;
@@ -29,6 +29,7 @@ pub fn artwork_encoding(path: &Path) -> Option<TextureEncoding> {
     match extension.as_str() {
         "png" => Some(TextureEncoding::Png),
         "tga" => Some(TextureEncoding::Tga),
+        "webp" => Some(TextureEncoding::Webp),
         _ => None,
     }
 }

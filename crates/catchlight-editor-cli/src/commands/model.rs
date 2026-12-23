@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail};
 use catchlight_editor_protocol::{
     Camera, Command, GeometryField, ImportTexture, IndexRange, LiveInput, ModelAt, NodeId,
-    ParamPose, PreviewBackground, PreviewOptions, TexId, TextureAlpha, TextureEncoding,
+    ParamPose, PreviewBackground, PreviewOptions, TexId, TextureAlpha,
 };
 use clap::Subcommand;
 use serde_json::Map;
@@ -13,6 +13,7 @@ use crate::args::{
     wire_enum,
 };
 use crate::cli::resolve_session;
+use crate::commands::texture::encoding_of;
 use crate::route::{Call, Route};
 
 /// `request`: any typed command, sent as the JSON gives it.
@@ -167,14 +168,9 @@ pub fn structure(action: &StructureCmd) -> Route<'_> {
                 let (id, path) = pair
                     .split_once('=')
                     .ok_or_else(|| anyhow!("--texture {pair:?}: ID=PATH"))?;
-                let encoding = if path.to_lowercase().ends_with(".tga") {
-                    TextureEncoding::Tga
-                } else {
-                    TextureEncoding::Png
-                };
                 declared.push(ImportTexture {
                     texture: TexId::new(id)?,
-                    encoding,
+                    encoding: encoding_of(path),
                     alpha: TextureAlpha::default(),
                 });
                 if files

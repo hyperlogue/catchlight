@@ -5,7 +5,15 @@ import { useSelection } from "./selection.js";
 import { useNodeInfo, useReplica } from "./replica.js";
 import { InspectorRoot } from "./inspector.js";
 import { Disclosure, EmptyState, Icon, IconButton, SearchField } from "./controls.js";
-import { flattenTree, kindLabels, kindIcons, useCommand, type ErrorHandler } from "./authoring.js";
+import {
+  ARTWORK_ACCEPT,
+  artworkEncoding,
+  flattenTree,
+  kindLabels,
+  kindIcons,
+  useCommand,
+  type ErrorHandler,
+} from "./authoring.js";
 import { MaskPanel, SlotsPanel } from "./model-panels.js";
 import { MeshPanel, MotionResponsePanel } from "./rigging.js";
 
@@ -64,7 +72,7 @@ function ArtworkUpload({
       Replace artwork
       <input
         type="file"
-        accept=".png,.tga"
+        accept={ARTWORK_ACCEPT}
         aria-label="Replace artwork"
         disabled={busy}
         onChange={(e) => {
@@ -77,7 +85,7 @@ function ArtworkUpload({
                 {
                   cmd: "texture_add",
                   node,
-                  encoding: /\.tga$/i.test(file.name) ? "tga" : "png",
+                  encoding: artworkEncoding(file.name) ?? "png",
                 },
                 [["texture", new Uint8Array(bytes)]],
               ),
@@ -111,7 +119,7 @@ export function AssetsPanel({ session }: { session: Session }) {
       <SearchField label="Search textures" placeholder="Find artwork…" value={search} onValueChange={setSearch} />
       {!textures.length ? (
         <EmptyState icon="part" title="No textures">
-          Import PNG or TGA images to add part textures.
+          Import PNG, TGA or WebP images to add part textures.
         </EmptyState>
       ) : !showing.length ? (
         <EmptyState icon="search" title="No matching artwork">

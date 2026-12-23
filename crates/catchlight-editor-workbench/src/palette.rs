@@ -171,7 +171,7 @@ impl Workbench {
             command(
                 WindowAction::ImportArtwork,
                 "Import artwork…",
-                "PNG or TGA images",
+                "PNG, TGA or WebP images",
                 "upload",
                 active.is_some_and(|s| editable(self, s).is_ok()),
             ),

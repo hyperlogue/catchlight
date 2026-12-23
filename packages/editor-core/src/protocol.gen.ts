@@ -1289,7 +1289,8 @@ export type BlendMode =
 
 export type TextureEncoding =
   | "png"
-  | "tga";
+  | "tga"
+  | "webp";
 
 /**
  * What a texture's alpha channel means. Straight is the default; `.inx`

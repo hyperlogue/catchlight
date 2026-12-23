@@ -579,6 +579,54 @@ impl Storage for MemoryStore {
 }
 
 #[test]
+fn a_webp_texture_keeps_its_encoding_through_a_manifest() {
+    let mut webp = io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([21, 37, 89, 255]))
+        .write_to(&mut webp, image::ImageFormat::WebP)
+        .unwrap();
+    let webp = webp.into_inner();
+    let mut model = authored_model();
+    let part = model.nodes_in_order().last().unwrap().clone();
+    let texture = ModelTexture {
+        encoding: clm::TextureEncoding::Webp,
+        alpha: clm::TextureAlpha::Straight,
+        data: webp.clone().into(),
+    };
+    model
+        .add_texture(&part, texture, &mut SeededHex::new(26))
+        .unwrap();
+
+    let store = Arc::new(MemoryStore::default());
+    let editor = Editor::with_storage(store.clone());
+    let session = create(
+        &editor,
+        None,
+        Some(SessionSource::Clm {}),
+        clm_source(&model),
+    );
+    ok(send(
+        &editor,
+        Command::ExportManifest {
+            session,
+            path: "out/model.json".into(),
+        },
+    ));
+    assert_eq!(store.read("out/tex0.webp").unwrap(), webp);
+
+    let mut attachments = Attachments::none();
+    attachments.insert("manifest", store.read("out/model.json").unwrap());
+    attachments.insert("texture:tex0.webp", webp.clone());
+    let back = create(&editor, None, Some(SessionSource::Manifest {}), attachments);
+    let (encoding, data) = editor
+        .with_model(back, |model| {
+            let texture = model.texture(&model.texture_ids()[0]).unwrap();
+            (texture.encoding, texture.data.to_vec())
+        })
+        .unwrap();
+    assert_eq!((encoding, data), (clm::TextureEncoding::Webp, webp));
+}
+
+#[test]
 fn a_model_opened_from_a_store_is_read_only_and_its_fork_has_no_save_path() {
     let store = Arc::new(MemoryStore::default());
     store

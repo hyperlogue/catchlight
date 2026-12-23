@@ -1400,10 +1400,11 @@ mod tests {
     }
 
     #[test]
-    fn artwork_thumbnails_are_bounded_and_straight_alpha_on_both_formats() {
+    fn artwork_thumbnails_are_bounded_and_straight_alpha_in_every_format() {
         for (encoding, format) in [
             ("png", image::ImageFormat::Png),
             ("tga", image::ImageFormat::Tga),
+            ("webp", image::ImageFormat::WebP),
         ] {
             let editor = CatchlightEditor::new();
             let session = new_session(&editor);

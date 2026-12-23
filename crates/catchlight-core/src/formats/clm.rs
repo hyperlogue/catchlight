@@ -32,6 +32,7 @@ pub enum TextureAlpha {
 pub enum TextureEncoding {
     Png,
     Tga,
+    Webp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1234,6 +1235,20 @@ mod tests {
     }
 
     #[test]
+    fn a_webp_texture_round_trips_byte_for_byte() {
+        let (doc, mut textures) = sample();
+        textures[0].encoding = TextureEncoding::Webp;
+        textures[0].data = webp::Encoder::from_rgba(&[200, 90, 40, 255].repeat(16), 4, 4)
+            .encode_lossless()
+            .to_vec();
+
+        let bytes = encode(&doc, &textures, &[]).unwrap();
+        let file = decode(&bytes).unwrap();
+        assert_eq!(file.textures, textures);
+        assert_eq!(file.encode().unwrap(), bytes);
+    }
+
+    #[test]
     fn roundtrip_preserves_structure_and_textures() {
         let (doc, textures) = sample();
         let bytes = encode(&doc, &textures, &[]).unwrap();
@@ -1317,7 +1332,7 @@ mod tests {
         let mut bytes_as_array = written(b"");
         bytes_as_array[3].1 = Value::Array(vec![Value::Integer(7.into()); 3]);
         let mut unknown_encoding = written(b"abc");
-        unknown_encoding[1].1 = Value::Text("Webp".into());
+        unknown_encoding[1].1 = Value::Text("Avif".into());
         let mut bad_id = written(b"abc");
         bad_id[0].1 = Value::Text("has space".into());
 

@@ -657,6 +657,7 @@ impl Editor {
                     let ext = match texture.encoding {
                         CoreTextureEncoding::Tga => "tga",
                         CoreTextureEncoding::Png => "png",
+                        CoreTextureEncoding::Webp => "webp",
                     };
                     Some((format!("tex{i}.{ext}"), texture.data.clone()))
                 })

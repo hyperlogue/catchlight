@@ -86,7 +86,11 @@ wgpu = "30"
 image = { version = "0.25", default-features = false, features = [
     "png",
     "tga",
+    "webp",
 ] }
+# Encodes WebP, lossy too, which `image` cannot. It wraps libwebp's C, so only
+# native targets and tests may depend on it.
+webp = { version = "0.3.1", default-features = false }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -211,8 +215,8 @@ lto = "thin"
 codegen-units = 1
 
 # Size optimization slows model loading and saving and texture decoding. Keep
-# the animation core, the CBOR reader and the inflater and deflater of models
-# and PNGs optimized for throughput.
+# the animation core, the CBOR reader, the inflater and deflater of models and
+# PNGs, and the WebP decoder optimized for throughput.
 [profile.wasm-release.package.catchlight-core]
 opt-level = 3
 
@@ -223,4 +227,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.wasm-release.package.miniz_oxide]
+opt-level = 3
+
+[profile.wasm-release.package.image-webp]
 opt-level = 3

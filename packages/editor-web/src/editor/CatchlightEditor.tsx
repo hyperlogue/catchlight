@@ -18,6 +18,7 @@ import {
   meshBounds,
   fitCamera,
   BindingsPanel,
+  ARTWORK_ACCEPT,
   ControlsPanel,
   Disclosure,
   EditorProvider,
@@ -787,7 +788,7 @@ function Workspace({
     },
     {
       name: "Import artwork…",
-      detail: "PNG or TGA images",
+      detail: "PNG, TGA or WebP images",
       icon: "upload",
       run: importImages,
       disabled: !session,
@@ -1170,7 +1171,7 @@ function Workspace({
         <input
           ref={art}
           type="file"
-          accept=".png,.tga"
+          accept={ARTWORK_ACCEPT}
           multiple
           aria-label="Import artwork"
           data-catchlight-hidden-file=""

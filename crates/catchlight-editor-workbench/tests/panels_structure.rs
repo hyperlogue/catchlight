@@ -9,6 +9,7 @@
 
 mod common;
 
+use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -370,8 +371,13 @@ fn artwork_imports_as_meshed_parts_under_the_root_on_a_job() {
     let (mut bench, session) = bench();
     let [root, body, ..] = puppet(&mut bench.workbench, session);
     bench.workbench.select(session, Some(body)).unwrap();
+    let mut webp = Cursor::new(Vec::new());
+    image::load_from_memory(SOLID_PNG)
+        .unwrap()
+        .write_to(&mut webp, image::ImageFormat::WebP)
+        .unwrap();
     let files = vec![
-        write(dir.path(), "Hair.png", SOLID_PNG),
+        write(dir.path(), "Hair.webp", webp.get_ref()),
         write(dir.path(), "Brow.PNG", SOLID_PNG),
     ];
     bench.workbench.import_artwork(session, files).unwrap();
@@ -418,7 +424,11 @@ fn a_failed_import_step_removes_its_part_and_keeps_the_earlier_ones() {
         .workbench
         .import_artwork(session, vec![clm])
         .unwrap_err();
-    assert!(refusal.message.starts_with("Choose PNG or TGA artwork."));
+    assert!(
+        refusal
+            .message
+            .starts_with("Choose PNG, TGA or WebP artwork.")
+    );
     assert!(bench.workbench.jobs().is_empty());
     assert_eq!(
         bench.workbench.notices().last().unwrap().level,

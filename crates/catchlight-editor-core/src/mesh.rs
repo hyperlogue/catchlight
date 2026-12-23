@@ -500,6 +500,7 @@ impl AlphaMask {
         let format = match encoding {
             catchlight_core::formats::clm::TextureEncoding::Png => image::ImageFormat::Png,
             catchlight_core::formats::clm::TextureEncoding::Tga => image::ImageFormat::Tga,
+            catchlight_core::formats::clm::TextureEncoding::Webp => image::ImageFormat::WebP,
         };
         let img = image::load_from_memory_with_format(bytes, format)
             .ok()?

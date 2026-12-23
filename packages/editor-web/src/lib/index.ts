@@ -158,6 +158,7 @@ export {
   useCommand,
   useSessionStatus,
   useModelQuery,
+  ARTWORK_ACCEPT,
   importArtwork,
   flattenTree,
   kindLabels,

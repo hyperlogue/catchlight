@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// Source-encoded texture bytes (PNG/TGA), immutable under its Id. `Arc<[u8]>`
-/// matches [`crate::texture::EncodedTexture`], so decoding shares the allocation.
+/// Source-encoded texture bytes (PNG, TGA or WebP), immutable under its Id.
+/// `Arc<[u8]>` matches [`crate::texture::EncodedTexture`], so decoding shares
+/// the allocation.
 #[derive(Clone)]
 pub struct ModelTexture {
     pub encoding: TextureEncoding,
@@ -27,6 +28,7 @@ impl From<&ModelTexture> for crate::texture::EncodedTexture {
             format: match tex.encoding {
                 TextureEncoding::Png => crate::texture::TextureFormat::Png,
                 TextureEncoding::Tga => crate::texture::TextureFormat::Tga,
+                TextureEncoding::Webp => crate::texture::TextureFormat::Webp,
             },
             data: Arc::clone(&tex.data),
             premultiplied: tex.alpha == TextureAlpha::PremultipliedSrgb,

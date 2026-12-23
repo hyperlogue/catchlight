@@ -224,7 +224,7 @@ pub fn inspect(bytes: &[u8], path: &Path) -> Result<Report, Error> {
             id: t.id.to_string(),
             encoding: t.encoding,
             bytes: t.data.len(),
-            dimensions: png_dimensions(&t.data),
+            dimensions: header_dimensions(t),
             parts: users.remove(t.id.as_str()).unwrap_or_default(),
         })
         .collect();
@@ -286,7 +286,21 @@ pub fn inspect(bytes: &[u8], path: &Path) -> Result<Report, Error> {
     })
 }
 
-/// Read only the PNG header, including for a file whose pixels cannot decode.
+/// From the header alone, including for a file whose pixels cannot decode.
+/// `None` for a TGA.
+fn header_dimensions(texture: &clm::ClmTexture) -> Option<[u32; 2]> {
+    match texture.encoding {
+        clm::TextureEncoding::Webp => {
+            let data = io::Cursor::new(&texture.data);
+            image::ImageReader::with_format(data, image::ImageFormat::WebP)
+                .into_dimensions()
+                .ok()
+                .map(<[u32; 2]>::from)
+        }
+        clm::TextureEncoding::Png | clm::TextureEncoding::Tga => png_dimensions(&texture.data),
+    }
+}
+
 fn png_dimensions(data: &[u8]) -> Option<[u32; 2]> {
     if data.get(..8)? != b"\x89PNG\r\n\x1a\n" || data.get(12..16)? != b"IHDR" {
         return None;

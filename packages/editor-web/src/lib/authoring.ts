@@ -8,6 +8,7 @@ import type {
   SessionEditCommand,
   SessionReplicaQueryCommand,
   StatusInfo,
+  TextureEncoding,
   TreeNode,
 } from "@catchlight/editor-core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -100,6 +101,15 @@ export const kindIcons: Record<NodeKind, IconName> = {
   motion_response: "response",
 };
 
+/** For a file input that takes artwork. */
+export const ARTWORK_ACCEPT = ".png,.tga,.webp";
+
+/** How a file's bytes are encoded, by its extension; undefined for a file that is not artwork. */
+export function artworkEncoding(name: string): TextureEncoding | undefined {
+  const extension = /\.(png|tga|webp)$/i.exec(name)?.[1];
+  return extension?.toLowerCase() as TextureEncoding | undefined;
+}
+
 /** A part whose image cannot be read is removed. Multiple images import in tree order. */
 export async function importArtwork(
   session: Session,
@@ -108,8 +118,9 @@ export async function importArtwork(
 ): Promise<NodeId | undefined> {
   let last: NodeId | undefined;
   for (const file of files) {
-    if (!/\.(png|tga)$/i.test(file.name))
-      throw new Error("Choose PNG or TGA artwork. Open a .clm file to load a complete model.");
+    const encoding = artworkEncoding(file.name);
+    if (!encoding)
+      throw new Error("Choose PNG, TGA or WebP artwork. Open a .clm file to load a complete model.");
     const created = await session.send({
       cmd: "node_add",
       parent,
@@ -122,7 +133,7 @@ export async function importArtwork(
         {
           cmd: "texture_add",
           node: created.node,
-          encoding: /\.tga$/i.test(file.name) ? "tga" : "png",
+          encoding,
         },
         [["texture", new Uint8Array(await file.arrayBuffer())]],
       );
