@@ -16,6 +16,7 @@ each looks like, where it shows, what finds it, the fix and the check.
 | 9 | A face repaint broke motion | `eyes`: gaze, half blink, closed; `head` extremes | `check seams`, a pair of versions |
 | 10 | The arms do not move | `body`: shoulder and elbow moments | eye; `binding list` |
 | 11 | Loose cloth is stiff | `body`, `motion`: each "lagging" moment | eye |
+| 12 | A lock of hair breaks | `motion`: each "lagging" moment | eye |
 
 Moments are named as `review clip standard` prints them; find their times
 in its output. A moment's sign follows the control: `head_pitch +1` is a
@@ -350,3 +351,51 @@ piece that should stay still. Tune the swing as in
 5. Check: the `body`
 clip's lean both ways and back, for a gap or a doubled line where a piece
 is sewn on, and `check seams`.
+
+## 12. A lock of hair breaks
+
+As the head shakes, one drawn lock comes apart in its middle: a line in it is
+doubled, or skin shows through it. The rig cut it in two, mostly along a
+stroke drawn inside it. Give the layer folder a `hair_strands` map and rig
+again. The map only joins what the cut parted within one lock. It frees none,
+so it does not help where two locks move as one.
+
+Lay the drawing on white, crop it to the hair, enlarge a small crop to about
+1.4 megapixels, and ask an image model for that picture again:
+
+```text
+The image shows one drawn character on a plain white background. Redraw it as
+a flat map of the locks of hair: the same size, position, pose and outline of
+the hair, but every lock of hair filled with one flat colour, from its root to
+its very tip.
+- A lock is a bundle of hair that would swing as one piece. It starts at the
+  parting, the crown or the hair tie, runs between drawn lines and ends in a
+  tip of its own.
+- Follow each lock all the way down. Never change colour partway along a lock:
+  not where it leaves the skull, passes the eye or the jaw, bends, gets
+  darker, or lies on the clothes.
+- Where another lock crosses over it, both of its visible parts have the same
+  colour.
+- The border between two locks lies exactly on the line drawn between them.
+- A fringe is made of many narrow locks: part it wherever a drawn line or a
+  gap runs up from between two of its tips.
+- A braid is one lock from its start to its end. So is a bun.
+- Thin stray hairs take the colour of the lock they grow from.
+- Hair seen behind the neck and shoulders is made of locks of its own, in
+  other colours than the hair in front of it.
+- Every lock has a colour of its own that no other lock has.
+Use 10 to 20 locks, and only these flat colours: red #FF0000, lime #00FF00,
+blue #0000FF, yellow #FFFF00, magenta #FF00FF, cyan #00FFFF, orange #FF8000,
+purple #8000FF, green #008000, brown #804000, pink #FF80C0, azure #0080FF,
+olive #808000, maroon #800000, teal #008080, navy #000080, peach #FFC080,
+lavender #C080FF, mint #80FFC0, rose #FF0080.
+Everything that is not hair is plain white #FFFFFF: face, ears, neck, clothes,
+hair ties, hair ornaments and background. Draw no lines at all, not around the
+hair and not in the face or the clothes. No shading, no gradients, no texture,
+no text.
+```
+
+Scale the answer back to the crop, lay it on a white picture of the drawing's
+size and name that as `hair_strands`. A border may be a few pixels off, but
+look for a lock that changes its colour along the way or shares it with a lock
+beside it, and paint those over. Check: the same moments again.

@@ -719,6 +719,10 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
         std::fs::write(folder.join(format!("{key}.png")), map).unwrap();
         torso[key] = format!("{key}.png").into();
     }
+    let [w, h] = [0, 1].map(|i| manifest["world"][i].as_u64().unwrap() as usize);
+    let strands = pil::encode_png(&Rgba8::new(h / 4, w / 4, [255, 0, 0, 255])).unwrap();
+    std::fs::write(folder.join("strands.png"), strands).unwrap();
+    manifest["hair_strands"] = "strands.png".into();
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let mut files: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()

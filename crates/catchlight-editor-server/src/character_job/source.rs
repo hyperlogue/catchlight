@@ -43,6 +43,7 @@ struct Manifest {
     world: [usize; 2],
     layers: Vec<StackLayer>,
     drawing: Option<String>,
+    hair_strands: Option<String>,
     #[serde(default)]
     mouths: BTreeMap<String, String>,
     #[serde(default)]
@@ -88,7 +89,8 @@ impl Manifest {
             .filter_map(|key| key.as_deref());
         let mouths = self.mouths.values().map(String::as_str);
         let blinks = self.blinks.iter().flatten().map(String::as_str);
-        maps.chain(mouths).chain(blinks).collect()
+        let strands = self.hair_strands.as_deref();
+        maps.chain(mouths).chain(blinks).chain(strands).collect()
     }
 }
 

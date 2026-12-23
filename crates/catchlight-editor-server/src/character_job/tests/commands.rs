@@ -861,6 +861,7 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
         }
     }
     assert_eq!(rebuilt, expected);
+    assert_eq!(textures["strands.png"], given("strands.png"));
 
     let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
     for (key, name) in [

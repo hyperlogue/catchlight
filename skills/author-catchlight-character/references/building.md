@@ -67,6 +67,9 @@ side:
 - A hair layer may give `hair_sway`, a grey PNG over its `place`: black
   where hair is held to the head or tied and must not swing, white at free
   tips, a smooth ramp between, transparent where the rig should guess.
+- `hair_strands`, beside `layers`, may name a PNG over the whole drawing with
+  each lock of hair in a flat colour of its own. Give one when a lock breaks
+  in its middle (playbooks.md, "A lock of hair breaks").
 - The `torso` layer may give `body_parts`, a PNG over its `place` in flat
   colours that say which paint is trunk, arm, hand, held thing or cape. Give
   one when the body and its arms are drawn in one piece (playbooks.md, "The

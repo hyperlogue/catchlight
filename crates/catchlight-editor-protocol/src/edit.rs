@@ -486,7 +486,8 @@ pub enum SessionSource {
     /// tag, opacity, blend, masks and, on hair or headwear, a grey
     /// `hair_depth` file, on hair a grey `hair_sway` file, on a garment a
     /// grey `cloth_sway` file, and on the torso a `body_parts` file in flat
-    /// colours),
+    /// colours, and beside the layers a `hair_strands` file that shows each
+    /// lock in a flat colour),
     /// `texture:<file>` and `drawing`.
     /// Optional `mouth:<shape>`, `blink:l` and `blink:r` are transparent PNGs.
     /// Supply `mouth:open` to fit speech. `mouth:closed` defaults to the mouth
