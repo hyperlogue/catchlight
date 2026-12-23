@@ -23,7 +23,8 @@ Run `bun run demo` and click through the opening line to hear Lan and her
 echo. This also builds `dist/lan-hero.zip` and `dist/tyrano-assets.zip`.
 The latter includes the plugin, model, voices and scene for a fresh 6.03b
 sample game with `room.jpg`. It replaces the sample's `first.ks`.
-Enable Brotli or gzip for `.clm` and `.wasm` files when hosting the game.
+Enable Brotli or gzip for `.wasm` files when hosting the game; `.clm` files
+are already compressed.
 
 `bun run e2e` tests playback and context recovery in Chromium.
 `bun run compare` checks the compact model and composite fixtures against
