@@ -84,7 +84,7 @@ Catchlight Editor は macOS・Windows・Linux 向けのネイティブアプリ�
 npx skills add hyperlogue/catchlight --skill author-catchlight-character --global
 ```
 
-### 商用利用も安心
+### オープンソース
 
 ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。モデルと画像は個別の指定がない限り CC0 です。
 

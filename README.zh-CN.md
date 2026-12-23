@@ -84,7 +84,7 @@ Catchlight Editor 是面向 macOS、Windows 和 Linux 的原生桌面应用。�
 npx skills add hyperlogue/catchlight --skill author-catchlight-character --global
 ```
 
-### 开源免费，放心商用
+### 开源
 
 软件代码采用 MIT / Apache-2.0 双许可；除非另有标注，模型和图片均采用 CC0 协议。
 
