@@ -949,7 +949,6 @@ mod tests {
                                 }
                             }
                         }
-                        Node::Sensor(_) => {}
                     }
                 }
             }

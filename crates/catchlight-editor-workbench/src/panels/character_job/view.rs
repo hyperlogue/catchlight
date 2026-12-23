@@ -689,10 +689,6 @@ const fn rig_text(step: RigStep) -> (&'static str, Option<&'static str>) {
             "Clothing shadows",
             Some("Shades each garment where another overlaps it."),
         ),
-        RigStep::TuneHair => (
-            "Tune hair motion",
-            Some("Simulates the hair so its swing never folds the art. Slower."),
-        ),
     }
 }
 

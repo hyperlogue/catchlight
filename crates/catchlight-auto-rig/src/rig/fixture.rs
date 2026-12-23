@@ -7,10 +7,11 @@ use catchlight_core::{
 use glam::{DVec2, dvec2};
 
 use super::layers::Rect;
-use crate::error::Result;
+use super::material::{Track, bind};
+use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
 use crate::ops::pil::encode_png;
-use crate::rigmeasure::mesh;
+use crate::rigmeasure::{geometry, mesh, textured};
 
 pub fn node(id: &str) -> Result<NodeId> {
     Ok(NodeId::new(id).map_err(ModelError::from)?)
@@ -140,19 +141,41 @@ pub fn hair(squash: f64, gain: f32) -> Result<Model> {
     Ok(model)
 }
 
-pub fn back_hair() -> Result<Model> {
-    let mut model = head()?;
-    let root = model.roots()[0].clone();
-    let area = Rect::new(-70.0, -180.0, 70.0, 70.0);
-    let group = ModelNodeKind::MeshGroup(ModelMeshGroup::new(sheet(area, 12)));
-    let id = node("mg-back-hair")?;
-    model.add_node_with_id(id.clone(), &root, ModelNode::new("back hair", group))?;
-    add_part(&mut model, "back-hair", &id, area)?;
-    add_param(&mut model, "back_hair_lift", 1.0)?;
-    respond(&mut model, "mg-back-hair", "back_hair_lift", 0.02)?;
-    let lift = deform("back_hair_lift", "mg-back-hair")?;
-    bend(&mut model, &lift, &[0.0, 0.5, 1.0], |x, p| {
-        dvec2(0.0, (x as f64 - 1.0) * 0.02 * (70.0 - p.y))
-    })?;
-    Ok(model)
+/// Points on the parts whose ids start with a stem, each on the front one
+/// that is painted there.
+#[derive(Debug)]
+pub struct Points(Vec<(NodeId, Track)>);
+
+impl Points {
+    pub fn on(model: &Model, stem: &str, points: &[DVec2]) -> Result<Self> {
+        let order = |id: &NodeId| model.node(id).map_or(0.0, |node| node.properties.z_order);
+        let own = |id: &NodeId| id.as_str().starts_with(stem) && textured(model, id).is_ok();
+        let mut parts = model.nodes_in_order();
+        parts.retain(own);
+        parts.sort_by(|a, b| order(b).total_cmp(&order(a)));
+        let rest = geometry(model, &[], &parts)?;
+        let found = points.iter().map(|&p| {
+            let painted = |id: &NodeId| {
+                let (mesh, alpha) = textured(model, id).ok()?;
+                let track = bind(&rest[id], &mesh.tris, &[p]);
+                let texel =
+                    track.evaluate(&mesh.uvs)[0]? * dvec2(alpha.w() as f64, alpha.h() as f64);
+                let at = (
+                    (texel.y as usize).min(alpha.h() - 1),
+                    (texel.x as usize).min(alpha.w() - 1),
+                );
+                (alpha[at] > 127).then_some((id.clone(), track))
+            };
+            let found = parts.iter().find_map(painted);
+            found.ok_or_else(|| RigError::Rig(format!("no {stem} is painted at {p}")))
+        });
+        Ok(Self(found.collect::<Result<_>>()?))
+    }
+
+    /// Where `pose` takes them.
+    pub fn posed(&self, model: &Model, pose: &[(&ParamId, f64)]) -> Result<Vec<DVec2>> {
+        let posed = geometry(model, pose, self.0.iter().map(|(id, _)| id))?;
+        let at = |(id, track): &(NodeId, Track)| track.evaluate(&posed[id])[0];
+        Ok(self.0.iter().filter_map(at).collect())
+    }
 }

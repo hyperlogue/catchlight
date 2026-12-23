@@ -54,19 +54,13 @@ fn offsets(model: &Model, index: usize, points: &[DVec2]) -> Option<Vec<Vec<DVec
     Some(poses)
 }
 
-pub(super) fn thin(
-    model: &Model,
-    index: usize,
-    pts: &[DVec2],
-    tris: &mut Vec<Triangle>,
-    pins: &[usize],
-) {
+pub(super) fn thin(model: &Model, index: usize, pts: &[DVec2], tris: &mut Vec<Triangle>) {
     let Some(fields) = offsets(model, index, pts) else {
         return;
     };
     for _ in 0..3 {
         let before = tris.len();
-        reduce(pts, tris, pins, &fields);
+        reduce(pts, tris, &[], &fields);
         if before == tris.len() {
             break;
         }

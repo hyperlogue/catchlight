@@ -2,10 +2,10 @@ use catchlight_core::InterpolateMode;
 use catchlight_core::formats::clm::{ClmBinding, ClmBindingValues};
 use glam::{DMat2, DVec2, Vec2, dvec2};
 
-use super::layers::{HairPiece, Layer, Rect, Stack};
+use super::layers::{Layer, Stack};
 use super::parts::{PartMesh, row_triangles};
-use super::tree::{Binding, Group, Model, Node, Placed};
-use super::{interior, meshing, motion_response};
+use super::tree::{Binding, Model};
+use super::{interior, meshing};
 use crate::clm::NodeKind;
 use crate::error::Result;
 use crate::grid::Rgba8;
@@ -55,9 +55,8 @@ fn keep_triangles<'a>(
     mesh: &mut PartMesh,
     bindings: impl IntoIterator<Item = &'a mut Binding>,
     tris: Vec<Triangle>,
-    pins: &[usize],
 ) {
-    let (smaller, kept) = PartMesh::indexed(&mesh.verts, &mesh.uvs, tris, pins);
+    let (smaller, kept) = PartMesh::indexed(&mesh.verts, &mesh.uvs, tris);
     for binding in bindings {
         let ClmBindingValues::Deform(cells) = &mut binding.values else {
             continue;
@@ -68,34 +67,6 @@ fn keep_triangles<'a>(
         }
     }
     *mesh = smaller;
-}
-
-// The depth projection needs full rows and columns. Only after sampling
-// can we discard cells outside the hair, where no child can ever bind.
-// Front locks can acquire their own spring offsets later in the fit.
-pub(super) fn trim_hair(
-    group: &Group<'_>,
-    placed: &Placed,
-    mesh: &mut PartMesh,
-    bindings: &mut [Binding],
-) {
-    let [Node::Part(part)] = &group.children[..] else {
-        return;
-    };
-    if !part.deforms.is_empty()
-        || !matches!(
-            HairPiece::of(part.layer),
-            Some(HairPiece::Back | HairPiece::Ponytail)
-        )
-        || group.guide_points.is_some()
-        || group.mesh_error.is_some()
-        || group.cells == Group::TRIANGLE
-    {
-        return;
-    }
-    if let Some(tris) = super::coverage::fixed(mesh, &placed.verts, &part.mesh) {
-        keep_triangles(mesh, bindings, tris, &[]);
-    }
 }
 
 // A texel influences bilinear samples up to one texel from its centre.
@@ -241,7 +212,7 @@ pub(super) fn simplify_lid(layer: &Layer, mesh: &mut PartMesh, bindings: &mut [B
     }
     tris.retain(|&[a, b, c]| a != b && b != c && a != c);
     if !tris.is_empty() {
-        keep_triangles(mesh, bindings, tris, &[]);
+        keep_triangles(mesh, bindings, tris);
     }
 }
 
@@ -286,15 +257,9 @@ fn painted(layer: &Layer, [a, b, c]: [DVec2; 3]) -> bool {
 }
 
 // Refill can leave isolated vertices. They still determine the placement
-// of the parent grid and can anchor a spring, so prune only after flattening.
+// of the parent grid, so prune only after flattening.
 pub(super) fn compact_parts(model: &mut Model, stack: &Stack) {
-    let mut anchors = vec![Vec::new(); model.nodes.len()];
-    for (_, sensor) in &model.sensors {
-        if let Some((part, vertex)) = motion_response::nearest_hair(model, stack, sensor) {
-            anchors[part].push(vertex);
-        }
-    }
-    for (index, pins) in anchors.iter_mut().enumerate() {
+    for index in 0..model.nodes.len() {
         let node = &model.nodes[index];
         let NodeKind::Part(part) = &node.kind else {
             continue;
@@ -304,16 +269,6 @@ pub(super) fn compact_parts(model: &mut Model, stack: &Stack) {
             continue;
         }
         let layer = &stack.layers[part.albedo];
-        let hair = HairPiece::of(layer);
-        if hair.is_some() {
-            // The hair fitter rasterizes in a frame spanning the painted parts.
-            let bounds = Rect::of(&mesh.verts);
-            for (i, p) in mesh.verts.iter().enumerate() {
-                if p.x == bounds.x0 || p.x == bounds.x1 || p.y == bounds.y0 || p.y == bounds.y1 {
-                    pins.push(i);
-                }
-            }
-        }
         let texels: Vec<_> = mesh.uvs.iter().map(|&uv| uv * layer.size()).collect();
         let mut tris: Vec<_> = mesh
             .tris
@@ -324,20 +279,14 @@ pub(super) fn compact_parts(model: &mut Model, stack: &Stack) {
         if tris.is_empty() {
             continue;
         }
-        // The short side locks flex near the cheek and are sensitive to
-        // even small changes in spring calibration.
-        let sheet = matches!(
-            hair,
-            Some(HairPiece::Front | HairPiece::Back | HairPiece::Fringe | HairPiece::Ponytail)
-        );
-        if sheet || layer.tag == "neck" {
-            interior::thin(model, index, &mesh.verts, &mut tris, pins);
+        if layer.tag == "neck" {
+            interior::thin(model, index, &mesh.verts, &mut tris);
         }
         let NodeKind::Part(part) = &mut model.nodes[index].kind else {
             unreachable!()
         };
         let bindings = model.bindings.iter_mut().filter(|b| b.node == index);
-        keep_triangles(&mut part.mesh, bindings, tris, pins);
+        keep_triangles(&mut part.mesh, bindings, tris);
     }
 }
 

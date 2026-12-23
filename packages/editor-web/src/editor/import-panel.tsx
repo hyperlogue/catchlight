@@ -7,7 +7,6 @@ const STEPS: ReadonlyArray<[keyof RigOptions, string, string]> = [
   ["blush", "Separate blush", "Lets the blush fade in and out."],
   ["hair_shadow", "Hair shadow", "The front hair shades the face and moves with it."],
   ["clothing_shadows", "Clothing shadows", "Each garment shades what it overlaps."],
-  ["tune_hair", "Tune hair motion", "Keeps hair from folding as it swings. Slower to import."],
 ];
 
 const ART: ReadonlyArray<[LayerArt, string, string, string]> = [

@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catchlight_auto_rig::image_edit::Reading;
 use catchlight_editor_protocol::{ImageService, ReviewAuthor, RigOptions};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
 
 /// Raised whenever a record changes in a way an older editor would misread.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 /// The oldest format this editor still reads. Format 3 knows no layer
 /// folders, which 4 adds as [`Set::stack`].
 pub const OLDEST: u32 = 3;
@@ -205,9 +205,26 @@ pub struct Made {
 /// What the rig is built with, remembered from the last change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RigSettings {
+    #[serde(deserialize_with = "kept_options")]
     pub options: RigOptions,
     /// Tuning values that replace the rig's own, by key.
     pub tuning: Vec<(String, f64)>,
+}
+
+/// Earlier records also hold a switch for a step that is gone.
+fn kept_options<'de, D: Deserializer<'de>>(d: D) -> Result<RigOptions, D::Error> {
+    #[derive(Deserialize)]
+    struct Kept {
+        blush: bool,
+        hair_shadow: bool,
+        clothing_shadows: bool,
+    }
+    let kept = Kept::deserialize(d)?;
+    Ok(RigOptions {
+        blush: kept.blush,
+        hair_shadow: kept.hair_shadow,
+        clothing_shadows: kept.clothing_shadows,
+    })
 }
 
 impl Default for RigSettings {
@@ -217,7 +234,6 @@ impl Default for RigSettings {
                 blush: true,
                 hair_shadow: true,
                 clothing_shadows: true,
-                tune_hair: true,
             },
             tuning: Vec::new(),
         }

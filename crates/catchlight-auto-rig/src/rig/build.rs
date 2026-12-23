@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::PI;
 use std::sync::Arc;
 
 use catchlight_core::MaskMode;
-use catchlight_core::formats::clm::ClmFile;
+use catchlight_core::formats::clm::{ClmFile, ClmStructure};
 use glam::{DVec2, dvec2};
 
 use super::body::{Body, Lean, Role};
@@ -12,7 +11,6 @@ use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{self, Feature, Override, Tuning};
 use super::frame::{self, Anchors, Roll, SIDES};
 use super::gaze_rotation::{self, Gaze, Travel};
-use super::hair_behind::Behind;
 use super::head_track::{Follow, Track};
 use super::layers::{
     FACE_COVER, FACE_LINE, FACE_OUT, FEATURES, HEADBACK, HairPiece, Layer, REST_BLUSH, Rect, SOLID,
@@ -20,22 +18,14 @@ use super::layers::{
 };
 use super::mouth::{self, Mouth};
 use super::mouth_art::is_mouth;
-use super::parts::{
-    COVER, Detail, PartMesh, band_mesh, cut_mesh, mesh, painted_grid, split_at_row,
-};
+use super::parts::{COVER, Detail, PartMesh, band_mesh, mesh, painted_grid, split_at_row};
 use super::pitch::CONTROL as BODY_PITCH;
-use super::sheet::Blend;
-use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, Weld, flatten};
-use super::{
-    arm_front, compact, expression_art, eyelid, limbs, motion_response, mouth_draw, sheet, strand,
-};
+use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Weld, flatten};
+use super::{arm_front, compact, expression_art, eyelid, hair, limbs, mouth_draw};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
-use crate::grid::Mask;
 use crate::ops::math::{arange, interp, linspace, median, smoothstep};
 use crate::ops::par;
-
-const HEIGHT_M: f64 = 1.7;
 
 const HEAD_YAW: Param = Param::new("head_yaw", -30.0, 30.0, 0.0);
 const HEAD_PITCH: Param = Param::new("head_pitch", -30.0, 30.0, 0.0);
@@ -60,9 +50,8 @@ const MOVE_KEYS: [f64; 3] = [-10.0, 0.0, 10.0];
 const UNIT: [f64; 2] = [0.0, 1.0];
 const ENDS: [f64; 3] = [-1.0, 0.0, 1.0];
 const JAW_DROP: f64 = 0.15;
-const LIFT_SENSOR: f64 = 0.15;
-const LIFT_SENSOR_LENGTH: f64 = 100.0;
-const STRAND_CELLS: f64 = 3.0;
+/// The cells of a mesh over still hair, in face widths.
+const HAIR_CELL: f64 = 0.13;
 
 const FACE_TAGS: [&str; 3] = ["face", "face-shadow", "head"];
 const FEATURE_TAGS: [&str; 8] = [
@@ -95,6 +84,19 @@ fn turn_axes() -> [Axis; 2] {
         Axis::new(&HEAD_YAW, YAW_KEYS),
         Axis::new(&HEAD_PITCH, PITCH_KEYS),
     ]
+}
+
+/// A turn that takes each place by `share` as `two` does, and else as `one`.
+fn mixed<'a>(
+    one: Deform<'a>,
+    two: Deform<'a>,
+    share: impl Fn(DVec2) -> f64 + Send + Sync + 'a,
+) -> Deform<'a> {
+    Deform::new(turn_axes(), move |points, v| {
+        let (one, two) = ((one.field)(points, v), (two.field)(points, v));
+        let both = one.into_iter().zip(two).zip(points);
+        both.map(|((a, b), &p)| a.lerp(b, share(p))).collect()
+    })
 }
 
 fn halves(param: &Param) -> Axis {
@@ -157,13 +159,15 @@ pub struct Rig {
     mouth: Option<Mouth>,
     closed_eyes: BTreeMap<&'static str, Contour>,
     tuning: Tuning,
-    figure: Rect,
-    hair_unit: f64,
     track: Option<Track>,
     travel: DVec2,
     neck_lean_override: bool,
     pub(crate) cast: crate::headgraph::shadow::Cast,
     pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
+    pub(crate) hair_sway: BTreeMap<String, super::hair_sway::Map>,
+    pub(crate) strands: Vec<hair::Strand>,
+    /// The sheet behind the strands.
+    pub(crate) fill: Option<Arc<hair::Fill>>,
     /// The row below which the back hair lies against the body, in the
     /// head's frame.
     pub(crate) hair_rest: Option<f64>,
@@ -209,9 +213,6 @@ impl Rig {
         let chin = anchors.roll.to_canvas(dvec2(anchors.cx, anchors.chin_y));
         let stack = super::collar::with_facing(stack, chin.x);
         tuning.apply(overrides);
-        let shown = stack.layers.iter().filter(|layer| layer.opacity > 0.0);
-        let figure = Rect::union_all(shown.map(|layer| layer.bbox(SOLID)))
-            .ok_or_else(|| RigError::Rig("the rig needs a visible layer".to_owned()))?;
         let roll = anchors.roll;
         let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
         let stack = super::legs::underpaint(super::legs::parted(stack));
@@ -219,8 +220,10 @@ impl Rig {
         let (stack, arms) = arm_front::split(stack, |side| {
             body.arms.get(side).and_then(|arm| arm.seam.as_ref())
         });
+        let hair_rest = super::hair_backing::lies_below(&stack, &anchors);
+        let mut stack = stack;
+        let (strands, fill) = hair::cut(&mut stack, &anchors);
         Ok(Self {
-            hair_unit: strand::length_unit(anchors.face.h(), figure.h()),
             body,
             mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
             closed_eyes: eyes
@@ -228,16 +231,18 @@ impl Rig {
                 .flatten()
                 .map(|(&side, eye)| (side, eye.samples))
                 .collect(),
-            hair_rest: super::hair_backing::lies_below(&stack, &anchors),
+            hair_rest,
+            strands,
+            fill,
             stack,
             anchors,
             tuning,
-            figure,
             track: None,
             travel,
             neck_lean_override: overrides.iter().any(|v| v.key() == "neck_follow_degrees"),
             cast: crate::headgraph::shadow::Cast::default(),
             hair_depth: BTreeMap::new(),
+            hair_sway: BTreeMap::new(),
             arms,
         })
     }
@@ -248,23 +253,6 @@ impl Rig {
     pub fn with_track(mut self, track: Option<Track>) -> Self {
         self.track = track;
         self
-    }
-
-    /// Finds the front hair that hangs behind the head, to turn it with the
-    /// back hair.
-    pub(crate) fn find_hanging_hair(&mut self) {
-        let front = |l: &&Layer| {
-            HairPiece::of(l).is_some_and(HairPiece::front) && !l.tag.contains("shadow")
-        };
-        for layer in self.stack.layers.iter().filter(front) {
-            let Some(behind) = Behind::read(&self.stack, &self.anchors, layer) else {
-                continue;
-            };
-            self.hair_depth
-                .entry(layer.name.clone())
-                .and_modify(|guide| guide.behind = Some(behind.clone()))
-                .or_insert_with(|| super::hair_depth::Guide::hanging(behind));
-        }
     }
 
     /// Sample the fitted keyforms within the single-image rig's playback
@@ -578,15 +566,6 @@ impl Rig {
             let dx = (turn.cos() - 1.) * x * depth + shift * (1. - depth);
             section * depth + dvec2(dx, 0.)
         }
-    }
-
-    /// The front hair that hangs behind the head, by the piece it belongs to.
-    pub(super) fn cut_hair(&self) -> Vec<(HairPiece, &Behind)> {
-        let cut = |layer: &Layer| {
-            let behind = self.hair_depth.get(&layer.name)?.behind.as_ref()?;
-            Some((HairPiece::of(layer)?, behind))
-        };
-        self.stack.layers.iter().filter_map(cut).collect()
     }
 
     fn turned_ear(&self, ear: &Rect, yaw: f64, pitch: f64) -> glam::DAffine2 {
@@ -956,12 +935,6 @@ fn aligned<'a>(
     })
 }
 
-struct Lift {
-    run: f64,
-    height: f64,
-    slope: f64,
-}
-
 struct Builder<'a> {
     rig: &'a Rig,
     a: &'a Anchors,
@@ -977,9 +950,6 @@ impl<'a> Builder<'a> {
     }
 
     fn part_mesh(layer: &Layer, detail: Detail, face_height: f64) -> PartMesh {
-        if layer.tag == "hair-shadow" {
-            return cut_mesh(layer);
-        }
         if matches!(layer.tag.as_str(), "eyebrow-l" | "eyebrow-r")
             && let Some(mesh) = super::parts::brow_mesh(layer)
         {
@@ -1258,7 +1228,7 @@ impl<'a> Builder<'a> {
         };
         let skin = skin.iter_mut().filter_map(|node| match node {
             Node::Part(part) => Some(part),
-            Node::Group(_) | Node::Sensor(_) => None,
+            Node::Group(_) => None,
         });
         for part in members.iter_mut().chain(skin.filter(nearby)) {
             gaze.bind_lid(part, &drivers, &lids.open);
@@ -1590,100 +1560,115 @@ impl<'a> Builder<'a> {
         out
     }
 
-    fn hair_groups(&mut self) -> Vec<Node<'a>> {
-        let layers: Vec<_> = self
-            .stack
-            .layers
-            .iter()
-            .filter_map(|layer| {
-                let piece = HairPiece::of(layer)?;
-                self.claimed.insert(&layer.name).then_some((piece, layer))
-            })
+    /// Each layer of hair, which turns with the head, and the strands, which
+    /// also swing.
+    fn hair(&mut self) -> Vec<Part<'a>> {
+        let layers = self.stack.layers.iter();
+        let layers: Vec<_> = layers
+            .filter_map(|layer| Some((layer, HairPiece::of(layer)?)))
             .collect();
-        let height = self.a.face.h();
-        let meshes = par::map(&layers, |(_, layer)| {
-            Self::part_mesh(layer, Detail::Hair, height)
-        });
-        let mut pieces = BTreeMap::<HairPiece, Vec<_>>::new();
-        for ((piece, layer), mesh) in layers.into_iter().zip(meshes) {
-            pieces
-                .entry(piece)
-                .or_default()
-                .push(Part::new(layer, mesh));
+        for (layer, _) in &layers {
+            self.claimed.insert(&layer.name);
         }
-        HairPiece::ALL
-            .into_iter()
-            .filter_map(|piece| Some(self.hair(piece, pieces.remove(&piece)?).into()))
-            .collect()
+        let has = |piece| layers.iter().any(|(_, own)| *own == piece);
+        let rear = if !has(HairPiece::Back) && has(HairPiece::Ponytail) {
+            HairPiece::Ponytail
+        } else {
+            HairPiece::Back
+        };
+        let front = layers
+            .iter()
+            .filter(|(layer, piece)| *piece == HairPiece::Front && !layer.tag.contains("shadow"));
+        let front: Vec<_> = front.map(|(layer, _)| *layer).collect();
+        let gap = cheek_locks(&front, self.a);
+        let tilts = self.tilts();
+        par::map(&layers, |&(layer, piece)| {
+            let strands = &mut self.rig.strands.iter();
+            let strand = strands.find(|strand| strand.parts.contains(&layer.name));
+            let fill = self.rig.fill.as_ref().filter(|_| layer.name == hair::FILL);
+            let follow = |piece| {
+                let gap = gap.filter(|_| piece == HairPiece::Front);
+                self.hair_follow(piece, move |p| {
+                    gap.map_or(0.0, |(from, to)| smoothstep((p.y - from) / (to - from)))
+                })
+            };
+            let (fore, rear) = if piece.front() {
+                (piece, rear)
+            } else {
+                (HairPiece::Front, piece)
+            };
+            let mut turn = match (strand, fill) {
+                (None, None) => follow(piece),
+                (Some(strand), _) if strand.ends == [0.0; 2] => follow(fore),
+                (Some(strand), _) if strand.ends == [1.0; 2] => follow(rear),
+                (Some(strand), _) => {
+                    let strand = strand.clone();
+                    mixed(follow(fore), follow(rear), move |p| strand.rear(p))
+                }
+                (None, Some(fill)) => {
+                    let fill = Arc::clone(fill);
+                    mixed(follow(fore), follow(rear), move |p| fill.rear(p))
+                }
+            };
+            if let Some(map) = self.rig.hair_depth.get(layer.source()) {
+                turn = self.at_depth(map, turn);
+            }
+            let cells = layer.place[2].max(layer.place[3]) / (HAIR_CELL * self.a.face.w());
+            let mesh = strand.and_then(|strand| strand.mesh(layer));
+            let mesh = mesh.unwrap_or_else(|| painted_grid(layer, cells.ceil().max(1.0) as usize));
+            let sway = |layer: &str| {
+                let held = self.rig.hair_sway.get(layer);
+                held.map(|map| Arc::new(|p| map.share(p)) as hair::Share<'a>)
+            };
+            let swings = if let Some(fill) = fill {
+                fill.deforms(&tilts, sway, &mesh.verts)
+            } else {
+                let swing = strand.and_then(|strand| strand.swing.as_ref());
+                let share = sway(layer.source());
+                swing.map_or_else(Vec::new, |swing| swing.deforms(&tilts, share.as_ref()))
+            };
+            let mut part = Part::new(layer, mesh);
+            part.deforms.push(turn);
+            part.deforms.extend(swings);
+            part
+        })
     }
 
-    fn hair(&self, piece: HairPiece, members: Vec<Part<'a>>) -> Group<'a> {
-        let front = piece.front();
-        let name = piece.label();
-        let cells = if front { (32, 36) } else { (24, 36) };
-        let layers = members.iter().map(|part| part.layer);
-        let hanging: Vec<&Layer> = layers.filter(|l| !l.tag.contains("shadow")).collect();
-        let (rig, a) = (self.rig, self.a);
-        let paint = coverage(&hanging);
-        let gap = if piece == HairPiece::Front {
-            cheek_locks(&paint, a)
-        } else {
-            None
+    /// How the head tilts by itself and with the body.
+    fn tilts(&self) -> [hair::Tilt<'a>; 2] {
+        let (rig, tuning) = (self.rig, self.tuning);
+        let head = self.head_roll();
+        let lean = Lean {
+            roll: tuning.body_roll_degrees,
+            ..Lean::default()
         };
-        let held =
-            move |p: DVec2| gap.map_or(0.0, |(from, to)| smoothstep((p.y - from) / (to - from)));
-        let follow = self.hair_follow(piece, held);
-        let guided = hanging.iter().any(|l| rig.hair_depth.contains_key(&l.name));
-        let (mut children, mut turns) = if guided {
-            // Members can share a spring chain, but two overlapping pieces
-            // may sit at different depths at the same canvas coordinate.
-            let (mut under, members): (Vec<_>, Vec<_>) = members
-                .into_iter()
-                .partition(|member| member.layer.continued().is_some());
-            let by_depth = |member: Part<'a>| {
-                let own = |part: &mut Part<'_>| part.layer.continued() == Some(&member.layer.name);
-                let below = under.extract_if(.., own).collect();
-                self.by_depth(member, below, follow.clone(), cells).into()
-            };
-            (members.into_iter().map(by_depth).collect(), Vec::new())
-        } else {
-            (nodes(members), vec![follow])
-        };
-        if hanging.is_empty() {
-            return Group::new(format!("{name} Follow"), turns, cells, children);
+        [
+            hair::Tilt {
+                param: HEAD_ROLL,
+                pose: Arc::new(move |p| head(p, 1.0)),
+            },
+            hair::Tilt {
+                param: BODY_ROLL,
+                pose: Arc::new(move |p| rig.body.posed(&[p], lean, Role::Head)[0]),
+            },
+        ]
+    }
+
+    /// Where a tilt by `share` of the largest takes each place of the head
+    /// and the hair that hangs from it.
+    fn head_roll(&self) -> impl Fn(DVec2, f64) -> DVec2 + Send + Sync + 'a + use<'a> {
+        let (a, tuning, chin) = (self.a, self.tuning, self.rig.chin());
+        let pivot = self
+            .rig
+            .neck_bend()
+            .map_or(chin, |(top, root)| dvec2(chin.x, f64::midpoint(top, root)));
+        let rests = super::hair_backing::rests_on_body(self.stack, a);
+        let reach = if rests { 0.6 } else { 1.3 } * a.face.h();
+        let hold = tuning.hair_roll_hold / 100.0;
+        move |p, share| {
+            let degrees = share * tuning.roll_degrees;
+            fields::head_roll(p, pivot, chin.y, reach, degrees, hold)
         }
-        // A cheek lock has no painted connection to the fringe. A spring
-        // running down from the crown swings it off the jaw in motion, and
-        // hair that was cut along the jaw swings over it.
-        let mut cut = rig.cut_hair();
-        cut.retain(|(own, _)| *own == piece);
-        let free = |deform: Deform<'a>| {
-            let cut = cut.clone();
-            Deform::new(deform.axes, move |points, v| {
-                let mut moved = (deform.field)(points, v);
-                for (q, &p) in moved.iter_mut().zip(points) {
-                    let down = (a.roll.to_aligned(p).y - a.eye_y) / a.ry;
-                    let caught = cut.iter().map(|(_, cut)| cut.still(p));
-                    let caught = caught.fold(0.0, f64::max);
-                    let free = smoothstep((down + 0.52) / 0.30) * (1.0 - held(p)) * (1.0 - caught);
-                    *q = p.lerp(*q, free);
-                }
-                moved
-            })
-        };
-        let (sensor, lift) = self.lift(piece);
-        let lift = free(lift);
-        if let Some(strands) = self.strands(piece, &hanging, paint) {
-            let cells = (cells.0.max(strands.cells.0), cells.1.max(strands.cells.1));
-            let name = format!("{name} Strands");
-            let turns = strands.turns.into_iter().map(free).collect::<Vec<_>>();
-            children = vec![Group::new(name, turns, cells, children).into()];
-            children.extend(strands.sensors.into_iter().map(Node::from));
-        }
-        children.push(sensor.into());
-        let name = format!("{name} Follow");
-        turns.push(lift);
-        Group::new(name, turns, cells, children)
     }
 
     /// How a sheet of hair turns with the head. `held` hair rides the skin.
@@ -1697,22 +1682,11 @@ impl<'a> Builder<'a> {
         Deform::aligned(a.roll, turn_axes(), move |points, v| {
             let (yaw, pitch) = rig.angles(v);
             let dome = rig.hair_surface(yaw, pitch);
-            let scalp = rig.scalp();
             let far = a
                 .ears
                 .values()
                 .find(|ear| piece == HairPiece::Back && (ear.cx() - a.axis) * yaw > 0.0)
                 .map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)));
-            // Front hair that hangs behind an ear was cut along it. Nothing
-            // is painted where the two would part, so it stays with the ear.
-            let cut: Vec<_> = rig.cut_hair().into_iter().map(|(_, cut)| cut).collect();
-            let ears: Vec<_> = if piece == HairPiece::Back && !cut.is_empty() {
-                let ears = a.ears.values();
-                ears.map(|ear| (ear, rig.turned_ear(ear, yaw, pitch)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
             let away = |ear: &Rect, p: DVec2| {
                 let out = p - p.clamp(dvec2(ear.x0, ear.y0), dvec2(ear.x1, ear.y1));
                 (out / dvec2(a.rx, a.ry)).length()
@@ -1755,23 +1729,10 @@ impl<'a> Builder<'a> {
                 // A cutout in the rear hair must recede behind the same ear.
                 // Spread the ear's retreat across the hidden cheek.
                 // A narrow transition inverts the rear mesh on a nod.
-                let mut moved = far.as_ref().map_or(moved, |(ear, frame)| {
+                let moved = far.as_ref().map_or(moved, |(ear, frame)| {
                     let hold = smoothstep(1.0 - away(ear, p) / 0.75);
                     moved.lerp(frame.transform_point2(p), hold)
                 });
-                for (ear, frame) in &ears {
-                    let hold = smoothstep(1.0 - away(ear, p) / 0.4);
-                    if hold > 0.0 {
-                        let p = a.roll.to_canvas(p);
-                        let share = cut.iter().map(|cut| cut.at(p)).fold(0.0, f64::max);
-                        moved = moved.lerp(frame.transform_point2(points[i]), hold * share);
-                    }
-                }
-                let hold = cut.iter().map(|cut| cut.hold(a, a.roll.to_canvas(p)));
-                let hold = hold.fold(0.0, f64::max);
-                if hold > 0.0 {
-                    moved = moved.lerp(p + scalp(p, yaw, pitch), hold);
-                }
                 // Hair lying on the body stays there.
                 let lying = rig
                     .hair_rest
@@ -1781,179 +1742,16 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// Turns one layer and what carries it on `below` by its depth map, and
-    /// by `follow` where the map leaves it open.
-    fn by_depth(
-        &self,
-        member: Part<'a>,
-        below: Vec<Part<'a>>,
-        follow: Deform<'a>,
-        cells: (usize, usize),
-    ) -> Group<'a> {
+    /// `follow` with the depths a map gives a layer.
+    fn at_depth(&self, map: &'a super::hair_depth::Guide, follow: Deform<'a>) -> Deform<'a> {
         let (rig, a) = (self.rig, self.a);
-        let layer = member.layer;
-        let mut turn = follow.clone();
-        let mut resolution = cells;
-        if let Some(map) = rig.hair_depth.get(&layer.name) {
-            let step = |length: f64| {
-                (length / a.rx * super::hair_depth::Guide::CELLS_PER_RADIUS)
-                    .ceil()
-                    .clamp(12., 144.) as usize
-            };
-            resolution = (step(layer.place[2]), step(layer.place[3]));
-            let rear = self.hair_follow(HairPiece::Back, |_| 0.0);
-            turn = Deform::new(turn_axes(), move |points, v| {
-                let (yaw, pitch) = rig.angles(v);
-                let pole = dvec2(a.axis, a.eye_y);
-                let shift = rig.hair_surface(yaw, pitch)(pole);
-                let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
-                let open = (follow.field)(points, v);
-                let hanging = || (rear.field)(points, v);
-                map.project(points, open, hanging, front, resolution.0)
-            });
-        }
-        Group::new(
-            format!("{} Depth", layer.name),
-            [turn],
-            resolution,
-            nodes(below.into_iter().chain([member]).collect()),
-        )
-    }
-
-    fn strands(
-        &self,
-        piece: HairPiece,
-        hanging: &[&Layer],
-        paint: Vec<DVec2>,
-    ) -> Option<Strands<'a>> {
-        let front = piece.front();
-        let name = piece.label();
-        let a = self.a;
-        let roll = a.roll;
-        let top = a.face.y0 - LIFT_SENSOR * a.rx;
-        let step = 0.5 * a.rx;
-        let paint: Vec<DVec2> = paint.into_iter().map(|p| roll.to_aligned(p)).collect();
-        let strands = sheet::layout(&paint, top, step, a.chin_y, self.rig.hair_unit, front);
-        let bounds = Rect::union_all(hanging.iter().map(|layer| layer.bbox(SOLID)))?;
-        if strands.is_empty() {
-            return None;
-        }
-        let blend = Arc::new(Blend::new(&paint, &strands, step));
-        let shares = blend.weights(&paint);
-        let key = piece.key();
-        let (mut sensors, mut turns) = (Vec::new(), Vec::new());
-        for (k, strand) in strands.iter().enumerate() {
-            let mut bends = Vec::new();
-            for (j, limit) in strand::limits(strand.links(), front, sheet::LIMIT)
-                .into_iter()
-                .enumerate()
-            {
-                let limit = limit / 180.0;
-                let reach = sheet::reach(&paint, &shares, &strands, k, j);
-                let id = format!("{key}_strand_{}_bend_{}", k + 1, j + 1);
-                let bend = param(id, -limit, limit, 0.0);
-                let (share, own) = (Arc::clone(&blend), strand.clone());
-                let axis = [Axis::new(&bend, sheet::keys(limit, reach))];
-                turns.push(Deform::aligned(roll, axis, move |points, v| {
-                    let weights = share.weights(points);
-                    let turn = |(i, &p): (usize, &DVec2)| {
-                        p + weights[(i, k)] * sheet::turn(p, &own, j, PI * v[0])
-                    };
-                    points.iter().enumerate().map(turn).collect()
-                }));
-                turns.push(self.depth_bend(&strand.joints, j, &bend, &blend, k));
-                bends.push(bend);
-            }
-            sensors.push(Sensor {
-                name: format!("{name} Strand {}", k + 1),
-                joints: strand.joints.iter().map(|&p| roll.to_canvas(p)).collect(),
-                bends,
-                layer: piece,
-                reach: 0.0,
-                lift: false,
-            });
-        }
-        let gaps = strands.windows(2).map(|pair| pair[1].x - pair[0].x);
-        let gap = gaps.reduce(f64::min).unwrap_or_else(|| bounds.w());
-        let links = strands.iter().flat_map(|strand| strand.joints.windows(2));
-        let shortest = links.map(|pair| pair[1].y - pair[0].y);
-        let link = shortest.fold(f64::INFINITY, f64::min).max(step / 2.0);
-        let count = |length: f64, unit: f64| (STRAND_CELLS * length / unit).ceil() as usize;
-        Some(Strands {
-            sensors,
-            turns,
-            cells: (count(bounds.w(), gap), count(bounds.h(), link)),
+        Deform::new(turn_axes(), move |points, v| {
+            let (yaw, pitch) = rig.angles(v);
+            let pole = dvec2(a.axis, a.eye_y);
+            let shift = rig.hair_surface(yaw, pitch)(pole);
+            let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
+            map.project(points, |points| (follow.field)(points, v), front)
         })
-    }
-
-    fn depth_bend(
-        &self,
-        joints: &[DVec2],
-        link: usize,
-        bend: &Param,
-        blend: &Arc<Blend>,
-        strand: usize,
-    ) -> Deform<'a> {
-        let depth = motion_response::depth_param(bend, joints.len() - 1);
-        let mut arc = vec![0.0];
-        for pair in joints.windows(2) {
-            arc.push(arc[arc.len() - 1] + pair[0].distance(pair[1]));
-        }
-        let length = joints[link].distance(joints[link + 1]);
-        let direction = (joints[link + 1] - joints[link]) / length;
-        let (start, end) = (arc[link], arc[arc.len() - 1]);
-        let centre = dvec2(self.a.axis, self.a.eye_y);
-        let distance = (5.0 * self.a.rx).max(2.0 * end);
-        let rows: Vec<f64> = joints.iter().map(|p| p.y).collect();
-        let axis = [Axis::new(&depth, [depth.min, 0.0, depth.max])];
-        let blend = Arc::clone(blend);
-        Deform::aligned(self.a.roll, axis, move |points, v| {
-            let (sin, cos) = (PI * v[0]).sin_cos();
-            let weights = blend.weights(points);
-            let project = |(i, &p): (usize, &DVec2)| {
-                let arm = (interp(p.y, &rows, &arc) - start).clamp(0.0, end - start);
-                let arm = arm * smoothstep(arm / (0.5 * length));
-                let z = arm * sin;
-                let shorten = arm * (cos - 1.0) * direction;
-                let shift = shorten + (p + shorten - centre) * (z / (distance - z));
-                p + weights[(i, strand)] * shift
-            };
-            points.iter().enumerate().map(project).collect()
-        })
-    }
-
-    fn lift(&self, layer: HairPiece) -> (Sensor, Deform<'a>) {
-        let (rx, top) = (self.a.rx, self.a.face.y0 - LIFT_SENSOR * self.a.rx);
-        let root = self.a.roll.to_canvas(dvec2(self.a.axis, top));
-        let limit = strand::LIFT_LIMIT;
-        let param = param(format!("{}_lift", layer.key()), -limit, limit, 0.0);
-        let shape = if layer.front() {
-            Lift {
-                run: 1.36,
-                height: 0.094,
-                slope: 0.018,
-            }
-        } else {
-            Lift {
-                run: 1.56,
-                height: 0.0,
-                slope: 0.016,
-            }
-        };
-        let deform = self.aligned([Axis::new(&param, [-limit, 0.0, limit])], move |p, v| {
-            let (d, run) = (p.y - top, shape.run * rx);
-            let amount = shape.height * rx * smoothstep(d / run) + shape.slope * (d - run).max(0.0);
-            dvec2(p.x, p.y - amount * v[0] / limit)
-        });
-        let sensor = Sensor {
-            name: format!("{} Lift", layer.label()),
-            joints: vec![root, root + dvec2(LIFT_SENSOR_LENGTH, 0.0)],
-            bends: vec![param],
-            layer,
-            reach: 1.0,
-            lift: true,
-        };
-        (sensor, deform)
     }
 
     fn headback(&mut self) -> Option<Group<'a>> {
@@ -1971,7 +1769,7 @@ impl<'a> Builder<'a> {
     fn head(&mut self) -> Result<Group<'a>> {
         let mut children: Vec<Node<'a>> = Vec::new();
         children.extend(self.headback().map(Node::from));
-        children.extend(self.hair_groups());
+        children.extend(self.hair().into_iter().map(Node::from));
         children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();
         let features = self.features(&mut face.children)?;
@@ -1985,35 +1783,33 @@ impl<'a> Builder<'a> {
                 let hair = fields::hair(a, p, yaw, pitch, true, t);
                 hair + (fields::face(a, p, yaw, pitch, t) - hair) * t.headwear_follow
             });
-            let mapped = |part: &Part| self.rig.hair_depth.contains_key(&part.layer.name);
-            let group = if headwear.iter().any(mapped) {
-                let by_depth = |part| self.by_depth(part, vec![], turned.clone(), (8, 10)).into();
-                let layers = headwear.into_iter().map(by_depth).collect();
-                Group::new("Headwear", Vec::new(), (8, 10), layers)
-            } else {
-                Group::new("Headwear", [turned], (8, 10), nodes(headwear))
+            let turn = |mut part: Part<'a>| {
+                let map = self.rig.hair_depth.get(&part.layer.name);
+                part.deforms.push(
+                    map.map_or_else(|| turned.clone(), |map| self.at_depth(map, turned.clone())),
+                );
+                part.into()
             };
+            let group = Group::new(
+                "Headwear",
+                Vec::new(),
+                (8, 10),
+                headwear.into_iter().map(turn).collect(),
+            );
             children.push(group.into());
         }
         let placed = self.turned(|rig, p, yaw, pitch| {
             fields::head_placement(&rig.anchors, p, yaw, pitch, &rig.tuning)
                 + rig.seat(p, yaw, pitch)
         });
-        let (a, tuning, chin) = (self.a, self.tuning, self.rig.chin());
+        let chin = self.rig.chin();
         let mut head = Group::new("Head", [placed], (4, 5), children);
         if self.rig.track.is_none() {
             head.guide_rows.push(chin.y);
         }
-        let pivot = self
-            .rig
-            .neck_bend()
-            .map_or(chin, |(top, root)| dvec2(chin.x, f64::midpoint(top, root)));
-        let rests = super::hair_backing::rests_on_body(self.stack, a);
-        let reach = if rests { 0.6 } else { 1.3 } * a.face.h();
-        let hold = tuning.hair_roll_hold / 100.0;
+        let roll = self.head_roll();
         let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
-            let degrees = v[0] / 30.0 * tuning.roll_degrees;
-            fields::head_roll(p, pivot, chin.y, reach, degrees, hold)
+            roll(p, v[0] / 30.0)
         });
         // No mesh cell above the jaw should interpolate the hanging
         // hair's resistance to rotation into the face.
@@ -2192,12 +1988,6 @@ impl<'a> Builder<'a> {
     }
 }
 
-struct Strands<'a> {
-    sensors: Vec<Sensor>,
-    turns: Vec<Deform<'a>>,
-    cells: (usize, usize),
-}
-
 /// Give each split arm piece's copies the piece's own mesh, so the three
 /// deform as one.
 fn share_meshes(parts: &mut [Part<'_>]) {
@@ -2220,12 +2010,12 @@ fn nodes(parts: Vec<Part<'_>>) -> Vec<Node<'_>> {
 
 fn split_at_height(node: &mut Node<'_>, height: f64) -> bool {
     match node {
-        Node::Sensor(_) => false,
         Node::Part(part) => {
             let shown = Some(part.layer).filter(|layer| layer.opacity != 0.0);
             let bounds = shown.and_then(|layer| layer.bbox(COVER));
             let below = bounds.is_some_and(|bounds| bounds.y1 > height);
-            if below {
+            // A strand keeps the rows it bends in.
+            if below && HairPiece::of(part.layer).is_none() {
                 part.mesh = split_at_row(&part.mesh, height);
             }
             below
@@ -2242,46 +2032,29 @@ fn split_at_height(node: &mut Node<'_>, height: f64) -> bool {
 }
 
 // Some front hair sheets include isolated sideburns under the ears.
-// Look for a clear gap across the entire sheet in the row-major coverage.
-fn cheek_locks(paint: &[DVec2], a: &Anchors) -> Option<(f64, f64)> {
-    let end = paint
-        .windows(2)
-        .rposition(|row| row[1].y - row[0].y > (0.06 * a.ry).max(1.0))?;
-    let on_cheek = |&p: &DVec2| {
+// Look for a clear gap across all of the front hair.
+fn cheek_locks(layers: &[&Layer], a: &Anchors) -> Option<(f64, f64)> {
+    let rows = |layer: &Layer| {
+        let painted = layer.alpha.map(|&alpha| alpha >= 0.5).any_row();
+        let rows = (0..painted.len()).filter(|&y| painted[y]);
+        let height = |y: usize| layer.to_canvas(dvec2(0.0, y as f64 + 0.5)).y;
+        rows.map(height).collect::<Vec<_>>()
+    };
+    let mut rows: Vec<f64> = layers.iter().flat_map(|layer| rows(layer)).collect();
+    rows.sort_by(f64::total_cmp);
+    let wide = (0.06 * a.ry).max(1.0);
+    let end = rows.windows(2).rposition(|row| row[1] - row[0] > wide)?;
+    let (from, to) = (rows[end], rows[end + 1]);
+    let on_cheek = |p: DVec2| {
         let p = a.roll.to_aligned(p);
         let side = (p.x - a.axis).abs() / a.rx;
         (a.eye_y..a.chin_y).contains(&p.y) && (0.4..1.2).contains(&side)
     };
-    paint[end + 1..]
-        .iter()
+    let below = layers.iter().flat_map(|layer| layer.solid_points(0.5));
+    below
+        .filter(|p| p.y > f64::midpoint(from, to))
         .all(on_cheek)
-        .then(|| (paint[end].y, paint[end + 1].y))
-}
-
-fn coverage(layers: &[&Layer]) -> Vec<DVec2> {
-    let grids = layers.iter().map(|layer| strand::outline_alpha(layer));
-    let grids: Vec<_> = grids
-        .map(|(alpha, origin)| {
-            let end = origin + dvec2(alpha.w() as f64, alpha.h() as f64);
-            (alpha, Rect::new(origin.x, origin.y, end.x, end.y))
-        })
-        .collect();
-    let Some(frame) = Rect::union_all(grids.iter().map(|(_, bounds)| Some(*bounds))) else {
-        return Vec::new();
-    };
-    let mut covered = Mask::new(frame.h() as usize, frame.w() as usize, false);
-    for (alpha, bounds) in &grids {
-        let top = (bounds.y0 - frame.y0) as usize;
-        let left = (bounds.x0 - frame.x0) as usize;
-        for (y, x, &alpha) in alpha.cells() {
-            covered[(top + y, left + x)] |= alpha >= 0.5;
-        }
-    }
-    let corner = dvec2(frame.x0, frame.y0);
-    let points = covered.points().into_iter();
-    points
-        .map(|(y, x)| dvec2(x as f64, y as f64) + 0.5 + corner)
-        .collect()
+        .then_some((from, to))
 }
 
 fn masks(model: &mut Model, stack: &Stack) -> Result<()> {
@@ -2355,11 +2128,35 @@ fn build_meshes(rig: &Rig) -> Result<Model> {
     let mut model = flatten(&body, stack)?;
     model.welds = welds;
     compact::compact_parts(&mut model, stack);
-    if model.sensors.iter().any(|(_, sensor)| !sensor.lift) {
-        model.params.push(motion_response::ROOT_Z);
-    }
     masks(&mut model, stack)?;
     Ok(model)
+}
+
+fn install_springs(doc: &mut ClmStructure, model: &Model, rig: &Rig) -> Result<()> {
+    let mut followed = hair::Followed::new();
+    for strand in &rig.strands {
+        let Some(swing) = &strand.swing else { continue };
+        let mut parts = Vec::new();
+        for (at, node) in model.nodes.iter().enumerate() {
+            if let NodeKind::Part(part) = &node.kind
+                && strand.parts.contains(&node.name)
+            {
+                let verts = part.mesh.verts.iter();
+                let verts = verts.map(|&p| super::tree::to_canvas(p, rig.stack.world));
+                parts.push((at, verts.collect(), node.parent));
+            }
+        }
+        let parent = parts.first().and_then(|(.., parent)| *parent);
+        let parent = parent.map(|parent| doc.nodes[parent].id.clone());
+        let parts: Vec<_> = parts
+            .into_iter()
+            .map(|(at, verts, _)| (at, verts))
+            .collect();
+        if let Some(parent) = parent {
+            swing.install(doc, &parent, &parts, &mut followed)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn document(rig: &Rig) -> Result<ClmFile> {
@@ -2385,7 +2182,7 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
         fit.shade(&mut model, stack, &mut textures)?;
     }
     let mut doc = model.structure()?;
-    motion_response::install(&mut doc, &model, stack, rig.figure.h() / HEIGHT_M)?;
+    install_springs(&mut doc, &model, rig)?;
     let file = clm::file(doc, textures)?;
     timing.stage("model encoding");
     Ok(file)
@@ -2561,8 +2358,8 @@ mod tests {
 
     #[test]
     fn a_fitted_turn_carries_the_parting_through_to_the_fringe_without_a_kink() {
+        use crate::rig::fixture::Points;
         use crate::rig::head_fit::tests::{rest, views};
-        use crate::rig::material::bind;
         use crate::rigmeasure::{geometry, mesh};
 
         let mut stack = character();
@@ -2573,22 +2370,19 @@ mod tests {
         let poses = views(&rig.anchors, &marks, &rig.tuning);
         rig.track = crate::rig::head_track::track(&rig.anchors, &marks, &poses, None, &rig.tuning);
         let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
-        let front = NodeId::new("front-hair").unwrap();
-        let rest = geometry(&model, &[], [&front]).unwrap();
-        let tris = mesh(&model, &front).unwrap().tris;
         let yaw = ParamId::new("head_yaw").unwrap();
         let pitch = ParamId::new("head_pitch").unwrap();
         let centre = (0..=12).map(|i| dvec2(0., 175. - f64::from(i) * 8.));
         let points: Vec<_> = centre.chain([dvec2(-45., 95.), dvec2(45., 95.)]).collect();
-        let strand = bind(&rest[&front], &tris, &points);
+        let hair = Points::on(&model, "front-hair", &points).unwrap();
+        let mut pieces = model.nodes_in_order();
+        pieces.retain(|id| id.as_str().starts_with("front-hair"));
+        assert!(pieces.len() > 2);
+        let rest = geometry(&model, &[], &pieces).unwrap();
         for sign in [-1., 1.] {
-            let pose = geometry(&model, &[(&yaw, sign * 30.)], [&front]).unwrap();
-            let dx: Vec<_> = strand
-                .evaluate(&pose[&front])
-                .into_iter()
-                .zip(&points)
-                .map(|(p, start)| sign * (p.unwrap().x - start.x))
-                .collect();
+            let turned = hair.posed(&model, &[(&yaw, sign * 30.)]).unwrap();
+            let turned = turned.iter().zip(&points);
+            let dx: Vec<_> = turned.map(|(p, q)| sign * (p.x - q.x)).collect();
             // The parting turns with the fringe. The front projects past
             // the temples, and hanging lengths retain their depth.
             assert!(dx[0] > 0.4 * dx[10] && dx[10] > dx[0] + 2., "{dx:?}");
@@ -2599,11 +2393,12 @@ mod tests {
                 assert!(kink < 1.2, "{dx:?}");
             }
             for nod in [-30., 30.] {
-                let pose =
-                    geometry(&model, &[(&yaw, sign * 30.), (&pitch, nod)], [&front]).unwrap();
-                for &[i, j, k] in &tris {
-                    let area = |p: &[DVec2]| (p[j] - p[i]).perp_dot(p[k] - p[i]);
-                    assert!(area(&pose[&front]) * area(&rest[&front]) > 0.);
+                let pose = geometry(&model, &[(&yaw, sign * 30.), (&pitch, nod)], &pieces).unwrap();
+                for id in &pieces {
+                    for [i, j, k] in mesh(&model, id).unwrap().tris {
+                        let area = |p: &[DVec2]| (p[j] - p[i]).perp_dot(p[k] - p[i]);
+                        assert!(area(&pose[id]) * area(&rest[id]) > 0., "{id} {sign} {nod}");
+                    }
                 }
             }
         }
@@ -2628,169 +2423,8 @@ mod tests {
     }
 
     #[test]
-    fn hair_cut_along_an_ear_stays_with_it_as_the_head_turns() {
-        use crate::rig::material::bind;
-        use crate::rigmeasure::{geometry, mesh};
-
-        // The lock comes down behind the ear, in the front hair's layer.
-        let mut stack = portrait();
-        let lock = Rgba8::from_fn(130, 140, |y, x| match (y, x) {
-            (0..40, _) | (40..60 | 80..125, 116..140) | (60..80, 126..140) => [45, 30, 25, 255],
-            _ => [0; 4],
-        });
-        stack
-            .layers
-            .push(Layer::new("front hair", [80., 30., 140., 130.], lock));
-        let stack = Stack::new(stack.world, stack.layers);
-        let mut rig = Rig::new(&stack, None).unwrap();
-        rig.find_hanging_hair();
-        assert!(rig.hair_depth["front hair"].behind.is_some());
-        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
-        let parts = ["ears-l", "front-hair"].map(|id| NodeId::new(id).unwrap());
-        let rest = geometry(&model, &[], &parts).unwrap();
-        // Either side of the outline between them.
-        let probes = [dvec2(54., 98.), dvec2(58., 98.)];
-        let yaw = ParamId::new("head_yaw").unwrap();
-        for turn in [-30., 30.] {
-            let posed = geometry(&model, &[(&yaw, turn)], &parts).unwrap();
-            let at = [0, 1].map(|i| {
-                let id = &parts[i];
-                let track = bind(&rest[id], &mesh(&model, id).unwrap().tris, &probes[i..=i]);
-                track.evaluate(&posed[id])[0].unwrap()
-            });
-            let apart = at[1] - at[0] - (probes[1] - probes[0]);
-            // Without the ear's hold they part by almost 10.
-            assert!(apart.length() < 3.5, "{turn} {at:?}");
-            assert!(at[0].distance(probes[0]) > 1.0, "{turn} {at:?}");
-        }
-    }
-
-    /// A lock drawn over the face that ends where the jaw covers it.
-    fn cut_along_the_jaw() -> Stack {
-        let mut stack = portrait();
-        let lock = Rgba8::from_fn(130, 140, |y, x| {
-            let jaw = dvec2((x as f64 - 69.5) / 50., (y as f64 - 69.5) / 60.);
-            match (y, x) {
-                (0..40, _) => [45, 30, 25, 255],
-                (40..125, 80..140) if jaw.length() >= 1. => [45, 30, 25, 255],
-                _ => [0; 4],
-            }
-        });
-        stack
-            .layers
-            .push(Layer::new("front hair", [80., 30., 140., 130.], lock));
-        Stack::new(stack.world, stack.layers)
-    }
-
-    #[test]
-    fn hair_cut_along_the_jaw_stays_with_it_as_the_head_moves() {
-        use crate::rig::material::bind;
-        use crate::rigmeasure::{geometry, mesh};
-
-        let stack = cut_along_the_jaw();
-        let mut rig = Rig::new(&stack, None).unwrap();
-        rig.find_hanging_hair();
-        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
-        let parts = ["face", "front-hair"].map(|id| NodeId::new(id).unwrap());
-        let rest = geometry(&model, &[], &parts).unwrap();
-        // Either side of the outline between them.
-        for jaw in [dvec2(38., 62.), dvec2(32., 52.)] {
-            let probes = [jaw * 0.98, jaw * 1.02];
-            for (param, value) in [
-                ("head_yaw", -30.),
-                ("head_yaw", 30.),
-                ("head_pitch", -30.),
-                ("head_pitch", 30.),
-            ] {
-                let id = ParamId::new(param).unwrap();
-                let posed = geometry(&model, &[(&id, value)], &parts).unwrap();
-                let at = [0, 1].map(|i| {
-                    let part = &parts[i];
-                    let tris = mesh(&model, part).unwrap().tris;
-                    let track = bind(&rest[part], &tris, &probes[i..=i]);
-                    track.evaluate(&posed[part])[0].unwrap()
-                });
-                let apart = at[1] - at[0] - (probes[1] - probes[0]);
-                // Without the jaw's hold they slide by almost 9 on a turn and
-                // by over 7 on a nod.
-                assert!(apart.length() < 1.5, "{param} {value} {at:?}");
-                assert!(at[0].distance(probes[0]) > 1.0, "{param} {value} {at:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn hair_cut_along_the_jaw_does_not_swing_over_it() {
-        use crate::rig::hair_sway::install;
-        use crate::rig::material::bind;
-        use crate::rig::sway_map::Maps;
-        use crate::rigmeasure::{geometry, hair_responses, mesh};
-
-        let stack = cut_along_the_jaw();
-        let mut rig = Rig::new(&stack, None).unwrap();
-        rig.find_hanging_hair();
-        let file = document(&rig).unwrap();
-        let part = NodeId::new("front-hair").unwrap();
-        // On the jaw, and out at the other side of the lock.
-        let probes = [dvec2(38., 62.) * 1.02, dvec2(68., 50.)];
-        let swung = |maps: &Maps| {
-            let mut model = Loaded::from_clm_file(&file).unwrap();
-            install(&mut model, 1., 1., maps).unwrap();
-            let rest = geometry(&model, &[], [&part]).unwrap();
-            let track = bind(&rest[&part], &mesh(&model, &part).unwrap().tris, &probes);
-            let springs = hair_responses(&model);
-            let pose: Vec<_> = springs.iter().map(|(_, id, _)| (id, 1.)).collect();
-            let posed = geometry(&model, &pose, [&part]).unwrap();
-            let at = track.evaluate(&posed[&part]);
-            [0, 1].map(|i| at[i].unwrap().distance(probes[i]))
-        };
-        let free = swung(&Maps::default());
-        let held = swung(&Maps::resolve(&BTreeMap::new(), &rig, &file));
-        assert!(free[0] > 5.0 && held[0] < 0.5, "{free:?} {held:?}");
-        assert!(held[1] > 0.7 * free[1], "{free:?} {held:?}");
-    }
-
-    #[test]
-    fn hair_carried_on_out_of_sight_turns_with_its_lock() {
-        use crate::rig::layers::UNDER;
-        use crate::rig::material::bind;
-        use crate::rigmeasure::{geometry, mesh};
-
-        let mut stack = portrait();
-        let lock = Rgba8::from_fn(130, 140, |y, x| match (y, x) {
-            (0..40, _) | (40..125, 116..140) => [45, 30, 25, 255],
-            _ => [0; 4],
-        });
-        let mut under = solid(&format!("front hair{UNDER}"), [180., 130., 60., 60.]);
-        under.tag = "hair-shadow".into();
-        stack.layers.push(under);
-        stack
-            .layers
-            .push(Layer::new("front hair", [80., 30., 140., 130.], lock));
-        let stack = Stack::new(stack.world, stack.layers);
-        let mut rig = Rig::new(&stack, None).unwrap();
-        rig.find_hanging_hair();
-        assert!(rig.hair_depth.contains_key("front hair"));
-        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
-        let parts = ["front-hair", "front-hair-under"].map(|id| NodeId::new(id).unwrap());
-        let rest = geometry(&model, &[], &parts).unwrap();
-        let yaw = ParamId::new("head_yaw").unwrap();
-        let ends = [-30., 30.].map(|turn| {
-            let posed = geometry(&model, &[(&yaw, turn)], &parts).unwrap();
-            let [lock, under] = parts.each_ref().map(|id| {
-                let tris = mesh(&model, id).unwrap().tris;
-                bind(&rest[id], &tris, &[dvec2(55., 55.)]).evaluate(&posed[id])[0].unwrap()
-            });
-            assert!(lock.distance(under) < 0.3, "{lock} {under}");
-            lock
-        });
-        assert!(ends[0].distance(ends[1]) > 1.0, "{ends:?}");
-    }
-
-    #[test]
     fn back_hair_that_lies_on_the_body_stays_there_as_the_head_turns() {
-        use crate::rig::material::bind;
-        use crate::rigmeasure::{geometry, mesh};
+        use crate::rig::fixture::Points;
 
         let moved = |torso: Place| {
             let mut stack = portrait();
@@ -2804,108 +2438,16 @@ mod tests {
             let stack = Stack::new(stack.world, stack.layers);
             let rig = Rig::new(&stack, None).unwrap();
             let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
-            let hair = NodeId::new("back-hair").unwrap();
-            let rest = geometry(&model, &[], [&hair]).unwrap();
-            let probes = [dvec2(60., 60.), dvec2(60., -65.)];
-            let track = bind(&rest[&hair], &mesh(&model, &hair).unwrap().tris, &probes);
+            let probes = [dvec2(20., 60.), dvec2(20., -65.)];
+            let hair = Points::on(&model, "back-hair", &probes).unwrap();
             let yaw = ParamId::new("head_yaw").unwrap();
-            let posed = geometry(&model, &[(&yaw, 30.)], [&hair]).unwrap();
-            let at = track.evaluate(&posed[&hair]);
-            [0, 1].map(|i| at[i].unwrap().distance(probes[i]))
+            let at = hair.posed(&model, &[(&yaw, 30.)]).unwrap();
+            [0, 1].map(|i| at[i].distance(probes[i]))
         };
         let hidden = moved([60., 170., 180., 130.]);
         assert!(hidden[0] > 1.0 && hidden[1] < 0.2, "{hidden:?}");
         let clear = moved([110., 170., 80., 130.]);
         assert!(clear[1] > 1.0, "{clear:?}");
-    }
-
-    #[test]
-    fn single_hair_sheets_share_the_scalp_but_leave_the_fringe_free() {
-        use crate::rig::material::bind;
-        use crate::rigmeasure::{geometry, hair_responses, mesh};
-
-        let mut stack = character();
-        let front = stack.position("front hair").unwrap();
-        stack.layers[front] = solid("front hair", [90., 20., 120., 90.]);
-        let rig = Rig::new(&stack, None).unwrap();
-        let mut model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
-        crate::rig::hair_sway::install(&mut model, 1., 1., &Default::default()).unwrap();
-        let parts = ["face", "front-hair", "back-hair"].map(|id| NodeId::new(id).unwrap());
-        let rest = geometry(&model, &[], &parts).unwrap();
-        let probes = [dvec2(0., 145.), dvec2(-20., 97.), dvec2(20., 97.)];
-        let tracks = parts
-            .each_ref()
-            .map(|id| bind(&rest[id], &mesh(&model, id).unwrap().tris, &probes));
-        let hair = hair_responses(&model);
-        let [yaw, pitch, roll] =
-            ["head_yaw", "head_pitch", "head_roll"].map(|name| ParamId::new(name).unwrap());
-        for sign in [-1., 1.] {
-            let mut pose = vec![(&yaw, sign * 30.), (&pitch, 30.), (&roll, -sign * 30.)];
-            let still = geometry(&model, &pose, &parts).unwrap();
-            pose.extend(hair.iter().map(|(_, id, _)| (id, 0.5)));
-            let swing = geometry(&model, &pose, &parts).unwrap();
-            let head = tracks[0].evaluate(&swing[&parts[0]])[0].unwrap();
-            for i in 1..3 {
-                let root = tracks[i].evaluate(&swing[&parts[i]])[0].unwrap();
-                assert!(head.distance(root) < 1., "{i} {head} {root}");
-            }
-            let before = tracks[1].evaluate(&still[&parts[1]]);
-            let after = tracks[1].evaluate(&swing[&parts[1]]);
-            for i in [1, 2] {
-                assert!(before[i].unwrap().distance(after[i].unwrap()) > 1.);
-            }
-        }
-    }
-
-    #[test]
-    fn the_fringe_can_swing_without_lifting_isolated_sideburns_off_the_jaw() {
-        use crate::rig::material::bind;
-        use crate::rigmeasure::{geometry, mesh};
-
-        let mut stack = character();
-        let at = stack.position("front hair").unwrap();
-        let hair = Rgba8::from_fn(120, 120, |y, x| match (y, x) {
-            (0..70, _) | (100..120, 17..23 | 97..103) => [45, 30, 25, 255],
-            _ => [0; 4],
-        });
-        stack.layers[at] = Layer::new("front hair", [90., 20., 120., 120.], hair);
-        let rig = Rig::new(&stack, None).unwrap();
-        let mut model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
-        let part = NodeId::new("front-hair").unwrap();
-        let rest = geometry(&model, &[], [&part]).unwrap();
-        let probes = [dvec2(-40., 72.), dvec2(40., 72.), dvec2(0., 120.)];
-        let track = bind(&rest[&part], &mesh(&model, &part).unwrap().tris, &probes);
-        let [yaw, lift, bend] = ["head_yaw", "front_hair_lift", "front_hair_strand_1_bend_1"]
-            .map(|name| ParamId::new(name).unwrap());
-        for turn in [-30., 30.] {
-            let still = geometry(&model, &[(&yaw, turn)], [&part]).unwrap();
-            let pose = [(&yaw, turn), (&lift, 0.018), (&bend, 0.03)];
-            let swing = geometry(&model, &pose, [&part]).unwrap();
-            let before = track.evaluate(&still[&part]);
-            let after = track.evaluate(&swing[&part]);
-            let drift = |i: usize| before[i].unwrap().distance(after[i].unwrap());
-            assert!(
-                drift(0) < 1.0 && drift(1) < 1.0 && drift(2) > 2.0,
-                "{:?}",
-                [0, 1, 2].map(drift)
-            );
-        }
-
-        // The painted chain fit replaces the strand responses, but the
-        // cheek locks must stay planted even as the new springs settle.
-        crate::rig::hair_sway::install(&mut model, 1., 1., &Default::default()).unwrap();
-        let responses = crate::rigmeasure::hair_responses(&model);
-        let swing = responses
-            .iter()
-            .map(|(_, id, _)| (id, 0.5))
-            .collect::<Vec<_>>();
-        let moving = geometry(&model, &swing, [&part]).unwrap();
-        let moved = track.evaluate(&moving[&part]);
-        let drift = |i: usize| moved[i].unwrap().distance(probes[i]);
-        assert!(
-            drift(0) < 0.5 && drift(1) < 0.5 && drift(2) > 0.5,
-            "{moved:?}"
-        );
     }
 
     #[test]
@@ -3785,7 +3327,7 @@ mod tests {
         let parts = stack
             .layers
             .iter()
-            .map(|layer| Part::new(layer, cut_mesh(layer)));
+            .map(|layer| Part::new(layer, painted_grid(layer, 48)));
         let body = Group::new("Body", [], (1, 1), nodes(parts.collect()));
         let mut model = flatten(&body, &stack).unwrap();
         masks(&mut model, &stack).unwrap();
@@ -3819,7 +3361,7 @@ mod tests {
             let parts = stack
                 .layers
                 .iter()
-                .map(|layer| Part::new(layer, cut_mesh(layer)));
+                .map(|layer| Part::new(layer, painted_grid(layer, 48)));
             let body = Group::new("Body", [], (1, 1), nodes(parts.collect()));
             let mut model = flatten(&body, &stack).unwrap();
             assert_eq!(masks(&mut model, &stack).is_ok(), fine, "{source}");

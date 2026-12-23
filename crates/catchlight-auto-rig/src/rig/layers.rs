@@ -87,8 +87,8 @@ impl Rect {
 
 pub const SOLID: f64 = 0.35;
 
-/// Ends the name of a hidden part that carries a layer's paint on.
-pub const UNDER: &str = " under";
+/// Joins the name of a layer of hair and the number of a strand cut from it.
+pub const STRAND: &str = " strand ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HairPiece {
@@ -112,7 +112,7 @@ impl HairPiece {
 
     #[must_use]
     pub fn of(layer: &Layer) -> Option<Self> {
-        match layer.continued().unwrap_or(&layer.name) {
+        match layer.source() {
             "fringe" => Some(Self::Fringe),
             "ponytail" => Some(Self::Ponytail),
             "side-hair-l" => Some(Self::Left),
@@ -182,10 +182,11 @@ pub struct Layer {
 }
 
 impl Layer {
-    /// The layer whose paint this one carries on out of sight.
+    /// The name of the layer of hair this one was cut from, or its own.
     #[must_use]
-    pub fn continued(&self) -> Option<&str> {
-        self.name.strip_suffix(UNDER)
+    pub fn source(&self) -> &str {
+        let cut = self.name.split_once(STRAND);
+        cut.map_or(&self.name, |(source, _)| source)
     }
 
     #[must_use]
@@ -444,7 +445,6 @@ pub(crate) fn with_head_guide(
     }
     if let Some(a) = &anchors {
         super::hair_backing::fit(&mut stack, a);
-        super::hair_backing::carry_on(&mut stack, a);
     }
     let face_at = stack.position("face").unwrap_or(face_at);
     let face = &stack.layers[face_at];

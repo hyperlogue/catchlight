@@ -89,7 +89,7 @@ impl SeeThrough {
 
     pub(crate) fn character(&self, options: Options) -> Result<Character> {
         let (stack, picture, clothing) = self.prepared(options)?;
-        Ok(Character::from_stack(stack, picture, options.tune_hair)?.with_clothing(clothing))
+        Ok(Character::from_stack(stack, picture)?.with_clothing(clothing))
     }
 
     pub fn write_stack(&self, dir: &Path) -> Result<()> {

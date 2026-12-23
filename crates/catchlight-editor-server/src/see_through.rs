@@ -74,7 +74,6 @@ pub fn rig_see_through(
 }
 
 pub fn rig_layer_stack(
-    tune_hair: bool,
     attachments: &mut Attachments,
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
 ) -> Result<(ProjectModel, Vec<String>), EditorError> {
@@ -82,7 +81,6 @@ pub fn rig_layer_stack(
         &required_attachment(attachments, "layers")?,
         &attachments.take_family("texture").into_iter().collect(),
         &required_attachment(attachments, "drawing")?,
-        tune_hair,
     )
     .map_err(|error| refused(&error))?;
     rig_attachments(character, attachments, landmarker)
@@ -113,7 +111,6 @@ pub const fn rig_options(options: RigOptions) -> Options {
         blush: options.blush,
         hair_shadow: options.hair_shadow,
         clothing_shadows: options.clothing_shadows,
-        tune_hair: options.tune_hair,
     }
 }
 

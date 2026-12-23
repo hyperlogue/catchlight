@@ -56,7 +56,6 @@ fn held(record: &Record) -> BTreeMap<String, String> {
             options.clothing_shadows,
             default.clothing_shadows,
         ),
-        ("tune_hair", options.tune_hair, default.tune_hair),
     ] {
         if on != was {
             held.insert(name.to_owned(), on.to_string());
@@ -120,7 +119,6 @@ impl CharacterJobs<'_> {
                 (&mut options.blush, settings.blush),
                 (&mut options.hair_shadow, settings.hair_shadow),
                 (&mut options.clothing_shadows, settings.clothing_shadows),
-                (&mut options.tune_hair, settings.tune_hair),
             ] {
                 if let Some(on) = from {
                     *to = on;

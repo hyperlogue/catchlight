@@ -244,7 +244,6 @@ fn each_setting_is_kept_as_the_one_who_set_it() {
         blush: Some(false),
         hair_shadow: Some(true),
         clothing_shadows: Some(true),
-        tune_hair: Some(true),
         tuning_reset: true,
         tuning: vec![tuned(off)],
         ..JobSettings::default()

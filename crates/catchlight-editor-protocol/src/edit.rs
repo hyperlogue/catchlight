@@ -490,11 +490,7 @@ pub enum SessionSource {
     /// Supply `mouth:open` to fit speech. `mouth:closed` defaults to the mouth
     /// layer. Optional shapes include `half`, `round`, `wide`, `closed_happy`,
     /// `closed_sad`, `half_happy` and `half_sad`.
-    LayerStack {
-        /// Fit hair physics by default.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tune_hair: Option<bool>,
-    },
+    LayerStack {},
     /// Rigs the layers See-through split a drawing into: `psd`, or `info` with
     /// each layer as `texture:<name>`. The other pictures are optional. The
     /// separate mouth and blink pictures work as for `LayerStack`. The
@@ -519,8 +515,6 @@ pub struct RigOptions {
     pub hair_shadow: bool,
     /// Shade each garment where another overlaps it.
     pub clothing_shadows: bool,
-    /// Simulate the hair to keep its swing from folding the artwork.
-    pub tune_hair: bool,
 }
 
 /// A picture that gives a rigged character expressions it was not drawn with.

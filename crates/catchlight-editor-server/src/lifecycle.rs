@@ -141,12 +141,10 @@ impl Editor {
                 let name = (!manifest.name.is_empty()).then_some(manifest.name);
                 (model, name)
             }
-            Some(SessionSource::LayerStack { tune_hair }) => {
-                let (model, unused) = crate::see_through::rig_layer_stack(
-                    tune_hair.unwrap_or(true),
-                    attachments,
-                    || self.user_face_landmarker(),
-                )?;
+            Some(SessionSource::LayerStack {}) => {
+                let (model, unused) = crate::see_through::rig_layer_stack(attachments, || {
+                    self.user_face_landmarker()
+                })?;
                 warnings = unused;
                 files = model.files;
                 (model.model, None)

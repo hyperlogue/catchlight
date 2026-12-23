@@ -16,7 +16,7 @@ const SHARPEST: usize = 1024;
 pub const COVER: f64 = 0.02;
 const MARGIN: usize = 3;
 const SPOKES: usize = 16;
-pub(super) const HAIR_FILL: usize = 48;
+const HAIR_FILL: usize = 48;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PartMesh {
@@ -27,17 +27,16 @@ pub struct PartMesh {
 
 impl PartMesh {
     fn used(verts: &[DVec2], uvs: &[DVec2], tris: Vec<Triangle>) -> Self {
-        Self::indexed(verts, uvs, tris, &[]).0
+        Self::indexed(verts, uvs, tris).0
     }
 
     pub(super) fn indexed(
         verts: &[DVec2],
         uvs: &[DVec2],
         mut tris: Vec<Triangle>,
-        pins: &[usize],
     ) -> (Self, Vec<usize>) {
         let mut place = vec![usize::MAX; verts.len()];
-        for &i in tris.iter().flatten().chain(pins) {
+        for &i in tris.iter().flatten() {
             place[i] = 0;
         }
         let mut used = Vec::new();
@@ -453,11 +452,6 @@ pub(super) fn brow_mesh(layer: &Layer) -> Option<PartMesh> {
     Some(row_mesh(layer, &canvas, &xs, &[top, middle, bottom]))
 }
 
-#[must_use]
-pub fn cut_mesh(layer: &Layer) -> PartMesh {
-    painted_grid(layer, HAIR_FILL)
-}
-
 pub(super) fn painted_grid(layer: &Layer, cells: usize) -> PartMesh {
     let [x, y, w, h] = layer.place;
     let step = w.max(h) / cells as f64;
@@ -757,7 +751,7 @@ mod tests {
                 assert!((disc.uv(*vert) - *uv).length() < 1e-9);
             }
         }
-        let grid = cut_mesh(&disc);
+        let grid = painted_grid(&disc, HAIR_FILL);
         assert!(covers(&disc, &grid));
         assert!(area(&grid) < 1100.0);
     }

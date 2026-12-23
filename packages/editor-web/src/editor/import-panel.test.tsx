@@ -191,12 +191,12 @@ describe("importing from layers", () => {
     await pick(named("Choose PSD…"), psd());
     await turnOffDrawing();
     const steps = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-    expect([...steps].map((step) => step.checked)).toEqual([true, true, true, true]);
-    await click(steps[3]!);
+    expect([...steps].map((step) => step.checked)).toEqual([true, true, true]);
+    await click(steps[2]!);
 
     await click(named("Import"));
 
-    const options = { blush: true, hair_shadow: true, clothing_shadows: true, tune_hair: false };
+    const options = { blush: true, hair_shadow: true, clothing_shadows: false };
     expect(wasm.requests.filter((request) => request.cmd === "session_create")).toMatchObject([
       { name: "Akari.clm", source: { format: "see_through", options } },
     ]);

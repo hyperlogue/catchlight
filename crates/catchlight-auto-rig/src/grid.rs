@@ -213,6 +213,12 @@ impl<T> Grid<T> {
             .map(move |(i, value)| (i / w, i % w, value))
     }
 
+    pub fn cells_mut(&mut self) -> impl Iterator<Item = (usize, usize, &mut T)> {
+        let w = self.w.max(1);
+        let cells = self.data.iter_mut().enumerate();
+        cells.map(move |(i, value)| (i / w, i % w, value))
+    }
+
     #[must_use]
     pub fn bounds_where(&self, keep: impl Fn(&T) -> bool) -> Option<Window> {
         let mut found: Option<Window> = None;

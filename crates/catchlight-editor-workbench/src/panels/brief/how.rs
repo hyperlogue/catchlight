@@ -218,7 +218,6 @@ impl Read {
                 "clothing_shadows",
                 options.clothing_shadows,
             ),
-            ("Tune hair", "tune_hair", options.tune_hair),
         ]
         .into_iter()
         .map(|(label, setting, on)| {

@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let output = output.ok_or(USAGE)?;
     let name = output.file_stem().and_then(|s| s.to_str()).ok_or(USAGE)?;
-    let mut character = Character::read_layer_stack(&source, true)?.with_tuning(tuning);
+    let mut character = Character::read_layer_stack(&source)?.with_tuning(tuning);
     if let Some(graph) = graph {
         let weights = std::env::var_os("CATCHLIGHT_HRNETV2")
             .ok_or("set CATCHLIGHT_HRNETV2 to the landmark weights for --head-graph")?;

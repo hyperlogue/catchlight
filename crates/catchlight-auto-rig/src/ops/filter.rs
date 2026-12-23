@@ -176,6 +176,58 @@ pub fn gaussian_1d(values: &[f64], sigma: f64, edge: Edge) -> Vec<f64> {
     out.into_data()
 }
 
+/// Weights that smooth over `sigma` and take a derivative of up to the second
+/// `order`.
+#[must_use]
+pub fn gaussian_kernel(sigma: f64, order: usize) -> Vec<f32> {
+    let half = gaussian_half(sigma);
+    let (reach, square) = (half.len() as isize - 1, sigma * sigma);
+    (-reach..=reach)
+        .map(|x| {
+            let (weight, x) = (half[x.unsigned_abs()], x as f64);
+            let slope = match order {
+                0 => 1.0,
+                1 => x / square,
+                _ => (x * x / square - 1.0) / square,
+            };
+            (weight * slope) as f32
+        })
+        .collect()
+}
+
+/// Correlates the columns with `down` and the rows with `across`, both of odd
+/// length, mirrored at the edges.
+#[must_use]
+pub fn separable(grid: &Gray, down: &[f32], across: &[f32]) -> Gray {
+    let (h, w) = grid.shape();
+    if grid.is_empty() {
+        return grid.clone();
+    }
+    let rows = Edge::Reflect.indices(h, down.len() / 2, down.len() / 2);
+    let reach = across.len() / 2;
+    let columns = Edge::Reflect.indices(w, reach, reach);
+    let mut out = Grid::new(h, w, 0.0);
+    let scratch = || (vec![0.0; w], vec![0.0; columns.len()]);
+    par::chunks(out.data_mut(), w, scratch, |(sum, wide), y, out| {
+        sum.fill(0.0);
+        for (&k, row) in down.iter().zip(rows[y..].iter().flatten()) {
+            for (sum, &v) in sum.iter_mut().zip(grid.row(*row)) {
+                *sum += k * v;
+            }
+        }
+        for (wide, x) in wide.iter_mut().zip(columns.iter().flatten()) {
+            *wide = sum[*x];
+        }
+        out.fill(0.0);
+        for (i, &k) in across.iter().enumerate() {
+            for (out, &v) in out.iter_mut().zip(&wide[i..]) {
+                *out += k * v;
+            }
+        }
+    });
+    out
+}
+
 const FFT_SIGMA: f64 = 16.0;
 const LANES: usize = 8;
 

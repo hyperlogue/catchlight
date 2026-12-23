@@ -1,0 +1,753 @@
+//! Cuts each layer of hair into a cap that rests on the skull and strands
+//! that hang from it, each with a mesh and springs of its own. Lengths are in
+//! face widths unless they say otherwise.
+
+mod draft;
+mod fill;
+mod paint;
+mod paths;
+mod ribbon;
+mod sheet;
+mod split;
+mod stacking;
+mod sway;
+mod ties;
+mod zones;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use glam::{DVec2, dvec2};
+
+pub use fill::{FILL, Fill};
+pub use sway::{Followed, Share, Swing, Tilt};
+
+use self::draft::{BOTTOM, Draft, REAR, TOP};
+use self::paint::{Painter, Patch};
+use self::ribbon::Line;
+use self::sheet::{Cover, Head, Sheet, Strokes, Under};
+use self::split::Split;
+use self::stacking::Hang;
+use self::sway::Hold;
+use self::ties::Ties;
+use super::frame::Anchors;
+use super::layers::{HEADBACK, HairPiece, Layer, STRAND, Stack, onto};
+use super::parts::PartMesh;
+use crate::grid::{Grid, Mask, Rgba8};
+use crate::layers::{Blend, Place};
+use crate::ops::math::smoothstep;
+use crate::ops::{cv, morph, par, sample};
+
+/// What it costs to go sideways to the hair, and over ink, in pixels a pixel.
+const ACROSS: f64 = 12.0;
+const INK: f64 = 70.0;
+/// Texels per canvas pixel the pieces are painted with at most. They overlap,
+/// and take twice the room of the drawing.
+const DENSITY: f64 = 4.0;
+/// How firmly hair that lies on the clothes keeps its place as the head tilts.
+const RESTS: f64 = 0.75;
+/// How far above its end hair at the back comes off the head, against how far
+/// it ends below the mouth.
+const NAPE: f64 = 1.6;
+
+/// The distance to the nearest set pixel, or infinity where there is none.
+fn far_from(targets: &Mask) -> Grid<f64> {
+    if targets.any() {
+        sample::distance(&targets.not())
+    } else {
+        Grid::new(targets.h(), targets.w(), f64::INFINITY)
+    }
+}
+
+fn grown(mask: &Mask, by: usize) -> Mask {
+    morph::dilate(mask, &morph::square(3), by)
+}
+
+/// What is left of `mask` once strands up to `2 * reach` wide are gone.
+fn opened(mask: &Mask, reach: usize) -> Mask {
+    morph::open(mask, &morph::ellipse(reach.max(1)), 1)
+}
+
+/// How far along a line each of its points lies.
+fn line_lengths(points: &[DVec2]) -> Vec<f64> {
+    let mut length = 0.0;
+    let steps = points.windows(2).map(|pair| {
+        length += pair[0].distance(pair[1]);
+        length
+    });
+    std::iter::once(0.0)
+        .chain(steps)
+        .take(points.len())
+        .collect()
+}
+
+/// A strand painted on layers of its own.
+#[derive(Debug, Clone)]
+pub struct Strand {
+    pub name: String,
+    /// The layers it was painted on, from front to back.
+    pub parts: Vec<String>,
+    /// Along all of it.
+    line: Line,
+    /// How far its upper and its lower end turn with the hair behind the
+    /// head.
+    pub ends: [f64; 2],
+    /// Missing where it rests against the head.
+    pub swing: Option<Arc<Swing>>,
+}
+
+impl Strand {
+    /// How far `p` turns with the hair behind the head.
+    pub fn rear(&self, p: DVec2) -> f64 {
+        let [upper, lower] = self.ends;
+        if upper == lower {
+            return upper;
+        }
+        let along = self.line.along(p) / self.line.length();
+        upper + (lower - upper) * smoothstep((along - 0.15) / 0.6)
+    }
+
+    pub fn mesh(&self, layer: &Layer) -> Option<PartMesh> {
+        let swing = self.swing.as_ref()?;
+        Some(ribbon::mesh(layer, &self.line, swing.face))
+    }
+}
+
+fn is_strands(layer: &Layer) -> bool {
+    HairPiece::of(layer).is_some()
+        && !layer.tag.contains("shadow")
+        && layer.opacity >= 1.0
+        && layer.blend == Blend::Normal
+        && layer.masks.is_empty()
+}
+
+/// `layer` with no more detail than its pieces can use.
+fn thinned(layer: &Layer) -> Layer {
+    let texels = layer.texels_per_unit();
+    let shape = (dvec2(layer.place[2], layer.place[3]) * texels.min(DVec2::splat(DENSITY))).ceil();
+    let shape = (shape.y as usize, shape.x as usize);
+    if shape == layer.image.shape() {
+        return layer.clone();
+    }
+    let paint = layer.image.par_map(|pixel| {
+        let [r, g, b, a] = pixel.map(f32::from);
+        [r * a, g * a, b * a, a]
+    });
+    let image = cv::shrink(&paint, shape).par_map(|&[r, g, b, a]| {
+        let share = a.max(1e-3);
+        [r / share, g / share, b / share, a].map(|v| (v + 0.5) as u8)
+    });
+    Layer {
+        alpha: image.alpha_unit(),
+        image,
+        name: layer.name.clone(),
+        tag: layer.tag.clone(),
+        masks: Vec::new(),
+        ..*layer
+    }
+}
+
+/// The lowest layers of the head and of the neck in the drawing. Hair behind
+/// them goes right under these.
+struct Places {
+    head: usize,
+    neck: usize,
+}
+
+impl Places {
+    fn of(stack: &Stack) -> Self {
+        let lowest = |fits: fn(&str) -> bool| stack.layers.iter().position(|l| fits(&l.tag));
+        let head = lowest(|tag| tag == "face" || tag == HEADBACK || tag.starts_with("ears"));
+        let neck = lowest(|tag| tag == "neck" || tag == "collar-back");
+        let head = head.unwrap_or(0);
+        Self {
+            head,
+            neck: neck.unwrap_or(head).min(head),
+        }
+    }
+}
+
+struct Cut {
+    pieces: Vec<paint::Piece>,
+    laps: Option<Patch>,
+    temples: Option<Patch>,
+}
+
+/// Cuts the hair of `stack` into strands, with a sheet behind them. Laid over
+/// each other the pieces still give the drawing.
+pub fn cut(stack: &mut Stack, a: &Anchors) -> (Vec<Strand>, Option<Arc<Fill>>) {
+    let face = a.face.w();
+    let places = Places::of(stack);
+    let found = stack.layers.iter().filter(|layer| is_strands(layer));
+    let found: Vec<_> = found.map(|layer| (layer.rank, layer)).collect();
+    let found = par::map(&found, |&(rank, layer)| (rank, thinned(layer)));
+    let sheets = par::map(&found, |(_, layer)| Sheet::read(layer, face));
+    let front = |layer: &Layer| HairPiece::of(layer).is_some_and(HairPiece::front);
+    let fronts = found.iter().zip(&sheets).filter(|((_, l), _)| front(l));
+    let head = Head::of(a, face, fronts.map(|(_, sheet)| sheet));
+    let layers: Vec<_> = found.iter().zip(&sheets).collect();
+    let mut splits = par::map(&layers, |((_, layer), sheet)| {
+        let (strokes, cover) = par::join(
+            || Strokes::of(sheet),
+            || front(layer).then(|| Cover::read(stack, sheet)),
+        );
+        let split = Split::of(sheet, &strokes, &head, front(layer), cover.as_ref());
+        let (hangs, order) = stacking::read(&split, sheet, &strokes);
+        (strokes, split, hangs, order)
+    });
+    let mut drafts = Vec::with_capacity(layers.len());
+    for (((rank, layer), sheet), (strokes, split, hangs, order)) in layers.iter().zip(&mut splits) {
+        let over = [places.head, places.neck].map(|place| *rank >= place);
+        let draft = Draft::new(
+            stack, layer, split, sheet, strokes, &head, hangs, order, &drafts, over,
+        );
+        drafts.push(draft);
+    }
+    let layers: Vec<_> = found.iter().zip(&splits).zip(&drafts).collect();
+    let cuts = par::map(&layers, |(((_, layer), (.., hangs, order)), draft)| {
+        let painter = Painter::new(draft, layer, front(layer));
+        Cut {
+            pieces: painter.pieces(hangs, order),
+            laps: painter.laps(),
+            temples: front(layer)
+                .then(|| painter.temples(stack, &head))
+                .flatten(),
+        }
+    });
+
+    for ((rank, _), cut) in found.iter().zip(&cuts) {
+        if let Some(laps) = &cut.laps {
+            lay_on(stack, *rank, laps);
+        }
+        let skin = |layer: &&mut Layer| matches!(layer.tag.as_str(), "face" | HEADBACK);
+        if let Some(temples) = &cut.temples {
+            let skin = stack.layers.iter_mut().filter(skin);
+            skin.for_each(|layer| paint_on(layer, temples.place, &temples.image));
+        }
+    }
+
+    let clothes = stack.layers.iter();
+    let clothes: Vec<_> = clothes
+        .filter(|l| Under::of(l) == Some(Under::Body))
+        .collect();
+    let hangs: Vec<_> = splits.iter().map(|(.., hangs, _)| hangs).collect();
+    let ties = Ties::read(&hangs, &drafts, face);
+    let sources: Vec<_> = found.iter().map(|(_, layer)| layer).collect();
+    let (mut strands, names) = named(&sources, &hangs, &ties, &clothes, a);
+    let hair = sources.iter().zip(&drafts).zip(&names);
+    let hair: Vec<_> = hair
+        .map(|((layer, draft), names)| (*layer, draft, names))
+        .collect();
+    let (fill, sheet) = Fill::of(stack, &hair, &strands, face).unzip();
+
+    let mut levels: BTreeMap<u8, Vec<Layer>> = BTreeMap::new();
+    let mut tops: BTreeMap<usize, Vec<Layer>> = BTreeMap::new();
+    let mut pieces: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for ((cut, names), (rank, source)) in cuts.into_iter().zip(&names).zip(&found) {
+        for piece in cut.pieces {
+            let name = match piece.lock {
+                None => source.name.clone(),
+                Some(lock) => {
+                    let strand = &mut strands[names[&lock]];
+                    let place = ["", " behind", " under"][usize::from(piece.level)];
+                    let name = format!("{}{place}", strand.name);
+                    strand.parts.insert(0, name.clone());
+                    name
+                }
+            };
+            let of_source = pieces.entry(source.name.clone()).or_default();
+            of_source.push(name.clone());
+            let Patch { place, image } = piece.patch;
+            let layer = Layer {
+                tag: source.tag.clone(),
+                ..Layer::new(name, place, image)
+            };
+            if piece.level == TOP {
+                tops.entry(*rank).or_default().push(layer);
+            } else {
+                levels.entry(piece.level).or_default().push(layer);
+            }
+        }
+        tops.entry(*rank).or_default();
+    }
+    strands.retain(|strand| !strand.parts.is_empty());
+    arrange(stack, &places, levels, tops, sheet);
+    // What was drawn within a layer of hair now lies within all its pieces.
+    for layer in &mut stack.layers {
+        let masks = std::mem::take(&mut layer.masks).into_iter();
+        let onto = masks.flat_map(|mask| pieces.get(&mask).cloned().unwrap_or_else(|| vec![mask]));
+        layer.masks = onto.collect();
+    }
+    (strands, fill.map(Arc::new))
+}
+
+/// The strands of all layers, numbered from left to right on each, and the
+/// place of each lock among them. What holds a strand comes before it.
+fn named(
+    layers: &[&Layer],
+    hangs: &[&BTreeMap<u32, Hang>],
+    ties: &Ties,
+    clothes: &[&Layer],
+    a: &Anchors,
+) -> (Vec<Strand>, Vec<BTreeMap<u32, usize>>) {
+    let face = a.face.w();
+    let rests = |hang: &Hang| {
+        if hang.tucked {
+            return 1.0;
+        }
+        let lower = &hang.guide[hang.guide.len() / 2..];
+        let on = |p: DVec2| clothes.iter().any(|layer| layer.sample(p) > 0.5);
+        let near = |p: DVec2| {
+            [-0.15, 0.0, 0.15]
+                .iter()
+                .any(|x| on(p + DVec2::X * x * face))
+        };
+        RESTS * lower.iter().filter(|p| near(**p)).count() as f64 / lower.len() as f64
+    };
+    let mut counts = BTreeMap::new();
+    let mut open = Vec::new();
+    for (at, (layer, hangs)) in layers.iter().zip(hangs).enumerate() {
+        let Some(piece) = HairPiece::of(layer) else {
+            continue;
+        };
+        let mut order: Vec<_> = hangs.iter().collect();
+        let middle = |hang: &Hang| hang.guide[hang.guide.len() / 2].x;
+        order.sort_by(|a, b| middle(a.1).total_cmp(&middle(b.1)));
+        let count = counts.entry(piece).or_insert(0);
+        for (&name, hang) in order {
+            *count += 1;
+            open.push(((at, name), hang, piece, *count));
+        }
+    }
+    let mut strands: Vec<Strand> = Vec::with_capacity(open.len());
+    let mut names = vec![BTreeMap::new(); layers.len()];
+    while !open.is_empty() {
+        let waits = |lock: &ties::Lock| open.iter().any(|(other, ..)| other == lock);
+        let (later, now): (Vec<_>, Vec<_>) = open.iter().partition(|(lock, ..)| {
+            let by = [ties.trunks.get(lock), ties.catches.get(lock)];
+            by.into_iter().flatten().any(waits)
+        });
+        for (lock, hang, piece, number) in now {
+            let first = hang.guide[0];
+            let end = hang.guide[hang.guide.len() - 1];
+            let strand = |by: Option<&ties::Lock>| -> Option<&Strand> {
+                let &(layer, name) = by?;
+                strands.get(*names[layer].get(&name)?)
+            };
+            let held = |by: Option<&ties::Lock>, p: DVec2| {
+                let from = Arc::clone(strand(by)?.swing.as_ref()?);
+                let at = from.line.along(p).clamp(0.0, 0.95 * from.line.length());
+                Some(Hold { from, at })
+            };
+            let trunk = ties.trunks.get(&lock);
+            let share = |rear: bool| f64::from(u8::from(rear));
+            // The part of a strand on another layer turns as that one does
+            // where it goes on from there.
+            let above = trunk.filter(|(layer, _)| *layer != lock.0);
+            let above = strand(above).map(|trunk| trunk.rear(first)).or_else(|| {
+                let top = HairPiece::of(layers[*ties.tops.get(&lock)?])?;
+                Some(share(!top.front()))
+            });
+            let back = piece == HairPiece::Back;
+            let back = back || piece.front() && (hang.behind || hang.ends_behind);
+            let held_to = if back { leaves(&hang.guide, a) } else { 0 };
+            let swing = Swing {
+                key: format!("{}_strand_{number}", piece.key()),
+                number,
+                line: Arc::new(Line::new(&hang.guide[held_to..])),
+                face,
+                outward: DVec2::X * (a.roll.to_aligned(end).x - a.axis),
+                rests: rests(hang),
+                tucked: hang.tucked,
+                trunk: held(trunk, first),
+                caught: held(ties.catches.get(&lock), end),
+            };
+            let strand = Strand {
+                name: format!("{}{STRAND}{number}", layers[lock.0].name),
+                parts: Vec::new(),
+                line: Line::new(&hang.guide),
+                ends: [
+                    above.unwrap_or_else(|| share(!piece.front() || hang.behind)),
+                    share(!piece.front() || hang.ends_behind),
+                ],
+                swing: (!hang.still).then(|| Arc::new(swing)),
+            };
+            names[lock.0].insert(lock.1, strands.len());
+            strands.push(strand);
+        }
+        open = later;
+    }
+    (strands, names)
+}
+
+/// The point of its guide from which on a strand at the back of the head hangs
+/// free. Hair grows down to the nape there, so one that ends close to it is
+/// held almost to its end.
+fn leaves(guide: &[DVec2], a: &Anchors) -> usize {
+    let face = a.face.w();
+    let height = |p: DVec2| a.roll.to_aligned(p).y;
+    let end = height(guide[guide.len() - 1]);
+    let free = (NAPE * (end - a.mouth_y)).max(0.2 * face);
+    let start = (end - free).max(a.eye_y);
+    if end - start < 0.15 * face {
+        return 0;
+    }
+    let above = guide.iter().rposition(|&p| height(p) < start);
+    above.map_or(0, |at| at.min(guide.len() - 2))
+}
+
+/// Puts the pieces in the place of their layers, those behind the head or the
+/// neck right under them, and `sheet` under all of it.
+fn arrange(
+    stack: &mut Stack,
+    places: &Places,
+    mut levels: BTreeMap<u8, Vec<Layer>>,
+    mut tops: BTreeMap<usize, Vec<Layer>>,
+    sheet: Option<Layer>,
+) {
+    let lowest = tops.keys().copied().fold(places.neck, usize::min);
+    let mut sheet = sheet;
+    let mut layers = Vec::new();
+    for (at, layer) in std::mem::take(&mut stack.layers).into_iter().enumerate() {
+        if at == lowest {
+            layers.extend(sheet.take());
+        }
+        for (level, place) in [(BOTTOM, places.neck), (REAR, places.head)] {
+            if at == place {
+                layers.extend(levels.remove(&level).into_iter().flatten());
+            }
+        }
+        match tops.remove(&at) {
+            Some(pieces) => layers.extend(pieces),
+            None => layers.push(layer),
+        }
+    }
+    *stack = Stack::new(stack.world, layers);
+}
+
+/// Paints `patch` on what shows under it below `rank`, down to the first
+/// layer that hides the rest.
+fn lay_on(stack: &mut Stack, rank: usize, patch: &Patch) {
+    let mut image = patch.image.clone();
+    let (h, w) = image.shape();
+    let step = dvec2(patch.place[2] / w as f64, patch.place[3] / h as f64);
+    let corner = dvec2(patch.place[0], patch.place[1]);
+    let mut shows = Grid::new(h, w, 1.0);
+    let below = stack.layers.iter_mut().rev();
+    let below = below.filter(|l| l.rank < rank && l.opacity >= 1.0 && l.blend == Blend::Normal);
+    for layer in below.filter(|l| l.masks.is_empty() && HairPiece::of(l).is_none()) {
+        if layer.window(patch.place).is_none() {
+            continue;
+        }
+        paint_on(layer, patch.place, &image);
+        for (y, x, shows) in shows.cells_mut() {
+            if image[(y, x)][3] > 0 {
+                let p = corner + dvec2(x as f64 + 0.5, y as f64 + 0.5) * step;
+                *shows *= 1.0 - layer.sample(p);
+                if *shows < 0.03 {
+                    image[(y, x)] = [0; 4];
+                }
+            }
+        }
+    }
+}
+
+/// Paints `image` on what a layer covers already.
+fn paint_on(layer: &mut Layer, from: Place, image: &Rgba8) {
+    let Some((window, place)) = layer.window(from) else {
+        return;
+    };
+    let paint = image.par_map(|pixel| {
+        let [r, g, b, a] = pixel.map(|v| f32::from(v) / 255.0);
+        [r * a, g * a, b * a, a]
+    });
+    let paint = onto(&paint, from, place, (window.h(), window.w()));
+    for (y, x, &[r, g, b, a]) in paint.cells() {
+        if a > 0.0 {
+            let pixel = &mut layer.image[(window.y0 + y, window.x0 + x)];
+            for (own, new) in pixel.iter_mut().zip([r, g, b]) {
+                *own = (f32::from(*own) * (1.0 - a) + 255.0 * new + 0.5) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::LazyLock;
+
+    use catchlight_core::{Model, ParamId, Puppet};
+
+    use super::*;
+    use crate::rig::build;
+    use crate::rig::fixture::Points;
+    use crate::rig::frame::{self, tests::portrait};
+    use crate::rig::hair_sway::Map;
+
+    const HAIR: [u8; 4] = [130, 95, 75, 255];
+    const INK: [u8; 4] = [40, 25, 20, 255];
+
+    /// A layer of locks, each along a line from its root to its tip and that
+    /// wide at most, with an inked outline. Later ones lie over earlier ones.
+    fn locks(name: &str, place: Place, locks: &[(&[[f64; 2]], f64)]) -> Layer {
+        let line = |(points, width): &(&[[f64; 2]], f64)| {
+            let points: Vec<_> = points.iter().map(|&p| DVec2::from(p)).collect();
+            (Line::new(&points), 0.5 * width)
+        };
+        let lines: Vec<_> = locks.iter().map(line).collect();
+        let (h, w) = (2 * place[3] as usize, 2 * place[2] as usize);
+        let image = Rgba8::from_fn(h, w, |y, x| {
+            let p = dvec2(place[0], place[1]) + 0.5 * dvec2(x as f64 + 0.5, y as f64 + 0.5);
+            let deep = |(line, half): &(Line, f64)| {
+                let along = line.along(p);
+                let at = along / line.length();
+                let half = half * (1.0 - at.clamp(0.0, 1.0).powi(3)).sqrt();
+                let deep = half - p.distance(line.at(along));
+                ((0.0..1.0).contains(&at) && deep > 0.0).then_some(deep)
+            };
+            let top = lines.iter().rev().find_map(deep);
+            top.map_or([0; 4], |deep| if deep < 1.2 { INK } else { HAIR })
+        });
+        Layer::new(name, place, image)
+    }
+
+    /// The portrait with `hair` before it.
+    fn with(hair: Layer) -> Stack {
+        let mut stack = portrait();
+        stack.layers.push(hair);
+        Stack::new(stack.world, stack.layers)
+    }
+
+    fn fringe() -> Stack {
+        let hair: [(&[[f64; 2]], f64); 5] = [
+            (&[[150.0, 20.0], [100.0, 50.0], [98.0, 105.0]], 30.0),
+            (&[[150.0, 20.0], [200.0, 50.0], [202.0, 105.0]], 30.0),
+            (&[[150.0, 20.0], [125.0, 45.0], [125.0, 95.0]], 28.0),
+            (&[[150.0, 20.0], [175.0, 45.0], [175.0, 95.0]], 28.0),
+            (&[[150.0, 20.0], [150.0, 45.0], [151.0, 90.0]], 28.0),
+        ];
+        with(locks("front hair", [80.0, 10.0, 140.0, 120.0], &hair))
+    }
+
+    /// Hair over the face that is cut off along the jaw.
+    fn cut_along_the_jaw() -> Stack {
+        let hair = Rgba8::from_fn(130, 140, |y, x| {
+            let jaw = dvec2((x as f64 - 69.5) / 50.0, (y as f64 - 69.5) / 60.0);
+            match (y, x) {
+                (0..40, _) => HAIR,
+                (40..125, 80..140) if jaw.length() >= 1.0 => HAIR,
+                _ => [0; 4],
+            }
+        });
+        with(Layer::new("front hair", [80.0, 30.0, 140.0, 130.0], hair))
+    }
+
+    struct Cutting {
+        before: Stack,
+        after: Stack,
+        strands: Vec<Strand>,
+    }
+
+    fn cutting(before: Stack) -> Cutting {
+        let mut after = before.clone();
+        let (strands, _) = cut(&mut after, &frame::measure(&before).unwrap());
+        Cutting {
+            before,
+            after,
+            strands,
+        }
+    }
+
+    static FRINGE: LazyLock<Cutting> = LazyLock::new(|| {
+        let mut stack = fringe();
+        let shine = Rgba8::new(10, 20, [255, 255, 255, 40]);
+        let mut shine = Layer::new("front hair gloss", [140.0, 60.0, 20.0, 10.0], shine);
+        shine.masks = vec!["front hair".to_owned(), "face".to_owned()];
+        stack.layers.push(shine);
+        cutting(Stack::new(stack.world, stack.layers))
+    });
+    static JAW: LazyLock<Cutting> = LazyLock::new(|| cutting(cut_along_the_jaw()));
+
+    impl Cutting {
+        fn layer(&self, name: &str) -> &Layer {
+            let mut layers = self.after.layers.iter();
+            layers.find(|l| l.name == name).unwrap()
+        }
+
+        /// The strand seen at `p`.
+        fn strand(&self, p: [f64; 2]) -> &Strand {
+            let mut layers = self.after.layers.iter().rev();
+            let top = layers.find(|l| l.masks.is_empty() && l.sample(p.into()) > 0.5);
+            let top = &top.unwrap().name;
+            let found = self.strands.iter().find(|s| s.parts.contains(top));
+            found.unwrap_or_else(|| panic!("{top} is seen at {p:?}"))
+        }
+
+        /// How much of `strand` is painted at `p`, whatever lies over it.
+        fn painted(&self, strand: &Strand, p: [f64; 2]) -> f64 {
+            let parts = strand.parts.iter().map(|part| self.layer(part));
+            parts.map(|l| l.sample(p.into())).fold(0.0, f64::max)
+        }
+    }
+
+    /// The colour of `stack` at `p` over a green ground.
+    fn seen(stack: &Stack, p: DVec2) -> [f64; 3] {
+        let mut under = [0.0, 1.0, 0.0];
+        for layer in &stack.layers {
+            let at = layer.to_texel(p);
+            if at.cmpge(DVec2::ZERO).all() && at.cmplt(layer.size()).all() {
+                let pixel = layer.image[(at.y as usize, at.x as usize)];
+                let [r, g, b, a] = pixel.map(|v| f64::from(v) / 255.0);
+                under = std::array::from_fn(|i| under[i] + a * ([r, g, b][i] - under[i]));
+            }
+        }
+        under
+    }
+
+    #[test]
+    fn the_pieces_laid_over_each_other_give_the_drawing_back() {
+        for cutting in [&*FRINGE, &*JAW] {
+            let (mut sum, mut most) = (0.0, 0.0_f64);
+            for (y, x) in (40..1000).flat_map(|y| (300..950).map(move |x| (y, x))) {
+                let p = dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5) / 4.0;
+                let [a, b] = [&cutting.before, &cutting.after].map(|stack| seen(stack, p));
+                let off = (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max);
+                (sum, most) = (sum + off, most.max(off));
+            }
+            assert!(sum < 20.0 && most < 0.2, "{sum} {most}");
+        }
+    }
+
+    #[test]
+    fn each_lock_of_a_fringe_is_a_strand_that_goes_on_under_the_next() {
+        let ends = [98.0, 125.0, 151.0, 175.0, 202.0].map(|x| [x, 86.0]);
+        let strands = ends.map(|end| FRINGE.strand(end));
+        for (i, strand) in strands.iter().enumerate() {
+            assert_eq!(strand.name, format!("front hair strand {}", i + 1));
+            assert_eq!(strand.ends, [0.0; 2]);
+            assert!(strand.swing.is_some());
+        }
+        // Where two of them part, both are painted, and only there.
+        for (x, left, right) in [(138.0, 1, 2), (163.0, 2, 3)] {
+            for i in [left, right] {
+                assert!(FRINGE.painted(strands[i], [x, 46.0]) > 0.9, "{x} {i}");
+            }
+        }
+        assert!(FRINGE.painted(strands[1], ends[2]) < 0.05);
+        assert!(FRINGE.painted(strands[2], ends[1]) < 0.05);
+    }
+
+    #[test]
+    fn hair_cut_off_along_the_jaw_goes_on_behind_the_face() {
+        // The jaw is 38 pixels off the middle there.
+        let lock = JAW.strand([196.0, 140.0]);
+        assert_eq!(lock.ends, [1.0; 2]);
+        let inside = [180.0, 140.0];
+        let before = JAW.before.get("front hair").unwrap();
+        assert!(before.sample(inside.into()) < 0.05);
+        assert!(JAW.painted(lock, inside) > 0.9);
+        let face = JAW.layer("face").rank;
+        assert!(lock.parts.iter().all(|part| JAW.layer(part).rank < face));
+    }
+
+    #[test]
+    fn what_was_drawn_within_a_layer_of_hair_lies_within_all_its_pieces() {
+        let masks = &FRINGE.layer("front hair gloss").masks;
+        let pieces = FRINGE.after.layers.iter();
+        let pieces: Vec<_> = pieces
+            .filter(|l| l.masks.is_empty() && l.source() == "front hair")
+            .map(|l| &l.name)
+            .collect();
+        assert_eq!(pieces.len(), 6);
+        assert!(pieces.iter().all(|piece| masks.contains(piece)));
+        assert_eq!((masks.len(), masks.last().unwrap().as_str()), (7, "face"));
+    }
+
+    #[test]
+    fn a_darker_sheet_lies_behind_hair_that_swings_and_never_at_the_crown() {
+        let mut hair = JAW.after.layers.iter();
+        let sheet = hair.find(|l| HairPiece::of(l).is_some()).unwrap();
+        assert_eq!(sheet.name, FILL);
+        let at = |x: f64, y: f64| sheet.sample(dvec2(x, y));
+        assert!(at(190.0, 110.0) > 0.9 && at(150.0, 40.0) == 0.0);
+        let texel = sheet.to_texel(dvec2(190.0, 110.0));
+        let colour = sheet.image[(texel.y as usize, texel.x as usize)];
+        assert!((0..3).all(|i| colour[i] < HAIR[i]), "{colour:?}");
+    }
+
+    #[test]
+    fn hair_at_the_back_is_held_down_to_the_nape() {
+        let a = frame::measure(&portrait()).unwrap();
+        let from = |end: usize| {
+            let guide: Vec<_> = (60..=end).map(|y| dvec2(100.0, y as f64)).collect();
+            guide[leaves(&guide, &a)].y
+        };
+        // A long strand from the eyes on, a shorter one from above the mouth,
+        // and one that ends there as a whole.
+        assert_eq!([220, 150, 105].map(from), [95.0, 121.0, 60.0]);
+    }
+
+    static RIG: LazyLock<build::Rig> = LazyLock::new(|| build::Rig::new(&fringe(), None).unwrap());
+
+    fn model(rig: &build::Rig) -> Model {
+        Model::from_clm_file(&build::document(rig).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_strands_of_a_fringe_swing_on_in_their_own_time_and_come_to_rest() {
+        let model = model(&RIG);
+        let mut puppet = Puppet::new(&model);
+        puppet.tick(&model, 0.0);
+        let id = |name: &str| ParamId::new(name).unwrap();
+        let yaw = id("head_yaw");
+        let bends = [1, 2, 3, 4, 5].map(|i| id(&format!("front_hair_strand_{i}_bend_1")));
+        let mut swings = [const { Vec::new() }; 5];
+        for frame in 0..300 {
+            puppet.set_param_value(&yaw, 20.0 * (frame as f32 / 12.0).min(1.0));
+            puppet.tick(&model, 1.0 / 60.0);
+            for (swing, bend) in swings.iter_mut().zip(&bends) {
+                swing.push(puppet.param_value(bend).unwrap());
+            }
+        }
+        let halves = swings.each_ref().map(|swing| {
+            let far = |part: &[f32]| part.iter().fold(0.0_f32, |far, v| far.max(v.abs()));
+            assert!(far(swing) > 0.03 && far(&swing[120..]) < 0.03 * far(swing));
+            let turns: Vec<_> = (20..120)
+                .filter(|&i| swing[i] * swing[i - 1] < 0.0)
+                .collect();
+            (turns[4] - turns[0]) as f64 / 4.0
+        });
+        for pair in halves.windows(2) {
+            assert!((pair[0] - pair[1]).abs() > 0.4, "{halves:?}");
+        }
+    }
+
+    #[test]
+    fn hair_a_map_paints_black_keeps_still_however_its_springs_move() {
+        let points = [98.0, 125.0, 151.0, 175.0, 202.0].map(|x| dvec2(x - 150.0, 114.0));
+        let moved = |rig: &build::Rig| {
+            let model = model(rig);
+            let hair = Points::on(&model, "front-hair", &points).unwrap();
+            let params: Vec<_> = Puppet::new(&model).param_ids().cloned().collect();
+            let springs = params
+                .iter()
+                .filter(|id| id.as_str().starts_with("front_hair_"));
+            let pose: Vec<_> = springs.map(|id| (id, 0.05)).collect();
+            assert!(pose.len() >= 15);
+            let moved = hair.posed(&model, &pose).unwrap();
+            let far = moved.iter().zip(&points).map(|(p, q)| p.distance(*q));
+            far.fold((f64::INFINITY, 0.0_f64), |(low, high), v| {
+                (low.min(v), high.max(v))
+            })
+        };
+        let (least, _) = moved(&RIG);
+        assert!(least > 0.4, "{least}");
+        let mut held = RIG.clone();
+        let black = Rgba8::new(24, 28, [0, 0, 0, 255]);
+        let layer = fringe();
+        let map = Map::new(layer.get("front hair").unwrap(), &black, held.anchors.rx);
+        held.hair_sway.insert("front hair".to_owned(), map);
+        let (_, most) = moved(&held);
+        assert!(most < 0.01, "{most}");
+    }
+}

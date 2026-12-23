@@ -24,7 +24,8 @@ pub fn runs(line: &[bool]) -> Vec<Range<usize>> {
     out
 }
 
-const fn root(parent: &mut [usize], mut i: usize) -> usize {
+/// The one that stands for all that are joined to `i`.
+pub const fn root(parent: &mut [usize], mut i: usize) -> usize {
     while parent[i] != i {
         parent[i] = parent[parent[i]];
         i = parent[i];

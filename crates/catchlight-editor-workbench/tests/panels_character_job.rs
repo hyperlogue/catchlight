@@ -636,7 +636,7 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     let rig = panel.view().rig;
     assert!(rig.enabled && rig.create.enabled, "layers are enough");
     assert_eq!(rig.reason, None);
-    assert_eq!(rig.steps.len(), 4);
+    assert_eq!(rig.steps.len(), 3);
     assert!(rig.steps.iter().all(|step| step.on));
 
     // Lan's pictures, as the rig reads real ones; an LFS fixture.
@@ -683,7 +683,7 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     assert!(reason.contains("outside"), "{reason}");
     panel.wb().set_job_tuning("gaze_x", "0.3");
     panel.wb().set_job_rig_step(
-        catchlight_editor_workbench::panels::character_job::RigStep::TuneHair,
+        catchlight_editor_workbench::panels::character_job::RigStep::ClothingShadows,
         false,
     );
     panel.bench.settle();
@@ -692,7 +692,7 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     assert!(rig.create.enabled, "{:?}", rig.create);
     let kept = panel.job(id);
     assert_eq!(kept.rig_settings().tuning, [("gaze_x".to_owned(), 0.3)]);
-    assert!(!kept.rig_settings().options.tune_hair);
+    assert!(!kept.rig_settings().options.clothing_shadows);
 
     // The first rig fills the empty model in place, with nothing to keep.
     let nodes = |panel: &Panel| {

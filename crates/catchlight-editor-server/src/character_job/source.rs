@@ -330,7 +330,7 @@ impl GivenSet {
             .collect::<Result<_, _>>()?;
         let mut all = textures.clone();
         all.extend(extras.iter().cloned());
-        Character::from_layer_stack(&manifest, &all, &picture, false).map_err(|e| refused(&e))?;
+        Character::from_layer_stack(&manifest, &all, &picture).map_err(|e| refused(&e))?;
         let count = read.layers.len().max(1) as f64;
         let mut parts = serde_json::Map::new();
         let mut images = Vec::new();
@@ -573,7 +573,7 @@ pub enum Source {
 
 impl Source {
     /// The character to rig, a layer folder's as `catchlight-editor rig`
-    /// builds it, which takes only `options.tune_hair`.
+    /// builds it, which takes none of `options`.
     pub fn character(&self, options: Options) -> Result<Character, EditorError> {
         match self {
             Self::SeeThrough(source) => source.character(options),
@@ -581,7 +581,7 @@ impl Source {
                 manifest,
                 textures,
                 drawing,
-            } => Character::from_layer_stack(manifest, textures, drawing, options.tune_hair),
+            } => Character::from_layer_stack(manifest, textures, drawing),
         }
         .map_err(|e| refused(&e))
     }

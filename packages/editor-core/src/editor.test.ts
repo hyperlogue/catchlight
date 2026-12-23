@@ -156,7 +156,7 @@ describe("opening models", () => {
     const layers = await editor.readLayers([file("notes.png"), file("head.png"), file("Akari.psd")]);
     expect(layers.title).toBe("Akari");
     expect(wasm.requests).toEqual([]);
-    const options = { blush: false, hair_shadow: true, clothing_shadows: true, tune_hair: false };
+    const options = { blush: false, hair_shadow: true, clothing_shadows: false };
     await editor.importLayers({ ...layers, closedEyes: encoded("shut") }, options);
 
     expect(sent(wasm)).toMatchObject([

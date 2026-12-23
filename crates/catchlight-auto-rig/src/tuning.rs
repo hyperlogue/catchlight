@@ -1,7 +1,7 @@
 //! Bake the rig-specific fits into ordinary project controls.
 use std::collections::HashMap;
 
-use catchlight_core::{Model, ModelNodeKind, TexId};
+use catchlight_core::{Model, ModelNodeKind, ResponseSource, TexId};
 use catchlight_project::tuning::{
     self, Axis, Control, ModelPatch, Property, Sample, Target, TuningDefinition,
 };
@@ -9,11 +9,9 @@ use catchlight_project::{BlobHash, Files, ProjectModel};
 
 use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
-use crate::ops::{par, pil};
+use crate::ops::pil;
 use crate::repair::Clothing;
-use crate::rig::sway_map::Maps;
-use crate::rig::{arm_front, compact, motion_fit, mouth_follow};
-use crate::rigmeasure::hair_parts;
+use crate::rig::{arm_front, compact, mouth_follow};
 use crate::standard;
 
 fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>> {
@@ -163,108 +161,44 @@ fn samples(model: &Model, patches: Vec<ModelPatch>) -> Result<Vec<Target>> {
     Ok(targets)
 }
 
-type Preset = (&'static str, Model);
-
-fn hair_models(base: &Model, maps: &Maps) -> Result<(Model, Vec<Preset>)> {
-    use crate::rig::fits::HairFit;
-    use motion_fit::{DEFAULT_AMPLITUDE, DEFAULT_DAMPING};
-
-    let build = |fit: &HairFit<'_>, scale| -> Result<Model> {
-        let mut model = fit.at(scale * DEFAULT_AMPLITUDE)?;
-        standard::author(&mut model)?;
-        standard::move_to_controls(&mut model)?;
-        Ok(model)
-    };
-    let (damping, swings) = par::join(
-        || {
-            par::map(
-                &[("looser", 0.7), ("calmer", 1.6)],
-                |&(name, scale)| -> Result<Preset> {
-                    let fit = HairFit::new(base, DEFAULT_AMPLITUDE, DEFAULT_DAMPING * scale, maps)?;
-                    Ok((name, build(&fit, 1.)?))
-                },
-            )
-        },
-        || -> Result<_> {
-            let fit = HairFit::new(base, DEFAULT_AMPLITUDE, DEFAULT_DAMPING, maps)?;
-            let (model, presets) = par::join(
-                || build(&fit, 1.),
-                || {
-                    par::map(&[("subtler", 0.6), ("livelier", 1.5)], |&(name, scale)| {
-                        build(&fit, scale).map(|model| (name, model))
-                    })
-                },
-            );
-            Ok((model?, presets))
-        },
-    );
-    let (model, amplitudes) = swings?;
-    let presets = damping
-        .into_iter()
-        .chain(amplitudes)
-        .filter_map(keep_preset)
-        .collect();
-    Ok((model, presets))
-}
-
-fn keep_preset<T>(fit: Result<T>) -> Option<T> {
-    match fit {
-        Ok(value) => Some(value),
-        Err(error) => {
-            tracing::warn!("omitting a hair preset: {error}");
-            None
-        }
-    }
-}
-
-fn hair_choices(model: &Model, presets: Vec<Preset>) -> Result<Option<TuningDefinition>> {
-    let parts = hair_parts(model);
-    if parts.is_empty() {
-        return Ok(None);
-    }
-    let (before, trials) = par::join(
-        || motion_fit::all_folds(model, &parts),
-        || {
-            par::map(&presets, |(_, candidate)| {
-                motion_fit::all_folds(candidate, &parts)
-            })
-        },
-    );
-    let before = before?;
-    let fits = presets
-        .into_iter()
-        .zip(trials)
-        .map(|((name, candidate), trial)| {
-            for (part, folds) in trial? {
-                let old = before
-                    .get(&part)
-                    .ok_or_else(|| RigError::Rig(format!("no reference folds for {part}")))?;
-                if folds.flipped > old.flipped || folds.squeezed > old.squeezed {
-                    return Err(RigError::Rig(format!("{name} worsens folds in {part}")));
+/// Every response of the rig swings hair, so the choices scale them all.
+fn hair(model: &Model) -> Result<Option<TuningDefinition>> {
+    const CHOICES: [(&str, f32, f32); 5] = [
+        ("as-built", 1.0, 1.0),
+        ("looser", 1.0, 0.7),
+        ("calmer", 1.0, 1.6),
+        ("subtler", 0.6, 1.0),
+        ("livelier", 1.25, 1.0),
+    ];
+    let mut patches = vec![ModelPatch::default(); CHOICES.len()];
+    for id in model.nodes_in_order() {
+        let Some(ModelNodeKind::MotionResponse(built)) = model.node(&id).map(|n| &n.kind) else {
+            continue;
+        };
+        for (patch, (_, gain, damping)) in patches.iter_mut().zip(CHOICES).skip(1) {
+            let mut response = built.clone();
+            response.damping_ratio *= damping;
+            for input in &mut response.inputs {
+                if !matches!(input.source, ResponseSource::Parent) {
+                    input.gain *= gain;
                 }
             }
-            Ok((name, changes(model, &candidate)?))
-        });
-    let mut options = vec!["as-built".to_owned()];
-    let mut patches = vec![ModelPatch::default()];
-    for (name, patch) in fits.filter_map(keep_preset) {
-        if !patch.writes.is_empty() {
-            options.push(name.into());
-            patches.push(patch);
+            let property = Property::MotionResponse(id.clone());
+            patch
+                .writes
+                .push((property, Sample::MotionResponse(response)));
         }
     }
-    if options.len() == 1 {
-        return Ok(None);
-    }
-    Ok(Some(TuningDefinition {
+    let targets = samples(model, patches)?;
+    Ok((!targets.is_empty()).then(|| TuningDefinition {
         id: "hair-swing".into(),
         name: "Hair swing".into(),
-        description: "Choose a fitted hair response.".into(),
+        description: "Choose how far the hair swings and how soon it settles.".into(),
         control: Control::Choice {
-            options,
+            options: CHOICES.map(|(name, ..)| name.into()).into(),
             default: "as-built".into(),
         },
-        targets: samples(model, patches)?,
+        targets,
     }))
 }
 
@@ -295,34 +229,13 @@ fn mouth(model: &Model) -> Result<Option<TuningDefinition>> {
     }))
 }
 
-pub fn create(
-    name: String,
-    base: Model,
-    tune_hair: bool,
-    maps: &Maps,
-    flow: crate::rig::hair_flow::HairFlow,
-    clothing: Clothing,
-) -> Result<ProjectModel> {
-    let (mut model, mut presets) = if tune_hair && !hair_parts(&base).is_empty() {
-        let mut timing = crate::Timings::start();
-        let models = hair_models(&base, maps)?;
-        timing.stage("hair fit and presets");
-        models
-    } else {
-        let mut model = crate::pipeline::assemble(base, tune_hair, maps)?;
-        standard::move_to_controls(&mut model)?;
-        (model, Vec::new())
-    };
+pub fn create(name: String, mut model: Model, clothing: Clothing) -> Result<ProjectModel> {
     let mut timing = crate::Timings::start();
-    flow.fit(&mut model, presets.iter_mut().map(|(_, m)| m))?;
-    timing.stage("hair mesh fitting");
-    crate::rig::coverage::grids(&mut model, presets.iter_mut().map(|(_, m)| m))?;
+    standard::move_to_controls(&mut model)?;
+    crate::rig::coverage::grids(&mut model)?;
     timing.stage("fitted grid compaction");
     let mut definitions = Vec::new();
-    if !presets.is_empty() {
-        definitions.extend(hair_choices(&model, presets)?);
-        timing.stage("hair preset checks");
-    }
+    definitions.extend(hair(&model)?);
     definitions.extend(mouth(&model)?);
     definitions.extend(clothes(&model, clothing)?);
     let mut held = ProjectModel {
@@ -333,7 +246,7 @@ pub fn create(
     let generator =
         serde_json::json!({"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")});
     tuning::install(&mut held, definitions, generator)?;
-    timing.stage("remaining project tuning");
+    timing.stage("project tuning");
     Ok(held)
 }
 
@@ -341,60 +254,44 @@ pub fn create(
 mod tests {
     use super::*;
     use crate::grid::Rgba8;
-    use crate::rig::fixture::{hair, head};
+    use crate::rig::fixture::{add_param, hair, head, respond};
+    use catchlight_core::{NodeId, ResponseInput};
     use catchlight_project::{Contents, MemoryStore, Project};
     use std::collections::BTreeMap;
 
     #[test]
-    fn shared_hair_calibration_matches_independent_fits() {
-        let base = hair(0.1, 0.02).unwrap();
-        let maps = Maps::default();
-        let (model, presets) = hair_models(&base, &maps).unwrap();
-        let mut expected = crate::pipeline::assemble(base.clone(), true, &maps).unwrap();
-        standard::move_to_controls(&mut expected).unwrap();
-        assert_eq!(
-            model.to_clm_bytes().unwrap(),
-            expected.to_clm_bytes().unwrap()
-        );
-
-        let settings = [
-            ("looser", 1., 0.7),
-            ("calmer", 1., 1.6),
-            ("subtler", 0.6, 1.),
-            ("livelier", 1.5, 1.),
-        ];
-        assert_eq!(presets.len(), settings.len());
-        for ((name, model), (wanted, amplitude, damping)) in presets.into_iter().zip(settings) {
-            assert_eq!(name, wanted);
-            let mut expected = base.clone();
-            crate::rig::fits::fit_hair_with(
-                &mut expected,
-                amplitude * motion_fit::DEFAULT_AMPLITUDE,
-                damping * motion_fit::DEFAULT_DAMPING,
-                &maps,
-            )
-            .unwrap();
-            standard::author(&mut expected).unwrap();
-            standard::move_to_controls(&mut expected).unwrap();
-            assert_eq!(
-                model.to_clm_bytes().unwrap(),
-                expected.to_clm_bytes().unwrap()
-            );
+    fn a_hair_swing_choice_scales_every_spring_but_not_what_it_takes_from_the_one_above() {
+        let mut rig = hair(0.1, 0.02).unwrap();
+        let spring = |rig: &Model, id: &str| {
+            let id = NodeId::new(format!("motion/{id}")).unwrap();
+            match rig.node(&id).map(|node| node.kind.clone()) {
+                Some(ModelNodeKind::MotionResponse(response)) => response,
+                _ => panic!("{id}"),
+            }
+        };
+        add_param(&mut rig, "below", 1.0).unwrap();
+        let below = respond(&mut rig, "motion/front_hair_lift", "below", 0.5).unwrap();
+        let mut chained = spring(&rig, "below");
+        let source = ResponseSource::Parent;
+        chained.inputs.push(ResponseInput { source, gain: 1.0 });
+        rig.set_motion_response(&below, chained).unwrap();
+        let mut held = create("test".into(), rig, Clothing::new()).unwrap();
+        let built = ["front_hair_lift", "below"].map(|id| spring(&held.model, id));
+        for (choice, gain, damping) in [("calmer", 1.0, 1.6), ("livelier", 1.25, 1.0)] {
+            let choice = tuning::TuningValue::Choice(choice.into());
+            tuning::select(&mut held, &MemoryStore::new(), "hair-swing", choice).unwrap();
+            let [lift, below] = ["front_hair_lift", "below"].map(|id| spring(&held.model, id));
+            assert_eq!(lift.damping_ratio, built[0].damping_ratio * damping);
+            assert_eq!(lift.inputs[0].gain, built[0].inputs[0].gain * gain);
+            assert_eq!(below.inputs[0].gain, built[1].inputs[0].gain * gain);
+            assert_eq!(below.inputs[1].gain, 1.0);
         }
     }
 
     #[test]
     fn tuning_survives_saving_and_resets_to_the_same_export() {
         let rig = hair(0.1, 0.02).unwrap();
-        let model = create(
-            "test".into(),
-            rig,
-            true,
-            &Maps::default(),
-            Default::default(),
-            Clothing::new(),
-        )
-        .unwrap();
+        let model = create("test".into(), rig, Clothing::new()).unwrap();
         let before = model.model.to_clm_bytes().unwrap();
         let store = MemoryStore::new();
         Project::create(&store, &Contents::from(model)).unwrap();
@@ -448,15 +345,8 @@ mod tests {
         file.textures[0].data = compact::png(&cleaned).unwrap();
         let clothing = Clothing::from([("face".to_owned(), (drawn, cleaned))]);
         let store = MemoryStore::new();
-        let mut held = create(
-            "test".into(),
-            Model::from_clm_file(&file).unwrap(),
-            false,
-            &Maps::default(),
-            Default::default(),
-            clothing.clone(),
-        )
-        .unwrap();
+        let model = Model::from_clm_file(&file).unwrap();
+        let mut held = create("test".into(), model, clothing.clone()).unwrap();
         let before = held.model.to_clm_bytes().unwrap();
         let settings = BTreeMap::from([(
             "clothing-shading".to_owned(),
@@ -467,15 +357,8 @@ mod tests {
         tuning::apply(&mut held, &store, BTreeMap::new()).unwrap();
         assert!(held.model.to_clm_bytes().unwrap() == before);
         file.textures[0].data = compact::png(&Rgba8::new(24, 24, [1, 2, 3, 255])).unwrap();
-        let mut changed = create(
-            "test".into(),
-            Model::from_clm_file(&file).unwrap(),
-            false,
-            &Maps::default(),
-            Default::default(),
-            clothing,
-        )
-        .unwrap();
+        let model = Model::from_clm_file(&file).unwrap();
+        let mut changed = create("test".into(), model, clothing).unwrap();
         assert!(tuning::apply(&mut changed, &store, settings).is_err());
     }
 }

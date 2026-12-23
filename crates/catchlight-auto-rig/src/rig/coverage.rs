@@ -168,14 +168,7 @@ impl Coverage {
     }
 }
 
-pub(super) fn fixed(mesh: &PartMesh, placed: &[DVec2], part: &PartMesh) -> Option<Vec<Triangle>> {
-    let mut coverage = Coverage::new(placed, &mesh.tris);
-    coverage.child(&rest(&part.verts), &part.tris);
-    coverage.compact(mesh)
-}
-
-fn compact(models: &[&mut Model], id: &NodeId) -> Result<Option<(PartMesh, Vec<usize>)>> {
-    let model = &models[0];
+fn compact(model: &Model, id: &NodeId) -> Result<Option<(PartMesh, Vec<usize>)>> {
     let Some(group) = model.node(id) else {
         return Ok(None);
     };
@@ -183,13 +176,6 @@ fn compact(models: &[&mut Model], id: &NodeId) -> Result<Option<(PartMesh, Vec<u
         return Ok(None);
     };
     if grid.mesh().triangle_count() <= 2 || grid.mesh().origin != [0.; 2] {
-        return Ok(None);
-    }
-    if models
-        .iter()
-        .skip(1)
-        .any(|m| m.node_mesh(id) != Some(grid.mesh()))
-    {
         return Ok(None);
     }
     let mesh = crate::rigmeasure::mesh(model, id)?;
@@ -216,47 +202,26 @@ fn compact(models: &[&mut Model], id: &NodeId) -> Result<Option<(PartMesh, Vec<u
             return Ok(None);
         }
         let part = crate::rigmeasure::mesh(model, child)?;
-        let Some(mut ranges) = travel(model, child, &part.verts) else {
+        let Some(ranges) = travel(model, child, &part.verts) else {
             return Ok(None);
         };
-        for m in &models[1..] {
-            if m.node_mesh(child) != Some(shape) {
-                return Ok(None);
-            }
-            let Some(bounds) = travel(m, child, &part.verts) else {
-                return Ok(None);
-            };
-            for (r, b) in ranges.iter_mut().zip(bounds) {
-                *r = r.union(&b);
-            }
-        }
         coverage.child(&ranges, &part.tris);
     }
     Ok(coverage
         .compact(&mesh)
-        .map(|tris| PartMesh::indexed(&mesh.verts, &mesh.uvs, tris, &[])))
+        .map(|tris| PartMesh::indexed(&mesh.verts, &mesh.uvs, tris)))
 }
 
-// A fitted strand may now move a part that had no local motion at
-// construction. All presets must agree on the same vertex ordering.
-pub fn grids<'a>(
-    base: &'a mut Model,
-    presets: impl IntoIterator<Item = &'a mut Model>,
-) -> Result<()> {
-    let order = base.nodes_in_order();
-    let mut models: Vec<_> = std::iter::once(base).chain(presets).collect();
+pub fn grids(model: &mut Model) -> Result<()> {
     // A trimmed child can in turn free up space in its own parent.
-    for id in order.into_iter().rev() {
-        let Some((mesh, kept)) = compact(&models, &id)? else {
+    for id in model.nodes_in_order().into_iter().rev() {
+        let Some((mesh, kept)) = compact(model, &id)? else {
             continue;
         };
-        let mesh = crate::clm::mesh(&mesh);
-        for model in &mut models {
-            model.set_node_mesh_with(&id, mesh.clone(), |_, _, offsets| {
-                let pairs = offsets.as_chunks::<2>().0;
-                kept.iter().flat_map(|&i| pairs[i]).collect()
-            })?;
-        }
+        model.set_node_mesh_with(&id, crate::clm::mesh(&mesh), |_, _, offsets| {
+            let pairs = offsets.as_chunks::<2>().0;
+            kept.iter().flat_map(|&i| pairs[i]).collect()
+        })?;
     }
     Ok(())
 }
@@ -302,14 +267,13 @@ mod tests {
     }
 
     #[test]
-    fn nested_grids_preserve_combined_motion_in_every_preset() -> Result<()> {
-        let (mut base, mut preset) = (nested(2.)?, nested(14.)?);
-        let full = [base.clone(), preset.clone()];
-        grids(&mut base, [&mut preset])?;
+    fn nested_grids_preserve_combined_motion() -> Result<()> {
+        let full = nested(14.)?;
+        let mut model = full.clone();
+        grids(&mut model)?;
         for id in [node("outer")?, node("inner")?] {
-            let small = mesh(&base, &id)?;
-            assert!(small.verts.len() < mesh(&full[0], &id)?.verts.len() / 2);
-            assert_eq!(base.node_mesh(&id), preset.node_mesh(&id));
+            let small = mesh(&model, &id)?;
+            assert!(small.verts.len() < mesh(&full, &id)?.verts.len() / 2);
             for t in &small.tris {
                 let [a, b, c] = t.map(|i| small.verts[i]);
                 assert!((b - a).perp_dot(c - a) < 0.);
@@ -317,15 +281,13 @@ mod tests {
         }
         let (swing, lift, turn) = (param("swing")?, param("lift")?, param("turn")?);
         let lock = node("lock")?;
-        for (before, after) in full.iter().zip([&base, &preset]) {
-            for x in [-1., -0.375, 0., 0.6, 1.] {
-                for y in [-1., 0., 1.] {
-                    let pose = [(&swing, x), (&lift, y), (&turn, 0.75)];
-                    assert_eq!(
-                        geometry(before, &pose, [&lock])?,
-                        geometry(after, &pose, [&lock])?
-                    );
-                }
+        for x in [-1., -0.375, 0., 0.6, 1.] {
+            for y in [-1., 0., 1.] {
+                let pose = [(&swing, x), (&lift, y), (&turn, 0.75)];
+                assert_eq!(
+                    geometry(&full, &pose, [&lock])?,
+                    geometry(&model, &pose, [&lock])?
+                );
             }
         }
         Ok(())
@@ -372,19 +334,18 @@ mod tests {
     }
 
     #[test]
-    fn a_single_unbounded_preset_keeps_the_original_parent() -> Result<()> {
-        let mut base = nested(2.)?;
-        let mut preset = nested(14.)?;
+    fn a_grid_over_motion_without_bounds_stays_whole() -> Result<()> {
+        let mut model = nested(2.)?;
         let id = node("inner")?;
-        let full = base.node_mesh(&id).cloned();
+        let full = model.node_mesh(&id).cloned();
         let key = deform("swing", "lock")?;
-        preset.set_binding_interpolate(&key, InterpolateMode::Cubic)?;
-        grids(&mut base, [&mut preset])?;
-        assert_eq!(base.node_mesh(&id), full.as_ref());
-        preset.set_binding_interpolate(&key, InterpolateMode::Linear)?;
-        preset.unset_binding_key(&key, [2, 0])?;
-        grids(&mut base, [&mut preset])?;
-        assert_eq!(preset.node_mesh(&id), full.as_ref());
+        model.set_binding_interpolate(&key, InterpolateMode::Cubic)?;
+        grids(&mut model)?;
+        assert_eq!(model.node_mesh(&id), full.as_ref());
+        model.set_binding_interpolate(&key, InterpolateMode::Linear)?;
+        model.unset_binding_key(&key, [2, 0])?;
+        grids(&mut model)?;
+        assert_eq!(model.node_mesh(&id), full.as_ref());
         Ok(())
     }
 }

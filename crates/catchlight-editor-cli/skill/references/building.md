@@ -65,8 +65,8 @@ side:
   `side-hair-r` apart.
 - Anything else under a name of its own, with a `tag` such as `objects`.
 - A hair layer may give `hair_sway`, a grey PNG over its `place`: black
-  where hair is held to the head or tied, white at free tips, a smooth ramp
-  between, transparent where the rig should guess.
+  where hair is held to the head or tied and must not swing, white at free
+  tips, a smooth ramp between, transparent where the rig should guess.
 
 Leave the chin's shadow painted on `neck`: the rig lifts it onto a
 `neck-shadow` part that follows the jaw. The
@@ -115,8 +115,8 @@ run needs it cached, or a local copy named by `CATCHLIGHT_HRNETV2`.
 ## Rig settings
 
 `character-job set` changes what the next rig does: `--blush`,
-`--hair-shadow`, `--clothing-shadows` and `--tune-hair` (each `on|off`),
-and `--tune KEY=VALUE` (`KEY=default` drops one). `get --tuning` lists
+`--hair-shadow` and `--clothing-shadows` (each `on|off`), and
+`--tune KEY=VALUE` (`KEY=default` drops one). `get --tuning` lists
 every tuning key with its range and what it does. The ones playbooks.md
 uses: `brow_scale`, `gaze_x`, `gaze_y`, `turn_degrees`, `nod_degrees`,
 `roll_degrees`, `body_turn_degrees`, `body_roll_degrees` and

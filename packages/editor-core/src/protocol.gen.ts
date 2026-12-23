@@ -70,7 +70,6 @@ export type Command =
     blush?: boolean | null,
     hair_shadow?: boolean | null,
     clothing_shadows?: boolean | null,
-    tune_hair?: boolean | null,
     /**
      * Every tuning value goes back to the rig's own before `tuning`.
      */
@@ -1791,10 +1790,6 @@ export type SessionSource =
   }
   | {
     "format": "layer_stack",
-    /**
-     * Fit hair physics by default.
-     */
-    tune_hair?: boolean | null,
   }
   | {
     "format": "see_through",
@@ -1820,10 +1815,6 @@ export type RigOptions = {
    * Shade each garment where another overlaps it.
    */
   clothing_shadows: boolean,
-  /**
-   * Simulate the hair to keep its swing from folding the artwork.
-   */
-  tune_hair: boolean,
 };
 
 /**
@@ -4434,7 +4425,6 @@ export type JobSettings = {
   blush?: boolean | null,
   hair_shadow?: boolean | null,
   clothing_shadows?: boolean | null,
-  tune_hair?: boolean | null,
   /**
    * Every tuning value goes back to the rig's own before `tuning`.
    */
@@ -4864,8 +4854,8 @@ export type HandEdit = {
  */
 export type JobSettingBy = {
   /**
-   * `blush`, `hair_shadow`, `clothing_shadows`, `tune_hair`, `units`,
-   * `service:<unit>`, `prompt:<unit>` or `tuning:<key>`.
+   * `blush`, `hair_shadow`, `clothing_shadows`, `units`, `service:<unit>`,
+   * `prompt:<unit>` or `tuning:<key>`.
    */
   setting: string,
   by: ReviewAuthor,

@@ -497,7 +497,6 @@ mod tests {
             &serde_json::to_vec(&doc).unwrap(),
             &textures,
             &drawing_png,
-            false,
         )
         .unwrap();
         assert!(c.request(crate::Drawing::MouthSheet).unwrap().is_none());
@@ -535,7 +534,7 @@ mod tests {
         let white = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let doc = serde_json::json!({"world":[300,400],"layers":layers,"blinks":["l",null]});
         let doc = serde_json::to_vec(&doc).unwrap();
-        let c = Character::from_layer_stack(&doc, &textures, &white, false).unwrap();
+        let c = Character::from_layer_stack(&doc, &textures, &white).unwrap();
         let model = c.build(&ExpressionArt::default()).unwrap();
         let has = |name: &str| {
             let id = crate::rig::fixture::param(name).unwrap();
@@ -549,7 +548,7 @@ mod tests {
     #[test]
     fn painted_lips_and_lower_highlights_stay_outside_the_opening() {
         use MouthName::{Closed, Open};
-        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3]), false).unwrap();
+        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3])).unwrap();
         let mut pictures = ExpressionPictures::default();
         pictures
             .mouths
@@ -605,7 +604,7 @@ mod tests {
     #[test]
     fn a_broken_seam_and_a_cropped_grin_keep_the_resting_corners() {
         use MouthName::{Closed, Half, Open, Round, Wide};
-        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3]), false).unwrap();
+        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3])).unwrap();
         let closed = Rgba8::from_fn(32, 105, |y, x| match (y, x) {
             (8..10, 2..44 | 60..103) => [55, 24, 19, 255],
             (7..11, 2..103) | (11..26, 22..86) => [235, 195, 172, 255],
@@ -653,7 +652,7 @@ mod tests {
         use crate::rigmeasure::{geometry, textured};
         use MouthName::{Closed, Open, Wide};
 
-        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3]), false).unwrap();
+        let c = Character::from_stack(character(), Rgb8::new(400, 300, [255; 3])).unwrap();
         let open = Rgba8::from_fn(45, 85, |y, x| match (y, x) {
             (3..9, 9..76) => [242, 240, 237, 255],
             (1..43, 2..83) => [74, 22, 24, 255],
@@ -731,7 +730,7 @@ mod tests {
         let mut stack = character();
         let index = stack.position("mouth").unwrap();
         stack.layers[index] = Layer::new("mouth", [140.0, 130.0, 20.0, 4.0], drawing(101, 5));
-        let character = Character::from_stack(stack, Rgb8::new(400, 300, [255; 3]), false).unwrap();
+        let character = Character::from_stack(stack, Rgb8::new(400, 300, [255; 3])).unwrap();
         let png = |w, h| pil::encode_png(&drawing(w, h)).unwrap();
         let mut pictures = ExpressionPictures::default();
         pictures.mouths.insert(Open, png(91, 51));

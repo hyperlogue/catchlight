@@ -256,33 +256,10 @@ impl<'a> Group<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Sensor {
-    pub name: String,
-    pub joints: Vec<DVec2>,
-    pub bends: Vec<Param>,
-    pub layer: HairPiece,
-    pub reach: f64,
-    pub lift: bool,
-}
-
-impl Sensor {
-    fn envelope(&self) -> Rect {
-        let bounds = Rect::of(&self.joints);
-        let root = self.joints[0];
-        [-self.reach, self.reach].iter().fold(bounds, |all, reach| {
-            let turn = DVec2::from_angle(reach.to_radians());
-            let corners = bounds.corners().map(|p| root + turn.rotate(p - root));
-            all.union(&Rect::of(&corners))
-        })
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Node<'a> {
     Group(Group<'a>),
     Part(Part<'a>),
-    Sensor(Sensor),
 }
 
 impl<'a> From<Group<'a>> for Node<'a> {
@@ -294,12 +271,6 @@ impl<'a> From<Group<'a>> for Node<'a> {
 impl<'a> From<Part<'a>> for Node<'a> {
     fn from(part: Part<'a>) -> Self {
         Self::Part(part)
-    }
-}
-
-impl From<Sensor> for Node<'_> {
-    fn from(sensor: Sensor) -> Self {
-        Self::Sensor(sensor)
     }
 }
 
@@ -385,9 +356,12 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
                 groups.push(placed);
                 reach
             }
-            Node::Part(part) if group.cells == Group::TRIANGLE => {
-                // The row can slide under several controls at once. Sum
-                // their ranges so no corner can ever leave its triangle.
+            Node::Part(part)
+                if group.cells == Group::TRIANGLE || HairPiece::of(part.layer).is_some() =>
+            {
+                // A row can slide under several controls at once, and several
+                // springs swing a strand. Sum their ranges so that no vertex
+                // can ever leave the grid.
                 let points = &part.mesh.verts;
                 let mut bounds = Rect::of(points);
                 for deform in &part.deforms {
@@ -403,7 +377,6 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
                 bounds
             }
             Node::Part(part) => envelope(&part.mesh.verts, &part.deforms),
-            Node::Sensor(sensor) => sensor.envelope(),
         }));
     }
     let frame = Rect::union_all(bounds)
@@ -481,13 +454,17 @@ pub struct Model {
     pub nodes: Vec<clm::Node>,
     pub params: Vec<Param>,
     pub bindings: Vec<Binding>,
-    pub sensors: Vec<(usize, Sensor)>,
     pub welds: Vec<Weld>,
 }
 
 #[must_use]
 pub fn to_world(p: DVec2, world: DVec2) -> DVec2 {
     dvec2(p.x - world.x / 2.0, world.y / 2.0 - p.y)
+}
+
+#[must_use]
+pub fn to_canvas(p: DVec2, world: DVec2) -> DVec2 {
+    dvec2(p.x + world.x / 2.0, world.y / 2.0 - p.y)
 }
 
 fn stays_put(points: &[DVec2], deform: &Deform<'_>) -> bool {
@@ -571,15 +548,11 @@ impl Model {
                 group.name
             )));
         }
-        let start = self.bindings.len();
         let prepared = samples.next().unwrap_or_default();
         if prepared.is_empty() {
             self.add_deforms(node, group.deforms.iter().map(|d| d.sample(&placed.verts)));
         } else {
             self.add_deforms(node, prepared);
-        }
-        if let NodeKind::MeshGroup(mesh) = &mut self.nodes[node].kind {
-            compact::trim_hair(group, placed, mesh, &mut self.bindings[start..]);
         }
         let mut groups = placed.groups.iter();
         for child in &group.children {
@@ -590,12 +563,6 @@ impl Model {
                     }
                 }
                 Node::Part(part) => self.add_part(part, node, stack),
-                Node::Sensor(sensor) => {
-                    self.sensors.push((node, sensor.clone()));
-                    for bend in &sensor.bends {
-                        self.note(bend);
-                    }
-                }
             }
         }
         Ok(())
@@ -797,78 +764,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hair_root_can_use_an_isolated_vertex() {
-        let stack = stack();
-        let mut hair = part(&stack.layers[1]);
-        let root = dvec2(12., 12.);
-        hair.mesh.verts.extend([dvec2(11., 12.), root]);
-        hair.mesh.uvs.extend([dvec2(0.25, 0.5), DVec2::splat(0.5)]);
-        let sensor = Sensor {
-            name: "Root".into(),
-            joints: vec![root, root + DVec2::Y],
-            bends: vec![],
-            layer: HairPiece::Front,
-            reach: 0.,
-            lift: true,
-        };
-        let group = Group::new("Hair", [], (2, 2), vec![hair.into(), sensor.into()]);
-        let mut model = flatten(&group, &stack).unwrap();
-        compact::compact_parts(&mut model, &stack);
-        let NodeKind::Part(part) = &model.nodes[2].kind else {
-            unreachable!()
-        };
-        assert_eq!(part.mesh.verts.len(), 5);
-        assert_eq!(part.mesh.verts[4], to_world(root, stack.world));
-        assert_eq!(part.mesh.uvs[4], DVec2::splat(0.5));
-    }
-
-    #[test]
-    fn trimming_hair_keeps_the_original_pins_and_their_offsets() {
-        use crate::ops::mesh::Locator;
-
-        let mut stack = stack();
-        stack.layers[0].name = "ponytail".into();
-        let hair = part(&stack.layers[0]);
-        let bend = Deform::each([Axis::new(&OPEN, [0., 1.])], |p, v| p + v[0] * p * p);
-        let mut group = Group::new("Depth", [bend], (20, 20), vec![hair.clone().into()]);
-        group.guide_rows.push(11.1);
-        let full = place(&group).unwrap();
-        let model = flatten(&group, &stack).unwrap();
-        let NodeKind::MeshGroup(mesh) = &model.nodes[1].kind else {
-            unreachable!()
-        };
-        let ClmBindingValues::Deform(cells) = &model.bindings[0].values else {
-            unreachable!()
-        };
-        assert!(mesh.verts.len() < full.verts.len());
-        let before = Locator::new(&full.verts, &full.tris, 1e-6);
-        let after = Locator::new(&mesh.verts, &mesh.tris, 1e-6);
-        let world = |p| to_world(p, stack.world);
-        for &p in &hair.mesh.verts {
-            let (old, _) = before.find(p).unwrap();
-            let (new, _) = after.find(world(p)).unwrap();
-            let corners = full.tris[old].map(|i| world(full.verts[i]));
-            assert_eq!(mesh.tris[new].map(|i| mesh.verts[i]), corners);
-        }
-        let offsets = cells.cells[1].value.as_chunks::<2>().0;
-        assert_eq!(offsets.len(), mesh.verts.len());
-        for (&point, &offset) in mesh.verts.iter().zip(offsets) {
-            let p = dvec2(point.x + stack.world.x / 2., stack.world.y / 2. - point.y);
-            assert_eq!(offset, [(p.x * p.x) as f32, -(p.y * p.y) as f32]);
-        }
-
-        let Node::Part(part) = &mut group.children[0] else {
-            unreachable!()
-        };
-        part.deforms.push(shift(&OPEN, &[0., 1.], 1.));
-        let moving = flatten(&group, &stack).unwrap();
-        let NodeKind::MeshGroup(mesh) = &moving.nodes[1].kind else {
-            unreachable!()
-        };
-        assert_eq!(mesh.tris, place(&group).unwrap().tris);
-    }
-
-    #[test]
     fn a_tree_becomes_nodes_params_and_bindings() {
         let stack = stack();
         let mut face = part(&stack.layers[0]);
@@ -881,21 +776,8 @@ mod tests {
         ));
         let mut hair = part(&stack.layers[1]);
         hair.draw_rank = Some(1.5);
-        let sensor = Sensor {
-            name: "Strand".to_owned(),
-            joints: vec![dvec2(12.0, 10.0), dvec2(12.0, 30.0)],
-            bends: vec![Param::new("bend", -1.0, 1.0, 0.0)],
-            layer: HairPiece::Front,
-            reach: 0.0,
-            lift: false,
-        };
         let turn = shift(&YAW, &[-30.0, -15.0, 0.0, 15.0, 30.0], 0.1);
-        let inner = Group::new(
-            "Front Hair",
-            [turn],
-            (2, 1),
-            vec![hair.into(), sensor.into()],
-        );
+        let inner = Group::new("Front Hair", [turn], (2, 1), vec![hair.into()]);
         let root = Group::new("Body", [], (1, 1), vec![face.into(), inner.into()]);
         let model = flatten(&root, &stack).unwrap();
 
@@ -914,7 +796,6 @@ mod tests {
             (model.nodes[2].z_order, model.nodes[4].z_order),
             (-1.0, 0.5)
         );
-        assert_eq!((model.sensors.len(), model.sensors[0].0), (1, 3));
         let NodeKind::MeshGroup(frame) = &model.nodes[3].kind else {
             unreachable!()
         };
@@ -923,7 +804,7 @@ mod tests {
 
         let doc = model.structure().unwrap();
         let params: Vec<&str> = doc.params.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(params, ["mouth_open", "head_yaw", "bend"]);
+        assert_eq!(params, ["mouth_open", "head_yaw"]);
         assert_eq!(doc.nodes[3].id.as_str(), "mg-front-hair");
         let [fade, turn] = &doc.bindings[..] else {
             unreachable!()
@@ -963,25 +844,24 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_holds_a_strand_that_all_its_springs_swing_at_once() {
+        let stack = stack();
+        for (layer, reach) in stack.layers.iter().zip([44.0, 74.0]) {
+            let mut moving = part(layer);
+            moving.deforms.push(shift(&YAW, &[-30.0, 30.0], 1.0));
+            moving.deforms.push(shift(&YAW, &[-30.0, 30.0], 1.0));
+            let group = Group::new("Head", [], (1, 1), vec![moving.into()]);
+            let frame = place(&group).unwrap().reach;
+            assert!(frame.x1 > reach && frame.x1 < reach + 12.0, "{frame:?}");
+        }
+    }
+
+    #[test]
     fn a_group_must_rest_at_its_defaults() {
         let stack = stack();
         let deform = Deform::each([Axis::new(&OPEN, [0.0, 1.0])], |p, _| p + DVec2::X);
         let children = vec![part(&stack.layers[0]).into()];
         let group = Group::new("Mouth", [deform], (1, 1), children);
         assert!(flatten(&group, &stack).is_err());
-    }
-
-    #[test]
-    fn a_swinging_strand_is_framed_to_its_reach() {
-        let sensor = Sensor {
-            name: String::new(),
-            joints: vec![DVec2::ZERO, dvec2(100.0, 0.0)],
-            bends: Vec::new(),
-            layer: HairPiece::Front,
-            reach: 90.0,
-            lift: true,
-        };
-        let bounds = sensor.envelope();
-        assert!((bounds.y0 + 100.0).abs() < 1e-9 && (bounds.y1 - 100.0).abs() < 1e-9);
     }
 }

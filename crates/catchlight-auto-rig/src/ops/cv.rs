@@ -462,19 +462,6 @@ pub fn contour_area(points: &[(i32, i32)]) -> f64 {
     doubled.abs() as f64 / 2.0
 }
 
-#[must_use]
-pub fn bounding_rect(points: &[DVec2]) -> (i32, i32, i32, i32) {
-    let Some(&first) = points.first() else {
-        return (0, 0, 0, 0);
-    };
-    let (lo, hi) = points
-        .iter()
-        .fold((first, first), |(lo, hi), &p| (lo.min(p), hi.max(p)));
-    let (lo, hi) = (lo.floor(), hi.floor());
-    let size = hi - lo + 1.0;
-    (lo.x as i32, lo.y as i32, size.x as i32, size.y as i32)
-}
-
 const FIX_BITS: u32 = 16;
 const FIX_ONE: i64 = 1 << FIX_BITS;
 const FIX_HALF: i64 = FIX_ONE / 2;
@@ -661,21 +648,6 @@ pub fn fill_poly<T: Copy>(canvas: &mut Grid<T>, points: &[(i32, i32)], value: T)
 }
 
 #[must_use]
-pub fn affine_from_triangles(src: &[DVec2; 3], dst: &[DVec2; 3]) -> Affine {
-    let [s0, s1, s2] = src.map(|p| p.as_vec2().as_dvec2());
-    let [d0, d1, d2] = dst.map(|p| p.as_vec2().as_dvec2());
-    let (u, v) = (s1 - s0, s2 - s0);
-    let det = u.perp_dot(v);
-    if det == 0.0 {
-        return [[0.0; 3]; 2];
-    }
-    let across = ((d1 - d0) * v.y - (d2 - d0) * u.y) / det;
-    let down = ((d2 - d0) * u.x - (d1 - d0) * v.x) / det;
-    let shift = d0 - across * s0.x - down * s0.y;
-    [[across.x, down.x, shift.x], [across.y, down.y, shift.y]]
-}
-
-#[must_use]
 pub fn invert_affine(m: &Affine) -> Affine {
     let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
     let by = if det == 0.0 { 0.0 } else { 1.0 / det };
@@ -741,16 +713,6 @@ pub fn warp_affine<T: Texel>(image: &Grid<T>, matrix: &Affine, size: (usize, usi
     warp_affine_inverse(image, &invert_affine(matrix), size)
 }
 
-#[must_use]
-pub fn warp_affine_u8(image: &Grid<u8>, matrix: &Affine, (h, w): (usize, usize)) -> Grid<u8> {
-    let source = image.map(|&v| f32::from(v));
-    let inverse = invert_affine(matrix);
-    Grid::from_fn(h, w, |y, x| {
-        let [u, v] = apply(&inverse, y, x).map(|v| f64::from(v as f32));
-        bilinear(&source, u, v).round_ties_even() as u8
-    })
-}
-
 struct Taps<const N: usize>(Vec<([usize; N], [f64; N])>);
 
 impl<const N: usize> Taps<N> {
@@ -792,6 +754,39 @@ fn resample<T: Texel, const N: usize>(image: &Grid<T>, x: &Taps<N>, y: &Taps<N>)
         }
     }
     down
+}
+
+/// Each pixel of a smaller image as the mean of what it covers.
+#[must_use]
+pub fn shrink<T: Texel>(image: &Grid<T>, (h, w): (usize, usize)) -> Grid<T> {
+    let spans = |from: usize, to: usize| -> Vec<Vec<(usize, f64)>> {
+        let step = from as f64 / to as f64;
+        let span = |i: usize| {
+            let (a, b) = (i as f64 * step, ((i + 1) as f64 * step).min(from as f64));
+            let cells = a as usize..(b.ceil() as usize).min(from);
+            let share = |k: usize| (b.min((k + 1) as f64) - a.max(k as f64)) / (b - a);
+            let shares = cells.map(|k| (k, share(k)));
+            shares.filter(|(_, share)| *share > 1e-6).collect()
+        };
+        (0..to).map(span).collect()
+    };
+    let (rows, columns) = (spans(image.h(), h), spans(image.w(), w));
+    let mut out = Grid::new(h, w, T::ZERO);
+    let blank = || vec![T::ZERO; image.w()];
+    par::chunks(out.data_mut(), w, blank, |sum, y, out| {
+        sum.fill(T::ZERO);
+        for &(row, share) in &rows[y] {
+            for (sum, &v) in sum.iter_mut().zip(image.row(row)) {
+                *sum = sum.add(v.scale(share));
+            }
+        }
+        for (out, span) in out.iter_mut().zip(&columns) {
+            *out = span
+                .iter()
+                .fold(T::ZERO, |total, &(x, share)| total.add(sum[x].scale(share)));
+        }
+    });
+    out
 }
 
 #[must_use]
@@ -1013,90 +1008,6 @@ pub fn distance_l2_3(mask: &Mask) -> Gray {
         x0: 1,
         x1: w + 1,
     })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Component {
-    pub area: usize,
-    pub bounds: Window,
-    pub centre: DVec2,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Components {
-    pub labels: Grid<u32>,
-    pub stats: Vec<Component>,
-}
-
-#[must_use]
-pub fn components_with_stats(mask: &Mask) -> Components {
-    let (h, w) = mask.shape();
-    let mut labels = Grid::new(h, w, 0);
-    let mut count = 0;
-    let mut open = Vec::new();
-    for block in 0..h.div_ceil(2) * w.div_ceil(2) {
-        let (y, x) = (2 * (block / w.div_ceil(2)), 2 * (block % w.div_ceil(2)));
-        let corners = [(y, x), (y, x + 1), (y + 1, x), (y + 1, x + 1)];
-        for seed in corners {
-            if seed.0 >= h || seed.1 >= w || !mask[seed] || labels[seed] != 0 {
-                continue;
-            }
-            count += 1;
-            labels[seed] = count;
-            open.push(seed);
-            while let Some((y, x)) = open.pop() {
-                for v in y.saturating_sub(1)..(y + 2).min(h) {
-                    for u in x.saturating_sub(1)..(x + 2).min(w) {
-                        if mask[(v, u)] && labels[(v, u)] == 0 {
-                            labels[(v, u)] = count;
-                            open.push((v, u));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut stats: Vec<Option<Component>> = vec![None; count as usize + 1];
-    for (y, x, &label) in labels.cells() {
-        let here = DVec2::new(x as f64, y as f64);
-        let found = stats[label as usize].get_or_insert(Component {
-            area: 0,
-            bounds: Window {
-                y0: y,
-                y1: y + 1,
-                x0: x,
-                x1: x + 1,
-            },
-            centre: DVec2::ZERO,
-        });
-        found.area += 1;
-        found.bounds.x0 = found.bounds.x0.min(x);
-        found.bounds.x1 = found.bounds.x1.max(x + 1);
-        found.bounds.y1 = y + 1;
-        found.centre += here;
-    }
-    let stats = stats
-        .into_iter()
-        .map(|found| {
-            found.map_or(
-                Component {
-                    area: 0,
-                    bounds: Window {
-                        y0: 0,
-                        y1: 0,
-                        x0: 0,
-                        x1: 0,
-                    },
-                    centre: DVec2::NAN,
-                },
-                |found| Component {
-                    centre: found.centre / found.area as f64,
-                    ..found
-                },
-            )
-        })
-        .collect();
-    Components { labels, stats }
 }
 
 #[cfg(test)]
@@ -1328,18 +1239,6 @@ mod tests {
     }
 
     #[test]
-    fn triangles_give_their_affine_and_bounds() {
-        let src = [(0.0, 0.0), (4.0, 0.0), (0.0, 2.0)].map(DVec2::from);
-        let dst = [(1.0, 1.0), (5.0, 3.0), (0.0, 5.0)].map(DVec2::from);
-        assert_eq!(
-            affine_from_triangles(&src, &dst),
-            [[1.0, -0.5, 1.0], [0.5, 2.0, 1.0]]
-        );
-        let points = [(1.5, 2.0), (4.0, 5.2), (3.0, 3.0)].map(DVec2::from);
-        assert_eq!(bounding_rect(&points), (1, 2, 4, 4));
-    }
-
-    #[test]
     fn warps_interpolate_without_quantising() {
         let image = rows(&[[1.0f32, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]]);
         let matrix = [[1.0, 0.0, 0.3], [0.0, 1.0, -0.4]];
@@ -1353,11 +1252,6 @@ mod tests {
         );
         let (x, y) = (rows(&[[-0.51, 0.51, 2.26]]), rows(&[[0.0, 1.013, 2.4]]));
         assert_close(remap(&image, &x, &y).data(), &[0.49, 4.549, 4.44]);
-        let image = rows(&[[0, 100, 200], [50, 250, 10], [90, 5, 70]]);
-        assert_eq!(
-            warp_affine_u8(&image, &matrix, (3, 3)).data(),
-            [14, 118, 135, 46, 126, 69, 38, 18, 30]
-        );
     }
 
     #[test]
@@ -1422,17 +1316,5 @@ mod tests {
                 3.6936,
             ],
         );
-    }
-
-    #[test]
-    fn components_are_numbered_by_their_first_block() {
-        let found = components_with_stats(&mask(&["...#", "#...", "#.#."]));
-        assert_eq!(found.labels.data(), [0, 0, 0, 2, 1, 0, 0, 0, 1, 0, 3, 0]);
-        let areas: Vec<usize> = found.stats.iter().map(|s| s.area).collect();
-        assert_eq!(areas, [8, 2, 1, 1]);
-        assert_eq!(found.stats[0].centre, DVec2::new(1.625, 0.875));
-        assert_eq!(found.stats[1].centre, DVec2::new(0.0, 1.5));
-        let bounds = found.stats[1].bounds;
-        assert_eq!((bounds.y0, bounds.y1, bounds.x0, bounds.x1), (1, 3, 0, 1));
     }
 }

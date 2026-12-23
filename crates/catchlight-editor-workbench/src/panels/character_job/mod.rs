@@ -100,23 +100,16 @@ pub enum RigStep {
     Blush,
     HairShadow,
     ClothingShadows,
-    TuneHair,
 }
 
 impl RigStep {
-    pub const ALL: [Self; 4] = [
-        Self::Blush,
-        Self::HairShadow,
-        Self::ClothingShadows,
-        Self::TuneHair,
-    ];
+    pub const ALL: [Self; 3] = [Self::Blush, Self::HairShadow, Self::ClothingShadows];
 
     const fn on(self, options: &mut RigOptions) -> &mut bool {
         match self {
             Self::Blush => &mut options.blush,
             Self::HairShadow => &mut options.hair_shadow,
             Self::ClothingShadows => &mut options.clothing_shadows,
-            Self::TuneHair => &mut options.tune_hair,
         }
     }
 }
@@ -747,7 +740,6 @@ fn job_settings(settings: &RigSettings) -> JobSettings {
         blush: Some(options.blush),
         hair_shadow: Some(options.hair_shadow),
         clothing_shadows: Some(options.clothing_shadows),
-        tune_hair: Some(options.tune_hair),
         tuning_reset: true,
         tuning: settings
             .tuning

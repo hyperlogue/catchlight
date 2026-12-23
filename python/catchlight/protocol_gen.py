@@ -445,7 +445,6 @@ class CharacterJobSettingsSet:
     blush: bool | None = None
     hair_shadow: bool | None = None
     clothing_shadows: bool | None = None
-    tune_hair: bool | None = None
     # Every tuning value goes back to the rig's own before `tuning`.
     tuning_reset: bool = False
     tuning: list[JobTuningValue] = field(default_factory=list)
@@ -5083,9 +5082,6 @@ class SessionSourceLayerStack:
     TAG_FIELD: ClassVar[str] = "format"
     TAG: ClassVar[str] = "layer_stack"
 
-    # Fit hair physics by default.
-    tune_hair: bool | None = None
-
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
         return _wire_fields(self)
@@ -5149,8 +5145,6 @@ class RigOptions:
     hair_shadow: bool
     # Shade each garment where another overlaps it.
     clothing_shadows: bool
-    # Simulate the hair to keep its swing from folding the artwork.
-    tune_hair: bool
 
 
 class ExpressionArtKind(StrEnum):
@@ -9165,7 +9159,6 @@ class JobSettings:
     blush: bool | None = None
     hair_shadow: bool | None = None
     clothing_shadows: bool | None = None
-    tune_hair: bool | None = None
     # Every tuning value goes back to the rig's own before `tuning`.
     tuning_reset: bool = False
     tuning: list[JobTuningValue] = field(default_factory=list)
@@ -9623,8 +9616,8 @@ class HandEdit:
 class JobSettingBy:
     """Who set one of a job's settings, while it holds other than the default."""
 
-    # `blush`, `hair_shadow`, `clothing_shadows`, `tune_hair`, `units`,
-    # `service:<unit>`, `prompt:<unit>` or `tuning:<key>`.
+    # `blush`, `hair_shadow`, `clothing_shadows`, `units`, `service:<unit>`,
+    # `prompt:<unit>` or `tuning:<key>`.
     setting: str
     by: ReviewAuthor
 

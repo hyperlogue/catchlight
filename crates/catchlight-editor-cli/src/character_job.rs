@@ -51,10 +51,6 @@ pub enum JobCmd {
         /// default.
         #[arg(long = "clothing-shadows", value_parser = parse_switch)]
         clothing_shadows: Option<bool>,
-        /// `on|off`: simulate the hair while rigging, to keep its swing from
-        /// folding the artwork. On by default.
-        #[arg(long = "tune-hair", value_parser = parse_switch)]
-        tune_hair: Option<bool>,
         /// Set a rig tuning value: `KEY=VALUE`, or `KEY=default` to drop it
         /// (repeatable). `get --tuning` lists every key with its range and
         /// what it does.
@@ -492,7 +488,6 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
             blush,
             hair_shadow,
             clothing_shadows,
-            tune_hair,
             tune,
             reset_tuning,
             services: chosen,
@@ -555,7 +550,6 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
                     blush: *blush,
                     hair_shadow: *hair_shadow,
                     clothing_shadows: *clothing_shadows,
-                    tune_hair: *tune_hair,
                     tuning_reset: *reset_tuning,
                     tuning,
                     services: services(chosen, true)?,
@@ -985,11 +979,10 @@ fn job(job: &CharacterJobInfo) -> String {
     let options = rig.options;
     let _ = writeln!(
         out,
-        "rig: blush {}, hair shadow {}, clothing shadows {}, tune hair {}",
+        "rig: blush {}, hair shadow {}, clothing shadows {}",
         on(options.blush),
         on(options.hair_shadow),
-        on(options.clothing_shadows),
-        on(options.tune_hair)
+        on(options.clothing_shadows)
     );
     for tuning in rig.tuning.iter().filter(|t| t.value.is_some()) {
         let _ = writeln!(

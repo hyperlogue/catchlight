@@ -31,8 +31,6 @@ pub struct JobSettings {
     pub hair_shadow: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clothing_shadows: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tune_hair: Option<bool>,
     /// Every tuning value goes back to the rig's own before `tuning`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tuning_reset: bool,
@@ -117,8 +115,8 @@ pub struct CharacterJobInfo {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct JobSettingBy {
-    /// `blush`, `hair_shadow`, `clothing_shadows`, `tune_hair`, `units`,
-    /// `service:<unit>`, `prompt:<unit>` or `tuning:<key>`.
+    /// `blush`, `hair_shadow`, `clothing_shadows`, `units`, `service:<unit>`,
+    /// `prompt:<unit>` or `tuning:<key>`.
     pub setting: String,
     pub by: ReviewAuthor,
 }

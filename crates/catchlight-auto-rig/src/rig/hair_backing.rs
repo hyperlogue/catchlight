@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
-use super::layers::{HairPiece, Layer, Rect, Stack, UNDER, onto};
+use super::layers::{HairPiece, Layer, Rect, Stack, onto};
 use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{Blend, MAX_SIDE, Place};
 use crate::ops::color::luma;
@@ -81,70 +81,6 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
         back.alpha = back.image.alpha_unit();
         back.place = frame.place;
     }
-}
-
-/// Front hair is often cut along the body it hangs behind, and would open a
-/// gap beside it as it swings. It goes on behind the body in parts of their
-/// own, which move with it.
-pub fn carry_on(stack: &mut Stack, a: &Anchors) {
-    let Some(index) = stack.position("back hair") else {
-        return;
-    };
-    let locks: Vec<_> = over(stack, index)
-        .filter(|l| hair_in_front(l) && !l.tag.contains("shadow"))
-        .collect();
-    let under: Vec<_> = locks
-        .into_iter()
-        .filter_map(|lock| carried_on(stack, index, lock, a))
-        .collect();
-    if !under.is_empty() {
-        let mut layers = std::mem::take(&mut stack.layers);
-        layers.splice(index + 1..=index, under);
-        *stack = Stack::new(stack.world, layers);
-    }
-}
-
-fn carried_on(stack: &Stack, index: usize, lock: &Layer, a: &Anchors) -> Option<Layer> {
-    let [x, y, w, h] = lock.place;
-    let from = (dvec2(x, y) - LAP_LONG * a.rx).max(DVec2::ZERO);
-    let to = (dvec2(x + w, y + h) + LAP_LONG * a.rx).min(stack.world);
-    let place = [from.x, from.y, to.x - from.x, to.y - from.y];
-    let maps = Maps::read(stack, index, place, a);
-    let added = maps.beside_body(lock, a)?;
-    let tones = tones(stack, index, &maps)?;
-    let seam = widest(&added);
-    let found = seam.map(|&share| share > 0.0).bounds()?;
-    let corner = from + dvec2(found.x0 as f64, found.y0 as f64) / maps.scale;
-    let texels = lock.texels_per_unit().min(DVec2::splat(2.0));
-    let size = dvec2(found.w() as f64, found.h() as f64) / maps.scale;
-    let shape = (size * texels).ceil();
-    let size = shape / texels;
-    let others = covers(stack, index).filter(|l| !hair_in_front(l));
-    let (head, body) = others.partition(|l| of_head(l));
-    let sight = Sight {
-        own: lock,
-        head,
-        body,
-        crack: CRACK * a.rx,
-    };
-    let paint = Grid::par_from_fn(shape.y as usize, shape.x as usize, |y, x| {
-        let p = corner + dvec2(x as f64 + 0.5, y as f64 + 0.5) / texels;
-        let share = maps.at(&seam, p);
-        if share * 255.0 < 0.5 {
-            return [0; 4];
-        }
-        let alpha = sight.hides(p, [share; 2]);
-        let cell = (p - maps.origin) * maps.scale - 0.5;
-        let [r, g, b] = sample::at_rgb(&tones, cell.y, cell.x, Edge::Nearest);
-        [r, g, b, 255.0 * alpha].map(|v| v.round() as u8)
-    });
-    let mut under = Layer::new(
-        format!("{}{UNDER}", lock.name),
-        [corner.x, corner.y, size.x, size.y],
-        paint,
-    );
-    under.tag = "hair-shadow".into();
-    Some(under)
 }
 
 /// Each cell's most among itself and its neighbours, for the soft pixels
@@ -569,45 +505,6 @@ impl Maps {
         })
     }
 
-    /// Where a lock of front hair that was cut along the body goes on behind
-    /// it, if it was.
-    fn beside_body(&self, lock: &Layer, a: &Anchors) -> Option<Grid<f64>> {
-        let behind = &self.behind;
-        let (h, w) = behind.shape();
-        let cover = self.head.or(&self.body);
-        let shown = Mask::from_fn(h, w, |y, x| {
-            let p = self.origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) / self.scale;
-            !cover[(y, x)] && lock.sample(p) > 0.5
-        });
-        let far = sample::distance(&cover.not()).map(|&far| far >= 2.0);
-        let locks = dilate(&far.and(&shown), &square(3), 3).and(&shown);
-        // A lock that passes in front of the body is whole.
-        let within = sample::distance(&cover).map(|&deep| deep > 3.0);
-        let passing = dilate(&self.hair.and(&within), &square(3), 5);
-        let seam = dilate(&locks, &square(3), 1).and(behind);
-        let cut = seam.and_not(&passing);
-        if (cut.points().len() as f64) < 0.3 * CELLS {
-            return None;
-        }
-        let side = |at| usize::from(self.aligned(a, at).x > a.axis);
-        let mut tips = [0.0; 2];
-        for at in cut.points() {
-            tips[side(at)] = at.0 as f64;
-        }
-        let from = through(behind, &cut);
-        let hair = sample::distance(&self.hair.not());
-        Some(Grid::from_fn(h, w, |y, x| {
-            let at = (y, x);
-            if !behind[at] {
-                return 0.0;
-            }
-            let taper = smoothstep((tips[side(at)] - y as f64) / (0.6 * CELLS));
-            let near = smoothstep((LAP_LONG * taper - from[at] / CELLS) / 0.025);
-            // A lock can leave the body's edge for a little and come back.
-            near * self.known(at, hair[at] - 0.08 * CELLS)
-        }))
-    }
-
     /// Where to paint more back hair under the edges of hair and skin, as
     /// far as the two slide apart.
     fn under_head(&self, a: &Anchors, hem: f64) -> Grid<f64> {
@@ -968,17 +865,6 @@ mod tests {
         same_at_rest(&cut, &after);
     }
 
-    /// `stack` with a plain top that fills `place`.
-    fn dressed(mut stack: Stack, place: Place) -> Stack {
-        let top = Rgba8::new(place[3] as usize, place[2] as usize, [9, 9, 9, 255]);
-        for layer in &mut stack.layers {
-            if matches!(layer.name.as_str(), "topwear" | "torso") {
-                *layer = Layer::new("torso", place, top.clone());
-            }
-        }
-        Stack::new(stack.world, stack.layers)
-    }
-
     #[test]
     fn a_crack_between_hair_and_body_closes_and_a_gap_does_not() {
         let hair = Layer::new(
@@ -999,43 +885,6 @@ mod tests {
             // Beside the body alone.
             assert_eq!(sight.hides(dvec2(left + 21.0, 10.0), [1.0; 2]), 0.0);
         }
-    }
-
-    #[test]
-    fn a_lock_cut_along_the_body_goes_on_behind_it_unless_it_passes_in_front() {
-        let carried = |wide: usize| {
-            let hair = Rgba8::from_fn(
-                300,
-                240,
-                |y, x| {
-                    if y < 20 || x < wide { LOCK } else { [0; 4] }
-                },
-            );
-            let rear = Rgba8::new(150, 78, REAR);
-            let rear = Layer::new("back hair", [111.0, 25.0, 78.0, 150.0], rear);
-            let front = Layer::new("front hair", [30.0, 35.0, 240.0, 300.0], hair);
-            let before = dressed(portrait(rear, front), [70.0, 170.0, 160.0, 200.0]);
-            let mut after = before.clone();
-            carry_on(&mut after, &frame::measure(&before).unwrap());
-            same_at_rest(&before, &after);
-            after
-        };
-        let cut = carried(40);
-        let mut layers = cut.layers.iter();
-        let under = layers.find(|layer| layer.continued() == Some("front hair"));
-        let under = under.unwrap();
-        assert_eq!(under.rank, cut.position("back hair").unwrap() + 1);
-        assert!(under.sample(dvec2(74.5, 230.5)) > 0.95);
-        for (x, y) in [(150.5, 230.5), (74.5, 345.5)] {
-            assert!(under.sample(dvec2(x, y)) < 0.05, "{x} {y}");
-        }
-        let passing = carried(80);
-        assert!(
-            passing
-                .layers
-                .iter()
-                .all(|layer| layer.continued().is_none())
-        );
     }
 
     #[test]

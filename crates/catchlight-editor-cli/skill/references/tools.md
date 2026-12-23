@@ -68,7 +68,7 @@ catchlight-editor-cli edit edits.json --note "fit the fringe to the drawing"
 catchlight-editor-cli expression set angry --control brow_left_inner_height=-1 --control eye_left_squint=0.7
 catchlight-editor-cli humanoid mark-zone head mg-face mg-ear-l mg-ear-r
 catchlight-editor-cli node response <motion-node> response.json   # a hair chain's response
-catchlight-editor-cli node response 'motion/back_hair_*' --gain x1.8 --period x1.15 --damping -=0.1
+catchlight-editor-cli node response 'motion/back_hair_*' --gain x1.25 --damping -=0.05
 catchlight-editor-cli node set 'upper-arm-*-front' --z-order +=70 --dry-run   # globs; xF, +=F, -=F
 catchlight-editor-cli node tree --parts --get id,z_order                     # one line a part
 catchlight-editor-cli history                   # each entry: who, and their note

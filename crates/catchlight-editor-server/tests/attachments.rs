@@ -678,7 +678,6 @@ fn the_steps_left_out_of_a_rig_change_its_model() {
         blush: true,
         hair_shadow: true,
         clothing_shadows: true,
-        tune_hair: true,
     };
     assert_eq!(parts(Some(every)), parts(None));
     let plain = RigOptions {
@@ -895,7 +894,7 @@ fn a_layer_stack_takes_its_closed_mouth_from_the_neutral_art() {
     let ed = editor();
     let command = Command::SessionNew {
         name: None,
-        source: Some(SessionSource::LayerStack { tune_hair: None }),
+        source: Some(SessionSource::LayerStack {}),
     };
     let mut source = with(see_through_export());
     let face = source.take("texture:face").unwrap();

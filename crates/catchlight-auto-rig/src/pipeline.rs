@@ -9,17 +9,15 @@ use crate::headgraph;
 use crate::rig::build::{Rig, document};
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
-use crate::rig::fits::{fit_hair_with, fit_mouth};
 use crate::rig::frame::{self, Anchors};
-use crate::rig::hair_flow::HairFlow;
+use crate::rig::hair_sway;
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
 use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
 use crate::rig::layers::{
     HairPiece, Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face,
 };
-use crate::rig::motion_fit::{DEFAULT_AMPLITUDE, DEFAULT_DAMPING};
-use crate::rig::sway_map::{self, Maps};
+use crate::rig::{mouth_follow, speech};
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -48,11 +46,10 @@ pub struct Character {
     picture: Rgb8,
     stack: Stack,
     anchors: Anchors,
-    tune_hair: bool,
     head: Option<FittedHead>,
     tuning: Vec<Override>,
     hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
-    pub(crate) hair_sway: std::collections::BTreeMap<String, sway_map::Map>,
+    pub(crate) hair_sway: std::collections::BTreeMap<String, hair_sway::Map>,
     pub(crate) pictures: ExpressionPictures,
     clothing: crate::Clothing,
 }
@@ -60,7 +57,7 @@ pub struct Character {
 impl Character {
     /// Start from repaired paint, before the head, chest and neck joins.
     /// The reference uses the same canvas as the stack.
-    pub fn from_stack(stack: Stack, picture: Rgb8, tune_hair: bool) -> Result<Self> {
+    pub fn from_stack(stack: Stack, picture: Rgb8) -> Result<Self> {
         let (height, width) = picture.shape();
         if stack.world.x != width as f64 || stack.world.y != height as f64 {
             return Err(RigError::Source(
@@ -97,7 +94,6 @@ impl Character {
             picture,
             stack,
             anchors,
-            tune_hair,
             head: None,
             tuning: Vec::new(),
             hair_depth: Default::default(),
@@ -146,16 +142,16 @@ impl Character {
     }
 
     /// Place a hair sway PNG of any resolution over an individual hair
-    /// layer. Black is held to the head, white is the free tip, and greys
-    /// between say how far along the lock the hair is. The alpha channel
-    /// is confidence in this override.
+    /// layer. Black is held still on the head, white is the free tip of its
+    /// lock, and the greys between say how far along it the hair is. The alpha
+    /// channel is confidence in this override.
     pub fn with_hair_sway(mut self, name: &str, png: &[u8]) -> Result<Self> {
         let hair = |layer: &crate::rig::layers::Layer| {
             HairPiece::of(layer).is_some() && layer.tag != "headwear"
         };
         let (layer, map) = self.hair_map(name, png, "hair sway", hair)?;
         let key = layer.name.clone();
-        match map.map(|map| sway_map::Map::new(layer, &map, self.anchors.rx)) {
+        match map.map(|map| hair_sway::Map::new(layer, &map, self.anchors.rx)) {
             Some(map) => self.hair_sway.insert(key, map),
             None => self.hair_sway.remove(&key),
         };
@@ -339,7 +335,7 @@ impl Character {
     pub fn build_with_guides(self, guides: &ExpressionGuides) -> Result<Model> {
         let mut model = self.assemble(guides)?;
         crate::standard::move_to_controls(&mut model)?;
-        crate::rig::coverage::grids(&mut model, [])?;
+        crate::rig::coverage::grids(&mut model)?;
         Ok(model)
     }
 
@@ -359,21 +355,11 @@ impl Character {
         guides: &ExpressionGuides,
     ) -> Result<catchlight_project::ProjectModel> {
         let clothing = std::mem::take(&mut self.clothing);
-        let tune_hair = self.tune_hair;
-        let (base, maps, flow) = self.base(guides)?;
-        crate::tuning::create(name.into(), base, tune_hair, &maps, flow, clothing)
+        crate::tuning::create(name.into(), self.assemble(guides)?, clothing)
     }
 
     /// The model with its visemes still written as param settings.
     fn assemble(self, guides: &ExpressionGuides) -> Result<Model> {
-        let tune_hair = self.tune_hair;
-        let (base, maps, flow) = self.base(guides)?;
-        let mut model = assemble(base, tune_hair, &maps)?;
-        flow.fit(&mut model, [])?;
-        Ok(model)
-    }
-
-    fn base(self, guides: &ExpressionGuides) -> Result<(Model, Maps, HairFlow)> {
         let mut timing = crate::Timings::start();
         guides.check()?;
         let mut rig = if let Some(head) = self.head {
@@ -394,28 +380,22 @@ impl Character {
             Rig::tuned(&stack, Some(guides), &self.tuning)?
         };
         rig.hair_depth = self.hair_depth;
-        rig.find_hanging_hair();
+        rig.hair_sway = self.hair_sway;
         timing.stage("preparation");
         let file = document(&rig)?;
         let mut timing = crate::Timings::start();
-        let maps = Maps::resolve(&self.hair_sway, &rig, &file);
         let mut model = Model::from_clm_file(&file)?;
-        fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
+        mouth_follow::calibrate(&mut model)?;
+        if let Some((guides, hole)) = guides.mouth.as_ref().zip(rig.mouth_hole()) {
+            speech::write(&mut model, guides, hole)?;
+        }
         timing.stage("model loading and mouth fit");
-        crate::standard::mark_body(&mut model, crate::standard::Waypoints::of(&rig))?;
+        crate::standard::mark_body(&mut model, &crate::standard::Waypoints::of(&rig))?;
         crate::standard::name_arm_copies(&mut model)?;
-        Ok((model, maps, HairFlow::new(&rig.stack, &file)))
+        crate::standard::author(&mut model)?;
+        timing.stage("controls");
+        Ok(model)
     }
-}
-
-pub fn assemble(mut model: Model, tune_hair: bool, maps: &Maps) -> Result<Model> {
-    let mut timing = crate::Timings::start();
-    if tune_hair {
-        fit_hair_with(&mut model, DEFAULT_AMPLITUDE, DEFAULT_DAMPING, maps)?;
-    }
-    crate::standard::author(&mut model)?;
-    timing.stage("hair fit and controls");
-    Ok(model)
 }
 
 #[cfg(test)]
@@ -436,16 +416,15 @@ mod tests {
             crate::grid::Rgba8::new(9, 26, [215, 125, 105, 110]),
         ));
         let reference = expressions::reference(&expressions::tests::layers(&stack));
-        Character::from_stack(stack, reference, true).unwrap()
+        Character::from_stack(stack, reference).unwrap()
     }
 
     #[test]
     fn registered_hair_depth_separates_a_tie_and_tail_from_the_fringe() {
         use crate::grid::Rgba8;
+        use crate::rig::fixture::Points;
         use crate::rig::layers::Layer;
-        use crate::rig::material::bind;
         use crate::rigmeasure::{geometry, mesh};
-        use catchlight_core::NodeId;
         use glam::{DVec2, dvec2};
 
         let mut stack = character();
@@ -456,7 +435,7 @@ mod tests {
             Rgba8::new(50, 60, [55, 70, 80, 255]),
         );
         let reference = expressions::reference(&expressions::tests::layers(&stack));
-        let base = Character::from_stack(stack, reference, false).unwrap();
+        let base = Character::from_stack(stack, reference).unwrap();
         let art = ExpressionArt::default();
         let map = |colour| pil::encode_png(&Rgba8::new(50, 60, colour)).unwrap();
         let blank = map([0; 4]);
@@ -489,25 +468,28 @@ mod tests {
             .unwrap()
             .build(&art)
             .unwrap();
-        let parts = ["front-hair", "back-hair"].map(|s| NodeId::new(s).unwrap());
-        let [yaw, pitch] = ["head_yaw", "head_pitch"].map(|s| ParamId::new(s).unwrap());
-        let rest = geometry(&model, &[], &parts).unwrap();
+        let parts = ["front-hair", "back-hair"];
         let points = [dvec2(-8., 170.), dvec2(8., 170.), dvec2(0., 100.)];
-        let tracks = parts
-            .each_ref()
-            .map(|id| bind(&rest[id], &mesh(&model, id).unwrap().tris, &points));
+        let [front, back] = parts.map(|part| Points::on(&model, part, &points).unwrap());
+        let [yaw, pitch] = ["head_yaw", "head_pitch"].map(|s| ParamId::new(s).unwrap());
+        let mut parts = model.nodes_in_order();
+        parts.retain(|id| {
+            ["front-hair", "back-hair"]
+                .iter()
+                .any(|s| id.as_str().starts_with(s))
+        });
+        let rest = geometry(&model, &[], &parts).unwrap();
         for sign in [-1., 1.] {
             let pose = [(&yaw, sign * 30.)];
             let without = geometry(&initial, &pose, &parts).unwrap();
             assert_eq!(geometry(&ignored, &pose, &parts).unwrap(), without);
-            let moved = geometry(&model, &pose, &parts).unwrap();
-            let front = tracks[0].evaluate(&moved[&parts[0]]);
-            let back = tracks[1].evaluate(&moved[&parts[1]]);
+            let front = front.posed(&model, &pose).unwrap();
+            let back = back.posed(&model, &pose).unwrap();
             for i in 0..2 {
-                assert!(front[i].unwrap().distance(points[i]) < 1., "{front:?}");
-                assert!(sign * (back[i].unwrap().x - points[i].x) < -10., "{back:?}");
+                assert!(front[i].distance(points[i]) < 1., "{front:?}");
+                assert!(sign * (back[i].x - points[i].x) < -10., "{back:?}");
             }
-            assert!(sign * front[2].unwrap().x > 10., "{front:?}");
+            assert!(sign * front[2].x > 10., "{front:?}");
             for nod in [-30., 30.] {
                 let moved = geometry(&model, &[(&yaw, sign * 30.), (&pitch, nod)], &parts).unwrap();
                 for id in &parts {
@@ -524,8 +506,6 @@ mod tests {
     fn a_hair_sway_map_reaches_the_part_the_hair_fit_moves() {
         use crate::grid::Rgba8;
         use crate::rig::layers::Layer;
-        use crate::rigmeasure::hair_parts;
-        use catchlight_core::NodeId;
 
         let mut stack = character();
         let index = stack.position("front hair").unwrap();
@@ -543,7 +523,7 @@ mod tests {
         stack.layers.insert(index, shadow);
         let stack = Stack::new(stack.world, stack.layers);
         let reference = expressions::reference(&expressions::tests::layers(&stack));
-        let base = Character::from_stack(stack, reference, false).unwrap();
+        let base = Character::from_stack(stack, reference).unwrap();
         let map = |h, w, colour| pil::encode_png(&Rgba8::new(h, w, colour)).unwrap();
         let grey = map(50, 60, [90, 90, 90, 255]);
         let refused = |layer: &str, png: &[u8]| {
@@ -561,35 +541,25 @@ mod tests {
         );
         let mapped = base.clone().with_hair_sway("front-hair", &grey).unwrap();
         assert!(mapped.hair_sway.contains_key("front hair"));
-        let cleared = mapped
-            .clone()
-            .with_hair_sway("front hair", &map(50, 60, [0; 4]));
+        let cleared = mapped.with_hair_sway("front hair", &map(50, 60, [0; 4]));
         assert!(cleared.unwrap().hair_sway.is_empty());
-
-        let guides = mapped.guides(&ExpressionArt::default()).unwrap();
-        let (model, maps, _) = mapped.base(&guides).unwrap();
-        let part = NodeId::new("front-hair").unwrap();
-        let texture = maps.get(&part).unwrap();
-        assert!(texture.trust.data().iter().all(|&t| t == 255));
-        assert!(hair_parts(&model).contains(&part));
     }
 
     #[test]
     fn one_painted_lock_follows_its_grey_ramp_through_a_turn() {
         use crate::grid::Rgba8;
-        use crate::rig::material::bind;
-        use crate::rigmeasure::{geometry, mesh};
-        use catchlight_core::NodeId;
+        use crate::rig::fixture::Points;
         use glam::dvec2;
 
         let stack = character();
         let reference = expressions::reference(&expressions::tests::layers(&stack));
-        let base = Character::from_stack(stack, reference, false).unwrap();
-        // One continuous ridge. The lower half repeats the same profile
-        // with a pixel-scale checkerboard that should not move the mesh.
+        let base = Character::from_stack(stack, reference).unwrap();
+        // One continuous ridge down the middle. The lower half repeats the
+        // same profile with a pixel-scale checkerboard that should not move
+        // the mesh.
         let ramp = Rgba8::from_fn(160, 130, |y, x| {
             let offset = x as f64 + 0.5 - 65.;
-            let grey = (192. + 16. * (std::f64::consts::TAU * offset / 32.).cos()).round() as u8;
+            let grey = (192. + 32. * (std::f64::consts::TAU * offset / 130.).cos()).round() as u8;
             let grey = if y < 80 {
                 grey
             } else if (x + y).is_multiple_of(2) {
@@ -604,24 +574,16 @@ mod tests {
             .unwrap()
             .build(&ExpressionArt::default())
             .unwrap();
-        let parts = [NodeId::new("back-hair").unwrap()];
-        let id = &parts[0];
         let yaw = ParamId::new("head_yaw").unwrap();
-        let rest = geometry(&model, &[], &parts).unwrap();
         let points: Vec<_> = [145., 75.]
             .into_iter()
-            .flat_map(|y| [-16., -8., 0., 8., 16.].map(move |x| dvec2(x, y)))
+            .flat_map(|y| [-50., -25., 0., 25., 50.].map(move |x| dvec2(x, y)))
             .collect();
-        let track = bind(&rest[id], &mesh(&model, id).unwrap().tris, &points);
+        let hair = Points::on(&model, "back-hair", &points).unwrap();
         for sign in [-1., 1.] {
-            let pose = [(&yaw, sign * 30.)];
-            let moved = geometry(&model, &pose, &parts).unwrap();
-            let travel: Vec<_> = track
-                .evaluate(&moved[id])
-                .into_iter()
-                .zip(&points)
-                .map(|(p, q)| sign * (p.unwrap().x - q.x))
-                .collect();
+            let moved = hair.posed(&model, &[(&yaw, sign * 30.)]).unwrap();
+            let moved = moved.iter().zip(&points);
+            let travel: Vec<_> = moved.map(|(p, q)| sign * (p.x - q.x)).collect();
             for row in travel.as_chunks::<5>().0 {
                 for (low, mid) in [(0, 1), (4, 3)] {
                     assert!(row[mid] > row[low] + 1.5, "{travel:?}");
@@ -629,7 +591,7 @@ mod tests {
                 }
             }
             for i in 0..5 {
-                assert!((travel[i] - travel[i + 5]).abs() < 0.3, "{travel:?}");
+                assert!((travel[i] - travel[i + 5]).abs() < 1.0, "{travel:?}");
             }
         }
     }
@@ -902,7 +864,7 @@ mod tests {
         stack.layers[at] = crate::rig::layers::Layer::new("mouth", [140.0, 129.0, 20.0, 1.8], line);
         let stack = Stack::new(stack.world, stack.layers);
         let reference = expressions::reference(&expressions::tests::layers(&stack));
-        let character = Character::from_stack(stack, reference, false).unwrap();
+        let character = Character::from_stack(stack, reference).unwrap();
         let guides = character.guides(&ExpressionArt::default()).unwrap();
         let mouth = guides.mouth.as_ref().unwrap();
         assert!(
@@ -954,7 +916,7 @@ mod tests {
             .push(hair("front hair", [100.0, 30.0, 100.0, 40.0]));
         let stack = Stack::new(stack.world, stack.layers);
         let reference = expressions::reference(&expressions::tests::layers(&stack));
-        let model = Character::from_stack(stack, reference, false)
+        let model = Character::from_stack(stack, reference)
             .unwrap()
             .build(&ExpressionArt::default())
             .unwrap();
@@ -968,12 +930,10 @@ mod tests {
                 .map(|id| id.as_str().to_owned())
                 .collect()
         };
-        assert!(
-            zone("head")
-                .iter()
-                .any(|id| id.starts_with("mg-front-hair"))
-        );
-        assert!(!zone("head").iter().any(|id| id.starts_with("mg-back-hair")));
+        assert!(zone("head").contains(&"front-hair".to_owned()));
+        assert!(zone("head").contains(&"back-hair".to_owned()));
+        let long = |id: &String| id.starts_with("back-hair-strand");
+        assert!(!zone("head").iter().any(long));
         assert!(zone("face").contains(&"mg-face".to_owned()));
         assert!(!zone("face").iter().any(|id| id.contains("hair")));
         assert_eq!(zone("full_body"), ["mg-body"]);
@@ -1005,7 +965,7 @@ mod tests {
         stack.layers.push(hand);
         let stack = Stack::new(stack.world, stack.layers);
         let reference = expressions::reference(&expressions::tests::layers(&stack));
-        let model = Character::from_stack(stack, reference, false)
+        let model = Character::from_stack(stack, reference)
             .unwrap()
             .build(&ExpressionArt::default())
             .unwrap();

@@ -54,23 +54,17 @@ impl Character {
         manifest: &[u8],
         textures: &BTreeMap<String, Vec<u8>>,
         drawing: &[u8],
-        tune_hair: bool,
     ) -> Result<Self> {
-        Self::import(
-            serde_json::from_slice(manifest)?,
-            drawing,
-            tune_hair,
-            |key| {
-                textures
-                    .get(key)
-                    .map(|v| Cow::Borrowed(v.as_slice()))
-                    .ok_or_else(|| RigError::Source(format!("missing texture {key}")))
-            },
-        )
+        Self::import(serde_json::from_slice(manifest)?, drawing, |key| {
+            textures
+                .get(key)
+                .map(|v| Cow::Borrowed(v.as_slice()))
+                .ok_or_else(|| RigError::Source(format!("missing texture {key}")))
+        })
     }
 
     /// Read layers.json and its named PNGs from one directory.
-    pub fn read_layer_stack(dir: &Path, tune_hair: bool) -> Result<Self> {
+    pub fn read_layer_stack(dir: &Path) -> Result<Self> {
         let dir = dir.canonicalize()?;
         let read = |name: &str| -> Result<Cow<'static, [u8]>> {
             let path = dir.join(name).canonicalize()?;
@@ -84,13 +78,12 @@ impl Character {
         };
         let layout: Layout = serde_json::from_slice(&read("layers.json")?)?;
         let drawing = read(layout.drawing.as_deref().unwrap_or("drawing.png"))?;
-        Self::import(layout, &drawing, tune_hair, read)
+        Self::import(layout, &drawing, read)
     }
 
     fn import<'a>(
         layout: Layout,
         drawing: &[u8],
-        tune_hair: bool,
         read: impl Fn(&str) -> Result<Cow<'a, [u8]>>,
     ) -> Result<Self> {
         let mut timing = crate::Timings::start();
@@ -202,11 +195,8 @@ impl Character {
                 Some((layer.name.clone(), (original.image, layer.image.clone())))
             })
             .collect();
-        let mut character = Self::from_stack(
-            Stack::new(dvec2(w as f64, h as f64), layers),
-            picture,
-            tune_hair,
-        )?;
+        let mut character =
+            Self::from_stack(Stack::new(dvec2(w as f64, h as f64), layers), picture)?;
         character.pictures = ExpressionPictures {
             mouths: layout
                 .mouths
@@ -541,7 +531,7 @@ mod tests {
     use crate::ExpressionArt;
     use crate::grid::{Rgb8, Rgba8};
     use crate::parts::tests::complete;
-    use crate::rig::fixture::{node, param};
+    use crate::rig::fixture::{Points, node, param};
     use crate::rigmeasure::{geometry, textured};
     use serde_json::json;
 
@@ -564,7 +554,7 @@ mod tests {
                 layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
             }
             let doc = json!({"world":[300,400],"layers":layers,"joints":joints}).to_string();
-            let err = Character::from_layer_stack(doc.as_bytes(), &textures, &drawing, false)
+            let err = Character::from_layer_stack(doc.as_bytes(), &textures, &drawing)
                 .unwrap_err()
                 .to_string();
             assert!(err.contains(problem) && !err.contains("missing"), "{err}");
@@ -597,7 +587,7 @@ mod tests {
             let mut layers = layers.clone();
             layers.push(json!({"name":name,"file":"lock","place":place,"hair_depth":depth}));
             let layout = json!({"world":[300,400],"layers":layers}).to_string();
-            let model = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)?
+            let model = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)?
                 .build(&ExpressionArt::default())?;
             let pose = [(&param("head_yaw").unwrap(), 30.)];
             let rest = geometry(&model, &[], [&hair]).unwrap();
@@ -643,7 +633,7 @@ mod tests {
             let place = [90, 10, 120, 60];
             layers.push(json!({"name":"front hair","file":"lock","place":place,"hair_sway":sway}));
             let layout = json!({"world":[300,400],"layers":layers}).to_string();
-            Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+            Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)
         };
         let character = read("ramp").unwrap();
         assert_eq!(
@@ -687,7 +677,7 @@ mod tests {
             layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
         }
         let layout = json!({"world":[300,400],"layers":layers}).to_string();
-        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)
             .unwrap()
             .build_project("test", &ExpressionArt::default())
             .unwrap();
@@ -739,7 +729,7 @@ mod tests {
         }
         let drawing = pil::encode_rgb_png(&page).unwrap();
         let layout = json!({"world":[300,400],"layers":layers}).to_string();
-        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)
             .unwrap()
             .build_project("test", &ExpressionArt::default())
             .unwrap();
@@ -803,12 +793,12 @@ mod tests {
             layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
         }
         let layout = json!({"world":[300,400],"layers":layers}).to_string();
-        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)
             .unwrap()
             .build_project("test", &ExpressionArt::default())
             .unwrap();
         let model = &project.models.values().next().unwrap().model;
-        let parts = ["neck", "face", "back-hair", "ears-l"].map(|name| node(name).unwrap());
+        let parts = ["neck", "face", "ears-l"].map(|name| node(name).unwrap());
         let (_, alpha) = textured(model, &parts[0]).unwrap();
         let start = alpha.h() - 105;
         assert_eq!((alpha[(start + 13, 114)], alpha[(start + 95, 5)]), (0, 255));
@@ -827,24 +817,26 @@ mod tests {
         let tracks = parts
             .each_ref()
             .map(|id| bind(&rest[id], &mesh(model, id).unwrap().tris, &points));
+        let hair = Points::on(model, "back-hair", &points[..3]).unwrap();
         let [yaw, pitch, roll] = ["head_yaw", "head_pitch", "head_roll"].map(|s| param(s).unwrap());
         for turn in [-30., 30.] {
             for nod in [-30., 0., 30.] {
                 let pose = [(&yaw, turn), (&pitch, nod), (&roll, -turn)];
                 let posed = geometry(model, &pose, &parts).unwrap();
-                let [neck, skin, hair, ear] =
+                let [neck, skin, ear] =
                     std::array::from_fn(|i| tracks[i].evaluate(&posed[&parts[i]]));
+                let hair = hair.posed(model, &pose).unwrap();
                 for i in 3..5 {
                     assert!(neck[i].unwrap().distance(points[i]) < 0.01);
                 }
                 if turn > 0.0 {
-                    let separation = ear[2].unwrap().distance(hair[2].unwrap());
+                    let separation = ear[2].unwrap().distance(hair[2]);
                     assert!(separation < 2.0, "{turn} {nod}: {separation}");
                 }
                 for i in 0..2 {
                     let cheek = skin[i].unwrap();
                     let gap = cheek.distance(neck[i].unwrap());
-                    let root = cheek.distance(hair[i].unwrap());
+                    let root = cheek.distance(hair[i]);
                     assert!(gap < 5.0 && root < 12.0, "{turn} {nod} {i}: {gap}, {root}");
                 }
             }
@@ -892,7 +884,7 @@ mod tests {
                 layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
             }
             let layout = json!({"world":[300,400],"layers":layers,"joints":joints}).to_string();
-            let model = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+            let model = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)
                 .unwrap()
                 .build(&ExpressionArt::default())
                 .unwrap();
@@ -932,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn joints_carry_their_children_and_each_hair_piece_has_its_own_response() {
+    fn joints_carry_their_children_and_each_layer_of_hair_has_strands_of_its_own() {
         let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let cloth = pil::encode_png(&Rgba8::new(50, 20, [35, 30, 50, 250])).unwrap();
         let drawn = pil::encode_png(&Rgba8::new(50, 20, [15, 10, 30, 250])).unwrap();
@@ -964,7 +956,7 @@ mod tests {
             ("side-hair-r", "side hair", [84, 65, 20, 100]),
             ("foot-l", "footwear-l", [155, 375, 38, 22]),
             ("fringe", "front hair", [110, 40, 80, 30]),
-            ("ponytail", "back hair", [65, 40, 20, 110]),
+            ("ponytail", "back hair", [50, 40, 20, 110]),
             ("thigh-l", "trouser-l", [155, 285, 32, 60]),
             ("shin-l", "trouser-l", [155, 330, 32, 55]),
         ] {
@@ -976,11 +968,10 @@ mod tests {
             "hip-l":[167,292],"knee-l":[173,339],"ankle-l":[170,379]});
         for shin_behind in [false, true] {
             let layout = json!({"world":[300,400],"layers":layers,"joints":joints}).to_string();
-            let mut project =
-                Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
-                    .unwrap()
-                    .build_project("test", &ExpressionArt::default())
-                    .unwrap();
+            let mut project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)
+                .unwrap()
+                .build_project("test", &ExpressionArt::default())
+                .unwrap();
             let held = project.models.values_mut().next().unwrap();
             let store = catchlight_project::MemoryStore::new();
             catchlight_project::tuning::select(
@@ -999,12 +990,10 @@ mod tests {
                 "shin-l",
                 "foot-l",
                 "torso",
-                "front-hair",
-                "fringe",
-                "back-hair",
-                "ponytail",
-                "side-hair-l",
-                "side-hair-r",
+                "back-hair-strand-1",
+                "ponytail-strand-1",
+                "side-hair-l-strand-1",
+                "side-hair-r-strand-1",
             ];
             let ids = names.map(|name| node(name).unwrap());
             let rest = geometry(model, &[], &ids).unwrap();
@@ -1015,12 +1004,10 @@ mod tests {
                 ("leg_left_swing", 3..6),
                 ("knee_left_bend", 4..6),
                 ("ankle_left_bend", 5..6),
-                ("front_hair_lift", 7..8),
-                ("fringe_lift", 8..9),
-                ("back_hair_lift", 9..10),
-                ("ponytail_lift", 10..11),
-                ("side_hair_left_lift", 11..12),
-                ("side_hair_right_lift", 12..13),
+                ("back_hair_strand_1_lift", 7..8),
+                ("ponytail_strand_1_lift", 8..9),
+                ("side_hair_left_strand_1_lift", 9..10),
+                ("side_hair_right_strand_1_lift", 10..11),
             ] {
                 let pose = geometry(model, &[(&param(control).unwrap(), 1.0)], &ids).unwrap();
                 for (i, id) in ids.iter().enumerate() {
@@ -1062,8 +1049,6 @@ mod tests {
                     "{p} moved to {q} instead of {expected}"
                 );
             }
-            let springs = crate::rigmeasure::hair_parts(model);
-            assert!(ids[7..].iter().all(|id| springs.contains(id)));
             let (sleeve, torso) = (&ids[0], &ids[6]);
             let weld = &model.welds()[0];
             assert_eq!((weld.a(), weld.b()), (torso, sleeve));

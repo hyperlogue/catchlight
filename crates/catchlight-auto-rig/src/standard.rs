@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
-use catchlight_core::{Model, ModelNodeKind, Name, NodeId, ParamId, Puppet, Vec2};
+use catchlight_core::{Model, ModelNode, ModelNodeKind, Name, NodeId, ParamId, Puppet, Vec2};
 use catchlight_extension_expressions::{
     Expressions, Group, Setting, Target, authoring as expressions, standard_emotions,
 };
@@ -127,11 +127,12 @@ pub fn name_arm_copies(model: &mut Model) -> Result<()> {
 }
 
 /// Where the rig measured the chest and the waist on the body's middle
-/// line, in world units with Y up.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// line, in world units with Y up, and the names of its parts of hair.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Waypoints {
     pub chest: DVec2,
     pub waist: DVec2,
+    pub hair: Vec<String>,
 }
 
 impl Waypoints {
@@ -139,7 +140,10 @@ impl Waypoints {
     pub fn of(rig: &Rig) -> Self {
         let body = &rig.body;
         let world = rig.stack.world;
+        let layers = rig.stack.layers.iter();
+        let hair = layers.filter(|layer| HairPiece::of(layer).is_some());
         Self {
+            hair: hair.map(|layer| layer.name.clone()).collect(),
             chest: to_world(dvec2(body.centre, body.rib_y()), world),
             waist: to_world(dvec2(body.centre, rig.anchors.waist_y), world),
         }
@@ -153,7 +157,7 @@ const HANGING: f32 = 0.5;
 /// Marks the standard zones on the rig's own groups (the face, the head
 /// with the hair that stays around it, and the full body) and pins the
 /// chest and the waist to the torso.
-pub fn mark_body(model: &mut Model, at: Waypoints) -> Result<()> {
+pub fn mark_body(model: &mut Model, at: &Waypoints) -> Result<()> {
     let (zones, landmarks) = body_marks(model, at)?;
     let keys = MarkKeys::StandardOrCustom;
     for (zone, nodes) in zones {
@@ -170,7 +174,7 @@ pub fn mark_body(model: &mut Model, at: Waypoints) -> Result<()> {
 
 type Marks = (Vec<(Zone, Vec<NodeId>)>, Vec<(Landmark, NodeId, u32)>);
 
-fn body_marks(model: &Model, at: Waypoints) -> Result<Marks> {
+fn body_marks(model: &Model, at: &Waypoints) -> Result<Marks> {
     let mut zones = Vec::new();
     let everything: Vec<NodeId> = model
         .root()
@@ -182,22 +186,23 @@ fn body_marks(model: &Model, at: Waypoints) -> Result<Marks> {
     puppet.tick(model, 0.0);
     let geometry = EvaluatedGeometry::new(model, &puppet).map_err(authoring)?;
     let id = |name: &str| NodeId::new(name).ok();
-    let children = id(HEAD)
+    let mut children = id(HEAD)
         .and_then(|head| model.node(&head))
         .map_or_default(|head| head.children().to_vec());
+    let draws = |node: &ModelNode| !matches!(node.kind, ModelNodeKind::MotionResponse(_));
+    children.retain(|id| model.node(id).is_some_and(draws));
     if !children.is_empty() {
         let around: Vec<NodeId> = [HEAD_SIDE, "mg-ear-l", "mg-ear-r", "mg-headwear"]
             .into_iter()
             .filter_map(id)
             .filter(|node| children.contains(node))
             .collect();
-        let prefixes: Vec<String> = HairPiece::ALL
-            .iter()
-            .map(|piece| format!("mg-{}", piece.label().to_lowercase().replace(' ', "-")))
-            .collect();
         let is_hair = |node: &NodeId| {
-            prefixes.iter().any(|prefix| {
-                node.as_str() == prefix || node.as_str().starts_with(&format!("{prefix}-"))
+            let node = model.node(node);
+            node.is_some_and(|node| {
+                at.hair
+                    .iter()
+                    .any(|name| node.properties.name.as_str() == name)
             })
         };
         let hair: Vec<NodeId> = children.iter().filter(|n| is_hair(n)).cloned().collect();

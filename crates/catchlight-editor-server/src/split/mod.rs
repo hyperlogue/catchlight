@@ -596,7 +596,7 @@ mod tests {
         let source = split(&model(64), &drawing()).unwrap();
         let folder = tempfile::tempdir().unwrap();
         source.write_stack(folder.path()).unwrap();
-        let rig = catchlight_auto_rig::Character::read_layer_stack(folder.path(), false).unwrap();
+        let rig = catchlight_auto_rig::Character::read_layer_stack(folder.path()).unwrap();
         let model = rig
             .build(&catchlight_auto_rig::ExpressionArt::default())
             .unwrap();

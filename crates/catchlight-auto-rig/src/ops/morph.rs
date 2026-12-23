@@ -29,6 +29,15 @@ pub fn disk(r: usize) -> Mask {
     })
 }
 
+/// `OpenCV`'s elliptic element, a little fuller than [`disk`].
+#[must_use]
+pub fn ellipse(r: usize) -> Mask {
+    let reach = |y: usize| ((r * r - y.abs_diff(r).pow(2)) as f64).sqrt();
+    Grid::from_fn(2 * r + 1, 2 * r + 1, |y, x| {
+        x.abs_diff(r) as f64 <= reach(y).round_ties_even()
+    })
+}
+
 fn repeat(
     mask: &Mask,
     structure: &Mask,

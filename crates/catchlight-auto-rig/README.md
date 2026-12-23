@@ -12,7 +12,7 @@ cargo add catchlight-auto-rig
 use catchlight_auto_rig::{Character, ExpressionArt};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let character = Character::read_layer_stack("portrait.layers".as_ref(), true)?;
+let character = Character::read_layer_stack("portrait.layers".as_ref())?;
 let project = character.build_project("Portrait", &ExpressionArt::default())?;
 let portrait = project.models.values().next().unwrap();
 std::fs::write("portrait.clm", portrait.model.to_clm_bytes()?)?;
@@ -23,8 +23,7 @@ std::fs::write("portrait.clm", portrait.model.to_clm_bytes()?)?;
 Save the result with `catchlight_project::Project::create` and a
 `catchlight_project_file::ClpFile`, or run
 `catchlight-editor rig portrait.layers -o portrait.clp`. Project builds bake
-verified
-hair responses, calibrated mouth offsets and matched garment images into
+hair swings, calibrated mouth offsets and matched garment images into
 the model’s `catchlight.tuning` controls where available. Inspect them with
 `catchlight_project::tuning::read`, change one with `select`, or restore its
 default with `reset`. Playback exports contain only the resulting pose and art.
@@ -45,25 +44,25 @@ rest transparent. The rig smooths details smaller than a mesh cell and eases
 each patch into the surrounding hair. A layer without a map keeps its
 inferred depth.
 
-The rig also guesses which hair is held to the head and which hangs free.
-To tell it instead, set `hair_sway` on a hair layer in `layers.json` to the
-key of a grayscale RGBA PNG, or call `Character::with_hair_sway`. The map
+The rig cuts each layer of hair into the part that rests on the skull and the
+strands that hang from it, and paints what they hide of each other. Every
+strand swings by springs of its own. The pieces are named after their layer,
+such as `front hair strand 2`, and hang on nodes under `motion/`.
+
+To hold hair to the head, set `hair_sway` on a hair layer in `layers.json` to
+the key of a grayscale RGBA PNG, or call `Character::with_hair_sway`. The map
 covers the layer's `place` and may have any resolution. Black is held to the
-head and does not sway, white is the free tip of its lock, and intermediate
-grays say how far along the lock the hair is. The rig sizes each lock's
-swing by its own length, so a short lock's tip moves less than a long
-one's. Paint a smooth ramp from where the hair is held to its tip: a hard
-edge between black and white tears the hair. The rig smooths the map over
-about a tenth of the face width, so it follows broad regions, not single
-strands. Alpha controls how much to trust the map; where it is transparent
-the rig keeps its own guess. The map decides how much hair sways, not the
-direction its locks hang.
+head and does not swing at all, white is the free tip of its lock, and
+intermediate grays say how far along the lock the hair is. It swings freely
+from about a third of the way. Paint a smooth ramp from where the hair is
+held to its tip: a hard edge between black and white tears the hair. Alpha
+controls how much to trust the map, and where it is transparent the strands
+swing as they would without one.
 
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with
 `Character::guides` and reuse it with `build_with_guides` on clones of that
-character. To compare hair settings, disable `tune_hair` and call
-`rig::fits::fit_hair_with` on a fresh clone of the resulting model per variant.
+character.
 
 `Character::read_layer_stack` reads `layers.json` and `drawing.png` from a
 directory. `Character::from_layer_stack` takes the manifest, a map of PNGs and

@@ -1,7 +1,7 @@
 use glam::{DVec2, dvec2};
 
-use super::hair_behind::Behind;
-use super::layers::Layer;
+use super::layers::{Layer, Rect};
+use super::parts::lattice;
 use crate::grid::{Grid, Rgba8};
 use crate::ops::{filter, math::smoothstep, sample};
 
@@ -12,18 +12,23 @@ pub struct Guide {
     field: Grid<[f64; 2]>,
     origin: DVec2,
     scale: DVec2,
-    /// The hair that hangs behind the head, whatever the map says.
-    pub behind: Option<Behind>,
+    /// The grid the depths move, over more than the layer.
+    frame: Rect,
+    cells: (usize, usize),
 }
 
 impl Guide {
-    pub const CELLS_PER_RADIUS: f64 = 15.;
+    const CELLS_PER_RADIUS: f64 = 15.;
 
     pub fn new(layer: &Layer, rgba: &Rgba8, radius: f64) -> Self {
         let [x, y, w, h] = layer.place;
         let cells = |span: f64| (span / radius * 32.).ceil().clamp(1., 512.) as usize;
         let (rows, cols) = (cells(h).min(rgba.h()), cells(w).min(rgba.w()));
         let scale = dvec2(cols as f64 / w, rows as f64 / h);
+        let moving = |span: f64| {
+            let cells = span / radius * Self::CELLS_PER_RADIUS;
+            cells.ceil().clamp(12., 144.) as usize
+        };
         let mut sums = Grid::new(rows, cols, [0.; 3]);
         let (mut light, mut dark) = (u8::MIN, u8::MAX);
         for (j, i, &[grey, _, _, alpha]) in rgba.cells() {
@@ -86,42 +91,24 @@ impl Guide {
             field,
             origin: dvec2(x, y),
             scale,
-            behind: None,
+            frame: Rect::new(x, y, x + w, y + h).pad(0.06, 3.),
+            cells: (moving(w), moving(h)),
         }
     }
 
-    /// Hair with no depth map, some of it behind the head.
-    pub fn hanging(behind: Behind) -> Self {
-        Self {
-            field: Grid::new(1, 1, [0.0; 2]),
-            origin: DVec2::ZERO,
-            scale: DVec2::ONE,
-            behind: Some(behind),
-        }
-    }
-
-    /// Moves `points` by the map. `base` places the points it leaves open,
-    /// and `rear` those that hang behind the head.
+    /// Moves `points` by the map. `base` places what it leaves open.
     pub fn project(
         &self,
         points: &[DVec2],
-        base: Vec<DVec2>,
-        rear: impl FnOnce() -> Vec<DVec2>,
+        base: impl Fn(&[DVec2]) -> Vec<DVec2>,
         front: DVec2,
-        cols: usize,
     ) -> Vec<DVec2> {
-        let mut low = Vec::with_capacity(points.len());
-        let rear = self.behind.as_ref().map(|behind| (behind, rear()));
-        for (i, (&p, mut q)) in points.iter().zip(base).enumerate() {
+        let (cols, rows) = self.cells;
+        let (grid, ..) = lattice(&self.frame, cols, rows, &[]);
+        let mut low = Vec::with_capacity(grid.len());
+        for (&p, q) in grid.iter().zip(base(&grid)) {
             let uv = (p - self.origin) * self.scale - 0.5;
-            let [mut weight, mut depth] =
-                sample::at_rgb(&self.field, uv.y, uv.x, filter::Edge::Nearest);
-            if let Some((behind, rear)) = &rear {
-                let share = behind.at(p);
-                q = q.lerp(rear[i], share);
-                weight *= 1.0 - share;
-                depth *= 1.0 - share;
-            }
+            let [weight, depth] = sample::at_rgb(&self.field, uv.y, uv.x, filter::Edge::Nearest);
             // The visible rear surface is closer to the axis than the
             // tips of the fringe projecting in front of the brows.
             let z = if depth < 0. { depth * 0.77 } else { depth };
@@ -133,22 +120,13 @@ impl Guide {
         // the lower and upper envelopes at this slope. Their mean keeps
         // constant planes flat away from the join. Since the two slopes
         // sum to less than one, a depth discontinuity cannot reverse a
-        // triangle, even between sampled poses. A bare cell may fold: the
-        // locks on both sides of it keep their places instead.
+        // triangle, even between sampled poses.
         let mut high = low.clone();
-        let count = points.len();
+        let count = grid.len();
         let stride = cols + 1;
-        let bare: Vec<bool> = self.behind.as_ref().map_or_else(Vec::new, |behind| {
-            let cell = points[stride + 1].distance(points[0]);
-            points.iter().map(|&p| behind.is_bare(p, cell)).collect()
-        });
-        let free = |i: usize| bare.get(i).copied().unwrap_or(false);
         for step in [1, stride] {
-            let limit = points[step].distance(points[0]) * dvec2(0.51, 0.36);
+            let limit = grid[step].distance(grid[0]) * dvec2(0.51, 0.36);
             let mut propagate = |i: usize, j: usize| {
-                if free(i) && free(j) {
-                    return;
-                }
                 low[i] = low[i].min(low[j] + limit);
                 high[i] = high[i].max(high[j] - limit);
             };
@@ -163,10 +141,16 @@ impl Guide {
                 }
             }
         }
-        points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| *p + (low[i] + high[i]) * 0.5)
-            .collect()
+        let shifts = Grid::from_fn(rows + 1, stride, |y, x| {
+            let i = y * stride + x;
+            ((low[i] + high[i]) * 0.5).to_array()
+        });
+        let corner = dvec2(self.frame.x0, self.frame.y0);
+        let cell = dvec2(self.frame.w() / cols as f64, self.frame.h() / rows as f64);
+        let moved = |&p: &DVec2| {
+            let at = (p - corner) / cell;
+            p + DVec2::from(sample::at_rgb(&shifts, at.y, at.x, filter::Edge::Nearest))
+        };
+        points.iter().map(moved).collect()
     }
 }

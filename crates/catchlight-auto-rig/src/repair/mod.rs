@@ -91,7 +91,6 @@ pub struct Options {
     pub blush: bool,
     pub hair_shadow: bool,
     pub clothing_shadows: bool,
-    pub tune_hair: bool,
 }
 
 impl Default for Options {
@@ -100,7 +99,6 @@ impl Default for Options {
             blush: true,
             hair_shadow: true,
             clothing_shadows: true,
-            tune_hair: true,
         }
     }
 }

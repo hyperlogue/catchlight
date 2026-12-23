@@ -168,27 +168,31 @@ responses, every node under `motion/<group>_`, all at once: `xF`
 multiplies, `+=F` and `-=F` add, and `--dry-run` lists without changing:
 
 ```sh
-catchlight-editor-cli --note "livelier fringe" node response 'motion/front_hair_*' --gain x1.7 --period x1.15 --damping -=0.13
+catchlight-editor-cli --note "livelier fringe" node response 'motion/front_hair_*' --gain x1.25 --damping -=0.05
 ```
 
 Gain is how far it swings, the period how slowly, and a lower damping
-ratio lets it overshoot more. What worked: a fringe at gain x1.7, period
-x1.15, damping -0.13; a ponytail at gain x4, period x1.5, damping 0.35.
-For noodly hair go the other way. Hair that should swing on its own but
-has no strands (a ponytail painted into the back hair, an ahoge) needs
-its own layer in the job; the rig then gives it strands.
+ratio lets it overshoot more. Go in small steps: at gain x1.25 hair looks
+lively, and at x1.5 side locks begin to cross the face. For noodly hair go
+the other way.
+
+The rig cuts every layer of hair into strands where a lock ends free, one
+node group `motion/<layer>_strand_<n>_` each. Hair that should swing on its
+own but got none, such as a lock with no free end in the drawing, needs its
+own layer in the job.
 
 When hair sways where it is tied or pinned (a bun, a braid across the
-crown, hair gathered at the nape), or stays rigid where it hangs free, give
-that layer a `hair_sway` map in the job and rig again.
+crown, hair gathered at the nape), give that layer a `hair_sway` map in the
+job and rig again. The map only holds hair back: it frees none that got no
+strand.
 
 Make the map from the layer's own picture. Put the layer on a flat green
 ground and ask an image model for the same picture with only the colours
 changed: black where hair lies on the skull or is tied, white at each free
 tip, a smooth ramp along each lock between them. Turn the green transparent
-and save the result at the layer's proportions. A lock swings by the length
-of its ramp, so start a fringe's ramp higher on the head to make it
-livelier, and leave transparent any hair the rig already moves well.
+and save the result at the layer's proportions. Black hair stays completely
+still, and a lock swings freely from about a third of its ramp on. Leave
+transparent any hair the rig already moves well.
 
 Check: the `motion` clip's lagging moments with and without `--still`,
 and `check motion` for jitter and hair that never settles.

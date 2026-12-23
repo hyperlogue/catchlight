@@ -870,15 +870,6 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
             vec![("file".to_owned(), std::fs::read(lan.join(name)).unwrap())],
         );
     }
-    agent
-        .settings(
-            session,
-            JobSettings {
-                tune_hair: Some(false),
-                ..JobSettings::default()
-            },
-        )
-        .unwrap();
     let rigged = agent.ok(Command::CharacterJobRig {
         session,
         replace_hand_edits: false,

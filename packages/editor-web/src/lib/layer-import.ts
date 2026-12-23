@@ -63,7 +63,6 @@ export function useLayerImport(): LayerImport {
     blush: true,
     hair_shadow: true,
     clothing_shadows: true,
-    tune_hair: true,
   });
   const [art, setArt] = useState<Record<LayerArt, ArtChoice>>({
     mouth_sheet: DEFAULT_ART,

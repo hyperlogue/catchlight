@@ -28,7 +28,7 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
   catchlight-editor rig portrait-layers -o portrait.clp
 
   -o, --output <file>          a new .clp Project with tuning, or a .clm export
-  --without <step>             skip hair-tuning or head-graph (repeatable)
+  --without head-graph         keep the head's usual turn and nod
   --tune <name=value>          replace one value of the rig's tuning, such as
                                gaze_x=0.3 or headwear_follow=0.8; repeat it
                                to replace more. An unknown name lists them
@@ -76,7 +76,6 @@ fn draw_with(draw: &mut Option<Draw>, service: ImageService) -> Result<&mut Draw
 struct Rig {
     source: PathBuf,
     output: PathBuf,
-    no_hair_tuning: bool,
     draw: Option<Draw>,
     mouth_sheet: Option<PathBuf>,
     closed_eyes: Option<PathBuf>,
@@ -103,11 +102,10 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             "-o" | "--output" => output = Some(PathBuf::from(value()?)),
             "--without" => {
                 let step = text(value()?)?;
-                match step.as_str() {
-                    "hair-tuning" => rig.no_hair_tuning = true,
-                    "head-graph" => rig.no_head_graph = true,
-                    _ => bail!("there is no step {step:?}\n\n{USAGE}"),
+                if step != "head-graph" {
+                    bail!("there is no step {step:?}\n\n{USAGE}");
                 }
+                rig.no_head_graph = true;
             }
             "--gpt" => drop(draw_with(&mut rig.draw, ImageService::OpenAi)?),
             "--gemini" => drop(draw_with(&mut rig.draw, ImageService::Gemini)?),
@@ -164,7 +162,7 @@ impl Rig {
         };
         let mut head_graph = read(self.head_graph.as_ref())?;
         let given = head_graph.is_some();
-        let mut character = Character::read_layer_stack(&self.source, !self.no_hair_tuning)
+        let mut character = Character::read_layer_stack(&self.source)
             .with_context(|| self.source.display().to_string())?
             .with_tuning(self.tuning.clone());
         for note in character.notes() {
@@ -315,8 +313,6 @@ mod tests {
             "girl.layers",
             "-o",
             "out/girl.clp",
-            "--without",
-            "hair-tuning",
             "--gpt",
             "--gpt-model",
             "image-model",
@@ -332,7 +328,6 @@ mod tests {
         let wanted = Rig {
             source: "girl.layers".into(),
             output: "out/girl.clp".into(),
-            no_hair_tuning: true,
             draw: Some(Draw {
                 service: ImageService::OpenAi,
                 model: Some("image-model".to_owned()),
@@ -344,6 +339,8 @@ mod tests {
             tuning: vec!["gaze_x=0.3".parse().unwrap()],
         };
         assert_eq!(rig.unwrap(), wanted);
+        let without = parsed(&["girl.layers", "-o", "girl.clp", "--without", "head-graph"]);
+        assert!(without.unwrap().no_head_graph);
     }
 
     #[test]

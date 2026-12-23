@@ -1152,6 +1152,10 @@ fn two_models_of_one_project_keep_their_jobs_apart() {
     assert!(again.jobs().create(first).is_err(), "one job per model");
 }
 
+fn own_format() -> String {
+    format!("\"format\": {}", record::FORMAT)
+}
+
 #[test]
 fn a_record_of_another_format_is_refused_and_a_refused_file_makes_no_job() {
     let (_dir, jobs) = store();
@@ -1160,7 +1164,7 @@ fn a_record_of_another_format_is_refused_and_a_refused_file_makes_no_job() {
     jobs.write_file(
         &id,
         RECORD,
-        text.replace("\"format\": 4", "\"format\": 99").as_bytes(),
+        text.replace(&own_format(), "\"format\": 99").as_bytes(),
     );
     let error = jobs.open(&id).unwrap_err().to_string();
     assert!(error.contains("newer Catchlight"), "{error}");
@@ -1186,11 +1190,11 @@ fn a_record_of_format_3_is_read_and_written_back_as_this_editors() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
     let text = String::from_utf8(jobs.file(&id, RECORD)).unwrap();
-    assert!(text.contains("\"format\": 4"), "{text}");
+    assert!(text.contains(&own_format()), "{text}");
     jobs.write_file(
         &id,
         RECORD,
-        text.replace("\"format\": 4", "\"format\": 3").as_bytes(),
+        text.replace(&own_format(), "\"format\": 3").as_bytes(),
     );
     let job = jobs.open(&id).unwrap();
     assert_eq!(job.record.format, record::FORMAT);
@@ -1198,12 +1202,12 @@ fn a_record_of_format_3_is_read_and_written_back_as_this_editors() {
     assert_eq!(job.layer_sets().len(), 1);
     jobs.give(&id, HEAD, &head(), "head.png").unwrap();
     let text = String::from_utf8(jobs.file(&id, RECORD)).unwrap();
-    assert!(text.contains("\"format\": 4"), "{text}");
+    assert!(text.contains(&own_format()), "{text}");
 
     jobs.write_file(
         &id,
         RECORD,
-        text.replace("\"format\": 4", "\"format\": 2").as_bytes(),
+        text.replace(&own_format(), "\"format\": 2").as_bytes(),
     );
     let error = jobs.open(&id).unwrap_err().to_string();
     assert!(error.contains("older Catchlight"), "{error}");
@@ -2147,6 +2151,26 @@ fn a_record_written_before_prompts_loads_with_the_defaults() {
         job.prompt(Unit::HeadGraph),
         Unit::HeadGraph.default_prompt()
     );
+}
+
+#[test]
+fn rig_settings_written_with_the_tune_hair_switch_load_with_the_others_kept() {
+    let settings: RigSettings = serde_json::from_value(serde_json::json!({
+        "options": {
+            "blush": true,
+            "hair_shadow": true,
+            "clothing_shadows": false,
+            "tune_hair": false,
+        },
+        "tuning": [["gaze_x", 0.3]],
+    }))
+    .unwrap();
+    let mut kept = RigSettings {
+        tuning: vec![("gaze_x".to_owned(), 0.3)],
+        ..RigSettings::default()
+    };
+    kept.options.clothing_shadows = false;
+    assert_eq!(settings, kept);
 }
 
 #[test]
