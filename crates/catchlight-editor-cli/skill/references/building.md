@@ -67,6 +67,14 @@ side:
 - A hair layer may give `hair_sway`, a grey PNG over its `place`: black
   where hair is held to the head or tied and must not swing, white at free
   tips, a smooth ramp between, transparent where the rig should guess.
+- The `torso` layer may give `body_parts`, a PNG over its `place` in flat
+  colours that say which paint is trunk, arm, hand, held thing or cape. Give
+  one when the body and its arms are drawn in one piece (playbooks.md, "The
+  arms do not move").
+- A garment may give `cloth_sway`, a grey PNG over its `place`: black where
+  it goes with the body, a smooth ramp to white at each free end. The rig
+  cuts those pieces out and lets them swing (playbooks.md, "Loose cloth is
+  stiff").
 
 Leave the chin's shadow painted on `neck`: the rig lifts it onto a
 `neck-shadow` part that follows the jaw. The

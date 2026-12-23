@@ -708,6 +708,17 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
     });
     std::fs::write(folder.join("sway.png"), pil::encode_png(&sway).unwrap()).unwrap();
     hair["hair_sway"] = "sway.png".into();
+    let torso = layers.iter_mut().find(|l| l["name"] == "torso").unwrap();
+    let picture = std::fs::read(folder.join(torso["file"].as_str().unwrap())).unwrap();
+    let (h, w) = pil::decode_rgba(&picture).unwrap().shape();
+    for (key, colour) in [
+        ("body_parts", [0, 0, 255, 255]),
+        ("cloth_sway", [0, 0, 0, 255]),
+    ] {
+        let map = pil::encode_png(&Rgba8::new(h, w, colour)).unwrap();
+        std::fs::write(folder.join(format!("{key}.png")), map).unwrap();
+        torso[key] = format!("{key}.png").into();
+    }
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     let mut files: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()

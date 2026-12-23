@@ -56,6 +56,8 @@ struct StackLayer {
     drawn: Option<String>,
     hair_depth: Option<String>,
     hair_sway: Option<String>,
+    body_parts: Option<String>,
+    cloth_sway: Option<String>,
     /// Left, top, width and height in drawing pixels, whatever the size of
     /// the picture drawn there.
     place: [f64; 4],
@@ -74,7 +76,15 @@ impl Manifest {
         let maps = self
             .layers
             .iter()
-            .flat_map(|layer| [&layer.drawn, &layer.hair_depth, &layer.hair_sway])
+            .flat_map(|layer| {
+                [
+                    &layer.drawn,
+                    &layer.hair_depth,
+                    &layer.hair_sway,
+                    &layer.body_parts,
+                    &layer.cloth_sway,
+                ]
+            })
             .filter_map(|key| key.as_deref());
         let mouths = self.mouths.values().map(String::as_str);
         let blinks = self.blinks.iter().flatten().map(String::as_str);

@@ -15,6 +15,7 @@ each looks like, where it shows, what finds it, the fix and the check.
 | 8 | The neck stretches on a nod up | `head`: `head_pitch +1`, both corners | `check seams` at the corners |
 | 9 | A face repaint broke motion | `eyes`: gaze, half blink, closed; `head` extremes | `check seams`, a pair of versions |
 | 10 | The arms do not move | `body`: shoulder and elbow moments | eye; `binding list` |
+| 11 | Loose cloth is stiff | `body`, `motion`: each "lagging" moment | eye |
 
 Moments are named as `review clip standard` prints them; find their times
 in its output. A moment's sign follows the control: `head_pitch +1` is a
@@ -255,8 +256,55 @@ piece, which the rig's reply notes.
 The rig cuts an arm painted whole on its hand's layer, as See-through
 paints it, into upper arm, forearm and hand. When the rig's reply still
 notes that an arm is only a hand, its sleeve is painted into the top
-garment. Give the job layers with the arm cut into upper arm, forearm
-and hand on each side, with the joints, then rig again:
+garment.
+
+For arms that keep their pose, such as folded, in the lap or around
+something held, give the `torso` layer a `body_parts` map. The rig cuts the
+arms, the hands and what they hold out of the garment, bends them as the
+body leans and leaves the hands where they rest. Draw the character without
+the hair on flat magenta, crop it to the figure, and ask an image model for
+that picture again:
+
+```text
+The image shows one drawn character on a pure magenta background. Redraw it as
+a flat body-part map: the same size, position, pose and silhouette, but every
+pixel of the character replaced by one of the flat colours below. No shading,
+no outlines, no gradients, no texture, no text. Every region has a crisp edge
+exactly where that part ends in the drawing. The background stays pure magenta
+#FF00FF. "Left" and "right" mean the sides of the picture, not the character's
+own.
+- Head, face, ears and neck: white #FFFFFF
+- Torso: chest, belly and back with everything worn on them: collar, lapels,
+  buttons, ribbon, tie, brooch, necklace, and the front and hem of a shirt,
+  jacket or cardigan, also where they show below or behind an arm: blue
+  #0000FF
+- Upper arm, from the shoulder seam to the elbow, of the arm whose shoulder is
+  on the left: red #FF0000
+- Forearm of that same arm, all of it from the elbow to the wrist, in a sleeve
+  or bare, with the cuff: orange #FF8000
+- Hand of that same arm, only from the wrist to the fingertips, never bare
+  forearm: yellow #FFFF00
+- Upper arm of the other arm, whose shoulder is on the right: dark green
+  #008000
+- Forearm of that arm, from the elbow to the wrist, in a sleeve or bare, with
+  the cuff: bright green #00FF00
+- Hand of that arm, only from the wrist to the fingertips: cyan #00FFFF
+- Things held in the hands or carried, and a bag or camera with its strap:
+  black #000000
+- Hips and legs: everything below the waistband, trousers, skirt, bare legs
+  and shoes included: grey #808080
+- A cape, cloak or shawl worn over the shoulders: all of it, down to its hem,
+  also where an arm is beneath it: brown #8C4614
+Where two parts overlap, paint the one that is in front. Leave out the parts
+that cannot be seen.
+```
+
+A transparent ground in the answer is as good. Scale the answer back to the
+size you sent, cut it to the torso's `place` and rig again. A border may be a few pixels off: the rig moves it to the
+nearest drawn line. Check that left and right are not swapped.
+
+For arms that gesture, give the job layers with the arm cut into upper
+arm, forearm and hand on each side, with the joints, then rig again:
 
 ```sh
 catchlight-editor-cli character-job give layers/=arm-layers --rig   # a layer folder with layers.json
@@ -264,3 +312,41 @@ catchlight-editor-cli character-job give layers/=arm-layers --rig   # a layer fo
 
 The paid `body` and `face` units split the drawing into such pieces. The rig keeps your edits on the new pieces by Id; redo what its reply
 lists as not kept.
+
+## 11. Loose cloth is stiff
+
+The tails of a bow, drawstrings, an open jacket or a cape move as if they
+were printed on the body. Give the layer they are painted on a `cloth_sway`
+map: the rig cuts out each piece that ends free, paints what it hid and
+swings it with a spring of its own, one node group `motion/cloth_<n>_` each.
+Several garments may share one picture, each cut to its own `place`. Draw
+the character without the hair on flat magenta, crop it to the figure, and
+ask an image model for that picture again:
+
+```text
+The image shows one drawn character on a pure magenta background. Redraw it as
+a map of which cloth hangs free: the same size, position, pose and silhouette,
+in smooth greys without outlines, folds, texture, text or colour.
+Pure black: the head, all skin, the hands and what they hold, the legs, shoes,
+and every garment that closes around the body, such as a shirt, sweater, vest,
+buttoned jacket, trousers, and all sleeves.
+Brighter than black are only pieces that hang loose and would swing when the
+body moves:
+- the loops and tails of a ribbon or bow, the ends of a scarf or necktie,
+  drawstrings and cords
+- the two open fronts and the lower hem of an unbuttoned jacket, coat or
+  cardigan
+- a cape, cloak or shawl, the hem of a skirt or dress
+- a pendant, a dangling ornament, a bag or camera on a strap
+Each such piece goes evenly from black, where it is sewn on, knotted, buttoned
+or resting on the body, to pure white at its free end.
+The background stays pure magenta #FF00FF.
+```
+
+Lay the answer on magenta if its ground is transparent, and keep only its
+green channel, which makes a grey picture with a black ground. Scale that back
+to the size you sent, cut it to each layer's `place`, and paint black over any
+piece that should stay still. Tune the swing as in
+5. Check: the `body`
+clip's lean both ways and back, for a gap or a doubled line where a piece
+is sewn on, and `check seams`.
