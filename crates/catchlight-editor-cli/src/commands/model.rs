@@ -2,8 +2,8 @@
 
 use anyhow::{anyhow, bail};
 use catchlight_editor_protocol::{
-    Camera, Command, GeometryField, ImportTexture, IndexRange, LiveInput, ModelAt, NodeId,
-    ParamPose, PreviewBackground, PreviewOptions, TexId, TextureAlpha,
+    Camera, Command, ExportTextures, GeometryField, ImportTexture, IndexRange, LiveInput, ModelAt,
+    NodeId, ParamPose, PreviewBackground, PreviewOptions, TexId, TextureAlpha,
 };
 use clap::Subcommand;
 use serde_json::Map;
@@ -90,11 +90,12 @@ pub fn goto(revision: u64) -> Route<'static> {
     })
 }
 
-pub fn export(out: &str) -> Route<'_> {
+pub fn export(out: &str, textures: ExportTextures) -> Route<'_> {
     Route::composed(move |remote| {
         let command = Command::ModelExport {
             session: remote.session,
             if_rev: remote.guard()?,
+            textures,
         };
         Ok(Call::from(command).sibling("out", absolute(out)?))
     })

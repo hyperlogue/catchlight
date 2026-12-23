@@ -3,13 +3,10 @@
 //! outside manual mode so the person never undoes half of an agent's
 //! round. Export writes the accepted version when there is one.
 
-use std::path::Path;
+use catchlight_editor_protocol::{Command, ErrorCode, SessionId, VersionInfo};
 
-use catchlight_editor_protocol::{Command, ErrorCode, Reply, ResponseBody, SessionId, VersionInfo};
-
-use crate::jobs::{JobId, JobKind};
+use crate::jobs::JobId;
 use crate::modes::Guarded;
-use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
 
 pub use catchlight_editor_view::room::rounds::{NO_VERSION, go_back_label};
@@ -90,67 +87,5 @@ impl Workbench {
         self.send(Command::VersionAccept { session, version })?;
         self.versions_changed(session);
         Ok(())
-    }
-
-    /// Writes the accepted version's `.clm` at `path`, byte for byte as it
-    /// was saved, on a job.
-    pub(crate) fn export_version_now(
-        &mut self,
-        session: SessionId,
-        version: u64,
-        path: &Path,
-    ) -> Result<JobId, Refusal> {
-        let path = crate::workbench::with_extension(path, "clm", |name| {
-            format!("Export Model writes a .clm model, and “{name}” is not one.")
-        })
-        .inspect_err(|refusal| {
-            self.notify(NoticeLevel::Error, Some(session), refusal.message.clone());
-        })?;
-        self.granted(&path).inspect_err(|refusal| {
-            self.notify(NoticeLevel::Error, Some(session), refusal.message.clone());
-        })?;
-        Ok(self.spawn_job(
-            JobKind::ExportModel,
-            format!("Exporting v{version}"),
-            Some(session),
-            move |host| {
-                let (reply, payload) = host.handle_with(
-                    crate::host::by_person(0, Command::VersionGet { session, version }),
-                    catchlight_editor_server::Attachments::none(),
-                );
-                match (reply, payload) {
-                    (
-                        Reply::Ok {
-                            body: ResponseBody::Version { .. },
-                            ..
-                        },
-                        Some(payload),
-                    ) => std::fs::write(&path, &payload.bytes)
-                        .map(|()| path)
-                        .map_err(|e| e.to_string()),
-                    (Reply::Err { message, .. }, _) => Err(message),
-                    _ => Err("the host gave no model for the version".to_owned()),
-                }
-            },
-            move |workbench, written| match written {
-                Ok(path) => {
-                    let name = path
-                        .file_name()
-                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    workbench.notify(
-                        NoticeLevel::Info,
-                        Some(session),
-                        format!("Exported v{version} as {name}"),
-                    );
-                }
-                Err(message) => {
-                    workbench.notify(
-                        NoticeLevel::Error,
-                        Some(session),
-                        format!("Could not export v{version}: {message}"),
-                    );
-                }
-            },
-        ))
     }
 }

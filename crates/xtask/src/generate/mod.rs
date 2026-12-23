@@ -139,6 +139,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::GeometryNode,
         proto::ModelTextureHeader,
         proto::SessionSource,
+        proto::ExportTextures,
         proto::RigOptions,
         proto::ExpressionArtKind,
         proto::ModelFormat,

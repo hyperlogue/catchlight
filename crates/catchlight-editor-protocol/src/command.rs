@@ -364,6 +364,8 @@ pub enum Command {
     ModelExport {
         session: SessionId,
         if_rev: u64,
+        #[serde(default, skip_serializing_if = "ExportTextures::is_original")]
+        textures: ExportTextures,
     },
     #[serde(rename = "session_list")]
     #[command(ServerQuery)]
@@ -387,13 +389,18 @@ pub enum Command {
         #[serde(default)]
         path: Option<String>,
     },
-    /// Write the session's model as a `.clm` at `path`: the model alone,
-    /// with nothing else its Project holds.
+    /// Write the session's model, or a saved `version` of it, as a `.clm`
+    /// at `path`: the model alone, with nothing else its Project holds.
     #[serde(rename = "clm_export")]
     #[command(ServerQuery)]
     ExportClm {
         session: SessionId,
         path: String,
+        #[serde(default, skip_serializing_if = "ExportTextures::is_original")]
+        textures: ExportTextures,
+        /// With `original` textures, its bytes exactly as they were saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
     },
     #[serde(rename = "manifest_export")]
     #[command(ServerQuery)]
@@ -1950,6 +1957,31 @@ pub enum GeometryField {
     Triangles,
 }
 
+/// How an export stores the model's textures. The model itself keeps its own.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ExportTextures {
+    /// As the model holds them.
+    #[default]
+    Original,
+    /// PNG and TGA textures as lossless WebP.
+    WebpLossless,
+    /// PNG and TGA textures as lossy WebP at `quality`, 1 to 100. Alpha stays
+    /// exact.
+    Webp { quality: u8 },
+}
+
+/// The [`ExportTextures::Webp`] quality an export uses unless told another.
+pub const DEFAULT_WEBP_QUALITY: u8 = 90;
+
+impl ExportTextures {
+    #[must_use]
+    pub const fn is_original(&self) -> bool {
+        matches!(self, Self::Original)
+    }
+}
+
 const fn one() -> f32 {
     1.0
 }
@@ -1991,6 +2023,41 @@ mod tests {
         assert!(!family.admits("textures:face"));
         assert!(Attachment::Fixed("model").admits("model"));
         assert!(!Attachment::Fixed("model").admits("model:one"));
+    }
+
+    #[test]
+    fn an_export_that_asks_for_nothing_new_reads_and_writes_as_before() {
+        for request in [
+            r#"{"cmd":"clm_export","session":1,"path":"out.clm"}"#,
+            r#"{"cmd":"model_export","session":1,"if_rev":2}"#,
+        ] {
+            let command: Command = serde_json::from_str(request).unwrap();
+            assert!(matches!(
+                command,
+                Command::ExportClm {
+                    textures: ExportTextures::Original,
+                    version: None,
+                    ..
+                } | Command::ModelExport {
+                    textures: ExportTextures::Original,
+                    ..
+                }
+            ));
+            assert_eq!(serde_json::to_string(&command).unwrap(), request);
+        }
+        let command: Command = serde_json::from_str(
+            r#"{"cmd":"clm_export","session":1,"path":"out.clm",
+                "textures":{"kind":"webp","quality":80},"version":3}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            command,
+            Command::ExportClm {
+                textures: ExportTextures::Webp { quality: 80 },
+                version: Some(3),
+                ..
+            }
+        ));
     }
 
     #[test]

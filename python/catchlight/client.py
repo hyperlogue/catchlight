@@ -158,6 +158,7 @@ from .protocol_gen import (
     ThreadId,
     ThreadStatus,
     ExportClm,
+    ExportTextures,
     Save,
     SessionClose,
     SessionId,
@@ -527,24 +528,41 @@ class Client:
         holds every edit."""
         return _saved(self.send(Save(session=session, path=key)))
 
-    def export(self, session: SessionId, key: str) -> str:
-        """Writes the model as a `.clm` at `key` in the server's store."""
-        return _saved(self.send(ExportClm(session=session, path=key)))
+    def export(
+        self,
+        session: SessionId,
+        key: str,
+        *,
+        textures: ExportTextures | None = None,
+        version: int | None = None,
+    ) -> str:
+        """Writes the model, or a saved `version` of it, as a `.clm` at `key`
+        in the server's store, its textures as the model holds them unless
+        `textures` says otherwise."""
+        return _saved(self.send(ExportClm(
+            session=session, path=key, textures=textures, version=version,
+        )))
 
     def export_manifest(self, session: SessionId, key: str) -> str:
         """Writes the editable JSON manifest at `key` in the server's store,
         with its textures beside it."""
         return _saved(self.send(ExportManifest(session=session, path=key)))
 
-    def export_to(self, session: SessionId, path: str | os.PathLike[str]) -> str:
+    def export_to(
+        self,
+        session: SessionId,
+        path: str | os.PathLike[str],
+        *,
+        textures: ExportTextures | None = None,
+    ) -> str:
         """Writes the model as a `.clm` at `path`. Over HTTP the model is
         fetched and written locally."""
         target = _absolute(path)
         transport = self._transport
         if isinstance(transport, ByteTransport):
-            Path(target).write_bytes(self.export_model(session))
+            Path(target).write_bytes(self.export_model(session, textures=textures))
             return target
-        return self.export(session, target)
+        return self.export(session, target, textures=textures)
 
     # -- content
 
@@ -1074,9 +1092,12 @@ class Client:
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"session_fork answered {body!r}")
         return body.session
 
-    def export_model(self, session: SessionId, *, if_rev: int | None = None) -> bytes:
+    def export_model(
+        self, session: SessionId, *, if_rev: int | None = None,
+        textures: ExportTextures | None = None,
+    ) -> bytes:
         body, payload = self.send_with(ModelExport(
-            session=session, if_rev=self.require_revision(session, if_rev),
+            session=session, if_rev=self.require_revision(session, if_rev), textures=textures,
         ))
         if not isinstance(body, ResponseBodyModelExport) or payload is None:
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"model_export answered {body!r}")

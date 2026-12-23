@@ -6,6 +6,7 @@ use anyhow::{Result, anyhow};
 use catchlight_editor_protocol::{ModelAt, SessionId};
 use clap::{Parser, Subcommand};
 
+use crate::args::WebpArg;
 use crate::commands::model::{GeometryArgs, StructureCmd};
 use crate::commands::{
     binding::BindingCmd, deform::DeformCmd, mask::MaskCmd, mesh::MeshCmd, model::RenderArgs,
@@ -213,11 +214,22 @@ pub enum Cmd {
     },
     /// Write the model as a `.clm`, the file a player loads. The session
     /// stays where it is kept.
-    Export { out: String },
+    Export {
+        out: String,
+        #[command(flatten)]
+        webp: WebpArg,
+    },
     /// Have the editor write the model as a `.clm` at PATH itself, where its
     /// store reaches, as the Editor's Export does; `export` sends the bytes
     /// here instead.
-    ExportClm { path: String },
+    ExportClm {
+        path: String,
+        #[command(flatten)]
+        webp: WebpArg,
+        /// Write this saved version instead of the live model.
+        #[arg(long, value_name = "N")]
+        version: Option<u64>,
+    },
     /// The model's structure: what a `.clm` holds but the texture bytes.
     Structure {
         #[command(subcommand)]

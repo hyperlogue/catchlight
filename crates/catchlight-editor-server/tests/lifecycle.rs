@@ -489,6 +489,7 @@ fn exported(editor: &Editor, session: SessionId, rev: u64) -> (ResponseBody, Pay
         request(Command::ModelExport {
             session,
             if_rev: rev,
+            textures: ExportTextures::Original,
         }),
         Attachments::none(),
     );
@@ -548,7 +549,11 @@ fn export_returns_the_complete_guarded_model_without_save_side_effects() {
     assert_eq!(editor.revision(session), Some(1));
     assert!(dirty(&editor, session));
     let (reply, payload) = editor.handle_with(
-        request(Command::ModelExport { session, if_rev: 0 }),
+        request(Command::ModelExport {
+            session,
+            if_rev: 0,
+            textures: ExportTextures::Original,
+        }),
         Attachments::none(),
     );
     assert!(matches!(

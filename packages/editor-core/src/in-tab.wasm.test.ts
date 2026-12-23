@@ -188,6 +188,27 @@ test.skipIf(!built)("a failed first placement recovers both edits under an unuse
   }
 });
 
+test.skipIf(!built)("the tab exports textures as they are and refuses to compress them", async () => {
+  const { CatchlightEditor } = await load();
+  const backend = new InTabBackend(new CatchlightEditor(), new MemoryStorage());
+  try {
+    const created = await backend.send({ cmd: "session_create", name: "akari" });
+    if (created.body.result !== "session") throw new Error("not a session");
+    const session = created.body.session;
+    await backend.send({ cmd: "clm_export", session, path: "a.clm", textures: { kind: "original" } });
+    expect(await backend.readFile("a.clm")).toBeDefined();
+    for (const textures of [{ kind: "webp", quality: 90 }, { kind: "webp_lossless" }] as const) {
+      const refusal = { code: "native_only", message: expect.stringContaining("cannot compress textures") };
+      await expect(backend.send({ cmd: "clm_export", session, path: "b.clm", textures })).rejects.toMatchObject(refusal);
+      await expect(
+        backend.sendWith({ cmd: "model_export", session, if_rev: 0, textures }, []),
+      ).rejects.toMatchObject(refusal);
+    }
+  } finally {
+    backend.close();
+  }
+});
+
 test.skipIf(!built)(
   "the real editor's project is saved by the tab as it is edited, and opens again in another",
   async () => {

@@ -158,6 +158,7 @@ export type Command =
     "cmd": "model_export",
     session: SessionId,
     if_rev: number,
+    textures?: ExportTextures,
   }
   | {
     "cmd": "session_list"
@@ -176,6 +177,11 @@ export type Command =
     "cmd": "clm_export",
     session: SessionId,
     path: string,
+    textures?: ExportTextures,
+    /**
+     * With `original` textures, its bytes exactly as they were saved.
+     */
+    version?: number | null,
   }
   | {
     "cmd": "manifest_export",
@@ -1798,6 +1804,21 @@ export type SessionSource =
      * Every step runs when absent.
      */
     options?: RigOptions | null,
+  };
+
+/**
+ * How an export stores the model's textures. The model itself keeps its own.
+ */
+export type ExportTextures =
+  | {
+    "kind": "original"
+  }
+  | {
+    "kind": "webp_lossless"
+  }
+  | {
+    "kind": "webp",
+    quality: number,
   };
 
 /**

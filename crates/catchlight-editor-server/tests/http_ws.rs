@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, ExtensionSet, NodeId, NodeKindArg, PreviewOptions, Reply, Request,
-    ResponseBody, ReviewAuthor, ReviewTarget, SessionId, SessionInfo, TextureEncoding,
+    Command, ErrorCode, ExportTextures, ExtensionSet, NodeId, NodeKindArg, PreviewOptions, Reply,
+    Request, ResponseBody, ReviewAuthor, ReviewTarget, SessionId, SessionInfo, TextureEncoding,
 };
 use catchlight_editor_server::{Editor, HttpOptions, Storage, bind_http};
 use tungstenite::client::IntoClientRequest;
@@ -732,6 +732,8 @@ fn a_model_opened_from_the_store_is_read_only_and_exports_back_to_it() {
             Command::ExportClm {
                 session,
                 path: "out/model.clm".into(),
+                textures: ExportTextures::Original,
+                version: None,
             },
         ),
     );
@@ -792,6 +794,8 @@ fn a_session_imported_from_bytes_has_nowhere_to_save_and_exports_where_it_is_tol
             Command::ExportClm {
                 session,
                 path: "saved/model.clm".into(),
+                textures: ExportTextures::Original,
+                version: None,
             },
         ),
     );

@@ -4,8 +4,8 @@ use std::io::Read;
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_protocol::{
-    Camera, LiveInput, ModelAt, NodeKindArg, ParamId, ParamPose, PreviewBackground, SlotId,
-    SlotPair,
+    Camera, DEFAULT_WEBP_QUALITY, ExportTextures, LiveInput, ModelAt, NodeKindArg, ParamId,
+    ParamPose, PreviewBackground, SlotId, SlotPair,
 };
 
 pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
@@ -25,6 +25,46 @@ pub fn parse_model_at(s: &str) -> std::result::Result<ModelAt, String> {
         _ => Err(format!(
             "{s:?} is none of vN (a version), rN (a revision) or live"
         )),
+    }
+}
+
+// Not a doc comment: clap would show it in place of the command's own help.
+#[derive(clap::Args)]
+pub struct WebpArg {
+    #[arg(
+        long,
+        value_name = "QUALITY|lossless",
+        num_args = 0..=1,
+        require_equals = true,
+        value_parser = parse_webp,
+        help = format!(
+            "Store PNG and TGA textures as WebP, for a smaller file: lossy at a \
+             quality of 1 to 100, {DEFAULT_WEBP_QUALITY} unless given, or `lossless`. \
+             Without it they stay as the model holds them"
+        ),
+    )]
+    webp: Option<Option<ExportTextures>>,
+}
+
+impl WebpArg {
+    pub const fn textures(&self) -> ExportTextures {
+        match self.webp {
+            None => ExportTextures::Original,
+            Some(None) => ExportTextures::Webp {
+                quality: DEFAULT_WEBP_QUALITY,
+            },
+            Some(Some(textures)) => textures,
+        }
+    }
+}
+
+fn parse_webp(s: &str) -> std::result::Result<ExportTextures, String> {
+    if s == "lossless" {
+        return Ok(ExportTextures::WebpLossless);
+    }
+    match s.parse() {
+        Ok(quality @ 1..=100) => Ok(ExportTextures::Webp { quality }),
+        _ => Err("must be a quality of 1 to 100, or lossless".into()),
     }
 }
 
@@ -215,6 +255,39 @@ mod tests {
         let exact = std::io::repeat(b' ').take(MAX_COMMAND_BYTES as u64);
         assert_eq!(read_command_json(exact).unwrap().len(), MAX_COMMAND_BYTES);
         assert!(read_command_json(&[0xff][..]).is_err());
+    }
+
+    #[test]
+    fn an_export_compresses_textures_only_when_asked() {
+        let command = |args: &[&str]| {
+            let args = ["cli", "--session", "1", "export-clm", "out.clm"]
+                .iter()
+                .chain(args);
+            let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
+            match crate::build_command(&cli).unwrap() {
+                Command::ExportClm {
+                    textures, version, ..
+                } => Ok((textures, version)),
+                other => panic!("{other:?}"),
+            }
+        };
+        let lossy = |quality| ExportTextures::Webp { quality };
+        for (args, want) in [
+            (&[][..], (ExportTextures::Original, None)),
+            (&["--webp"][..], (lossy(DEFAULT_WEBP_QUALITY), None)),
+            (&["--webp=75"][..], (lossy(75), None)),
+            (
+                &["--webp=lossless", "--version", "3"][..],
+                (ExportTextures::WebpLossless, Some(3)),
+            ),
+        ] {
+            assert_eq!(command(args), Ok(want), "{args:?}");
+        }
+        for bad in ["--webp=0", "--webp=101", "--webp=best"] {
+            let error: String = command(&[bad]).unwrap_err();
+            assert!(error.contains("1 to 100"), "{error}");
+        }
+        assert!(command(&["--webp", "75"]).is_err(), "the value takes an =");
     }
 
     #[test]

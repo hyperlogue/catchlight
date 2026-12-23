@@ -11,7 +11,8 @@ use std::path::Path;
 
 use crate::split::SeeThrough;
 use catchlight_editor_protocol::{
-    Command, ErrorCode, ImageService, ModelAt, NodeKindArg, Reply as Answer, Request, ResponseBody,
+    Command, ErrorCode, ExportTextures, ImageService, ModelAt, NodeKindArg, Reply as Answer,
+    Request, ResponseBody,
 };
 
 use super::record::Record;
@@ -1092,6 +1093,8 @@ fn an_exported_model_holds_nothing_of_its_job_and_the_project_stays_whole() {
     jobs.ok(Command::ExportClm {
         session: id,
         path: "girl.clm".to_owned(),
+        textures: ExportTextures::Original,
+        version: None,
     });
     let exported = std::fs::read(dir.path().join("girl.clm")).unwrap();
     assert_eq!(exported, jobs.model(&id));

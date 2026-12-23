@@ -343,6 +343,8 @@ fn a_clm_opens_to_be_looked_at_and_forks_to_be_edited() {
         Command::ExportClm {
             session: s,
             path: "out.clp".into(),
+            textures: ExportTextures::Original,
+            version: None,
         },
     ));
     assert_eq!(code, ErrorCode::BadRequest);
@@ -351,6 +353,8 @@ fn a_clm_opens_to_be_looked_at_and_forks_to_be_edited() {
         Command::ExportClm {
             session: s,
             path: "out.clm".into(),
+            textures: ExportTextures::Original,
+            version: None,
         },
     ));
     assert!(info(&ed, s).dirty, "an export is not a save");
@@ -890,6 +894,8 @@ fn a_session_kept_nowhere_takes_its_review_and_versions_into_its_first_project()
         Command::ExportClm {
             session: s,
             path: "t.clm".into(),
+            textures: ExportTextures::Original,
+            version: None,
         },
     ));
     let model = ed.with_model(s, |m| m.to_clm_bytes().unwrap()).unwrap();

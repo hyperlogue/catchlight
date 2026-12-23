@@ -177,6 +177,7 @@ fn save_as_takes_only_a_project_and_export_only_a_model() {
     let (host, storage) = granted(dir.path());
     let mut bench = Bench::over(host, storage);
     let wb = &mut bench.workbench;
+    wb.set_compress_exports(false);
     let session = wb.new_session().unwrap();
     let parent = root(wb, session);
     wb.send(add_group(session, parent, "Head")).unwrap();

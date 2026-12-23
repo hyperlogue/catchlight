@@ -132,10 +132,16 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         Cmd::History => model::history(),
         Cmd::Goto { revision } => model::goto(*revision),
         Cmd::Diff { from, to } => model::diff(*from, *to),
-        Cmd::Export { out } => model::export(out),
-        Cmd::ExportClm { path } => Route::on_session(move |session| Command::ExportClm {
+        Cmd::Export { out, webp } => model::export(out, webp.textures()),
+        Cmd::ExportClm {
+            path,
+            webp,
+            version,
+        } => Route::on_session(move |session| Command::ExportClm {
             session,
             path: path.clone(),
+            textures: webp.textures(),
+            version: *version,
         }),
         Cmd::Structure { action } => model::structure(action),
         Cmd::Geometry(args) => model::geometry(args),

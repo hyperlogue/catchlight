@@ -651,7 +651,7 @@ impl Editor {
         }
     }
 
-    fn versions_of(
+    pub(crate) fn versions_of(
         &self,
         session: SessionId,
         version: u64,

@@ -117,6 +117,7 @@ catchlight-editor-cli diff --from v1 --to v2    # what changed, in the person's 
 catchlight-editor-cli version open 3            # read-only, to inspect or preview
 catchlight-editor-cli version restore 3         # one undoable edit, only when asked
 catchlight-editor-cli export character.clm      # the model for a player, when asked
+catchlight-editor-cli export character.clm --webp   # the smaller file for a player; textures as lossy WebP
 ```
 
 A version is a numbered snapshot kept with the model; a revision (`rev`)

@@ -2059,6 +2059,7 @@ dependencies = [
  "image",
  "percent-encoding",
  "pollster 1.0.3",
+ "rayon",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -2069,6 +2070,7 @@ dependencies = [
  "tracing",
  "tungstenite",
  "ureq",
+ "webp",
  "wgpu",
 ]
 

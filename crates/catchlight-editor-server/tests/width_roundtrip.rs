@@ -4,7 +4,9 @@
 mod support;
 
 use catchlight_core::Model;
-use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody, SessionSource};
+use catchlight_editor_protocol::{
+    Command, ExportTextures, Reply, Request, ResponseBody, SessionSource,
+};
 use catchlight_editor_server::{Attachments, Editor};
 
 #[test]
@@ -32,7 +34,14 @@ fn editor_import_export_keeps_paired_width_bindings() {
         panic!("{reply:?}")
     };
     let (reply, payload) = editor.handle_with(
-        Request::new(2, Command::ModelExport { session, if_rev: 0 }),
+        Request::new(
+            2,
+            Command::ModelExport {
+                session,
+                if_rev: 0,
+                textures: ExportTextures::Original,
+            },
+        ),
         Attachments::none(),
     );
     assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");

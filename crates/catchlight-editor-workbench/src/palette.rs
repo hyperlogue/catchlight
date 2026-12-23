@@ -294,6 +294,17 @@ impl Workbench {
                 true,
             ),
             command(
+                WindowAction::ToggleCompressExports,
+                if self.compress_exports() {
+                    "Turn export compression off"
+                } else {
+                    "Turn export compression on"
+                },
+                "Store an exported model's textures as WebP, about a quarter of the size",
+                "composite",
+                true,
+            ),
+            command(
                 WindowAction::ConnectAgent,
                 "Connect an agent…",
                 "Attach Claude Code, Codex or Antigravity",

@@ -10,6 +10,8 @@ from catchlight import (
     Camera,
     Client,
     ErrorCode,
+    ExportTexturesWebp,
+    ExportTexturesWebpLossless,
     HttpTransport,
     LaunchedServer,
     NodeTree,
@@ -186,3 +188,23 @@ def test_guarded_export_round_trips_without_saving(either: Client) -> None:
     info = next(item for item in either.send(SessionList()).sessions if item.session == session)
     assert info.dirty
     assert info.file is None
+
+
+def test_an_export_compresses_textures_and_leaves_the_model_alone(
+    either: Client, tmp_path: Path
+) -> None:
+    session = either.new("Compressed")
+    part = either.add_part(session, name="Body")
+    source = write_png(tmp_path / "body.png", 256, 256)
+    texture = either.add_texture(session, part, source)
+    plain = either.export_model(session)
+    for textures in (ExportTexturesWebp(quality=90), ExportTexturesWebpLossless()):
+        packed = either.export_model(session, textures=textures)
+        assert b"WEBP" in packed and b"WEBP" not in plain
+        assert len(packed) < len(plain)
+        out = either.export_to(session, tmp_path / "out.clm", textures=textures)
+        assert Path(out).read_bytes() == packed
+    assert either.texture_bytes(session, texture) == source.read_bytes()
+    with pytest.raises(ProtocolError) as refused:
+        either.export_model(session, textures=ExportTexturesWebp(quality=0))
+    assert refused.value.code == ErrorCode.BAD_REQUEST

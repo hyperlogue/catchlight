@@ -9,9 +9,9 @@ use catchlight_extension_expressions::Expressions;
 use catchlight_extension_humanoid::Humanoid;
 use sha2::{Digest, Sha256};
 
-use catchlight_core::formats::clm::TextureEncoding as CoreTextureEncoding;
+use catchlight_core::formats::clm::{self, ClmFile, TextureEncoding as CoreTextureEncoding};
 use catchlight_core::id::Name;
-use catchlight_core::{LoadBudget, Model, ModelError};
+use catchlight_core::{LoadBudget, LoadError, Model, ModelError};
 use catchlight_editor_core::{Manifest, ModelManifestExt as _, TextureData};
 use catchlight_editor_protocol::*;
 
@@ -386,13 +386,14 @@ impl Editor {
         &self,
         session: SessionId,
         if_rev: u64,
+        textures: ExportTextures,
         payload: &mut Option<Payload>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let capture = self.with_session_captured(session, |source| {
             source.check_revision(Some(if_rev))?;
             Ok(source.model.clone())
         })?;
-        let bytes = capture.value.to_clm_bytes()?;
+        let bytes = exported(&capture.value, textures)?;
         let body = ResponseBody::ModelExport {
             format: ModelFormat::Clm,
             byte_length: bytes.len() as u64,
@@ -624,17 +625,31 @@ impl Editor {
         &self,
         session: SessionId,
         path: String,
+        textures: ExportTextures,
+        version: Option<u64>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         if is_project(&path) {
             return Err(EditorError::BadRequest(format!(
                 "{path:?} names a project, which session_save writes"
             )));
         }
-        let captured = self.with_session_captured(session, |s| Ok(s.model.to_clm_bytes()?))?;
-        self.storage.write(&path, &captured.value)?;
+        let (bytes, rev) = if let Some(version) = version {
+            let captured = self.versions_of(session, version)?;
+            let (_, saved, _) = captured.value;
+            let bytes = if textures.is_original() {
+                saved
+            } else {
+                compressed(clm::decode(&saved).map_err(LoadError::from)?, textures)?
+            };
+            (bytes, captured.rev)
+        } else {
+            let captured = self.with_session_captured(session, |s| Ok(s.model.clone()))?;
+            (exported(&captured.value, textures)?, captured.rev)
+        };
+        self.storage.write(&path, &bytes)?;
         Ok(Captured {
             value: ResponseBody::Saved { path },
-            rev: captured.rev,
+            rev,
         })
     }
 
@@ -671,6 +686,26 @@ impl Editor {
         }
         Ok(Captured::at(ResponseBody::Saved { path }, rev))
     }
+}
+
+/// The model's `.clm`, its textures stored as `textures` says.
+fn exported(model: &Model, textures: ExportTextures) -> Result<Vec<u8>, EditorError> {
+    if textures.is_original() {
+        return Ok(model.to_clm_bytes()?);
+    }
+    compressed(model.to_clm_file()?, textures)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn compressed(mut file: ClmFile, textures: ExportTextures) -> Result<Vec<u8>, EditorError> {
+    crate::export_textures::compress(&mut file, textures)?;
+    Ok(file.encode().map_err(ModelError::Encode)?)
+}
+
+/// The encoder is C, which this build does not carry.
+#[cfg(target_arch = "wasm32")]
+fn compressed(_: ClmFile, _: ExportTextures) -> Result<Vec<u8>, EditorError> {
+    Err(EditorError::NoTextureEncoder)
 }
 
 /// Whether a storage key names a `.clp` Project rather than a `.clm` model.

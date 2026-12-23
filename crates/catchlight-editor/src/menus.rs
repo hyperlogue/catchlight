@@ -53,6 +53,7 @@ catchlight_ui::actions!(
         ConnectAgent,
         OpenSettings,
         ExportLive,
+        ToggleCompressExports,
     ]
 );
 
@@ -125,6 +126,7 @@ window_actions! {
     [ConnectAgent] => ConnectAgent,
     [Settings] => OpenSettings,
     [ExportLive] => ExportLive,
+    [ToggleCompressExports] => ToggleCompressExports,
 }
 
 /// Binds the workbench's command shortcuts, with `secondary` read as the

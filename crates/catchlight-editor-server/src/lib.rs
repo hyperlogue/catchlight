@@ -20,6 +20,8 @@ mod edit;
 mod editor;
 mod error;
 #[cfg(not(target_arch = "wasm32"))]
+mod export_textures;
+#[cfg(not(target_arch = "wasm32"))]
 mod face_weights;
 #[cfg(not(target_arch = "wasm32"))]
 mod http;

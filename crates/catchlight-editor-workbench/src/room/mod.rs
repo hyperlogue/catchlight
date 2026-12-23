@@ -118,6 +118,8 @@ pub(crate) struct Room {
     pub brief_open: bool,
     /// The right panel's width the person chose, in logical pixels.
     pub right_panel: Option<u32>,
+    /// The person turned off compressing an exported model's textures.
+    pub uncompressed_exports: bool,
 }
 
 /// The Manual mode button in the top bar: an icon alone, lit while on.
@@ -296,6 +298,7 @@ impl Workbench {
         self.room.left_panel = remembered.left_panel;
         self.room.brief_open = remembered.brief_open;
         self.room.right_panel = remembered.right_panel;
+        self.room.uncompressed_exports = !remembered.compress_exports;
         if remembered.manual_mode != self.room.manual {
             // Remembered, so nothing is left in an editing mode to refuse.
             self.switch_manual(remembered.manual_mode, false).ok();
@@ -310,12 +313,30 @@ impl Workbench {
             left_panel: self.room.left_panel,
             brief_open: self.room.brief_open,
             right_panel: self.room.right_panel,
+            compress_exports: !self.room.uncompressed_exports,
         };
         if let Some(memory) = &self.room.memory
             && let Err(error) = memory.write(remembered)
         {
             tracing::warn!(%error, "the window's state could not be remembered");
         }
+    }
+
+    /// Export model stores textures as WebP; it starts so.
+    #[must_use]
+    pub const fn compress_exports(&self) -> bool {
+        !self.room.uncompressed_exports
+    }
+
+    /// Turns compressing an exported model's textures on or off, remembering
+    /// it for every model and the next run.
+    pub fn set_compress_exports(&mut self, on: bool) {
+        if on == self.compress_exports() {
+            return;
+        }
+        self.room.uncompressed_exports = !on;
+        self.remember_window();
+        self.changes.bump();
     }
 
     /// Folds or unfolds the Brief at the head of the side panel, remembering

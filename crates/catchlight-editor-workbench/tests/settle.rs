@@ -349,6 +349,7 @@ fn manual_mode_use_is_counted_per_project_and_kept() {
             left_panel: None,
             brief_open: false,
             right_panel: None,
+            compress_exports: true,
         })
         .unwrap();
     let (host, storage) = gated();

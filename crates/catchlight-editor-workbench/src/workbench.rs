@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, Event, NodeId, ReadOnly, Reply, ResponseBody, SessionId, SessionInfo,
+    Command, DEFAULT_WEBP_QUALITY, ErrorCode, Event, ExportTextures, NodeId, ReadOnly, Reply,
+    ResponseBody, SessionId, SessionInfo,
 };
 use catchlight_editor_server::{Editor, EditorError, OnLaunch, Subscription};
 
@@ -928,22 +929,25 @@ impl Workbench {
         session: SessionId,
         path: &Path,
     ) -> Result<JobId, Refusal> {
-        match self.accepted_version(session) {
-            Some(version) => self.export_version_now(session, version, path),
-            None => self.export_live_now(session, path),
-        }
+        self.export_now(session, self.accepted_version(session), path)
     }
 
-    /// Writes the session's model as a `.clm` at `path`, granting its
-    /// folder, on a job; `.clm` is added to a path with no extension, and
-    /// any other extension is refused. Where the session is kept does not
-    /// change. Unguarded; the UI calls [`Self::export_live_clm`].
-    pub(crate) fn export_live_now(
+    /// Writes the saved `version`, or without one the live model, as a
+    /// `.clm` at `path`, granting its folder, on a job, its textures as
+    /// WebP while [`Self::compress_exports`] is on. `.clm` is added to a
+    /// path with no extension, and any other extension is refused. Where
+    /// the session is kept does not change. Unguarded; the UI calls
+    /// [`Self::export_clm`] or [`Self::export_live_clm`].
+    pub(crate) fn export_now(
         &mut self,
         session: SessionId,
+        version: Option<u64>,
         path: &Path,
     ) -> Result<JobId, Refusal> {
-        let title = self.tab(session)?.title.clone();
+        let what = match version {
+            Some(version) => format!("v{version}"),
+            None => self.tab(session)?.title.clone(),
+        };
         let path = self.named(Some(session), path, "clm", |name| {
             format!(
                 "Export Model writes a .clm model, and “{name}” is not one. \
@@ -952,32 +956,44 @@ impl Workbench {
         })?;
         let key = self.grant(Some(session), &path)?;
         let id = self.next_request();
+        let compress = self.compress_exports();
+        let command = Command::ExportClm {
+            session,
+            path: key,
+            textures: if compress {
+                ExportTextures::Webp {
+                    quality: DEFAULT_WEBP_QUALITY,
+                }
+            } else {
+                ExportTextures::Original
+            },
+            version,
+        };
         Ok(self.spawn_job(
             JobKind::ExportModel,
-            format!("Exporting {title}"),
+            format!("Exporting {what}"),
             Some(session),
-            move |host| {
-                host.handle(crate::host::by_person(
-                    id,
-                    Command::ExportClm { session, path: key },
-                ))
-            },
+            move |host| host.handle(crate::host::by_person(id, command)),
             move |workbench, reply| match reply {
                 Reply::Ok {
                     body: ResponseBody::Saved { path },
                     ..
                 } => {
-                    workbench.notify(
-                        NoticeLevel::Info,
-                        Some(session),
-                        format!("Exported {}", display_name(&path)),
-                    );
+                    let name = display_name(&path);
+                    let mut text = match version {
+                        Some(version) => format!("Exported v{version} as {name}"),
+                        None => format!("Exported {name}"),
+                    };
+                    if compress {
+                        text.push_str(" with compressed textures");
+                    }
+                    workbench.notify(NoticeLevel::Info, Some(session), text);
                 }
                 Reply::Err { message, .. } => {
                     workbench.notify(
                         NoticeLevel::Error,
                         Some(session),
-                        format!("Could not export {title}: {message}"),
+                        format!("Could not export {what}: {message}"),
                     );
                 }
                 other => tracing::error!(?other, "an export answered with something else"),

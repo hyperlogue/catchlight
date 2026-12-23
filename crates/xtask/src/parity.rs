@@ -158,12 +158,6 @@ const FILE_WRITES: &[(&str, &[&str], &str)] = &[
         "keeps the window's own state, such as manual mode, in the user's state \
          folder; no session",
     ),
-    (
-        "room/rounds.rs",
-        &["fs::write"],
-        "writes a version's `.clm`, read by `version_get`, where the person chose; \
-         `version export` is an agent's",
-    ),
 ];
 
 /// How a command reaches the host: always allowed.

@@ -3,7 +3,8 @@
 //! tests above: nothing here reaches a real service.
 
 use catchlight_editor_protocol::{
-    BriefArt, BriefInfo, EditStamp, JobSettings, JobTuningValue, JobUnit, ReviewAuthor,
+    BriefArt, BriefInfo, EditStamp, ExportTextures, JobSettings, JobTuningValue, JobUnit,
+    ReviewAuthor,
 };
 
 use super::commands::Agent;
@@ -84,6 +85,7 @@ fn a_brief_is_kept_in_the_project_and_never_in_the_model() {
             Command::ModelExport {
                 session,
                 if_rev: rev(&agent, session),
+                textures: ExportTextures::Original,
             },
             Vec::new(),
         )

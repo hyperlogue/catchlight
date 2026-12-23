@@ -142,7 +142,8 @@ impl Workbench {
     }
 
     /// Writes the version the person accepted, or else the session's
-    /// model, as a `.clm` at `path`, granting its folder, on a job; `.clm`
+    /// model, as a `.clm` at `path`, granting its folder, on a job, its
+    /// textures compressed while [`Self::compress_exports`] is on; `.clm`
     /// is added to a path with no extension, and any other is refused.
     /// Where the session is kept does not change. A mesh draft with
     /// unapplied changes asks first. The job, when one starts now.
@@ -167,7 +168,7 @@ impl Workbench {
     ) -> Result<Option<JobId>, Refusal> {
         self.tab(session)?;
         if self.guard(Guarded::ExportLive(session, path.to_path_buf()))? {
-            return self.export_live_now(session, path).map(Some);
+            return self.export_now(session, None, path).map(Some);
         }
         Ok(None)
     }
@@ -265,7 +266,7 @@ impl Workbench {
                 self.export_clm_now(session, &path).ok();
             }
             Guarded::ExportLive(session, path) => {
-                self.export_live_now(session, &path).ok();
+                self.export_now(session, None, &path).ok();
             }
             Guarded::Restore { session, version } => {
                 self.restore_now(session, version).ok();

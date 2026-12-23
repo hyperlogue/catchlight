@@ -98,7 +98,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
         "creating a character needs no model"
     );
     assert_eq!(file[0][3].action, WindowAction::RecentProjects);
-    assert!(!file[0][5].enabled && !file[1][5].enabled);
+    assert!(!file[0][5].enabled && !file[1][6].enabled);
     let import = wb.artwork_import();
     assert_eq!(
         (
@@ -155,6 +155,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
             (WindowAction::Save, false),
             (WindowAction::SaveAs, false),
             (WindowAction::ExportModel, false),
+            (WindowAction::ToggleCompressExports, true),
             (WindowAction::EditCopy, false),
             (WindowAction::NewVersion, false),
             (WindowAction::ExportPreview, false),
@@ -389,7 +390,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert_eq!(toolbar.review.unwrap().label, "Connect an agent");
     let file = wb.menus().file;
     assert_eq!(file[0][5].action, WindowAction::ImportArtwork);
-    assert!(file[0][5].enabled && file[1][5].enabled);
+    assert!(file[0][5].enabled && file[1][6].enabled);
     assert!(wb.artwork_import().control.enabled);
     wb.save_version(session, "").unwrap();
     bench.settle();
@@ -422,9 +423,9 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
         !menus.file[0][5].enabled && !wb.artwork_import().control.enabled,
         "artwork goes into the live model"
     );
-    assert!(menus.file[1][5].enabled, "the preview shows the version");
-    let [save, save_as, _, _, version, _] = &menus.file[1][..] else {
-        panic!("six save entries");
+    assert!(menus.file[1][6].enabled, "the preview shows the version");
+    let [save, save_as, _, _, _, version, _] = &menus.file[1][..] else {
+        panic!("seven save entries");
     };
     assert!(!save.enabled && save_as.enabled && !version.enabled);
     assert!(
@@ -478,17 +479,28 @@ fn the_menu_bar_carries_file_edit_and_view_whole() {
     let (session, panel) = with_part(&mut bench);
     let wb = &mut bench.workbench;
     let menus = wb.menus();
-    let [save, save_as, export_model, edit_copy, version, export] = &menus.file[1][..] else {
-        panic!("six save entries");
+    let [
+        save,
+        save_as,
+        export_model,
+        compress,
+        edit_copy,
+        version,
+        export,
+    ] = &menus.file[1][..]
+    else {
+        panic!("seven save entries");
     };
     assert!(save.enabled && save_as.enabled && version.enabled && export.enabled);
     assert!(export_model.enabled && !edit_copy.enabled);
+    assert!(compress.enabled && compress.pressed == Some(true));
     assert_eq!(
         labels(&menus.file[1]),
         [
             "Save",
             "Save as…",
             "Export model…",
+            "Compress exported textures",
             "Edit a copy",
             "New version…",
             "Export preview…"

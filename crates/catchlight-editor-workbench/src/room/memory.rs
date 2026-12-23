@@ -25,6 +25,8 @@ pub struct Remembered {
     /// The Brief at the head of the right panel was unfolded; it starts
     /// folded.
     pub brief_open: bool,
+    /// Export model stores textures as WebP.
+    pub compress_exports: bool,
 }
 
 impl Default for Remembered {
@@ -35,6 +37,7 @@ impl Default for Remembered {
             left_panel: None,
             right_panel: None,
             brief_open: false,
+            compress_exports: true,
         }
     }
 }
@@ -91,6 +94,7 @@ impl WindowMemory {
             left_panel: width("left_panel"),
             right_panel: width("right_panel"),
             brief_open: flag("brief_open", false),
+            compress_exports: flag("compress_exports", true),
         }
     }
 
@@ -102,6 +106,7 @@ impl WindowMemory {
             "left_panel": remembered.left_panel,
             "right_panel": remembered.right_panel,
             "brief_open": remembered.brief_open,
+            "compress_exports": remembered.compress_exports,
         });
         let bytes = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
         keep(&self.dir, FILE, &bytes)

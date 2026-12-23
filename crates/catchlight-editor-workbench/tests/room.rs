@@ -14,12 +14,14 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use catchlight_core::Vec2;
+use catchlight_core::formats::clm;
 use catchlight_editor_protocol::{
     Camera, Command, MeshSetArgs, NodeId, NodeKindArg, NodePatch, Request, ResponseBody,
     ReviewAuthor, ReviewTarget, SessionId, TexId, TextureEncoding, ThreadStatus,
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::chrome::{Control, WindowAction};
+use catchlight_editor_workbench::palette::PaletteRun;
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::room::connect::{DoorAddress, SKILL, SKILL_INSTALL};
 use catchlight_editor_workbench::room::pose::{PoseInput, PoseKind, PoseView};
@@ -667,6 +669,90 @@ fn an_agents_state_has_one_dot_on_the_chip_the_panel_and_the_card() {
         (AgentDot::Green, AgentDot::Green, AgentDot::Green)
     );
     assert_eq!(AgentPhase::Working.dot(), AgentDot::Accent);
+}
+
+#[test]
+fn an_export_compresses_textures_until_that_is_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, storage) = granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
+    let session = bench.workbench.new_session().unwrap();
+    let shirt = shirt(&mut bench.workbench, session);
+    paint(&mut bench, session, &shirt);
+    save(&mut bench, session, "round 1");
+    let wb = &mut bench.workbench;
+    wb.accept_version(session, Some(1)).unwrap();
+    // The live model moves on from the accepted version.
+    opacity(wb, session, &shirt, 0.5);
+
+    let out = dir.path().join("out.clm");
+    let export = |bench: &mut Bench, live: bool| {
+        let wb = &mut bench.workbench;
+        if live {
+            wb.export_live_clm(session, &out).unwrap();
+        } else {
+            wb.export_clm(session, &out).unwrap();
+        }
+        bench.settle();
+        let notice = bench.workbench.notices().last().unwrap().text.clone();
+        (std::fs::read(&out).unwrap(), notice)
+    };
+    let live = bench.workbench.replica(session).unwrap().model().clone();
+    let (bytes, notice) = export(&mut bench, true);
+    assert_eq!(notice, "Exported out.clm with compressed textures");
+    let file = clm::decode(&bytes).unwrap();
+    assert_eq!(file.doc, live.to_clm_structure().unwrap());
+    assert_eq!(file.textures[0].encoding, clm::TextureEncoding::Webp);
+
+    let (bytes, notice) = export(&mut bench, false);
+    assert_eq!(notice, "Exported v1 as out.clm with compressed textures");
+    let accepted = clm::decode(&bytes).unwrap();
+    assert_ne!(accepted.doc, file.doc);
+    assert_eq!(accepted.textures, file.textures);
+
+    let toggle = WindowAction::ToggleCompressExports;
+    bench.workbench.window_action(toggle).unwrap();
+    let (bytes, notice) = export(&mut bench, true);
+    assert_eq!(notice, "Exported out.clm");
+    assert!(bytes == live.to_clm_bytes().unwrap());
+    let (bytes, notice) = export(&mut bench, false);
+    assert_eq!(notice, "Exported v1 as out.clm");
+    assert_eq!(clm::decode(&bytes).unwrap().doc, accepted.doc);
+}
+
+#[test]
+fn compressing_exports_is_switched_with_no_model_open_and_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let remembering = || {
+        let (host, storage) = gated();
+        let mut bench = Bench::over(host, storage);
+        let memory = WindowMemory::in_dir(dir.path());
+        bench.workbench.set_window_memory(Some(memory));
+        bench
+    };
+    let mut first = remembering();
+    let wb = &mut first.workbench;
+    let toggle = WindowAction::ToggleCompressExports;
+    let item = |wb: &Workbench| {
+        let file = wb.menus().file.concat();
+        let item = file.into_iter().find(|c| c.action == toggle).unwrap();
+        assert!(item.enabled);
+        item.pressed
+    };
+    let row = |wb: &Workbench| {
+        let mut rows = wb.palette_commands().into_iter();
+        let row = rows.find(|c| c.run == PaletteRun::Action(toggle)).unwrap();
+        assert!(row.enabled);
+        row.label
+    };
+    assert!(wb.compress_exports(), "on by default");
+    assert_eq!(item(wb), Some(true));
+    assert_eq!(row(wb), "Turn export compression off");
+    wb.window_action(toggle).unwrap();
+    assert_eq!(item(wb), Some(false));
+    assert_eq!(row(wb), "Turn export compression on");
+    assert!(!remembering().workbench.compress_exports());
 }
 
 #[test]

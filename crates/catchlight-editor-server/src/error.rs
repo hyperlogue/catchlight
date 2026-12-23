@@ -67,6 +67,11 @@ pub enum EditorError {
     Preview(#[from] PreviewError),
     #[error("command is native-only (path IO / headless preview)")]
     NativeOnly,
+    #[error(
+        "This editor cannot compress textures; export from the native Editor or \
+         catchlight-editor-server."
+    )]
+    NoTextureEncoder,
     #[error("install: {0}")]
     Install(#[from] InstallError),
     #[error("no extension {0:?}")]
@@ -192,7 +197,7 @@ impl EditorError {
             Self::Image(_) => ErrorCode::Image,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Preview(_) => ErrorCode::Preview,
-            Self::NativeOnly => ErrorCode::NativeOnly,
+            Self::NativeOnly | Self::NoTextureEncoder => ErrorCode::NativeOnly,
             Self::NoExtension(_) => ErrorCode::NoExtension,
             Self::NoThread(_) => ErrorCode::NoThread,
             Self::NoComment(_) => ErrorCode::NoComment,

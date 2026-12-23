@@ -675,6 +675,7 @@ class ModelExport:
 
     session: SessionId
     if_rev: int
+    textures: ExportTextures | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -734,8 +735,8 @@ class Save:
 
 @dataclass(frozen=True, kw_only=True)
 class ExportClm:
-    """Write the session's model as a `.clm` at `path`: the model alone,
-    with nothing else its Project holds.
+    """Write the session's model, or a saved `version` of it, as a `.clm`
+    at `path`: the model alone, with nothing else its Project holds.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -745,6 +746,9 @@ class ExportClm:
 
     session: SessionId
     path: str
+    textures: ExportTextures | None = None
+    # With `original` textures, its bytes exactly as they were saved.
+    version: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -5133,6 +5137,69 @@ def parse_session_source(message: Mapping[str, Any]) -> SessionSource:
     found = SESSION_SOURCE_VARIANTS.get(tag) if isinstance(tag, str) else None
     if found is None:
         raise ValueError(f"no SessionSource carries the format {tag!r}")
+    return _decode_class(found, message)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExportTexturesOriginal:
+    """As the model holds them."""
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "original"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExportTexturesWebpLossless:
+    """PNG and TGA textures as lossless WebP."""
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "webp_lossless"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExportTexturesWebp:
+    """PNG and TGA textures as lossy WebP at `quality`, 1 to 100. Alpha stays
+    exact.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "webp"
+
+    quality: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# How an export stores the model's textures. The model itself keeps its own.
+ExportTextures = (
+    ExportTexturesOriginal
+    | ExportTexturesWebpLossless
+    | ExportTexturesWebp
+)
+
+EXPORT_TEXTURES_VARIANTS: dict[str, type[ExportTextures]] = {
+    "original": ExportTexturesOriginal,
+    "webp_lossless": ExportTexturesWebpLossless,
+    "webp": ExportTexturesWebp,
+}
+
+
+def parse_export_textures(message: Mapping[str, Any]) -> ExportTextures:
+    """One JSON object as the ExportTextures it is, by its "kind" tag."""
+    tag = message.get("kind")
+    found = EXPORT_TEXTURES_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no ExportTextures carries the kind {tag!r}")
     return _decode_class(found, message)
 
 
@@ -9869,6 +9936,12 @@ __all__ = [
     "SessionSource",
     "SESSION_SOURCE_VARIANTS",
     "parse_session_source",
+    "ExportTexturesOriginal",
+    "ExportTexturesWebpLossless",
+    "ExportTexturesWebp",
+    "ExportTextures",
+    "EXPORT_TEXTURES_VARIANTS",
+    "parse_export_textures",
     "RigOptions",
     "ExpressionArtKind",
     "ModelFormat",

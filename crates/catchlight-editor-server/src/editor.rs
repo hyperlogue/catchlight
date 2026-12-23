@@ -559,7 +559,11 @@ impl Editor {
                 if_rev,
                 name,
             } => self.fork_session(session, if_rev, name),
-            Command::ModelExport { session, if_rev } => self.export_model(session, if_rev, payload),
+            Command::ModelExport {
+                session,
+                if_rev,
+                textures,
+            } => self.export_model(session, if_rev, textures, payload),
             Command::SessionList => self.list_sessions(),
             Command::TextureGet { session, texture } => {
                 let captured = self.with_session_captured(session, |s| {
@@ -585,7 +589,12 @@ impl Editor {
             }
             Command::SessionClose { session, force } => self.close_session(session, force),
             Command::Save { session, path } => self.save(session, path),
-            Command::ExportClm { session, path } => self.export_clm(session, path),
+            Command::ExportClm {
+                session,
+                path,
+                textures,
+                version,
+            } => self.export_clm(session, path, textures, version),
             Command::ExportManifest { session, path } => self.export_manifest(session, path),
             Command::Status { session } => self.with_session_captured(session, |s| {
                 let status = s.status();

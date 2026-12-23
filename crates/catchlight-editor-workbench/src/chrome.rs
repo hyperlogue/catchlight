@@ -144,6 +144,8 @@ pub enum WindowAction {
     CommandPalette,
     /// [`Workbench::set_manual_mode`], flipped.
     ToggleManual,
+    /// [`Workbench::set_compress_exports`], flipped.
+    ToggleCompressExports,
     /// The review room's Look tool: camera and selection.
     Look,
     /// The review room's Nudge tool: the art dragged into shape as
@@ -871,6 +873,12 @@ impl Workbench {
             ),
         }
         saving.extend([
+            Control::new(
+                WindowAction::ToggleCompressExports,
+                "Compress exported textures",
+                "composite",
+            )
+            .pressed(self.compress_exports()),
             Control::new(WindowAction::EditCopy, "Edit a copy", "duplicate")
                 .enabled(self.copies_to_edit(active)),
             Control::new(WindowAction::NewVersion, "New version…", "history")
@@ -1405,6 +1413,10 @@ impl Workbench {
             WindowAction::CommandPalette => {
                 self.palette = true;
                 self.changes.bump();
+                Ok(Ran::Done)
+            }
+            WindowAction::ToggleCompressExports => {
+                self.set_compress_exports(!self.compress_exports());
                 Ok(Ran::Done)
             }
             WindowAction::ToggleManual => self
