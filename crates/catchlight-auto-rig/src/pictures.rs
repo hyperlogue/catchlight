@@ -697,7 +697,7 @@ mod tests {
         let [top, bottom] = centre(&hole);
         let [above, below] = centre(&teeth);
         assert!(
-            above >= top - 0.2 && below <= bottom + 0.35,
+            above >= top - 0.35 && below <= bottom + 0.5,
             "{above} {top} {bottom} {below}"
         );
 

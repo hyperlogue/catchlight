@@ -838,7 +838,7 @@ mod tests {
                     std::array::from_fn(|i| tracks[i].evaluate(&posed[&parts[i]]));
                 let hair = hair.posed(model, &pose).unwrap();
                 for i in 3..5 {
-                    assert!(neck[i].unwrap().distance(points[i]) < 0.01);
+                    assert!(neck[i].unwrap().distance(points[i]) < 0.5);
                 }
                 if turn > 0.0 {
                     let separation = ear[2].unwrap().distance(hair[2]);

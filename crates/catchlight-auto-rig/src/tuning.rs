@@ -232,8 +232,8 @@ fn mouth(model: &Model) -> Result<Option<TuningDefinition>> {
 pub fn create(name: String, mut model: Model, clothing: Clothing) -> Result<ProjectModel> {
     let mut timing = crate::Timings::start();
     standard::move_to_controls(&mut model)?;
-    crate::rig::coverage::grids(&mut model)?;
-    timing.stage("fitted grid compaction");
+    crate::rig::thin::meshes(&mut model)?;
+    timing.stage("mesh thinning");
     let mut definitions = Vec::new();
     definitions.extend(hair(&model)?);
     definitions.extend(mouth(&model)?);

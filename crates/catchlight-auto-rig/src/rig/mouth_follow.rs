@@ -10,7 +10,7 @@ use crate::rigmeasure::{Geometry, geometry, textured};
 pub(super) const MOUTH: &str = "mg-mouth";
 const REVIEWED_LEAD: (f64, f64) = (0.164, 0.216);
 const PREFERRED_MOUTH_LEAD: f64 = 0.10;
-const MAX_FACE_SHARE: f64 = 0.06;
+pub(super) const MAX_FACE_SHARE: f64 = 0.06;
 const FIT_TOLERANCE: f64 = 0.005;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

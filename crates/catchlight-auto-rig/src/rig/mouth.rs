@@ -765,7 +765,6 @@ impl Mouth {
         });
         let rounded = Group {
             guide_points: Some(guides),
-            mesh_error: Some(0.03),
             ..Group::new("Mouth Funnel", [funnel], (6, 3), lips)
         };
         let axes = with_opening(&LOWER, &LOWER_KEYS);

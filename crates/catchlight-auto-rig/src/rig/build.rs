@@ -2189,7 +2189,6 @@ fn build_meshes(rig: &Rig) -> Result<Model> {
     let (body, welds) = builder.body()?;
     let mut model = flatten(&body, stack)?;
     model.welds = welds;
-    compact::compact_parts(&mut model, stack);
     masks(&mut model, stack)?;
     Ok(model)
 }

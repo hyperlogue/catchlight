@@ -12,7 +12,7 @@ use glam::{DVec2, dvec2};
 use super::frame::Roll;
 use super::layers::{HairPiece, Layer, Rect, Stack};
 use super::parts::{PartMesh, guided_lattice, lattice};
-use super::{compact, meshing, sampling};
+use super::{compact, sampling};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::ops::mesh::Triangle;
@@ -229,7 +229,6 @@ pub struct Group<'a> {
     pub children: Vec<Node<'a>>,
     pub guide_points: Option<Vec<DVec2>>,
     pub guide_rows: Vec<f64>,
-    pub mesh_error: Option<f64>,
 }
 
 impl<'a> Group<'a> {
@@ -251,7 +250,6 @@ impl<'a> Group<'a> {
             children,
             guide_points: None,
             guide_rows: Vec::new(),
-            mesh_error: None,
         }
     }
 }
@@ -396,9 +394,7 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
         }
         Some(points) => guided_lattice(&frame, cols, rows, points, &group.guide_rows),
     };
-    // When placement keeps the lattice, the same poses define both the
-    // envelope and the final binding. A simplified lattice must be resampled.
-    let reach = if let (Some(out), Some(index), None) = (samples, slot, group.mesh_error) {
+    let reach = if let (Some(out), Some(index)) = (samples, slot) {
         let mut reach = Rect::of(&verts);
         for deform in &group.deforms {
             let mut posed = deform.poses(&verts);
@@ -413,18 +409,6 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
         reach
     } else {
         envelope(&verts, &group.deforms)
-    };
-    let (verts, tris) = match group.mesh_error.filter(|_| !group.deforms.is_empty()) {
-        None => (verts, tris),
-        Some(tolerance) => meshing::simplify(
-            verts,
-            tris,
-            |points| {
-                let deforms = group.deforms.iter();
-                deforms.flat_map(|deform| deform.offsets(points)).collect()
-            },
-            tolerance,
-        ),
     };
     Ok(Placed {
         verts,
@@ -593,13 +577,7 @@ impl Model {
             z_order: rank - (stack.layers.len() as f64 - 1.0),
             id: None,
         });
-        let start = self.bindings.len();
         self.add_deforms(node, part.deforms.iter().map(|d| d.sample(&mesh.verts)));
-        if layer.tag.starts_with("eye")
-            && let NodeKind::Part(eye) = &mut self.nodes[node].kind
-        {
-            compact::simplify_lid(layer, &mut eye.mesh, &mut self.bindings[start..]);
-        }
         for fade in &part.fades {
             for axis in &fade.axes {
                 self.note(&axis.param);
@@ -724,46 +702,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lid_keeps_the_column_that_bends_only_during_a_blink() {
-        let mut stack = stack();
-        stack.layers[0].tag = "eyelash-l".into();
-        let layer = &stack.layers[0];
-        let roll = Roll {
-            angle: 0.,
-            pivot: DVec2::ZERO,
-        };
-        let xs = crate::ops::math::linspace(10., 14., 97);
-        let ys = [vec![10.; 97], vec![14.; 97]];
-        let mesh = crate::rig::parts::row_mesh(layer, &roll, &xs, &ys);
-        let mut lid = Part::new(layer, mesh);
-        let crease = xs[17];
-        let bend = Deform::each([Axis::new(&OPEN, [0., 0.5, 1.])], move |p, v| {
-            if p.x == crease && v[0] == 0.5 {
-                p + DVec2::Y
-            } else {
-                p
-            }
-        });
-        lid.deforms.push(bend);
-        let group = Group::new("Eye", [], (4, 3), vec![lid.into()]);
-        let model = flatten(&group, &stack).unwrap();
-        let NodeKind::Part(part) = &model.nodes[2].kind else {
-            unreachable!()
-        };
-        let mesh = &part.mesh;
-        assert!(mesh.verts.len() < 2 * xs.len());
-        let cells = model.bindings[0].values.deform_cells().unwrap();
-        let offsets = cells[1].value.as_chunks::<2>().0;
-        let moved: Vec<_> = offsets
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d[1] != 0.)
-            .map(|(i, _)| mesh.uvs[i])
-            .collect();
-        assert_eq!(moved, [10., 14.].map(|y| layer.uv(dvec2(crease, y))));
-    }
-
-    #[test]
     fn a_tree_becomes_nodes_params_and_bindings() {
         let stack = stack();
         let mut face = part(&stack.layers[0]);
@@ -837,7 +775,6 @@ mod tests {
         assert!(placed.reach.x0 < held.x0);
 
         outer.guide_points = Some(vec![dvec2(12.0, 12.0)]);
-        outer.mesh_error = Some(0.1);
         assert_eq!(place(&outer).unwrap().verts.len(), 5);
         outer.children.clear();
         assert!(place(&outer).is_err());
