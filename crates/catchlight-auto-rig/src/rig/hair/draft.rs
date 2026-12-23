@@ -33,6 +33,9 @@ pub const CAP: i32 = -1;
 /// Cells a face is laid out in at least. A finer drawing is cut at this
 /// detail and painted at its own.
 const DETAIL: f64 = 300.0;
+/// The same for a drawing with fewer texels, which are divided. The cut would
+/// have steps otherwise.
+const COARSE: f64 = 250.0;
 /// Paint fainter than this is dropped.
 const HAZE: f32 = 0.02;
 /// The least area of a piece.
@@ -45,6 +48,8 @@ const SEEN: f64 = 0.02;
 /// Hair that rests behind the head is cut back this far from the figure's
 /// outline, unless hair in view is this near.
 pub const TUCK: f64 = 0.12;
+/// Gaps this wide in what covers it are cracks between layers.
+const CRACK: f64 = 0.02;
 const NEAR: f64 = 0.18;
 /// Cells in contact, for the width of the face, that hold a lock behind the
 /// clothes.
@@ -59,13 +64,15 @@ const STRAIGHT: usize = 14;
 const BLUNT: f64 = 0.6;
 
 pub struct Draft {
-    /// Texels along the side of a cell.
-    pub by: usize,
+    /// Texels along the side of a cell, or one part of a texel.
+    pub by: f64,
     /// Cells across a face.
     pub face: f64,
     pub origin: DVec2,
     /// A cell's size on the canvas.
     pub step: DVec2,
+    /// Cells along the side of a texel, or 1 where a cell has more of these.
+    pub fine: f64,
     pub rgb: Rgb,
     /// What the layer covers, and what of it the pieces are to cover.
     pub drawn: Gray,
@@ -79,6 +86,11 @@ pub struct Draft {
     pub level: Grid<u8>,
     /// Hair of a lock over the neck or clothes that these still cover.
     pub under: Mask,
+    /// Where a cheek comes between two pieces of a lock.
+    pub apart: Mask,
+    /// Whether the hair lies over the face, and what covers it otherwise.
+    pub front: bool,
+    pub veil: Gray,
     pub skin: Gray,
     /// The neck and the clothes.
     pub body: Gray,
@@ -104,8 +116,17 @@ pub struct Draft {
 }
 
 /// What a cell covers of an image, in colour times alpha and alpha.
-fn means(layer: &Layer, by: usize) -> Grid<[f32; 4]> {
+fn means(layer: &Layer, by: f64) -> Grid<[f32; 4]> {
     let image = &layer.image;
+    if by < 1.0 {
+        let parts = by.recip().round() as usize;
+        let paint = image.par_map(|pixel| {
+            let [r, g, b, a] = pixel.map(|v| f32::from(v) / 255.0);
+            [r * a, g * a, b * a, a]
+        });
+        return cv::resize_linear(&paint, (parts * image.h(), parts * image.w()));
+    }
+    let by = by as usize;
     let (h, w) = (image.h().div_ceil(by), image.w().div_ceil(by));
     let share = 1.0 / (by * by) as f32 / 255.0;
     Grid::par_from_fn(h, w, |y, x| {
@@ -403,12 +424,16 @@ impl Draft {
         let front = HairPiece::of(layer).is_some_and(HairPiece::front);
         let texels = layer.texels_per_unit();
         let face = 2.0 * head.half * texels.x;
-        let by = ((face / DETAIL) as usize).max(1);
+        let by = if face < DETAIL {
+            (COARSE / face).ceil().recip()
+        } else {
+            (face / DETAIL).floor()
+        };
         let paint = means(layer, by);
         let shape = paint.shape();
         let origin = dvec2(layer.place[0], layer.place[1]);
-        let step = by as f64 / texels;
-        let face = face / by as f64;
+        let step = by / texels;
+        let face = face / by;
         let mut rank = vec![0; split.count + 1];
         for (place, &name) in order.iter().enumerate() {
             rank[name as usize] = place + 1;
@@ -439,6 +464,9 @@ impl Draft {
             let far = split.far[pixel((y, x), split.far.shape())];
             if far.is_finite() { far } else { 0.0 }
         });
+        let apart = Mask::from_fn(shape.0, shape.1, |y, x| {
+            split.zones.tapered[pixel((y, x), split.far.shape())]
+        });
         let hides = [None, Some(Under::Skin), Some(Under::Body)].map(|most| {
             let above = |l: &Layer| hair(l) && l.rank > layer.rank;
             let cover = on(&|l| {
@@ -456,6 +484,7 @@ impl Draft {
             face,
             origin,
             step,
+            fine: by.recip().max(1.0),
             rgb: paint.map(|&[r, g, b, a]| [r, g, b].map(|v| v / a.max(1e-3))),
             drawn: paint.map(|p| p[3]),
             alpha,
@@ -464,6 +493,9 @@ impl Draft {
             shares: named.shares,
             level: Grid::new(shape.0, shape.1, TOP),
             under: Mask::new(shape.0, shape.1, false),
+            apart,
+            front,
+            veil: Gray::new(shape.0, shape.1, 0.0),
             skin: Gray::new(shape.0, shape.1, 0.0),
             body: Gray::new(shape.0, shape.1, 0.0),
             hair: [REAR, BOTTOM].map(|level| {
@@ -498,6 +530,7 @@ impl Draft {
                 front || Under::of(l).is_some()
             });
             draft.rest_hidden(&veil, &body, head, hangs);
+            draft.veil = veil;
         }
         draft.find_tucked(&body, hangs);
         if front {
@@ -528,6 +561,11 @@ impl Draft {
         let (h, w) = self.locks.shape();
         let within = cell.cmpge(DVec2::ZERO).all() && cell.y < h as f64 && cell.x < w as f64;
         within.then_some((cell.y as usize, cell.x as usize))
+    }
+
+    /// Whether hair in front lies on skin at a place on the canvas.
+    pub fn on_skin(&self, p: DVec2) -> bool {
+        self.cell(p).is_some_and(|at| self.skin[at] > 0.5)
     }
 
     /// The lock painted at a place on the canvas, or [`CAP`].
@@ -588,9 +626,13 @@ impl Draft {
         let clear = opened(&shown, (0.006 * self.face).round() as usize);
         let away = far_from(&clear);
         let face = self.face;
+        // A crack in what covers it is no outline.
+        let covered = self.shore[usize::from(BOTTOM)].map(|&deep| deep > 0.0);
+        let crack = morph::ellipse(((CRACK * face).round() as usize).max(1));
+        let shore = sample::inset(&morph::close(&covered, &crack, 1));
         let off = Grid::from_fn(still.h(), still.w(), |y, x| {
             let at = (y, x);
-            let near = self.shore[usize::from(BOTTOM)][at] < TUCK * face;
+            let near = shore[at] < TUCK * face;
             let hidden = still[at] && near && veil[at] > 0.5 && body[at] < 0.5;
             let off = hidden && away[at] > NEAR * face && head.at(self.middle(at)).y > -0.5;
             f32::from(u8::from(off))
@@ -798,6 +840,7 @@ impl Draft {
                 (false, true, false) => BOTTOM,
             }
         });
+        let apart = self.apart.crop(window);
         let around = |bit: &Mask| grown(bit, 1).and_not(bit);
         // Bits of a mask with some room around them.
         let bits = |mask: &Mask| {
@@ -818,7 +861,7 @@ impl Draft {
                 let ring = around(&bit);
                 let levels = level.crop(part);
                 let deep = ring.zip(&levels, |&ring, &level| ring && level > from);
-                let deep = deep.and(&held.crop(part));
+                let deep = deep.and(&held.crop(part)).and_not(&apart.crop(part));
                 if deep.count() as f64 > 0.25 * ring.count() as f64 {
                     let (to, _) = commonest(&levels.select(&deep));
                     for (y, x) in bit.points() {
@@ -884,8 +927,12 @@ impl Draft {
             let falls = own.points().into_iter();
             let falls = falls
                 .filter(|&at| body[at] && self.far[here(at)] > half)
-                .count();
-            if falls as f64 > small.max(0.12 * below.len() as f64) {
+                .count() as f64;
+            let far = self.far.crop(window);
+            let tip = End::of(&own, &far).tip;
+            let end = own.zip(&far, |&own, &far| own && far > tip - 0.06);
+            let ends_on = 2 * end.and(&body).count() > end.count();
+            if falls > small && (ends_on || falls > 0.12 * below.len() as f64) {
                 // A lock that comes down over neck or clothes lies over them
                 // all the way. What it hides beneath them still goes there.
                 for (y, x, level) in level.cells_mut() {

@@ -9,7 +9,7 @@ use glam::{DVec2, dvec2};
 use super::paths::{Fares, Ground, NONE, distance, grow, tips};
 use super::sheet::{Cover, FACE, Head, Sheet, Strokes};
 use super::zones::{BEHIND, OVER, Zones};
-use super::{ACROSS, INK, grown, opened};
+use super::{ACROSS, INK, borders, grown, opened};
 use crate::grid::{Grid, Mask, Window};
 use crate::ops::label::{label, root};
 use crate::ops::math::{linspace, quantile};
@@ -46,6 +46,8 @@ const OPEN: f64 = 0.12;
 const RIM: usize = 4;
 /// The same for what joins two strands side by side.
 const BRIDGE: usize = 2;
+/// How far from its neighbours a lock is sure of its own.
+const CORE: f64 = 0.05;
 
 /// The locks of one sheet, at its working scale.
 pub struct Split {
@@ -397,6 +399,7 @@ fn locks_of_zone(free: &Mask, far: &Grid<f64>, down: &Grid<DVec2>, strokes: &Str
             flow: &strokes.flow,
             sure: &strokes.sure,
             ink: &strokes.ink,
+            line: None,
             skull: Some((&pixels, down)),
         },
         far,
@@ -627,6 +630,7 @@ impl Locks<'_> {
             }
             let most = far.select(&own).into_iter().fold(0.0, f64::max);
             let thin = label(&own.and_not(&body), true);
+            let bodies = label(&body, true).map;
             for (k, bit) in thin.windows().into_iter().enumerate() {
                 let bit = bit.grown(1, labels.shape());
                 let (labels, far, ink) = (labels.crop(bit), far.crop(bit), ink.crop(bit));
@@ -654,12 +658,24 @@ impl Locks<'_> {
                 };
                 let own_far = far.select(&strand);
                 let (low, high) = range(&own_far);
-                let grows_from = self.zones[to as usize - 1] == self.zones[i]
+                let (first, last) = bodies
+                    .crop(bit)
+                    .select(&held)
+                    .into_iter()
+                    .filter(|&body| body > 0)
+                    .fold((u32::MAX, 0), |(low, high), body| {
+                        (low.min(body), high.max(body))
+                    });
+                // What joins two parts of a lock is no stub.
+                let hangs = first >= last;
+                let grows_from = hangs
+                    && self.zones[to as usize - 1] == self.zones[i]
                     && mean(far.select(&beside).into_iter())
                         < mean(far.select(&held).into_iter()) - 0.05
                     && high - low > 0.05
                     && line(&beside) < 0.35;
-                let parted = line(&held) > line(&beside) + 0.12
+                let parted = hangs
+                    && line(&held) > line(&beside) + 0.12
                     && touching as f64 >= 0.25 * held.count() as f64
                     && high < most - 0.03;
                 let bump = (strand.count() as f64) < BUMP * FACE * FACE
@@ -791,28 +807,93 @@ impl Locks<'_> {
             }
             // What is left goes with the strand it hangs together with.
             let mut held = bits.map.map(|&bit| names[bit as usize]);
-            let mut open: Vec<_> = held.map(|&name| name > 0).points();
-            let mut next = 0;
-            while let Some(&(y, x)) = open.get(next) {
-                next += 1;
-                for at in [
-                    (y.wrapping_sub(1), x),
-                    (y + 1, x),
-                    (y, x.wrapping_sub(1)),
-                    (y, x + 1),
-                ] {
-                    if at.0 < own.h() && at.1 < own.w() && own[at] && held[at] == 0 {
-                        held[at] = held[(y, x)];
-                        open.push(at);
-                    }
-                }
-            }
+            flood(&own, &mut held);
             for (y, x) in own.points() {
                 if held[(y, x)] > 0 {
                     self.labels[(window.y0 + y, window.x0 + x)] = held[(y, x)];
                 }
             }
         }
+    }
+
+    /// A lock comes down from one place. What hangs on to it by no more than
+    /// a thin bridge and comes down out of another one belongs to that.
+    fn give_back(&mut self, zones: &mut Grid<u8>) {
+        let shape = self.labels.shape();
+        let mut out = self.labels.clone();
+        for (i, window) in self.windows().into_iter().enumerate() {
+            let Some(window) = window else { continue };
+            let window = window.grown(1, shape);
+            let here = |(y, x): (usize, usize)| (window.y0 + y, window.x0 + x);
+            let labels = self.labels.crop(window);
+            let own = labels.map(|&held| held as usize == i + 1);
+            let bits = label(&opened(&own, BRIDGE), true);
+            if bits.count < 2 {
+                continue;
+            }
+            let (areas, all) = (bits.areas(), own.count() as f64);
+            let main = crate::ops::math::argmax(&areas);
+            let sizes = extents(&bits.map, &self.far.crop(window), bits.count);
+            let mut parts = bits.map;
+            flood(&own, &mut parts);
+            let windows = windows(&parts, bits.count);
+            for (k, part) in windows.into_iter().enumerate() {
+                let size = &sizes[k + 1];
+                let Some(part) = part.filter(|_| k != main && size.area < 0.3 * all) else {
+                    continue;
+                };
+                let begins = size.near + (0.15 * size.length()).max(0.06);
+                let mut flows = BTreeMap::<u32, f64>::new();
+                // What runs into it from the side too, and from its own lock.
+                let mut inflows = BTreeMap::<u32, f64>::new();
+                let mut own_inflow = 0.0;
+                let mut behind = false;
+                let within = |at: (usize, usize)| parts[at] as usize == k + 1;
+                let rows = part.y0..part.y1;
+                let cells = rows.flat_map(|y| (part.x0..part.x1).map(move |x| (y, x)));
+                let cells: Vec<_> = cells.filter(|&at| within(at)).collect();
+                for &(y, x) in &cells {
+                    let at = here((y, x));
+                    behind |= self.votes[at] < 0.0;
+                    let sides = [
+                        ((y.wrapping_sub(1), x), DVec2::Y),
+                        ((y + 1, x), -DVec2::Y),
+                        ((y, x.wrapping_sub(1)), DVec2::X),
+                        ((y, x + 1), -DVec2::X),
+                    ];
+                    for (side, way) in sides {
+                        if side.0 >= own.h() || side.1 >= own.w() {
+                            continue;
+                        }
+                        let (from, name) = (here(side), labels[side]);
+                        let flow = 0.5 * way.dot(self.down[at] + self.down[from]);
+                        if name as usize == i + 1 {
+                            if !within(side) {
+                                own_inflow += flow.max(0.0);
+                            }
+                        } else if name > 0 {
+                            *inflows.entry(name).or_default() += flow.max(0.0);
+                            if self.far[at] <= begins {
+                                *flows.entry(name).or_default() += flow;
+                            }
+                        }
+                    }
+                }
+                let most = flows.into_iter().max_by(|a, b| a.1.total_cmp(&b.1));
+                let Some((to, flow)) = most else { continue };
+                let zone = self.zones[to as usize - 1];
+                let enough = THROUGH * size.width();
+                let beside = flow > 0.0 && inflows[&to] > own_inflow.max(enough);
+                if flow < enough && !beside || behind && zone == OVER {
+                    continue;
+                }
+                for at in cells {
+                    out[here(at)] = to;
+                    zones[here(at)] = zone;
+                }
+            }
+        }
+        self.labels = out;
     }
 
     /// A lock is one piece. Bits cut off from the rest of it go to a
@@ -851,6 +932,17 @@ impl Locks<'_> {
             }
         }
         self.labels = out;
+    }
+
+    /// Moves the borders onto the lines drawn near them. Hair cut off along a
+    /// jaw stays with what hangs behind it.
+    fn onto_lines(&mut self, zones: &mut Grid<u8>) {
+        let held = |at| self.votes[at] < 0.0;
+        let (names, windows) = (self.labels.clone(), self.windows());
+        let taken = borders::onto_lines(&names, &windows, self.ink, CORE * FACE, held);
+        let of = zones.clone();
+        self.labels = taken.map(|&from| names.data()[from]);
+        *zones = taken.map(|&from| of.data()[from]);
     }
 
     /// Hair seen past the neck and a strand that lies before it are two locks,
@@ -1034,6 +1126,26 @@ fn drop(on: &Mask, cap: &Mask, at: (usize, usize), down: DVec2) -> Option<usize>
     Some(total)
 }
 
+/// Hands the names in `held` on through the rest of `own`.
+fn flood(own: &Mask, held: &mut Grid<u32>) {
+    let mut open: Vec<_> = held.map(|&name| name > 0).points();
+    let mut next = 0;
+    while let Some(&(y, x)) = open.get(next) {
+        next += 1;
+        for at in [
+            (y.wrapping_sub(1), x),
+            (y + 1, x),
+            (y, x.wrapping_sub(1)),
+            (y, x + 1),
+        ] {
+            if at.0 < own.h() && at.1 < own.w() && own[at] && held[at] == 0 {
+                held[at] = held[(y, x)];
+                open.push(at);
+            }
+        }
+    }
+}
+
 fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
     let count = values.len().max(1) as f64;
     values.sum::<f64>() / count
@@ -1139,11 +1251,15 @@ impl Split {
         locks.tidy();
         locks.move_stubs(bare.as_ref());
         locks.make_whole();
+        locks.onto_lines(&mut zones.map);
+        locks.make_whole();
+        locks.give_back(&mut zones.map);
         let mut cap = cap;
         if front {
             locks.settle(&mut cap, strokes, head.roll.angle);
         }
         zones.under = zones.under.and_not(&cap);
+        zones.taper(&places, &strokes.ink);
         let still = cover.map_or_else(
             || vec![false; locks.zones.len()],
             |cover| {

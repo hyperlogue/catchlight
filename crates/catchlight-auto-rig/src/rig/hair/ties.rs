@@ -114,6 +114,11 @@ fn goes_on(
             continue;
         }
         for (other, draft) in drafts.iter().enumerate().rev() {
+            // Skin comes between hair in front and hair at the back.
+            let skin = [&drafts[layer], draft].iter().any(|draft| draft.on_skin(q));
+            if skin && draft.front != drafts[layer].front {
+                continue;
+            }
             // Where both are painted neither goes on in the other.
             let apart = || draft.lock_at(p - way * 0.03 * face).is_none();
             if other != layer

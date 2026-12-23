@@ -333,7 +333,9 @@ pub fn opacity<'a>(
 
 /// How opaque skin, the neck and the clothes are under a sheet of hair.
 pub struct Cover {
+    /// The ears are skin too.
     pub skin: Gray,
+    pub ears: Gray,
     pub neck: Gray,
     pub body: Gray,
 }
@@ -345,10 +347,17 @@ impl Cover {
             let layers = stack.layers.iter().filter(|l| Under::of(l) == Some(kind));
             opacity(layers, sheet.origin, step, sheet.alpha.shape())
         };
+        let ears = stack.layers.iter().filter(|l| l.tag.starts_with("ear"));
+        let ears = opacity(ears, sheet.origin, step, sheet.alpha.shape());
         let (skin, (neck, body)) = par::join(
             || of(Under::Skin),
             || par::join(|| of(Under::Neck), || of(Under::Body)),
         );
-        Self { skin, neck, body }
+        Self {
+            skin,
+            ears,
+            neck,
+            body,
+        }
     }
 }

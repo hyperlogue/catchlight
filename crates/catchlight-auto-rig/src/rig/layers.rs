@@ -447,6 +447,9 @@ pub(crate) fn with_head_guide(
         super::hair_backing::fit(&mut stack, a);
     }
     let face_at = stack.position("face").unwrap_or(face_at);
+    let kept = anchors
+        .as_ref()
+        .map(|a| super::hair_backing::tuck(&mut stack, face_at, a));
     let face = &stack.layers[face_at];
     let sx = face.texels_per_unit().x;
     let face_alpha = face.image.alpha_unit();
@@ -528,6 +531,15 @@ pub(crate) fn with_head_guide(
     for (y, x, pixel) in face.image.cells() {
         let alpha = f64::from(pixel[3]) * (1.0 - lift(y, x));
         bare.image[(y, x)][3] = byte(alpha as f32);
+    }
+    if let Some(kept) = &kept {
+        // The meshes keep the whole outline.
+        let parts = [&mut back, &mut bare].into_iter().chain(&mut lines);
+        for part in parts {
+            part.image.zip_apply(kept, |pixel, &keep| {
+                pixel[3] = byte(f32::from(pixel[3]) * keep);
+            });
+        }
     }
     let reach = (0.12 * bounds.w() * sx).max(1.0);
     let cheek_fade = inside.map(|&d| smoothstep(d / reach) as f32);
@@ -672,6 +684,14 @@ fn outside_face(face: &Layer, bounds: &Rect) -> Layer {
         alpha: outside,
         ..Layer::new(FACE_OUT, place, image)
     }
+}
+
+#[must_use]
+pub fn premultiplied(image: &Rgba8) -> Grid<[f32; 4]> {
+    image.map(|pixel| {
+        let [r, g, b, a] = pixel.map(|v| f32::from(v) / 255.0);
+        [r * a, g * a, b * a, a]
+    })
 }
 
 #[must_use]

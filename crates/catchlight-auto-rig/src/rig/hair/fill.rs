@@ -25,7 +25,7 @@ pub const FILL: &str = "hair fill";
 const CELLS: f64 = 100.0;
 /// How far inside the figure's outline it stays, how far it goes on under
 /// what lies beside the hair, and how far from its outline.
-const MARGIN: f64 = 0.05;
+const MARGIN: f64 = 0.08;
 const UNDER: f64 = 0.12;
 /// The width over which the motion of one strand gives way to the next.
 const BLEND: f64 = 0.06;

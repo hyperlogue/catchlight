@@ -15,8 +15,9 @@ use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{Blend, MAX_SIDE, Place};
 use crate::ops::color::luma;
 use crate::ops::filter::Edge;
+use crate::ops::label::label;
 use crate::ops::math::{arange, linspace, percentile_f32, smoothstep};
-use crate::ops::morph::{dilate, square};
+use crate::ops::morph::{self, dilate, ellipse, square};
 use crate::ops::{par, sample};
 
 /// Cells across a face radius in the maps of what hides what. The lengths
@@ -29,11 +30,17 @@ const SLIDE: f64 = 0.5;
 const INSET: f64 = 0.2;
 /// The least depth inside the outline for any of it.
 const THIN: f64 = 0.1;
-/// Slits between strands up to twice this wide do not count as the outline.
+/// Slits between strands up to twice this wide do not count as the outline,
+/// nor do strands that fly out by themselves, up to twice the second.
 const SLIT: f64 = 0.12;
+const WISP: f64 = 0.05;
+/// How far skin that hair hides keeps inside the outline.
+const TUCK: f64 = 0.1;
 /// How far hair in view goes on, at any height, under the piece it was cut
 /// along.
 const CUT: f64 = 0.2;
+/// The least area of hidden hair that stays by itself.
+const ISLAND: f64 = 0.15;
 /// How much of its own hidden root a lock in view keeps.
 const ROOT: f64 = 0.15;
 /// How far hair in view goes on behind the body. Any more would show past
@@ -57,7 +64,7 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
     let hem = if long { f64::INFINITY } else { maps.hem(a) };
     let (under_head, under_body) = par::join(|| maps.under_head(a, hem), || maps.under_body(long));
     let added = under_head.zip(&under_body, |a, b| a.max(*b));
-    let kept = maps.kept(a, hem);
+    let kept = maps.kept(a, hem, &added);
     let Some(window) = frame.touched(&maps, &added, &kept) else {
         return;
     };
@@ -318,6 +325,8 @@ impl Frame {
             let within = y < image.h() && x < image.w();
             if within { image[(y, x)] } else { [0; 4] }
         };
+        // Hair ends in a clear edge.
+        let clear = |share: f64| smoothstep((share - 0.5) / 0.4 + 0.5);
         let repaint = |y: usize, x: usize| {
             let (y, x) = (texels.y0 + y, texels.x0 + x);
             let (mut pixel, mut lost) = (own(y, x), [0.0f32; 4]);
@@ -328,7 +337,8 @@ impl Frame {
             }
             if pixel[3] > 0 {
                 let own = f64::from(pixel[3]) / 255.0;
-                let gone = own * (1.0 - maps.at(kept, p));
+                let keep = clear(maps.at(kept, p));
+                let gone = own * (1.0 - keep);
                 if gone * 255.0 >= 0.5 {
                     let [r, g, b, _] = pixel.map(|v| f64::from(v) * gone);
                     lost = [r, g, b, gone].map(|v| v as f32);
@@ -338,12 +348,16 @@ impl Frame {
             let Some(tones) = tones else {
                 return (pixel, lost);
             };
-            let near = maps.at(&seam, p);
+            let near = clear(maps.at(&seam, p));
             if near * 255.0 < 0.5 || pixel[3] == 255 {
                 return (pixel, lost);
             }
             let own = f64::from(pixel[3]) / 255.0;
-            let share = if own > 0.0 { near } else { maps.at(added, p) };
+            let share = if own > 0.0 {
+                near
+            } else {
+                clear(maps.at(added, p))
+            };
             let under = (1.0 - own) * sight.hides(p, [share, near]);
             if under * 255.0 < 0.5 {
                 return (pixel, lost);
@@ -382,6 +396,8 @@ struct Maps {
     behind: Mask,
     /// How deep inside the figure's outline each cell lies, in cells.
     depth: Grid<f64>,
+    /// The same with the strands that fly out by themselves.
+    cover: Grid<f64>,
 }
 
 impl Maps {
@@ -412,14 +428,8 @@ impl Maps {
         let beside = |mask: &Mask| dilate(mask, &square(3), 1);
         let crack = beside(&hair.or(&back)).and(&beside(&body)).and_not(&back);
         let behind = body.or(&crack).and_not(&hair.or(&head));
-        let open = hair.or(&head).or(&body).or(&back).not();
-        let depth = if open.any() {
-            let slit = SLIT * CELLS;
-            let near = sample::distance(&open).map(|&far| far <= slit);
-            sample::distance(&near).map(|&deep| (deep - slit).max(0.0))
-        } else {
-            Grid::new(shape.0, shape.1, f64::INFINITY)
-        };
+        let figure = hair.or(&head).or(&body).or(&back);
+        let [depth, cover] = [WISP * CELLS, 0.0].map(|wisp| depth(&figure, wisp));
         Self {
             origin,
             scale,
@@ -429,6 +439,7 @@ impl Maps {
             body,
             behind,
             depth,
+            cover,
         }
     }
 
@@ -525,8 +536,10 @@ impl Maps {
             let height = self.aligned(a, at).y;
             let ends = ((height - top) / 0.3).min((bottom - height) / 0.5) / a.rx;
             let away = hair[at].max(skin[at]).max(along[at]) / (SLIDE * CELLS);
-            // A thin lock hides hair as far as its middle.
-            let deep = self.depth[at] / CELLS;
+            // A thin lock hides hair as far as its middle, and that of hair in
+            // view beside it even where it flies out by itself.
+            let beside = cut[at] < CUT * CELLS;
+            let deep = if beside { &self.cover } else { &self.depth }[at] / CELLS;
             let half =
                 smoothstep((deep - along[at] / CELLS) / 0.05) * smoothstep((deep - THIN) / 0.05);
             let above = smoothstep((hem - height) / (0.05 * a.rx));
@@ -537,7 +550,7 @@ impl Maps {
 
     /// How much of the back hair to keep. Hidden along the figure's outline
     /// it only repeats what hides it.
-    fn kept(&self, a: &Anchors, hem: f64) -> Grid<f64> {
+    fn kept(&self, a: &Anchors, hem: f64, added: &Grid<f64>) -> Grid<f64> {
         let long = hem.is_infinite();
         let locks = self.in_view(2.0);
         let (h, w) = locks.shape();
@@ -547,7 +560,7 @@ impl Maps {
             Grid::new(h, w, f64::INFINITY)
         };
         let behind = &self.behind;
-        Grid::from_fn(h, w, |y, x| {
+        let mut kept = Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
             // Long hair swings out from behind the body.
             if behind[at] && long {
@@ -561,8 +574,88 @@ impl Maps {
                 self.inside(at) * above
             };
             root.max(copy)
-        })
+        });
+        // A small island would show by itself, as whatever hides it moves.
+        let left = kept.zip(added, |&kept, &added| kept.max(added) > 0.02);
+        let left = left.zip(&self.back, |&left, &back| left && back);
+        let islands = label(&left, true);
+        let areas = islands.areas();
+        let shown = islands.counts(&locks);
+        let small = islands.mask_where(|island| {
+            (areas[island - 1] as f64) < ISLAND * CELLS * CELLS && shown[island - 1] == 0
+        });
+        kept.fill_where(&small, 0.0);
+        kept
     }
+}
+
+/// How deep inside the outline of a figure each cell lies, with strands up to
+/// twice `wisp` cells wide left out of it.
+fn depth(figure: &Mask, wisp: f64) -> Grid<f64> {
+    let open = if wisp >= 1.0 {
+        morph::open(figure, &ellipse(wisp as usize), 1).not()
+    } else {
+        figure.not()
+    };
+    if !open.any() {
+        return open.map(|_| f64::INFINITY);
+    }
+    let slit = SLIT * CELLS;
+    let near = sample::distance(&open).map(|&far| far <= slit);
+    sample::distance(&near).map(|&deep| (deep - slit).max(0.0))
+}
+
+/// How much to keep of each texel of the skin at `index`. Hair and skin slide
+/// past each other as they turn, and a skull close to the outline of the hair
+/// before it would come out there. What shows through soft hair goes to it.
+pub fn tuck(stack: &mut Stack, index: usize, a: &Anchors) -> Grid<f32> {
+    let face = &stack.layers[index];
+    let [x, y, w, h] = face.place;
+    let (origin, scale) = (dvec2(x, y), CELLS / a.rx);
+    // Room to see how far the outline is.
+    let pad = ((TUCK + 2.0 * SLIT) * CELLS).ceil() as usize;
+    let shape = [h, w].map(|side| (side * scale).ceil().max(1.0) as usize + 2 * pad);
+    let layers: Vec<_> = stack.layers.iter().filter(|layer| plain(layer)).collect();
+    let masks = par::map(&layers, |layer| {
+        Mask::from_fn(shape[0], shape[1], |y, x| {
+            let cell = dvec2(x as f64 + 0.5, y as f64 + 0.5) - pad as f64;
+            layer.sample(origin + cell / scale) > 0.5
+        })
+    });
+    let blank = Mask::new(shape[0], shape[1], false);
+    let figure = masks.iter().fold(blank, |all, mask| all.or(mask));
+    let depth = depth(&figure, WISP * CELLS);
+    let hair: Vec<_> = over(stack, index).filter(|l| hair_in_front(l)).collect();
+    let hiding = |p| hair.iter().map(|l| l.sample(p)).fold(0.0, f64::max);
+    // Skin in view keeps its outline, also where hair laps over it.
+    let hidden = Mask::from_fn(shape[0], shape[1], |y, x| {
+        let cell = dvec2(x as f64 + 0.5, y as f64 + 0.5) - pad as f64;
+        let p = origin + cell / scale;
+        face.sample(p) <= 0.5 || hiding(p) > 0.5
+    });
+    let shown = sample::distance(&hidden);
+    let keep = Grid::par_from_fn(face.image.h(), face.image.w(), |y, x| {
+        if face.image[(y, x)][3] == 0 {
+            return 1.0;
+        }
+        let p = face.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let cell = (p - origin) * scale + pad as f64 - 0.5;
+        let [deep, aside] =
+            [&depth, &shown].map(|far| sample::at(far, cell.y, cell.x, Edge::Nearest) / CELLS);
+        let keep = smoothstep((deep - TUCK) / 0.03 + 0.5).max(1.0 - smoothstep(aside / LAP));
+        if keep == 1.0 {
+            return 1.0;
+        }
+        (1.0 - (1.0 - keep) * smoothstep((hiding(p) - 0.5) / 0.3)) as f32
+    });
+    let removed = keep.zip(&face.image, |&keep, pixel| {
+        let gone = (1.0 - keep) * f32::from(pixel[3]) / 255.0;
+        let [r, g, b, _] = pixel.map(f32::from);
+        [r * gone, g * gone, b * gone, gone]
+    });
+    let place = face.place;
+    hand_over(stack, index, place, &removed);
+    keep
 }
 
 /// How far each cell of `within` lies from `starts` without leaving it.
@@ -932,6 +1025,34 @@ mod tests {
         assert_eq!(at(&bob, "back hair", 150.0, 280.0), 1.0);
         assert_eq!(at(&after, "back hair", 150.0, 280.0), 0.0);
         same_at_rest(&bob, &after);
+    }
+
+    #[test]
+    fn a_skull_right_under_the_outline_of_the_hair_draws_back_from_it() {
+        // The hair ends two pixels beyond the head, down to the eyes.
+        let hair = Rgba8::from_fn(58, 104, |y, x| {
+            let p = dvec2((x as f64 - 51.5) / 52.0, (y as f64 - 61.5) / 62.0);
+            if p.length() < 1.0 { LOCK } else { [0; 4] }
+        });
+        let front = Layer::new("front hair", [98.0, 38.0, 104.0, 58.0], hair);
+        let mut layers = frame::tests::portrait().layers;
+        layers.retain(|layer| HairPiece::of(layer).is_none() && !layer.tag.starts_with("ear"));
+        layers.push(front);
+        let before = Stack::new(dvec2(300.0, 400.0), layers);
+        let face = |stack: &Stack| stack.layers.iter().position(|l| l.tag == "face");
+        let index = face(&before).unwrap();
+        let mut after = before.clone();
+        let keep = tuck(&mut after, index, &frame::measure(&before).unwrap());
+        let skin = &mut after.layers[index];
+        for (pixel, keep) in skin.image.data_mut().iter_mut().zip(keep.data()) {
+            pixel[3] = (f32::from(pixel[3]) * keep) as u8;
+        }
+        skin.alpha = skin.image.alpha_unit();
+        assert!(at(&before, "face", 150.0, 41.0) > 0.9);
+        assert!(at(&after, "face", 150.0, 41.0) < 0.1);
+        assert!(at(&after, "face", 150.0, 60.0) > 0.9);
+        assert!(at(&after, "face", 150.0, 157.0) > 0.9);
+        same_at_rest(&before, &after);
     }
 
     #[test]

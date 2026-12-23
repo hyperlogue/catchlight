@@ -8,8 +8,10 @@ use crate::rig::layers::Layer;
 use crate::rig::parts::{PartMesh, row_triangles};
 
 /// Rows of the mesh along a strand, in face widths.
-const ROW: f64 = 0.16;
-const MOST_ROWS: f64 = 14.0;
+const ROW: f64 = 0.12;
+const MOST_ROWS: f64 = 16.0;
+/// They lie closer together towards the root, where the strand bends most.
+const CLOSER: f64 = 1.3;
 /// The widths from which on a strand has one more column.
 const COLUMNS: [f64; 3] = [0.22, 0.50, 0.80];
 const POINTS: usize = 121;
@@ -123,10 +125,11 @@ pub fn mesh(layer: &Layer, line: &Line, face: f64) -> PartMesh {
     });
     let (low, high) = (low - texel, high + texel);
     let rows = ((high - low) / (ROW * face)).round().clamp(1.0, MOST_ROWS) as usize;
-    let step = (high - low) / rows as f64;
+    let row = |i: usize| low + (high - low) * (i as f64 / rows as f64).powf(CLOSER);
+    let band = |s: f64| ((s - low) / (high - low)).powf(CLOSER.recip()) * rows as f64;
     let mut spans = vec![(f64::INFINITY, f64::NEG_INFINITY); rows];
     for &(s, u) in &places {
-        let span = &mut spans[(((s - low) / step) as usize).min(rows - 1)];
+        let span = &mut spans[(band(s) as usize).min(rows - 1)];
         *span = (span.0.min(u - texel), span.1.max(u + texel));
     }
     // A band without paint lies between two that have some.
@@ -142,11 +145,11 @@ pub fn mesh(layer: &Layer, line: &Line, face: f64) -> PartMesh {
         .fold(0.0, f64::max);
     let columns = 2 + COLUMNS.iter().filter(|&&w| widest >= w * face).count();
     let verts: Vec<_> = (0..=rows)
-        .flat_map(|row| {
-            let bands = [row.saturating_sub(1), row.min(rows - 1)];
+        .flat_map(|i| {
+            let bands = [i.saturating_sub(1), i.min(rows - 1)];
             let left = edge(bands[0], 0).min(edge(bands[1], 0));
             let right = edge(bands[0], 1).max(edge(bands[1], 1));
-            let from = (low + row as f64 * step) * down;
+            let from = row(i) * down;
             let u = linspace(left, right, columns).into_iter();
             u.map(move |u| from + u * across)
         })
@@ -181,7 +184,7 @@ mod tests {
         });
         let layer = Layer::new("lock", [0.0, -10.0, 80.0, 120.0], image);
         let mesh = mesh(&layer, &line, 100.0);
-        assert!(mesh.verts.len() <= 24, "{}", mesh.verts.len());
+        assert!(mesh.verts.len() <= 33, "{}", mesh.verts.len());
         let inside = |p: DVec2| {
             mesh.tris.iter().any(|tri| {
                 let [a, b, c] = tri.map(|i| mesh.verts[i]);

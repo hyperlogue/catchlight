@@ -22,6 +22,10 @@ const STRAIGHT: f64 = 2.5;
 const TIP: f64 = 2.2;
 const CUT: f64 = 2.0;
 
+/// The share of its width by which a lock has to run on from the hair on the
+/// skull to be held there.
+const RUNS_ON: f64 = 0.5;
+
 /// How a lock hangs.
 #[derive(Debug, Clone)]
 pub struct Hang {
@@ -60,6 +64,26 @@ fn trunk(name: u32, cells: &[usize], near: f64, split: &Split) -> Option<u32> {
     (most > 0 && !split.still[most as usize - 1]).then_some(most)
 }
 
+/// How many pixels wide the hair that runs into `cells` from the skull is.
+fn from_skull(cells: &[usize], split: &Split) -> f64 {
+    let (h, w) = split.cap.shape();
+    let onto = |at: usize| {
+        let (y, x) = (at / w, at % w);
+        let sides = [
+            (y > 0, at.wrapping_sub(w), DVec2::Y),
+            (y + 1 < h, at + w, -DVec2::Y),
+            (x > 0, at.wrapping_sub(1), DVec2::X),
+            (x + 1 < w, at + 1, -DVec2::X),
+        ];
+        let on = sides
+            .into_iter()
+            .filter(|side| side.0 && split.cap.data()[side.1]);
+        let down = split.down.data()[at];
+        on.map(|(.., way)| way.dot(down).max(0.0)).sum::<f64>()
+    };
+    cells.iter().map(|&at| onto(at)).sum()
+}
+
 impl Hang {
     fn read(name: u32, split: &Split, sheet: &Sheet) -> Option<Self> {
         let w = split.labels.w();
@@ -80,17 +104,22 @@ impl Hang {
             .copied()
             .reduce(|best, at| if far[at] > far[best] { at } else { best })?;
         let length = far[tip] - near;
+        // An edge that runs out behind a cheek takes no lock there.
+        let zones = &split.zones;
+        let is_behind = |at: usize| zones.map.data()[at] == BEHIND && !zones.tapered.data()[at];
         let share = |cells: &mut dyn Iterator<Item = &usize>| {
             let (mut all, mut behind) = (0.0, 0.0);
             for &at in cells {
                 all += 1.0;
-                behind += f64::from(u8::from(split.zones.map.data()[at] == BEHIND));
+                behind += f64::from(u8::from(is_behind(at)));
             }
             behind / f64::max(all, 1.0)
         };
         let below = share(&mut cells.iter()) > 0.5;
         let root = near + 0.3 * length;
         let behind = share(&mut cells.iter().filter(|&&at| far[at] <= root)) > 0.5;
+        let width = cells.len() as f64 / (length * FACE).max(4.0);
+        let behind = behind && from_skull(&cells, split) < RUNS_ON * width;
 
         // The middle of each band of equal distance from the skull.
         let bands = ((length / 0.045) as usize).max(4);

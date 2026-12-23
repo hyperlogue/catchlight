@@ -129,6 +129,9 @@ pub struct Ground<'a> {
     pub flow: &'a Grid<DVec2>,
     pub sure: &'a Grid<f64>,
     pub ink: &'a Grid<f64>,
+    /// What a pixel along a line costs on top, or locks would slip over it bit
+    /// by bit.
+    pub line: Option<&'a Grid<f64>>,
     /// The distance from the skull in pixels and the way away from it.
     pub skull: Option<(&'a Grid<f64>, &'a Grid<DVec2>)>,
 }
@@ -219,7 +222,8 @@ pub fn grow(
             let off = (1.0 - along * along).max(0.0);
             let turn = (off - 0.02).max(0.0) * sure + 0.12 * (1.0 - sure);
             let crossing = step.length * (off.sqrt() - 0.22).max(0.0) * line * fares.ink;
-            let mut there = here + step.length * (fares.length + turn * fares.across) + crossing;
+            let length = fares.length + ground.line.map_or(0.0, |line| line.data()[to]);
+            let mut there = here + step.length * (length + turn * fares.across) + crossing;
             if let Some((far, down)) = ground.skull {
                 let (far, down) = (far.data(), down.data()[at]);
                 there += fares.outward * (far[to] - far[at]).max(0.0);

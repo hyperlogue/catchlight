@@ -163,7 +163,7 @@ impl Swing {
 
     /// How far its own first spring has taken over from what it hangs from.
     fn taken(&self, along: f64) -> f64 {
-        smoothstep(along / (0.5 * self.link()))
+        smoothstep(along / self.link())
     }
 
     /// What moves the strand's own mesh, as far as `share` lets it.

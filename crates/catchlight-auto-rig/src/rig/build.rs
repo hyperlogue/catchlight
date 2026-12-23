@@ -52,6 +52,8 @@ const ENDS: [f64; 3] = [-1.0, 0.0, 1.0];
 const JAW_DROP: f64 = 0.15;
 /// The cells of a mesh over still hair, in face widths.
 const HAIR_CELL: f64 = 0.13;
+/// How far a cheek carries the front hair drawn along it, in face radii.
+const CHEEK: f64 = 0.8;
 
 const FACE_TAGS: [&str; 3] = ["face", "face-shadow", "head"];
 const FEATURE_TAGS: [&str; 8] = [
@@ -151,6 +153,15 @@ fn played(share: f64) -> f64 {
     if share == 0.0 { 1.0 } else { share }
 }
 
+/// The neck between the jaw and the clothes: the row it starts from, half its
+/// width and the middle of it.
+#[derive(Debug, Clone, Copy)]
+struct Throat {
+    base: f64,
+    radius: f64,
+    middle: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Rig {
     pub stack: Stack,
@@ -168,6 +179,7 @@ pub struct Rig {
     pub(crate) strands: Vec<hair::Strand>,
     /// The sheet behind the strands.
     pub(crate) fill: Option<Arc<hair::Fill>>,
+    contact: hair::Contact,
     /// The row below which the back hair lies against the body, in the
     /// head's frame.
     pub(crate) hair_rest: Option<f64>,
@@ -222,7 +234,11 @@ impl Rig {
         });
         let hair_rest = super::hair_backing::lies_below(&stack, &anchors);
         let mut stack = stack;
-        let (strands, fill) = hair::cut(&mut stack, &anchors);
+        let hair::Cutting {
+            strands,
+            fill,
+            contact,
+        } = hair::cut(&mut stack, &anchors);
         Ok(Self {
             body,
             mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
@@ -234,6 +250,7 @@ impl Rig {
             hair_rest,
             strands,
             fill,
+            contact,
             stack,
             anchors,
             tuning,
@@ -339,8 +356,9 @@ impl Rig {
         // The layer can include shoulders wider than the face. Probe the
         // throat just above the chin so the contacts stay on the jaw.
         let start = chin_y - 0.1 * self.anchors.face.h();
-        let (_, radius) = self.neck_span(start, chin_y + 1.0);
-        let x = self.chin().x;
+        let Throat {
+            radius, middle: x, ..
+        } = self.neck_span(start, chin_y + 1.0);
         let rows = arange(neck.y0.floor(), chin_y.ceil(), 1.0);
         let meets = [x - 0.7 * radius, x + 0.7 * radius].map(|x| {
             let covered = |y: &&f64| face.sample(dvec2(x, **y + 0.5)) >= SOLID;
@@ -365,7 +383,11 @@ impl Rig {
         let pivot = self.chin();
         let bend = self.neck_bend();
         let jaw = self.neck_jaw(pivot.y);
-        let (join, radius) = self.neck_span(jaw, self.neck_join(pivot.y));
+        let Throat {
+            base: join,
+            radius,
+            middle,
+        } = self.neck_span(jaw, self.neck_join(pivot.y));
         let height = self.anchors.face.h();
         let degrees = self.tuning.roll_degrees;
         let socket = self.neck_socket(jaw);
@@ -385,7 +407,7 @@ impl Rig {
                 // Keep the outside of the bend from following the axis
                 // inwards under the ear. The inside is already opening.
                 let lateral = p.x - pivot.x;
-                let outer = (lateral * angle.signum()).clamp(0.0, radius);
+                let outer = ((p.x - middle) * angle.signum()).clamp(0.0, radius);
                 let flare = 0.19
                     * smoothstep((rise + 0.04) / 0.38)
                     * smoothstep((0.46 - rise) / 0.20)
@@ -408,17 +430,23 @@ impl Rig {
         move |p| smoothstep((jaw - p.y) / rise)
     }
 
-    /// Base row and half-width of the throat, excluding flared shoulders.
-    fn neck_span(&self, jaw_y: f64, join_y: f64) -> (f64, f64) {
-        let Some(neck) = self.stack.get("neck") else {
-            return (join_y, 0.0);
+    /// The throat, excluding flared shoulders.
+    fn neck_span(&self, jaw_y: f64, join_y: f64) -> Throat {
+        let chin = self.chin().x;
+        let none = Throat {
+            base: join_y,
+            radius: 0.0,
+            middle: chin,
         };
-        let x = self.chin().x;
+        let Some(neck) = self.stack.get("neck") else {
+            return none;
+        };
         let solid = |x: f64, y: f64| neck.sample(dvec2(x, y + 0.5)) >= SOLID;
-        let width = |y: f64| {
-            if !solid(x, y) {
-                return None;
-            }
+        let away = arange(0.0, 0.8 * self.anchors.rx, 1.0);
+        let span = |y: f64| {
+            // The chin of a head turned in the drawing lies beside the neck.
+            let aside = away.iter().flat_map(|&away| [chin - away, chin + away]);
+            let x = aside.into_iter().find(|&x| solid(x, y))?;
             let reach = |step: f64| {
                 let mut at = x;
                 while solid(at + step, y) && (at - x).abs() < 4.0 * self.anchors.rx {
@@ -426,15 +454,20 @@ impl Rig {
                 }
                 at
             };
-            Some(reach(1.0) - reach(-1.0))
+            Some((reach(-1.0), reach(1.0)))
         };
         let rows = arange(jaw_y.ceil(), join_y, 1.0);
         let mut rows = rows.into_iter();
-        let Some(first) = rows.find_map(width) else {
-            return (join_y, 0.0);
+        let Some((left, right)) = rows.find_map(span) else {
+            return none;
         };
-        let base = rows.find(|&y| width(y).is_none_or(|w| w > 1.3 * first));
-        (base.unwrap_or(join_y), 0.5 * first)
+        let wide = |(l, r): (f64, f64)| r - l > 1.3 * (right - left);
+        let base = rows.find(|&y| span(y).is_none_or(wide));
+        Throat {
+            base: base.unwrap_or(join_y),
+            radius: 0.5 * (right - left),
+            middle: f64::midpoint(left, right),
+        }
     }
 
     /// The turn and nod that sliders at `keys` play, in shares of the full
@@ -583,7 +616,11 @@ impl Rig {
         let pivot = self.chin();
         let jaw = self.neck_jaw(pivot.y);
         let collar = self.neck_join(pivot.y);
-        let (base, radius) = self.neck_span(jaw, collar);
+        let Throat {
+            base,
+            radius,
+            middle,
+        } = self.neck_span(jaw, collar);
         let degrees = self.tuning.neck_follow_degrees;
         if self.neck_lean_override {
             return Deform::each(turn_axes(), move |p, v| {
@@ -643,7 +680,7 @@ impl Rig {
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
-                    let side = ((p.x - pivot.x) / radius.max(1.0)).clamp(-1.0, 1.0);
+                    let side = ((p.x - middle) / radius.max(1.0)).clamp(-1.0, 1.0);
                     if self.track.is_some() && radius >= 1.0 {
                         // The jaw slides over the neck. Move a strip of
                         // skin with the cast, with only a small fraction
@@ -1613,6 +1650,10 @@ impl<'a> Builder<'a> {
             if let Some(map) = self.rig.hair_depth.get(layer.source()) {
                 turn = self.at_depth(map, turn);
             }
+            let hangs_behind = strand.is_some_and(|strand| strand.ends[0] == 1.0);
+            if piece.front() && fill.is_none() && !hangs_behind {
+                turn = self.on_cheek(turn);
+            }
             let cells = layer.place[2].max(layer.place[3]) / (HAIR_CELL * self.a.face.w());
             let mesh = strand.and_then(|strand| strand.mesh(layer));
             let mesh = mesh.unwrap_or_else(|| painted_grid(layer, cells.ceil().max(1.0) as usize));
@@ -1751,6 +1792,27 @@ impl<'a> Builder<'a> {
             let shift = rig.hair_surface(yaw, pitch)(pole);
             let front = a.roll.to_canvas(pole + shift) - a.roll.to_canvas(pole);
             map.project(points, |points| (follow.field)(points, v), front)
+        })
+    }
+
+    /// `turn` for hair in front. What was drawn right up to a cheek or the jaw
+    /// stays there, or it would slide across the face or come away from it.
+    fn on_cheek(&self, turn: Deform<'a>) -> Deform<'a> {
+        let (rig, a) = (self.rig, self.a);
+        Deform::new(turn_axes(), move |points, v| {
+            let (yaw, pitch) = rig.angles(v);
+            let skin = rig.scalp();
+            let mut moved = (turn.field)(points, v);
+            for (moved, &p) in moved.iter_mut().zip(points) {
+                let near = 1.0 - smoothstep(rig.contact.away(p) / (CHEEK * a.rx));
+                let q = a.roll.to_aligned(p);
+                let down = (q.y - a.eye_y) / (a.chin_y - a.eye_y);
+                let hold = near * smoothstep(down / 0.4);
+                if hold > 0.0 {
+                    *moved = moved.lerp(a.roll.to_canvas(q + skin(q, yaw, pitch)), hold);
+                }
+            }
+            moved
         })
     }
 
@@ -2743,7 +2805,7 @@ mod tests {
         }
         let tune = Override::of("neck_follow_degrees", 11.0).unwrap();
         let manual = Rig::tuned(&stack, None, &[tune]).unwrap();
-        let (base, _) = manual.neck_span(jaw, collar);
+        let base = manual.neck_span(jaw, collar).base;
         let posed = (manual.neck_follow().field)(&at, &[30.0, 0.0]);
         assert_eq!(posed, at.map(|p| fields::neck_follow(p, base, 11.0)));
     }
@@ -2753,7 +2815,7 @@ mod tests {
         let rig = Rig::new(&character(), None).unwrap();
         let chin = rig.chin();
         let jaw = rig.neck_jaw(chin.y);
-        let (base, radius) = rig.neck_span(jaw, rig.neck_join(chin.y));
+        let Throat { base, radius, .. } = rig.neck_span(jaw, rig.neck_join(chin.y));
         let turn = rig.neck_follow();
         let row = |y| [chin.x - radius, chin.x + radius].map(|x| dvec2(x, y));
         let width = |y, pitch| {
@@ -2807,7 +2869,7 @@ mod tests {
         let rig = Rig::new(&stack, None).unwrap();
         let pivot = rig.chin();
         let jaw = rig.neck_jaw(pivot.y);
-        let (base, _) = rig.neck_span(jaw, rig.neck_join(pivot.y));
+        let base = rig.neck_span(jaw, rig.neck_join(pivot.y)).base;
         assert!(rig.anchors.shoulder_y < jaw && base > jaw + 5.0);
         let rows = [jaw, f64::midpoint(jaw, base), base].map(|y| dvec2(pivot.x, y));
         let posed = (rig.neck_follow().field)(&rows, &[30.0, 0.0]);

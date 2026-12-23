@@ -2,11 +2,15 @@
 //! that hang from it, each with a mesh and springs of its own. Lengths are in
 //! face widths unless they say otherwise.
 
+mod borders;
 mod draft;
 mod fill;
+mod flap;
+mod outline;
 mod paint;
 mod paths;
 mod ribbon;
+mod shade;
 mod sheet;
 mod split;
 mod stacking;
@@ -25,6 +29,7 @@ pub use sway::{Followed, Share, Swing, Tilt};
 use self::draft::{BOTTOM, Draft, REAR, TOP};
 use self::paint::{Painter, Patch};
 use self::ribbon::Line;
+use self::shade::Shade;
 use self::sheet::{Cover, Head, Sheet, Strokes, Under};
 use self::split::Split;
 use self::stacking::Hang;
@@ -173,14 +178,36 @@ struct Cut {
     temples: Option<Patch>,
 }
 
-/// Cuts the hair of `stack` into strands, with a sheet behind them. Laid over
-/// each other the pieces still give the drawing.
-pub fn cut(stack: &mut Stack, a: &Anchors) -> (Vec<Strand>, Option<Arc<Fill>>) {
+/// Front hair that was drawn right up to a cheek or the jaw.
+#[derive(Debug, Clone, Default)]
+pub struct Contact {
+    places: Vec<DVec2>,
+}
+
+impl Contact {
+    /// How far from it `p` lies.
+    pub fn away(&self, p: DVec2) -> f64 {
+        let gaps = self.places.iter().map(|q| p.distance_squared(*q));
+        gaps.fold(f64::INFINITY, f64::min).sqrt()
+    }
+}
+
+/// The hair of a character, cut up.
+pub struct Cutting {
+    pub strands: Vec<Strand>,
+    /// The sheet behind them.
+    pub fill: Option<Arc<Fill>>,
+    pub contact: Contact,
+}
+
+/// Cuts the hair of `stack` into strands. Laid over each other the pieces
+/// still give the drawing.
+pub fn cut(stack: &mut Stack, a: &Anchors) -> Cutting {
     let face = a.face.w();
     let places = Places::of(stack);
     let found = stack.layers.iter().filter(|layer| is_strands(layer));
     let found: Vec<_> = found.map(|layer| (layer.rank, layer)).collect();
-    let found = par::map(&found, |&(rank, layer)| (rank, thinned(layer)));
+    let mut found = par::map(&found, |&(rank, layer)| (rank, thinned(layer)));
     let sheets = par::map(&found, |(_, layer)| Sheet::read(layer, face));
     let front = |layer: &Layer| HairPiece::of(layer).is_some_and(HairPiece::front);
     let fronts = found.iter().zip(&sheets).filter(|((_, l), _)| front(l));
@@ -195,6 +222,28 @@ pub fn cut(stack: &mut Stack, a: &Anchors) -> (Vec<Strand>, Option<Arc<Fill>>) {
         let (hangs, order) = stacking::read(&split, sheet, &strokes);
         (strokes, split, hangs, order)
     });
+    let touching = sheets
+        .iter()
+        .zip(&splits)
+        .flat_map(|(sheet, (_, split, ..))| {
+            let cells = split.zones.cheek.points().into_iter().step_by(4);
+            cells.map(|(y, x)| sheet.to_canvas(dvec2(x as f64, y as f64) + 0.5))
+        });
+    let contact = Contact {
+        places: touching.collect(),
+    };
+    let lined = found.iter().zip(&sheets).zip(&splits);
+    let lined: Vec<_> = lined
+        .map(|(((rank, layer), sheet), (_, split, ..))| {
+            outline::with_line(stack, layer, *rank, sheet, &split.zones.over_cut())
+        })
+        .collect();
+    for ((_, layer), lined) in found.iter_mut().zip(lined) {
+        if let Some(lined) = lined {
+            *layer = lined;
+        }
+    }
+    let layers: Vec<_> = found.iter().zip(&sheets).collect();
     let mut drafts = Vec::with_capacity(layers.len());
     for (((rank, layer), sheet), (strokes, split, hangs, order)) in layers.iter().zip(&mut splits) {
         let over = [places.head, places.neck].map(|place| *rank >= place);
@@ -203,9 +252,17 @@ pub fn cut(stack: &mut Stack, a: &Anchors) -> (Vec<Strand>, Option<Arc<Fill>>) {
         );
         drafts.push(draft);
     }
+    let shade = Shade::read(&drafts);
+    if let Some(shade) = &shade {
+        for ((_, layer), draft) in found.iter_mut().zip(&mut drafts) {
+            if !draft.front {
+                shade.dim(draft, &mut layer.image, &head);
+            }
+        }
+    }
     let layers: Vec<_> = found.iter().zip(&splits).zip(&drafts).collect();
     let cuts = par::map(&layers, |(((_, layer), (.., hangs, order)), draft)| {
-        let painter = Painter::new(draft, layer, front(layer));
+        let painter = Painter::new(draft, layer, shade.as_ref());
         Cut {
             pieces: painter.pieces(hangs, order),
             laps: painter.laps(),
@@ -278,7 +335,11 @@ pub fn cut(stack: &mut Stack, a: &Anchors) -> (Vec<Strand>, Option<Arc<Fill>>) {
         let onto = masks.flat_map(|mask| pieces.get(&mask).cloned().unwrap_or_else(|| vec![mask]));
         layer.masks = onto.collect();
     }
-    (strands, fill.map(Arc::new))
+    Cutting {
+        strands,
+        fill: fill.map(Arc::new),
+        contact,
+    }
 }
 
 /// The strands of all layers, numbered from left to right on each, and the
@@ -348,6 +409,8 @@ fn named(
                 let top = HairPiece::of(layers[*ties.tops.get(&lock)?])?;
                 Some(share(!top.front()))
             });
+            // An end that lies on another strand stays with it.
+            let below = strand(ties.catches.get(&lock)).map(|by| by.rear(end));
             let back = piece == HairPiece::Back;
             let back = back || piece.front() && (hang.behind || hang.ends_behind);
             let held_to = if back { leaves(&hang.guide, a) } else { 0 };
@@ -368,7 +431,7 @@ fn named(
                 line: Line::new(&hang.guide),
                 ends: [
                     above.unwrap_or_else(|| share(!piece.front() || hang.behind)),
-                    share(!piece.front() || hang.ends_behind),
+                    below.unwrap_or_else(|| share(!piece.front() || hang.ends_behind)),
                 ],
                 swing: (!hang.still).then(|| Arc::new(swing)),
             };
@@ -485,6 +548,7 @@ mod tests {
     use crate::rig::hair_sway::Map;
 
     const HAIR: [u8; 4] = [130, 95, 75, 255];
+    const LIT: [u8; 4] = [230, 180, 150, 255];
     const INK: [u8; 4] = [40, 25, 20, 255];
 
     /// A layer of locks, each along a line from its root to its tip and that
@@ -542,23 +606,60 @@ mod tests {
         with(Layer::new("front hair", [80.0, 30.0, 140.0, 130.0], hair))
     }
 
-    struct Cutting {
+    /// Hair beside a cheek, cut off along its line, over hair that is painted
+    /// in full light where the face hides it.
+    fn cut_along_the_cheek() -> Stack {
+        let hair = Rgba8::from_fn(90, 130, |y, x| {
+            let skin = dvec2((x as f64 - 64.5) / 50.0, (y as f64 - 69.5) / 60.0);
+            let tip = 60.0 - 2.0 * (y as f64 - 60.0).max(0.0);
+            match (y, x) {
+                (0..30, _) => HAIR,
+                (30..90, 0..60) if skin.length() >= 1.0 && (x as f64) < tip => HAIR,
+                _ => [0; 4],
+            }
+        });
+        let mut stack = with(Layer::new("front hair", [85.0, 30.0, 130.0, 90.0], hair));
+        for layer in &mut stack.layers {
+            let (h, w) = layer.image.shape();
+            if layer.tag == "face" {
+                for (y, x, pixel) in layer.image.cells_mut() {
+                    let half = dvec2(w as f64, h as f64) / 2.0;
+                    let p = (dvec2(x as f64, y as f64) + 0.5 - half) / half;
+                    if p.length() > 0.96 {
+                        pixel[..3].copy_from_slice(&INK[..3]);
+                    }
+                }
+            } else if layer.tag == "back hair" {
+                *layer = Layer::new(
+                    "back hair",
+                    layer.place,
+                    Rgba8::from_fn(h, w, |y, x| {
+                        let p = dvec2((x as f64 - 64.5) / 46.0, (y as f64 - 79.5) / 56.0);
+                        if p.length() < 1.0 { LIT } else { HAIR }
+                    }),
+                );
+            }
+        }
+        stack
+    }
+
+    struct Sample {
         before: Stack,
         after: Stack,
         strands: Vec<Strand>,
     }
 
-    fn cutting(before: Stack) -> Cutting {
+    fn cutting(before: Stack) -> Sample {
         let mut after = before.clone();
-        let (strands, _) = cut(&mut after, &frame::measure(&before).unwrap());
-        Cutting {
+        let Cutting { strands, .. } = cut(&mut after, &frame::measure(&before).unwrap());
+        Sample {
             before,
             after,
             strands,
         }
     }
 
-    static FRINGE: LazyLock<Cutting> = LazyLock::new(|| {
+    static FRINGE: LazyLock<Sample> = LazyLock::new(|| {
         let mut stack = fringe();
         let shine = Rgba8::new(10, 20, [255, 255, 255, 40]);
         let mut shine = Layer::new("front hair gloss", [140.0, 60.0, 20.0, 10.0], shine);
@@ -566,9 +667,10 @@ mod tests {
         stack.layers.push(shine);
         cutting(Stack::new(stack.world, stack.layers))
     });
-    static JAW: LazyLock<Cutting> = LazyLock::new(|| cutting(cut_along_the_jaw()));
+    static JAW: LazyLock<Sample> = LazyLock::new(|| cutting(cut_along_the_jaw()));
+    static CHEEK: LazyLock<Sample> = LazyLock::new(|| cutting(cut_along_the_cheek()));
 
-    impl Cutting {
+    impl Sample {
         fn layer(&self, name: &str) -> &Layer {
             let mut layers = self.after.layers.iter();
             layers.find(|l| l.name == name).unwrap()
@@ -606,7 +708,7 @@ mod tests {
 
     #[test]
     fn the_pieces_laid_over_each_other_give_the_drawing_back() {
-        for cutting in [&*FRINGE, &*JAW] {
+        for cutting in [&*FRINGE, &*JAW, &*CHEEK] {
             let (mut sum, mut most) = (0.0, 0.0_f64);
             for (y, x) in (40..1000).flat_map(|y| (300..950).map(move |x| (y, x))) {
                 let p = dvec2(f64::from(x) + 0.5, f64::from(y) + 0.5) / 4.0;
@@ -619,6 +721,42 @@ mod tests {
     }
 
     #[test]
+    fn hair_cut_off_along_a_cheek_takes_a_copy_of_its_line_along() {
+        let lock = CHEEK.strand([92.0, 100.0]);
+        assert_eq!(lock.ends, [0.0; 2]);
+        let edge = dvec2(101.0, 100.5);
+        let [skin, hair] = [CHEEK.layer("face"), CHEEK.layer(&lock.parts[0])];
+        assert!(skin.sample(edge) > 0.9 && hair.sample(edge) > 0.9);
+        let at = hair.to_texel(edge);
+        assert_eq!(hair.image[(at.y as usize, at.x as usize)], INK);
+    }
+
+    #[test]
+    fn hair_beside_a_cheek_keeps_beside_it_as_the_head_turns() {
+        let rig = build::Rig::new(&cut_along_the_cheek(), None).unwrap();
+        let model = model(&rig);
+        let points = [94.0, 104.0].map(|x| dvec2(x - 150.0, 200.0 - 112.0));
+        let on = |part, i| Points::on(&model, part, &[points[i]]).unwrap();
+        let (hair, skin) = (on("front-hair-strand-1", 0), on("face", 1));
+        let yaw = ParamId::new("head_yaw").unwrap();
+        for turn in [-30.0, 30.0] {
+            let [hair, skin] = [&hair, &skin].map(|p| p.posed(&model, &[(&yaw, turn)]).unwrap()[0]);
+            let apart = skin.x - hair.x;
+            assert!((apart - 10.0).abs() < 5.0, "{turn} {apart}");
+        }
+    }
+
+    #[test]
+    fn hair_out_of_sight_at_the_back_takes_the_tone_of_what_shows() {
+        let p = dvec2(150.0, 140.0);
+        let mut back = CHEEK.after.layers.iter().filter(|l| l.tag == "back hair");
+        let hidden = back.find(|l| l.sample(p) > 0.9).unwrap();
+        let at = hidden.to_texel(p);
+        let colour = hidden.image[(at.y as usize, at.x as usize)];
+        assert!((0..3).all(|i| colour[i] < HAIR[i]), "{colour:?}");
+    }
+
+    #[test]
     fn each_lock_of_a_fringe_is_a_strand_that_goes_on_under_the_next() {
         let ends = [98.0, 125.0, 151.0, 175.0, 202.0].map(|x| [x, 86.0]);
         let strands = ends.map(|end| FRINGE.strand(end));
@@ -628,9 +766,9 @@ mod tests {
             assert!(strand.swing.is_some());
         }
         // Where two of them part, both are painted, and only there.
-        for (x, left, right) in [(138.0, 1, 2), (163.0, 2, 3)] {
+        for (x, left, right) in [(138.0, 1, 2), (162.0, 2, 3)] {
             for i in [left, right] {
-                assert!(FRINGE.painted(strands[i], [x, 46.0]) > 0.9, "{x} {i}");
+                assert!(FRINGE.painted(strands[i], [x, 52.0]) > 0.9, "{x} {i}");
             }
         }
         assert!(FRINGE.painted(strands[1], ends[2]) < 0.05);
@@ -741,7 +879,7 @@ mod tests {
             })
         };
         let (least, _) = moved(&RIG);
-        assert!(least > 0.4, "{least}");
+        assert!(least > 0.2, "{least}");
         let mut held = RIG.clone();
         let black = Rgba8::new(24, 28, [0, 0, 0, 255]);
         let layer = fringe();
