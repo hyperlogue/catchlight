@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::{DVec2, dvec2};
 
+use super::given::SEVERAL;
 use super::paths::{Fares, Ground, NONE, distance, grow, tips};
 use super::sheet::{Cover, FACE, Head, Sheet, Strokes};
 use super::zones::{BEHIND, OVER, Zones};
@@ -33,6 +34,14 @@ const BUMP: f64 = 0.0012;
 /// locks, in one zone and between zones.
 const THROUGH: f64 = 0.8;
 const ACROSS_ZONES: f64 = 0.55;
+/// The least length of a false border.
+const SEAM: f64 = 0.03;
+/// The lower part of a lock that is its end, the share of its width that runs
+/// on past it where it only stops, and the share of that which the lock it goes
+/// on in has to take.
+const STUMP: f64 = 0.35;
+const BLUNT: f64 = 0.5;
+const ON: f64 = 0.55;
 /// Hair ending this close below the cap stays with it.
 const SCALP: f64 = 0.22;
 /// Hair seen past the neck and a strand over the clothes are one lock if this
@@ -219,6 +228,21 @@ fn extents(labels: &Grid<u32>, far: &Grid<f64>, count: usize) -> Vec<Extent> {
         }
     }
     out
+}
+
+/// Neighbouring cells of two locks, and the step from the one to the other.
+fn seams(labels: &Grid<u32>) -> impl Iterator<Item = ([(usize, usize); 2], DVec2)> {
+    let (h, w) = labels.shape();
+    let steps = [(0, 1), (1, 0)].into_iter();
+    steps.flat_map(move |(dy, dx)| {
+        let from = (0..h - dy).flat_map(move |y| (0..w - dx).map(move |x| (y, x)));
+        let cells = from.map(move |(y, x)| [(y, x), (y + dy, x + dx)]);
+        let apart = cells.filter(|cells| {
+            let [a, b] = cells.map(|at| labels[at]);
+            a != b && a > 0 && b > 0
+        });
+        apart.map(move |cells| (cells, dvec2(dx as f64, dy as f64)))
+    })
 }
 
 /// The part of `map` that holds each name, from the first on.
@@ -476,28 +500,19 @@ impl Locks<'_> {
             flow: f64,
             cells: [(usize, usize); 2],
         }
-        let (h, w) = self.labels.shape();
         let mut pairs = Vec::new();
         let mut at_cell = HashMap::<(usize, usize), Vec<usize>>::new();
-        for (dy, dx) in [(0, 1), (1, 0)] {
-            for y in 0..h - dy {
-                for x in 0..w - dx {
-                    let cells = [(y, x), (y + dy, x + dx)];
-                    let [a, b] = cells.map(|at| self.labels[at]);
-                    if a == b || a == 0 || b == 0 {
-                        continue;
-                    }
-                    let way = cells.map(|at| self.down[at].dot(dvec2(dx as f64, dy as f64)));
-                    let ink = cells.map(|at| self.ink[at]).into_iter().fold(0.0, f64::max);
-                    let flow = 0.5 * (way[0] + way[1]) * (1.0 - (1.6 * ink).clamp(0.0, 1.0));
-                    at_cell.entry((y, x)).or_default().push(pairs.len());
-                    pairs.push(Pair {
-                        names: (a.min(b), a.max(b)),
-                        flow: if a < b { flow } else { -flow },
-                        cells,
-                    });
-                }
-            }
+        for (cells, step) in seams(&self.labels) {
+            let [a, b] = cells.map(|at| self.labels[at]);
+            let way = cells.map(|at| self.down[at].dot(step));
+            let ink = cells.map(|at| self.ink[at]).into_iter().fold(0.0, f64::max);
+            let flow = 0.5 * (way[0] + way[1]) * (1.0 - (1.6 * ink).clamp(0.0, 1.0));
+            at_cell.entry(cells[0]).or_default().push(pairs.len());
+            pairs.push(Pair {
+                names: (a.min(b), a.max(b)),
+                flow: if a < b { flow } else { -flow },
+                cells,
+            });
         }
         let mut group: Vec<usize> = (0..pairs.len()).collect();
 
@@ -578,6 +593,99 @@ impl Locks<'_> {
             }
             self.join(i, j, zones);
         }
+    }
+
+    /// Joins each lock that stops in the middle of the hair with the one it
+    /// goes on in, whatever is drawn between them.
+    fn carry_on(&mut self, zones: &mut Grid<u8>) {
+        while let Some((i, j)) = self.stops_short() {
+            self.join(i, j, zones);
+        }
+    }
+
+    /// A lock that stops in the middle of the hair, and the one it goes on in.
+    fn stops_short(&self) -> Option<(usize, usize)> {
+        let sizes = self.extents();
+        let end = |size: &Extent| size.far - (STUMP * size.length()).max(0.08);
+        let ends: Vec<_> = sizes.iter().map(end).collect();
+        // How much hair runs on from the end of each lock into each other one.
+        let mut runs = vec![BTreeMap::<usize, f64>::new(); sizes.len()];
+        for (cells, step) in seams(&self.labels) {
+            let ways = cells.map(|at| self.down[at].dot(step));
+            // What lies over the end of a lock runs along it.
+            if ways[0] * ways[1] <= 0.0 {
+                continue;
+            }
+            let [a, b] = cells.map(|at| self.labels[at] as usize);
+            let (from, to, at) = if ways[0] > 0.0 {
+                (a, b, cells[0])
+            } else {
+                (b, a, cells[1])
+            };
+            if self.far[at] > ends[from] {
+                *runs[from].entry(to).or_default() += ways[0].abs().min(ways[1].abs());
+            }
+        }
+        let windows = self.windows();
+        let mut best = (ON, None);
+        for (name, runs) in runs.iter().enumerate() {
+            let most = runs.iter().max_by(|a, b| a.1.total_cmp(b.1));
+            let Some((&to, &most)) = most else { continue };
+            let Some(window) = windows[name - 1] else {
+                continue;
+            };
+            let deep = depth(window, |at| self.labels[at] as usize == name);
+            let far = self.far.crop(window);
+            let deep = deep.data().iter().zip(far.data());
+            let deep = deep
+                .filter(|(_, far)| **far > ends[name])
+                .map(|(deep, _)| *deep);
+            let width = 2.0 * deep.fold(0.0, f64::max);
+            let share = most / width.min(sizes[to].width()).max(4.0);
+            if runs.values().sum::<f64>() > BLUNT * width.max(4.0) && share > best.0 {
+                best = (share, Some((name, to)));
+            }
+        }
+        best.1
+    }
+
+    /// Joins locks that were parted within one that a picture has whole.
+    /// `given` has the lock of the picture that lies all around each place.
+    fn mend(&mut self, given: &Grid<u32>, zones: &mut Grid<u8>) {
+        while let Some((i, j)) = self.torn(given) {
+            self.join(i, j, zones);
+        }
+    }
+
+    /// Two locks that are both mainly the same one in the picture, where most
+    /// of their border lies within that.
+    fn torn(&self, given: &Grid<u32>) -> Option<(usize, usize)> {
+        let mut areas = vec![BTreeMap::<u32, u32>::new(); self.zones.len() + 1];
+        for (&name, &on) in self.labels.data().iter().zip(given.data()) {
+            if on > 0 && on != SEVERAL {
+                *areas[name as usize].entry(on).or_default() += 1;
+            }
+        }
+        let mainly = |name: u32| {
+            let most = areas[name as usize].iter().max_by_key(|(_, area)| **area);
+            most.map(|(&on, _)| on)
+        };
+        // How long each border is, and how much of it lies within one lock.
+        let mut borders = BTreeMap::<(u32, u32), [u32; 2]>::new();
+        for (cells, _) in seams(&self.labels) {
+            let [a, b] = cells.map(|at| self.labels[at]);
+            let [on, to] = cells.map(|at| given[at]);
+            if on > 0 && to > 0 {
+                let [all, within] = borders.entry((a.min(b), a.max(b))).or_default();
+                *all += 1;
+                *within += u32::from(on == to && on != SEVERAL);
+            }
+        }
+        let torn = borders.into_iter().filter(|((i, j), [all, within])| {
+            2 * within > *all && f64::from(*within) > SEAM * FACE && mainly(*i) == mainly(*j)
+        });
+        let ((i, j), _) = torn.max_by_key(|(_, [_, within])| *within)?;
+        Some((i as usize, j as usize))
     }
 
     fn join(&mut self, i: usize, j: usize, zones: &mut Grid<u8>) {
@@ -1183,6 +1291,7 @@ impl Split {
         head: &Head,
         front: bool,
         cover: Option<&Cover>,
+        given: Option<&Grid<u32>>,
     ) -> Self {
         let places = head.places(sheet);
         let solid = sheet.solid();
@@ -1254,6 +1363,10 @@ impl Split {
         locks.onto_lines(&mut zones.map);
         locks.make_whole();
         locks.give_back(&mut zones.map);
+        if let Some(given) = given {
+            locks.mend(given, &mut zones.map);
+        }
+        locks.carry_on(&mut zones.map);
         let mut cap = cap;
         if front {
             locks.settle(&mut cap, strokes, head.roll.angle);
@@ -1344,5 +1457,83 @@ impl Locks<'_> {
             }
         }
         self.renumber();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many locks are left of those in `labels`, on hair that runs `down`,
+    /// once they are joined by the picture `given`, or else where they stop.
+    fn left(
+        labels: Grid<u32>,
+        down: impl Fn(usize, usize) -> DVec2,
+        given: Option<&Grid<u32>>,
+    ) -> usize {
+        let (h, w) = labels.shape();
+        let count = labels.data().iter().copied().max().unwrap() as usize;
+        let mut zones = Grid::new(h, w, OVER);
+        let mut locks = Locks {
+            labels,
+            zones: vec![OVER; count],
+            far: &Grid::from_fn(h, w, |y, _| y as f64 / FACE),
+            ink: &Grid::new(h, w, 0.0),
+            down: &Grid::from_fn(h, w, down),
+            votes: &Grid::new(h, w, 1.0),
+        };
+        match given {
+            Some(given) => locks.mend(given, &mut zones),
+            None => locks.carry_on(&mut zones),
+        }
+        locks.zones.len()
+    }
+
+    #[test]
+    fn a_lock_that_stops_in_the_middle_of_the_hair_goes_on_in_the_next() {
+        let strand = |y: usize, x: usize| match x {
+            40..60 => 1 + u32::from(y >= 90),
+            _ => 0,
+        };
+        let labels = Grid::from_fn(180, 100, strand);
+        assert_eq!(left(labels, |_, _| DVec2::Y, None), 1);
+        // Two that end where they meet do not go on in each other.
+        let down = |y, _| if y < 90 { DVec2::Y } else { DVec2::NEG_Y };
+        assert_eq!(left(Grid::from_fn(180, 100, strand), down, None), 2);
+        // One that goes under another does not end there.
+        let over = |y: usize| (90..110).contains(&y);
+        let labels = Grid::from_fn(180, 100, |y, x| if over(y) { 2 } else { strand(y, x) });
+        let down = |y, _| if over(y) { DVec2::X } else { DVec2::Y };
+        assert_eq!(left(labels, down, None), 2);
+        // Nor does one that runs out into a tip beside another.
+        let labels = Grid::from_fn(180, 100, |y, x| match x {
+            60..80 => 2,
+            40..60 if y < 90 && 60 - x <= (90 - y) / 2 => 1,
+            _ => 0,
+        });
+        assert_eq!(left(labels, |_, _| DVec2::Y, None), 2);
+    }
+
+    #[test]
+    fn a_picture_joins_only_what_was_parted_within_one_lock() {
+        let mended = |given: &dyn Fn(usize, usize) -> u32| {
+            let labels = Grid::from_fn(100, 120, |_, x| x as u32 / 40 + 1);
+            let given = Grid::from_fn(100, 120, given);
+            left(labels, |_, _| DVec2::Y, Some(&given))
+        };
+        assert_eq!(mended(&|_, _| 0), 3);
+        assert_eq!(mended(&|_, _| 7), 1);
+        assert_eq!(mended(&|_, x| if x < 75 { 7 } else { 8 }), 2);
+        // The middle one reaches into the lock on its left, but is mainly the
+        // one on its right.
+        assert_eq!(mended(&|_, x| if x < 50 { 7 } else { 8 }), 2);
+        // Another one runs down between them, that far.
+        let down = |far: usize| {
+            mended(&|y, x| {
+                let near = x % 40 < 5 || x % 40 > 34;
+                if near && y < far { SEVERAL } else { 7 }
+            })
+        };
+        assert_eq!([down(40), down(60)], [1, 3]);
     }
 }

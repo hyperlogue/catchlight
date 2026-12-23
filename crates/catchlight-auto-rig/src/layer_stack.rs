@@ -23,6 +23,7 @@ struct Layout {
     world: [usize; 2],
     layers: Vec<Piece>,
     drawing: Option<String>,
+    hair_strands: Option<String>,
     #[serde(default)]
     joints: BTreeMap<String, [f64; 2]>,
     #[serde(default)]
@@ -244,6 +245,9 @@ impl Character {
             character = character.with_hair_sway(&name, &read(&key)?)?;
         }
         timing.stage("hair sway maps");
+        if let Some(key) = layout.hair_strands {
+            character = character.with_hair_strands(&read(&key)?)?;
+        }
         if let Some(key) = body_parts {
             character = character.with_body_parts(&read(&key)?)?;
         }
@@ -642,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn sway_maps_named_in_the_manifest_reach_the_character() {
+    fn maps_named_in_the_manifest_reach_the_character() {
         let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let mut textures = BTreeMap::new();
         let mut layers = Vec::new();
@@ -666,14 +670,17 @@ mod tests {
         textures.insert("ramp".into(), pil::encode_png(&ramp).unwrap());
         let wrong = Rgba8::new(30, 30, [0, 0, 0, 255]);
         textures.insert("wrong".into(), pil::encode_png(&wrong).unwrap());
+        let strands = Rgba8::new(80, 60, [255, 0, 0, 255]);
+        textures.insert("strands".into(), pil::encode_png(&strands).unwrap());
         let read = |sway: &str| {
             let mut layers = layers.clone();
             let place = [90, 10, 120, 60];
             layers.push(json!({"name":"front hair","file":"lock","place":place,"hair_sway":sway}));
-            let layout = json!({"world":[300,400],"layers":layers}).to_string();
-            Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)
+            let layout = json!({"world":[300,400],"layers":layers,"hair_strands":"strands"});
+            Character::from_layer_stack(layout.to_string().as_bytes(), &textures, &drawing)
         };
         let character = read("ramp").unwrap();
+        assert!(character.hair_strands.is_some());
         assert_eq!(
             character.hair_sway.keys().collect::<Vec<_>>(),
             ["front hair"]
@@ -1056,7 +1063,9 @@ mod tests {
                         .iter()
                         .zip(&pose[id])
                         .any(|(p, q)| p.distance(*q) > 0.01);
-                    assert_eq!(moved, moving.contains(&i), "{control} on {id}");
+                    // Strands that touch take each other along.
+                    let along = i > 6 && moving.start > 6 && !moving.contains(&i);
+                    assert!(along || moved == moving.contains(&i), "{control} on {id}");
                 }
             }
             let shin = &ids[4];

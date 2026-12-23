@@ -81,6 +81,23 @@ impl Line {
         i as f64 * self.step + past
     }
 
+    /// The place that lies beside the line as `p` does, but that much further
+    /// along it.
+    pub fn beside(&self, p: DVec2) -> impl Fn(f64) -> DVec2 {
+        let frame = |along: f64| {
+            let along = along.clamp(0.0, self.length());
+            let way = self.mixed(along, |i| self.ways[i]);
+            (self.at(along), way.normalize_or(DVec2::Y))
+        };
+        let along = self.along(p);
+        let (from, way) = frame(along);
+        let off = DVec2::new(way.dot(p - from), way.perp_dot(p - from));
+        move |further| {
+            let (to, way) = frame(along + further);
+            to + way.rotate(off)
+        }
+    }
+
     /// Where `points` go when the line turns by `angle` at each distance
     /// along it.
     pub fn bent(&self, points: &[DVec2], angle: impl Fn(f64) -> f64) -> Vec<DVec2> {

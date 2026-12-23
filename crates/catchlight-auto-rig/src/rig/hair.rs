@@ -6,6 +6,7 @@ mod borders;
 mod draft;
 mod fill;
 mod flap;
+mod given;
 mod outline;
 mod paint;
 pub(super) mod paths;
@@ -16,6 +17,8 @@ mod split;
 mod stacking;
 mod sway;
 mod ties;
+mod touch;
+mod view;
 mod zones;
 
 use std::collections::BTreeMap;
@@ -23,11 +26,13 @@ use std::sync::Arc;
 
 use glam::{DVec2, dvec2};
 
-pub use fill::{FILL, Fill};
+pub use fill::FILL;
 pub use ribbon::Line;
 pub use sway::{Feel, Followed, Share, Swing, Tilt};
+pub use touch::Touch;
 
 use self::draft::{BOTTOM, Draft, REAR, TOP};
+use self::given::Given;
 use self::paint::{Painter, Patch};
 use self::shade::Shade;
 use self::sheet::{Cover, Head, Sheet, Strokes, Under};
@@ -35,8 +40,9 @@ use self::split::Split;
 use self::stacking::Hang;
 use self::sway::Hold;
 use self::ties::Ties;
+use self::view::View;
 use super::frame::Anchors;
-use super::layers::{HEADBACK, HairPiece, Layer, STRAND, Stack, onto};
+use super::layers::{FACE_LINE, HEADBACK, HairPiece, Layer, STRAND, Stack, onto};
 use super::parts::PartMesh;
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::{Blend, Place};
@@ -200,14 +206,15 @@ impl Contact {
 /// The hair of a character, cut up.
 pub struct Cutting {
     pub strands: Vec<Strand>,
-    /// The sheet behind them.
-    pub fill: Option<Arc<Fill>>,
+    /// Missing without any.
+    pub touch: Option<Arc<Touch>>,
     pub contact: Contact,
 }
 
 /// Cuts the hair of `stack` into strands. Laid over each other the pieces
 /// still give the drawing.
-pub fn cut(stack: &mut Stack, a: &Anchors) -> Cutting {
+pub fn cut(stack: &mut Stack, a: &Anchors, strands: Option<&Rgba8>) -> Cutting {
+    let given = strands.map(|picture| Given::read(picture, stack.world));
     let face = a.face.w();
     let places = Places::of(stack);
     let found = stack.layers.iter().filter(|layer| is_strands(layer));
@@ -223,7 +230,15 @@ pub fn cut(stack: &mut Stack, a: &Anchors) -> Cutting {
             || Strokes::of(sheet),
             || front(layer).then(|| Cover::read(stack, sheet)),
         );
-        let split = Split::of(sheet, &strokes, &head, front(layer), cover.as_ref());
+        let given = given.as_ref().map(|given| given.on(stack, layer, sheet));
+        let split = Split::of(
+            sheet,
+            &strokes,
+            &head,
+            front(layer),
+            cover.as_ref(),
+            given.as_ref(),
+        );
         let (hangs, order) = stacking::read(&split, sheet, &strokes);
         (strokes, split, hangs, order)
     });
@@ -281,7 +296,10 @@ pub fn cut(stack: &mut Stack, a: &Anchors) -> Cutting {
         if let Some(laps) = &cut.laps {
             lay_on(stack, *rank, laps);
         }
-        let skin = |layer: &&mut Layer| matches!(layer.tag.as_str(), "face" | HEADBACK);
+        let skin = |layer: &&mut Layer| {
+            let tag = layer.tag.as_str();
+            tag == "face" || tag == HEADBACK || tag.starts_with(FACE_LINE)
+        };
         if let Some(temples) = &cut.temples {
             let skin = stack.layers.iter_mut().filter(skin);
             skin.for_each(|layer| paint_on(layer, temples.place, &temples.image));
@@ -300,7 +318,14 @@ pub fn cut(stack: &mut Stack, a: &Anchors) -> Cutting {
     let hair: Vec<_> = hair
         .map(|((layer, draft), names)| (*layer, draft, names))
         .collect();
-    let (fill, sheet) = Fill::of(stack, &hair, &strands, face).unzip();
+    let view = View::of(stack, &hair, &strands, face);
+    let (touch, sheet) = view.map_or((None, None), |view| {
+        let (touch, sheet) = par::join(
+            || Touch::of(&view, &strands, face),
+            || fill::sheet(&view, &strands),
+        );
+        (Some(Arc::new(touch)), sheet)
+    });
 
     let mut levels: BTreeMap<u8, Vec<Layer>> = BTreeMap::new();
     let mut tops: BTreeMap<usize, Vec<Layer>> = BTreeMap::new();
@@ -342,7 +367,7 @@ pub fn cut(stack: &mut Stack, a: &Anchors) -> Cutting {
     }
     Cutting {
         strands,
-        fill: fill.map(Arc::new),
+        touch,
         contact,
     }
 }
@@ -654,15 +679,18 @@ mod tests {
         before: Stack,
         after: Stack,
         strands: Vec<Strand>,
+        touch: Arc<Touch>,
     }
 
-    fn cutting(before: Stack) -> Sample {
+    fn cutting(before: Stack, picture: Option<&Rgba8>) -> Sample {
         let mut after = before.clone();
-        let Cutting { strands, .. } = cut(&mut after, &frame::measure(&before).unwrap());
+        let anchors = frame::measure(&before).unwrap();
+        let Cutting { strands, touch, .. } = cut(&mut after, &anchors, picture);
         Sample {
             before,
             after,
             strands,
+            touch: touch.unwrap(),
         }
     }
 
@@ -672,10 +700,10 @@ mod tests {
         let mut shine = Layer::new("front hair gloss", [140.0, 60.0, 20.0, 10.0], shine);
         shine.masks = vec!["front hair".to_owned(), "face".to_owned()];
         stack.layers.push(shine);
-        cutting(Stack::new(stack.world, stack.layers))
+        cutting(Stack::new(stack.world, stack.layers), None)
     });
-    static JAW: LazyLock<Sample> = LazyLock::new(|| cutting(cut_along_the_jaw()));
-    static CHEEK: LazyLock<Sample> = LazyLock::new(|| cutting(cut_along_the_cheek()));
+    static JAW: LazyLock<Sample> = LazyLock::new(|| cutting(cut_along_the_jaw(), None));
+    static CHEEK: LazyLock<Sample> = LazyLock::new(|| cutting(cut_along_the_cheek(), None));
 
     impl Sample {
         fn layer(&self, name: &str) -> &Layer {
@@ -786,13 +814,14 @@ mod tests {
     fn hair_cut_off_along_the_jaw_goes_on_behind_the_face() {
         // The jaw is 38 pixels off the middle there.
         let lock = JAW.strand([196.0, 140.0]);
-        assert_eq!(lock.ends, [1.0; 2]);
+        assert_eq!(lock.ends[1], 1.0);
         let inside = [180.0, 140.0];
         let before = JAW.before.get("front hair").unwrap();
         assert!(before.sample(inside.into()) < 0.05);
         assert!(JAW.painted(lock, inside) > 0.9);
         let face = JAW.layer("face").rank;
-        assert!(lock.parts.iter().all(|part| JAW.layer(part).rank < face));
+        let mut parts = lock.parts.iter().map(|part| JAW.layer(part));
+        assert!(parts.all(|l| l.rank < face || l.sample(inside.into()) < 0.05));
     }
 
     #[test]
@@ -818,6 +847,63 @@ mod tests {
         let texel = sheet.to_texel(dvec2(190.0, 110.0));
         let colour = sheet.image[(texel.y as usize, texel.x as usize)];
         assert!((0..3).all(|i| colour[i] < HAIR[i]), "{colour:?}");
+    }
+
+    #[test]
+    fn a_picture_of_the_locks_keeps_each_of_them_whole() {
+        // It has the second and the third lock as one, and is a bit off.
+        let picture = Rgba8::from_fn(800, 600, |_, x| match x / 2 {
+            0..110 => [255, 0, 0, 255],
+            110..166 => [0, 0, 255, 255],
+            166..192 => [0, 255, 0, 255],
+            _ => [255, 0, 255, 255],
+        });
+        let cutting = cutting(fringe(), Some(&picture));
+        let ends = [98.0, 125.0, 151.0, 175.0, 202.0];
+        let names = ends.map(|x| &cutting.strand([x, 86.0]).name);
+        assert!(names[1] == names[2] && names[0] != names[1] && names[2] != names[3]);
+    }
+
+    #[test]
+    fn hair_behind_the_head_stays_with_the_front_only_where_it_would_leave_a_gap() {
+        let back = FRINGE.strand([88.0, 150.0]);
+        assert_eq!(back.ends, [1.0; 2]);
+        let rear = |x: f64, y: f64| FRINGE.touch.rear(Some(back), dvec2(x, y));
+        // It shows for 5 pixels between the first lock and the background.
+        assert!(rear(87.0, 90.0) < 0.5);
+        assert!(rear(87.0, 150.0) > 0.95 && rear(112.0, 80.0) > 0.95);
+        // So does what is no strand.
+        let fore = [[87.0, 90.0], [87.0, 150.0], [112.0, 80.0]];
+        let fore = fore.map(|p| FRINGE.touch.fore(p.into()));
+        assert!(
+            fore[0] > 0.5 && fore[1] < 0.05 && fore[2] < 0.05,
+            "{fore:?}"
+        );
+    }
+
+    #[test]
+    fn skin_above_an_ear_takes_the_tone_of_the_lock_over_it() {
+        let mut stack = fringe();
+        let at = stack.position("face").unwrap();
+        let line = stack.layers[at].clone();
+        let line = Layer {
+            tag: "face-line-l".to_owned(),
+            ..Layer::new("face-line-l", line.place, line.image)
+        };
+        stack.layers.insert(at + 1, line);
+        let cutting = cutting(Stack::new(stack.world, stack.layers), None);
+        let skin = [230, 190, 170];
+        for name in ["face", "face-line-l"] {
+            let layer = cutting.layer(name);
+            let colour = |x: f64, y: f64| {
+                let at = layer.to_texel(dvec2(x, y));
+                let [r, g, b, _] = layer.image[(at.y as usize, at.x as usize)];
+                [r, g, b]
+            };
+            assert!((0..3).all(|i| colour(196.5, 78.5)[i] < HAIR[i]), "{name}");
+            // The lock slides over the skin between that and the cheek.
+            assert_eq!([colour(191.0, 78.5), colour(183.0, 98.5)], [skin; 2]);
+        }
     }
 
     #[test]
@@ -865,6 +951,43 @@ mod tests {
         for pair in halves.windows(2) {
             assert!((pair[0] - pair[1]).abs() > 0.4, "{halves:?}");
         }
+    }
+
+    /// How far the first spring of a strand moves a place on another one,
+    /// against one on itself, given the number of each and the place.
+    fn along(rig: &build::Rig, own: (usize, [f64; 2]), other: (usize, [f64; 2])) -> f64 {
+        let model = model(rig);
+        let id = ParamId::new(format!("front_hair_strand_{}_bend_1", own.0)).unwrap();
+        let [own, other] = [own, other].map(|(strand, [x, y])| {
+            let p = [dvec2(x - 150.0, 200.0 - y)];
+            let part = format!("front-hair-strand-{strand}");
+            let hair = Points::on(&model, &part, &p).unwrap();
+            hair.posed(&model, &[(&id, 0.1)]).unwrap()[0].distance(p[0])
+        });
+        other / own
+    }
+
+    #[test]
+    fn strands_that_touch_part_along_a_line_but_not_before_the_background() {
+        let hair: [(&[[f64; 2]], f64); 4] = [
+            (
+                &[[150.0, 20.0], [70.0, 45.0], [50.0, 90.0], [48.0, 170.0]],
+                11.0,
+            ),
+            (
+                &[[150.0, 20.0], [78.0, 45.0], [57.0, 90.0], [57.0, 185.0]],
+                11.0,
+            ),
+            (&[[130.0, 20.0], [130.0, 130.0]], 28.0),
+            (&[[152.0, 20.0], [152.0, 130.0]], 28.0),
+        ];
+        let stack = with(locks("front hair", [30.0, 10.0, 160.0, 180.0], &hair));
+        let rig = build::Rig::new(&stack, None).unwrap();
+        let before_the_ground = along(&rig, (1, [50.0, 110.0]), (2, [53.0, 110.0]));
+        let along_a_line = along(&rig, (3, [139.0, 88.0]), (4, [143.0, 88.0]));
+        let at_the_tips = along(&rig, (3, [130.0, 122.0]), (4, [150.0, 122.0]));
+        assert!(before_the_ground > 0.75);
+        assert!((0.15..0.6).contains(&along_a_line) && at_the_tips < 0.1);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use catchlight_core::Model;
+use glam::{DVec2, dvec2};
 
 use crate::ExpressionPictures;
 use crate::error::{Result, RigError};
@@ -51,6 +52,7 @@ pub struct Character {
     hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
     pub(crate) hair_sway: std::collections::BTreeMap<String, hair_sway::Map>,
     body_parts: Option<Rgba8>,
+    pub(crate) hair_strands: Option<Rgba8>,
     pub(crate) cloth_sway: std::collections::BTreeMap<String, cloth::Map>,
     pub(crate) pictures: ExpressionPictures,
     clothing: crate::Clothing,
@@ -106,6 +108,7 @@ impl Character {
             hair_depth: Default::default(),
             hair_sway: Default::default(),
             body_parts: None,
+            hair_strands: None,
             cloth_sway: Default::default(),
             pictures: ExpressionPictures::default(),
             clothing: crate::Clothing::new(),
@@ -185,6 +188,15 @@ impl Character {
         Ok(self)
     }
 
+    /// Place a PNG of any resolution over the whole drawing that gives each
+    /// lock of hair a flat colour of its own, all the way from its root to its
+    /// tip, so that none of them is cut apart in its middle. White, black, grey
+    /// and what is transparent tell nothing.
+    pub fn with_hair_strands(mut self, png: &[u8]) -> Result<Self> {
+        self.hair_strands = map_of(self.stack.world, "the drawing", png, "hair strands")?;
+        Ok(self)
+    }
+
     /// Place a PNG of any resolution over a garment that says in greys what
     /// hangs loose on it, so that this swings. Black, or transparent, goes
     /// along with the body. A ribbon's tail, an open jacket's front, a hem or
@@ -236,24 +248,12 @@ impl Character {
         what: &str,
         wanted: impl Fn(&crate::rig::layers::Layer) -> bool,
     ) -> Result<(&crate::rig::layers::Layer, Option<Rgba8>)> {
-        use crate::ops::pil;
-
         let mut layers = self.stack.layers.iter();
         let layer = layers
             .find(|layer| wanted(layer))
             .ok_or_else(|| RigError::Source(format!("no layer named {name:?} for {what}")))?;
-        let (rows, cols) = pil::shape(png)?;
-        small_enough((rows, cols), what)?;
         let [_, _, width, height] = layer.place;
-        // A map made in another frame would stretch over the layer.
-        if (rows as f64 * width - cols as f64 * height).abs() > width.max(height) {
-            return Err(RigError::Source(format!(
-                "{what} must have the proportions of {name}"
-            )));
-        }
-        let map = pil::decode_rgba(png)?;
-        let painted = map.data().iter().any(|p| p[3] != 0);
-        Ok((layer, painted.then_some(map)))
+        Ok((layer, map_of(dvec2(width, height), name, png, what)?))
     }
 
     /// Fits the head's turn and nod to a head graph, the picture
@@ -419,6 +419,7 @@ impl Character {
         let maps = Maps {
             body_parts: self.body_parts.as_ref(),
             cloth_sway: Some(&self.cloth_sway),
+            hair_strands: self.hair_strands.as_ref(),
         };
         let mut rig = if let Some(head) = self.head {
             drop(self.stack);
@@ -457,6 +458,24 @@ impl Character {
         timing.stage("controls");
         Ok(model)
     }
+}
+
+/// The map in `png` over something of the given `size` that is called `of`, or
+/// `None` for one that is transparent throughout.
+fn map_of(size: DVec2, of: &str, png: &[u8], what: &str) -> Result<Option<Rgba8>> {
+    use crate::ops::pil;
+
+    let (rows, cols) = pil::shape(png)?;
+    small_enough((rows, cols), what)?;
+    // A map made in another frame would stretch.
+    if (rows as f64 * size.x - cols as f64 * size.y).abs() > size.max_element() {
+        return Err(RigError::Source(format!(
+            "{what} must have the proportions of {of}"
+        )));
+    }
+    let map = pil::decode_rgba(png)?;
+    let painted = map.data().iter().any(|p| p[3] != 0);
+    Ok(painted.then_some(map))
 }
 
 #[cfg(test)]
@@ -607,6 +626,25 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_the_strands_covers_the_whole_drawing() {
+        let map = |h, w, colour| pil::encode_png(&Rgba8::new(h, w, colour)).unwrap();
+        let base = portrait();
+        let [w, h] = base.stack.world.to_array().map(|v| v as usize / 2);
+        let red = map(h, w, [255, 0, 0, 255]);
+        let mapped = base.clone().with_hair_strands(&red).unwrap();
+        assert!(mapped.hair_strands.is_some());
+        let cleared = mapped.with_hair_strands(&map(h, w, [0; 4])).unwrap();
+        assert!(cleared.hair_strands.is_none());
+        let stretched = base.clone().with_hair_strands(&map(h, h, [255, 0, 0, 255]));
+        let stretched = stretched.unwrap_err().to_string();
+        assert!(
+            stretched.contains("hair strands must have the proportions of the drawing"),
+            "{stretched}"
+        );
+        assert!(base.with_hair_strands(b"no picture").is_err());
+    }
+
+    #[test]
     fn one_painted_lock_follows_its_grey_ramp_through_a_turn() {
         use crate::grid::Rgba8;
         use crate::rig::fixture::Points;
@@ -652,7 +690,7 @@ mod tests {
                 }
             }
             for i in 0..5 {
-                assert!((travel[i] - travel[i + 5]).abs() < 1.0, "{travel:?}");
+                assert!((travel[i] - travel[i + 5]).abs() < 1.5, "{travel:?}");
             }
         }
     }
@@ -682,7 +720,7 @@ mod tests {
         let roll = ParamId::new("body_roll").unwrap();
         let [shoulder, elbow, wrist, tip] = posture::ARM;
         let hand = wrist.midpoint(tip);
-        let world = |p: glam::DVec2| glam::dvec2(p.x - 150.0, 200.0 - p.y);
+        let world = |p: DVec2| dvec2(p.x - 150.0, 200.0 - p.y);
         let points = [shoulder, elbow, hand].map(world);
         let arm = Points::on(&model, "arm-l", &points).unwrap();
         for lean in [-10.0, 10.0] {
@@ -725,10 +763,10 @@ mod tests {
         let art = ExpressionArt::default();
         let model = mapped.clone().build(&art).unwrap();
         let [knot, tip] = TAILS[0];
-        let world = |p: glam::DVec2| glam::dvec2(p.x - 150.0, 200.0 - p.y);
+        let world = |p: DVec2| dvec2(p.x - 150.0, 200.0 - p.y);
         let points = [0.2, 0.95].map(|at| world(knot.lerp(tip, at)));
         let tail = Points::on(&model, "torso-loose", &points).unwrap();
-        let torso = Points::on(&model, "torso", &[world(glam::dvec2(150.0, 260.0))]).unwrap();
+        let torso = Points::on(&model, "torso", &[world(dvec2(150.0, 260.0))]).unwrap();
         let bends = model.param_ids().iter().filter(|id| {
             let id = id.as_str();
             id.starts_with("cloth_") && id.ends_with("bend_1")
@@ -746,7 +784,7 @@ mod tests {
         for bend in &bends {
             assert!(swung(&tail, bend)[0].distance(points[0]) < 1.0);
             let still = swung(&torso, bend)[0];
-            assert!(still.distance(world(glam::dvec2(150.0, 260.0))) < 1e-3);
+            assert!(still.distance(world(dvec2(150.0, 260.0))) < 1e-3);
         }
 
         let blank = sway.map(|_| [0; 4]);

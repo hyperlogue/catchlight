@@ -580,6 +580,26 @@ impl Draft {
         (self.locks[at] != 0 && self.drawn[at] > 0.5).then(|| (self.locks[at], self.rgb[at]))
     }
 
+    /// The way the hair runs at a place on the canvas, either way along it.
+    pub fn flow_at(&self, p: DVec2) -> DVec2 {
+        self.cell(p).map_or(DVec2::ZERO, |at| self.flow[at])
+    }
+
+    /// The strongest line drawn within `reach` face widths of a place on the
+    /// canvas.
+    pub fn line_near(&self, p: DVec2, reach: f64) -> f32 {
+        let Some((y, x)) = self.cell(p) else {
+            return 0.0;
+        };
+        let (by, (h, w)) = ((reach * self.face).ceil() as usize, self.line.shape());
+        let rows = y.saturating_sub(by)..(y + by + 1).min(h);
+        let cells = rows.flat_map(|y| {
+            let columns = x.saturating_sub(by)..(x + by + 1).min(w);
+            columns.map(move |x| (y, x))
+        });
+        cells.map(|at| self.line[at]).fold(0.0, f32::max)
+    }
+
     fn cells(&self, area: f64) -> f64 {
         area * self.face * self.face
     }

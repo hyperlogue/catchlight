@@ -1,0 +1,402 @@
+//! Strands that touch take each other along, so that they part at their tips
+//! and not in the middle of the hair.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use glam::{DVec2, dvec2};
+
+use super::Strand;
+use super::sway::{Share, Swing, Tilt};
+use super::view::{BLEND, CELLS, View, cell};
+use crate::grid::{Gray, Grid, Mask, Window};
+use crate::ops::cv::{self, Border};
+use crate::ops::math::{smoothstep, smoothstep_f32};
+use crate::ops::{filter::Edge, par, sample};
+use crate::rig::layers::STRAND;
+use crate::rig::tree::Deform;
+
+/// The least that is worth a binding: the share of a place, and how far it
+/// moves in face widths.
+const SHARE: f64 = 0.03;
+const MOVES: f64 = 0.0015;
+/// Hair is stiff along itself. What moves a place on a strand is the mean over
+/// this far up and down from there, in this many steps each way.
+const STIFF: f64 = 0.3;
+const STEPS: i32 = 5;
+/// How far beside its own hair a strand still goes by what lies there.
+const BESIDE: f64 = 0.03;
+/// How far from its root on hair of another layer fully takes a strand along.
+const ROOT: f64 = 0.3;
+
+#[derive(Debug)]
+struct Near {
+    name: String,
+    /// The layer it was cut from.
+    layer: String,
+    swing: Arc<Swing>,
+    window: Window,
+    /// How much of each place in `window` it is.
+    share: Gray,
+    /// The nearest place there where it shows, if it does.
+    shows: Option<Grid<(usize, usize)>>,
+}
+
+/// The strands that swing, and where each of them is.
+#[derive(Debug)]
+pub struct Touch {
+    origin: DVec2,
+    step: f64,
+    face: f64,
+    strands: Vec<Near>,
+    /// How much of each place is strands of each layer, also those that rest.
+    layers: BTreeMap<String, Gray>,
+    /// How far the strands around it part.
+    parted: Gray,
+    /// How far it turns with the hair behind the head, and how far hair that
+    /// does so goes with the hair in front beside it.
+    rear: Gray,
+    fore: Gray,
+}
+
+/// The name of the layer that a strand was cut from.
+fn source(strand: &Strand) -> &str {
+    let name = strand.name.split_once(STRAND);
+    name.map_or(&strand.name, |(layer, _)| layer)
+}
+
+impl Touch {
+    pub fn of(view: &View, strands: &[Strand], face: f64) -> Self {
+        let sigma = BLEND * CELLS;
+        let blur = |of: &Mask| cv::gaussian_blur(&of.to_gray(), sigma, Border::Reflect101);
+        let numbers: Vec<_> = (0..strands.len()).collect();
+        let near = par::map(&numbers, |&i| {
+            let strand = &strands[i];
+            let swing = Arc::clone(strand.swing.as_ref()?);
+            let own = view.owner.map(|&owner| owner == Some(i));
+            // One that nothing shows of still moves.
+            let window = own.bounds().unwrap_or(Window {
+                y0: 0,
+                y1: 1,
+                x0: 0,
+                x1: 1,
+            });
+            let window = window.grown((3.0 * sigma) as usize, own.shape());
+            let own = own.crop(window);
+            Some(Near {
+                name: strand.name.clone(),
+                layer: source(strand).to_owned(),
+                swing,
+                window,
+                share: blur(&own),
+                shows: own.any().then(|| sample::nearest(&own.not()).1),
+            })
+        });
+        let mut layers = BTreeMap::new();
+        for layer in strands.iter().map(source) {
+            layers.entry(layer.to_owned()).or_insert_with(|| {
+                let own = |i: usize| source(&strands[i]) == layer;
+                blur(&view.owner.map(|owner| owner.is_some_and(own)))
+            });
+        }
+        let fore = blur(&view.bare).zip(&view.rear, |&bare, &rear| {
+            smoothstep_f32(2.0 * bare) * smoothstep_f32(2.0 * (1.0 - rear))
+        });
+        Self {
+            origin: view.origin,
+            step: view.step,
+            face,
+            strands: near.into_iter().flatten().collect(),
+            layers,
+            parted: view.parted.clone(),
+            rear: view.rear.clone(),
+            fore,
+        }
+    }
+
+    fn at(&self, of: &Gray, p: DVec2) -> f64 {
+        let at = cell(p, self.origin, self.step);
+        sample::at(of, at.y, at.x, Edge::Nearest)
+    }
+
+    fn named(&self, name: &str) -> Option<usize> {
+        self.strands.iter().position(|near| near.name == name)
+    }
+
+    /// How far hair behind the head stays with the hair in front of it at `p`,
+    /// where it would lay the background open.
+    pub fn fore(&self, p: DVec2) -> f64 {
+        self.at(&self.fore, p)
+    }
+
+    /// How far `p` of a strand, or of the sheet behind them all, turns with the
+    /// hair behind the head.
+    pub fn rear(&self, strand: Option<&Strand>, p: DVec2) -> f64 {
+        let Some(strand) = strand else {
+            return self.at(&self.rear, p);
+        };
+        let fore = self.named(&strand.name).map_or_else(
+            || self.fore(p),
+            |i| {
+                let spots = self.along(&self.strands[i], p).into_iter();
+                spots.map(|(q, weight)| weight * self.fore(q)).sum()
+            },
+        );
+        strand.rear(p) * (1.0 - fore)
+    }
+
+    /// The places on `near` that tell what moves `p` on it, and how much each
+    /// of them counts.
+    fn along(&self, near: &Near, p: DVec2) -> Vec<(DVec2, f64)> {
+        let Some(shows) = &near.shows else {
+            return Vec::new();
+        };
+        let beside = near.swing.line.beside(p);
+        let steps = (1 - STEPS..STEPS).map(|step| f64::from(step) / f64::from(STEPS));
+        let spots = steps.map(|far| {
+            let q = beside(far * STIFF * self.face);
+            (self.shown(near, shows, q), (1.0 - far * far).powi(2))
+        });
+        let mut spots: Vec<_> = spots.collect();
+        let all: f64 = spots.iter().map(|(_, weight)| weight).sum();
+        spots.iter_mut().for_each(|(_, weight)| *weight /= all);
+        spots
+    }
+
+    /// The place nearest to `p` on the hair that shows of `near`, or a little
+    /// beside it.
+    fn shown(&self, near: &Near, shows: &Grid<(usize, usize)>, p: DVec2) -> DVec2 {
+        let corner = dvec2(near.window.x0 as f64, near.window.y0 as f64);
+        let last = dvec2(shows.w() as f64, shows.h() as f64) - 1.0;
+        let at = (cell(p, self.origin, self.step) - corner).round();
+        let at = at.clamp(DVec2::ZERO, last);
+        let at = (at.y as usize, at.x as usize);
+        let (y, x) = shows[at];
+        if (y, x) == at {
+            return p;
+        }
+        let q = self.origin + (corner + dvec2(x as f64, y as f64) + 0.5) * self.step;
+        q + (p - q).clamp_length_max(BESIDE * self.face)
+    }
+
+    /// How much of the place `p` a strand is.
+    fn share(&self, near: &Near, p: DVec2) -> f64 {
+        let Near { window, share, .. } = near;
+        let corner = dvec2(window.x0 as f64, window.y0 as f64);
+        let last = dvec2(self.parted.w() as f64, self.parted.h() as f64) - 1.0;
+        let at = cell(p, self.origin, self.step).clamp(DVec2::ZERO, last) - corner;
+        let size = dvec2(share.w() as f64, share.h() as f64);
+        if at.cmpgt(DVec2::NEG_ONE).all() && at.cmplt(size).all() {
+            sample::at(share, at.y, at.x, Edge::Nearest)
+        } else {
+            0.0
+        }
+    }
+
+    /// How much of the motion of each strand `p` has that lies on the strand
+    /// `on`, or on the sheet behind them all.
+    fn shares(&self, on: Option<usize>, p: DVec2) -> Vec<f64> {
+        let Some(on) = on else {
+            return self
+                .strands
+                .iter()
+                .map(|near| self.share(near, p))
+                .collect();
+        };
+        let own = &self.strands[on];
+        // Where it grows from hair that rests, nothing pulls it off that.
+        let free = smoothstep(own.swing.line.along(p) / (ROOT * self.face));
+        let gives = |layer: &str| if layer == own.layer { 1.0 } else { free };
+        let mut shares = vec![0.0; self.strands.len()];
+        let mut left = 1.0;
+        for (q, weight) in self.along(own, p) {
+            let layers = self.layers.iter();
+            let layers = layers.map(|(layer, share)| (gives(layer), self.at(share, q)));
+            let (held, all) = layers.fold((0.0, 0.0), |(held, all), (gives, share)| {
+                (held + gives * share, all + share)
+            });
+            let drag = weight * (1.0 - self.at(&self.parted, q)) / all.max(0.05);
+            for (share, near) in shares.iter_mut().zip(&self.strands) {
+                *share += drag * gives(&near.layer) * self.share(near, q);
+            }
+            left -= drag * (held - self.share(own, q)).max(0.0);
+        }
+        shares[on] = left;
+        shares
+    }
+
+    /// What moves `points` of the strand called `name` with it and with those
+    /// around it, or those of the sheet behind them all. `sway` tells how far
+    /// each place of a layer swings.
+    pub fn deforms<'a>(
+        self: &Arc<Self>,
+        name: Option<&str>,
+        tilts: &[Tilt<'a>],
+        sway: impl Fn(&str) -> Option<Share<'a>>,
+        points: &[DVec2],
+    ) -> Vec<Deform<'a>> {
+        let on = name.and_then(|name| self.named(name));
+        let key = |p: DVec2| p.to_array().map(f64::to_bits);
+        let shares = points.iter().map(|&p| (key(p), self.shares(on, p)));
+        let shares: Arc<HashMap<_, _>> = Arc::new(shares.collect());
+        let mut found = BTreeMap::<String, Vec<Deform<'a>>>::new();
+        for (i, near) in self.strands.iter().enumerate() {
+            let own = on == Some(i);
+            if !own && shares.values().all(|shares| shares[i] < SHARE) {
+                continue;
+            }
+            let (touch, shares, sway) = (Arc::clone(self), Arc::clone(&shares), sway(&near.layer));
+            let share: Share<'a> = Arc::new(move |p| {
+                let known = shares.get(&key(p)).map(|shares| shares[i]);
+                let share = known.unwrap_or_else(|| touch.shares(on, p)[i]);
+                share * sway.as_ref().map_or(1.0, |sway| sway(p))
+            });
+            for deform in near.swing.deforms(tilts, Some(&share)) {
+                let param = &deform.axes[0].param;
+                let far = [param.min, param.max].map(|end| {
+                    let moved = (deform.field)(points, &[end]).into_iter().zip(points);
+                    moved.fold(0.0, |far, (q, p)| p.distance(q).max(far))
+                });
+                if own || far[0].max(far[1]) > MOVES * self.face {
+                    let id = param.id.to_string();
+                    found.entry(id).or_default().push(deform);
+                }
+            }
+        }
+        found.into_values().map(together).collect()
+    }
+}
+
+/// One deform that does what all of `deforms` do, which follow one parameter.
+fn together(mut deforms: Vec<Deform<'_>>) -> Deform<'_> {
+    if deforms.len() == 1 {
+        return deforms.swap_remove(0);
+    }
+    let axes = deforms[0].axes.clone();
+    Deform::new(axes, move |points, v| {
+        let mut out = points.to_vec();
+        for deform in &deforms {
+            let moved = (deform.field)(points, v).into_iter().zip(points);
+            for (out, (q, p)) in out.iter_mut().zip(moved) {
+                *out += q - p;
+            }
+        }
+        out
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ribbon::Line;
+    use super::super::sway::Feel;
+    use super::*;
+
+    /// A strand on a face 100 pixels wide that hangs straight down.
+    fn hanging(name: &str, root: DVec2, length: f64) -> Strand {
+        let line = Line::new(&[root, root + DVec2::Y * length]);
+        let swing = Swing {
+            key: name.replace(' ', "_"),
+            number: 1,
+            line: Arc::new(line.clone()),
+            face: 100.0,
+            outward: DVec2::X,
+            rests: 0.0,
+            tucked: false,
+            trunk: None,
+            caught: None,
+            feel: Feel::HAIR,
+            sheet: false,
+        };
+        Strand {
+            name: name.to_owned(),
+            parts: Vec::new(),
+            line,
+            ends: [0.0; 2],
+            swing: Some(Arc::new(swing)),
+        }
+    }
+
+    /// `strands` with nothing drawn between them, each where `owner` says.
+    fn touching(strands: &[Strand], owner: impl Fn(usize, usize) -> Option<usize>) -> Arc<Touch> {
+        let (h, w) = (200, 120);
+        let view = View {
+            origin: DVec2::ZERO,
+            step: 1.0,
+            found: Grid::new(h, w, None),
+            nearest: Grid::from_fn(h, w, |y, x| (y, x)),
+            owner: Grid::from_fn(h, w, owner),
+            own: Grid::new(h, w, 1.0),
+            other: Grid::new(h, w, 0.0),
+            inside: Grid::new(h, w, 50.0),
+            rear: Grid::new(h, w, 0.0),
+            bare: Grid::new(h, w, false),
+            parted: Grid::new(h, w, 0.0),
+        };
+        Arc::new(Touch::of(&view, strands, 100.0))
+    }
+
+    #[test]
+    fn a_strand_bends_evenly_past_the_tip_of_a_shorter_one() {
+        let strands = [
+            hanging("hair strand 1", dvec2(50.0, 0.0), 200.0),
+            hanging("hair strand 2", dvec2(70.0, 0.0), 100.0),
+        ];
+        let touch = touching(&strands, |y, x| match x {
+            60.. if y < 100 => Some(1),
+            _ => Some(0),
+        });
+        let taken = [40, 80, 90, 100, 110, 120, 160].map(|y| {
+            let shares = touch.shares(Some(0), dvec2(58.0, f64::from(y)));
+            assert!((shares[0] + shares[1] - 1.0).abs() < 0.01);
+            shares[1]
+        });
+        assert!(taken[0] > 0.3 && taken[6] < 0.02, "{taken:?}");
+        let steps = taken[1..6].windows(2);
+        assert!(steps.clone().all(|pair| pair[0] > pair[1]), "{taken:?}");
+        assert!(
+            steps.clone().all(|pair| pair[0] - pair[1] < 0.12),
+            "{taken:?}"
+        );
+    }
+
+    #[test]
+    fn what_a_mesh_has_beside_its_strand_goes_with_that() {
+        let strands = [
+            hanging("hair strand 1", dvec2(10.0, 0.0), 200.0),
+            hanging("hair strand 2", dvec2(60.0, 0.0), 200.0),
+        ];
+        let touch = touching(&strands, |_, x| Some(usize::from(x >= 20)));
+        for (own, p) in [(0, [-20.0, 100.0]), (0, [50.0, 100.0]), (1, [140.0, 100.0])] {
+            let shares = touch.shares(Some(own), p.into());
+            assert!(shares[own] > 0.3, "{p:?} {shares:?}");
+        }
+    }
+
+    #[test]
+    fn hair_of_another_layer_pulls_no_strand_off_its_root() {
+        let roots = [dvec2(50.0, 60.0), dvec2(70.0, 0.0)];
+        let pull = |other: &str, y: f64| {
+            let strands = [
+                hanging("back hair strand 1", roots[0], 140.0),
+                hanging(other, roots[1], 200.0),
+            ];
+            let touch = touching(&strands, |_, x| Some(usize::from(x >= 60)));
+            touch.shares(Some(0), dvec2(58.0, y))[1]
+        };
+        assert!(pull("back hair strand 2", 66.0) > 0.3);
+        assert!(pull("front hair strand 1", 66.0) < 0.1);
+        assert!(pull("front hair strand 1", 110.0) > 0.3);
+    }
+
+    #[test]
+    fn a_strand_that_nothing_shows_of_still_swings() {
+        let strands = [
+            hanging("hair strand 1", dvec2(50.0, 0.0), 100.0),
+            hanging("hair strand 2", dvec2(50.0, 0.0), 200.0),
+        ];
+        let touch = touching(&strands, |_, _| Some(1));
+        let points = [dvec2(50.0, 90.0)];
+        let moved = touch.deforms(Some("hair strand 1"), &[], |_| None, &points);
+        assert!(moved.len() >= 3);
+    }
+}

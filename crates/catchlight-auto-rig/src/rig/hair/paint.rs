@@ -44,6 +44,9 @@ const SCRAP: f64 = 0.004;
 const TEMPLE: f64 = 0.72;
 /// How far hair slides over the skin of a temple.
 const SLIP: f64 = 0.10;
+/// Where across a strip of skin no wider hair painted on it begins and is
+/// whole.
+const SHADED: [f64; 2] = [0.4, 0.9];
 /// How fast what goes on beside it widens, beneath other hair and behind skin
 /// or clothes.
 const WIDENS: [f64; 2] = [0.35, 0.7];
@@ -235,11 +238,12 @@ impl<'a> Painter<'a> {
         let draft = self.draft;
         let (h, w) = draft.locks.shape();
         let places = Grid::par_from_fn(h, w, |y, x| head.at(draft.middle((y, x))));
+        let ears = stack.layers.iter().filter(|l| l.tag.starts_with("ears"));
+        let ears = super::sheet::opacity(ears, draft.origin, draft.step, (h, w));
         let mut on = Mask::new(h, w, false);
+        let mut above = Mask::new(h, w, false);
         for side in [-1.0, 1.0] {
-            let ears = stack.layers.iter().filter(|l| l.tag.starts_with("ears"));
-            let ear = super::sheet::opacity(ears, draft.origin, draft.step, (h, w));
-            let ear = ear.zip(&places, |&a, p| if p.x * side > 0.0 { a } else { 0.0 });
+            let ear = ears.zip(&places, |&a, p| if p.x * side > 0.0 { a } else { 0.0 });
             let shown: Vec<_> = ear.map(|&a| a > 0.5).points();
             if (shown.len() as f64) < 0.004 * draft.face * draft.face {
                 continue;
@@ -251,18 +255,33 @@ impl<'a> Painter<'a> {
             let inner = inner.fold(f64::INFINITY, f64::min);
             for (y, x, on) in on.cells_mut() {
                 let (at, p) = ((y, x), places[(y, x)]);
+                above[at] |= p.x * side > 0.0 && p.y < top;
                 let hair = draft.locks[at] != 0 && draft.level[at] == TOP && draft.alpha[at] > 0.97;
                 let near = p.y < top + 0.10 && p.y > top - 0.90;
                 let near = near && p.x * side > (inner - 0.20).max(TEMPLE);
                 *on |= near && (hair || ear[at] > 0.97);
             }
         }
-        // None of it may come out on bare skin as the hair turns away.
-        let bare = draft
-            .skin
-            .zip(&draft.drawn, |&skin, &hair| skin > 0.5 && hair < 0.5);
-        let on = on.and_not(&grown(&bare, (SLIP * draft.face) as usize));
-        let on = opened(&on, (0.03 * draft.face) as usize);
+        // None of it may come out on a bare cheek as the hair turns away. On a
+        // strip too narrow for that above the ear, which itself comes out as the
+        // head turns the other way, it fades toward the cheek like a shadow.
+        let cheek = draft.skin.zip(&ears, |&skin, &ear| skin > 0.5 && ear < 0.5);
+        let bare = cheek.zip(&draft.drawn, |&cheek, &hair| cheek && hair < 0.5);
+        let (bare, beyond) = par::join(|| far_from(&bare), || far_from(&cheek.map(|on| !on)));
+        let slip = SLIP * draft.face;
+        let shade = Grid::par_from_fn(h, w, |y, x| {
+            let (bare, all) = (bare[(y, x)], bare[(y, x)] + beyond[(y, x)]);
+            let wide = if above[(y, x)] {
+                (2.0 * (all / slip - 1.0)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let across = SHADED.map(|at| at * all.min(slip));
+            let [from, to] = across.map(|at| at + (slip - at) * wide);
+            smoothstep((bare - from) / (to - from).max(1e-6))
+        });
+        let on = on.and_not(&shade.map(|&shade| shade <= 0.0));
+        let on = opened(&on, (0.01 * draft.face) as usize);
         let window = around(&on, 0.05 * draft.face + 3.0)?;
         let on = on.crop(window);
         let (locks, drawn) = (draft.locks.crop(window), draft.drawn.crop(window));
@@ -274,10 +293,13 @@ impl<'a> Painter<'a> {
         let plain = morph::erode(&plain, &morph::square(3), 1).to_gray();
         let tone = sample::spread(&draft.rgb.crop(window), &plain);
         let soft = 0.02 * draft.face;
+        let shade = shade.crop(window);
         self.render(&Paint {
             window,
             keep: Gray::new(on.h(), on.w(), 0.0),
-            add: sample::inset(&on).map(|&deep| smoothstep(deep / soft) as f32),
+            add: sample::inset(&on).zip(&shade, |&deep, &shade| {
+                (smoothstep(deep / soft) * shade) as f32
+            }),
             fill: tone.map(|rgb| rgb.map(|v| 0.86 * v)),
             mix: Gray::new(on.h(), on.w(), 1.0),
         })

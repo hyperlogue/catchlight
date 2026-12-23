@@ -46,8 +46,19 @@ inferred depth.
 
 The rig cuts each layer of hair into the part that rests on the skull and the
 strands that hang from it, and paints what they hide of each other. Every
-strand swings by springs of its own. The pieces are named after their layer,
-such as `front hair strand 2`, and hang on nodes under `motion/`.
+strand swings by springs of its own. Strands that touch take each other along
+and part only at a gap or a drawn line, or not at all where that would show
+the background. The pieces are named after their layer, such as `front hair
+strand 2`, and hang on nodes under `motion/`.
+
+The strands are found from the drawn lines and the free tips. Where one still
+breaks in its middle, set `hair_strands`, beside `layers` in `layers.json`, to
+the key of a PNG that shows which hair belongs together, or call
+`Character::with_hair_strands`. The map covers the whole drawing, may have any
+resolution, and gives each lock a flat colour of its own from its root to its
+tip. White, black, gray and transparent tell nothing. The rig joins what it
+parted within one colour. It never cuts along the borders of the map, so they
+may lie a few pixels off.
 
 To hold hair to the head, set `hair_sway` on a hair layer in `layers.json` to
 the key of a grayscale RGBA PNG, or call `Character::with_hair_sway`. The map
@@ -104,7 +115,7 @@ pixels (left, top, width, height), and optional `tag`, `opacity`, `blend` and
 `masks` naming other layers. A cleaned garment may supply `drawn`, the key of
 its original PNG with the same dimensions and alpha. A hair layer may supply
 `hair_depth` and `hair_sway`, the torso `body_parts`, and a garment
-`cloth_sway`, described above.
+`cloth_sway`, and the manifest itself `hair_strands`, described above.
 
 Name the pieces from this list, where `*` is `l` or `r`, the character's own
 left or right:

@@ -180,8 +180,7 @@ pub struct Rig {
     pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
     pub(crate) hair_sway: BTreeMap<String, super::hair_sway::Map>,
     pub(crate) strands: Vec<hair::Strand>,
-    /// The sheet behind the strands.
-    pub(crate) fill: Option<Arc<hair::Fill>>,
+    touch: Option<Arc<hair::Touch>>,
     contact: hair::Contact,
     /// The row below which the back hair lies against the body, in the
     /// head's frame.
@@ -196,6 +195,7 @@ pub struct Rig {
 pub(crate) struct Maps<'a> {
     pub body_parts: Option<&'a Rgba8>,
     pub cloth_sway: Option<&'a BTreeMap<String, cloth::Map>>,
+    pub hair_strands: Option<&'a Rgba8>,
 }
 
 impl Rig {
@@ -260,9 +260,9 @@ impl Rig {
         let mut stack = stack;
         let hair::Cutting {
             strands,
-            fill,
+            touch,
             contact,
-        } = hair::cut(&mut stack, &anchors);
+        } = hair::cut(&mut stack, &anchors, maps.hair_strands);
         if let Some(posture) = &posture {
             posture.cut(&mut stack);
         }
@@ -285,7 +285,7 @@ impl Rig {
                 .collect(),
             hair_rest,
             strands,
-            fill,
+            touch,
             contact,
             stack,
             anchors,
@@ -1660,7 +1660,8 @@ impl<'a> Builder<'a> {
         par::map(&layers, |&(layer, piece)| {
             let strands = &mut self.rig.strands.iter();
             let strand = strands.find(|strand| strand.parts.contains(&layer.name));
-            let fill = self.rig.fill.as_ref().filter(|_| layer.name == hair::FILL);
+            let fill = layer.name == hair::FILL;
+            let touch = self.rig.touch.as_ref();
             let follow = |piece| {
                 let gap = gap.filter(|_| piece == HairPiece::Front);
                 self.hair_follow(piece, move |p| {
@@ -1672,24 +1673,26 @@ impl<'a> Builder<'a> {
             } else {
                 (HairPiece::Front, piece)
             };
-            let mut turn = match (strand, fill) {
-                (None, None) => follow(piece),
-                (Some(strand), _) if strand.ends == [0.0; 2] => follow(fore),
-                (Some(strand), _) if strand.ends == [1.0; 2] => follow(rear),
-                (Some(strand), _) => {
-                    let strand = strand.clone();
-                    mixed(follow(fore), follow(rear), move |p| strand.rear(p))
+            let behind = fill || strand.is_some_and(|strand| strand.ends != [0.0; 2]);
+            let uncut = strand.is_none() && !fill && !piece.front();
+            let mut turn = match touch.filter(|_| behind || uncut) {
+                Some(touch) => {
+                    let (touch, strand) = (Arc::clone(touch), strand.cloned());
+                    mixed(follow(fore), follow(rear), move |p| {
+                        if uncut {
+                            1.0 - touch.fore(p)
+                        } else {
+                            touch.rear(strand.as_ref(), p)
+                        }
+                    })
                 }
-                (None, Some(fill)) => {
-                    let fill = Arc::clone(fill);
-                    mixed(follow(fore), follow(rear), move |p| fill.rear(p))
-                }
+                None => follow(if strand.is_some() { fore } else { piece }),
             };
             if let Some(map) = self.rig.hair_depth.get(layer.source()) {
                 turn = self.at_depth(map, turn);
             }
             let hangs_behind = strand.is_some_and(|strand| strand.ends[0] == 1.0);
-            if piece.front() && fill.is_none() && !hangs_behind {
+            if piece.front() && !fill && !hangs_behind {
                 turn = self.on_cheek(turn);
             }
             let cells = layer.place[2].max(layer.place[3]) / (HAIR_CELL * self.a.face.w());
@@ -1699,13 +1702,11 @@ impl<'a> Builder<'a> {
                 let held = self.rig.hair_sway.get(layer);
                 held.map(|map| Arc::new(|p| map.share(p)) as hair::Share<'a>)
             };
-            let swings = if let Some(fill) = fill {
-                fill.deforms(&tilts, sway, &mesh.verts)
-            } else {
-                let swing = strand.and_then(|strand| strand.swing.as_ref());
-                let share = sway(layer.source());
-                swing.map_or_else(Vec::new, |swing| swing.deforms(&tilts, share.as_ref()))
-            };
+            let hangs = fill || strand.is_some_and(|strand| strand.swing.is_some());
+            let swings = touch.filter(|_| hangs).map_or_else(Vec::new, |touch| {
+                let name = strand.map(|strand| strand.name.as_str());
+                touch.deforms(name, &tilts, sway, &mesh.verts)
+            });
             let mut part = Part::new(layer, mesh);
             part.deforms.push(turn);
             part.deforms.extend(swings);
