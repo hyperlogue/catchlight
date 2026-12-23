@@ -216,7 +216,8 @@ codegen-units = 1
 
 # Size optimization slows model loading and saving and texture decoding. Keep
 # the animation core, the CBOR reader, the inflater and deflater of models and
-# PNGs, and the WebP decoder optimized for throughput.
+# PNGs, and the WebP decoder optimized for throughput. `image` is among them
+# because the decoders are generic over their reader, so they compile inside it.
 [profile.wasm-release.package.catchlight-core]
 opt-level = 3
 
@@ -227,6 +228,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.wasm-release.package.miniz_oxide]
+opt-level = 3
+
+[profile.wasm-release.package.image]
 opt-level = 3
 
 [profile.wasm-release.package.image-webp]
