@@ -7,6 +7,7 @@ use glam::DVec2;
 
 use super::draft::Draft;
 use super::line_lengths;
+use super::ribbon::Line;
 use super::stacking::Hang;
 
 /// The layer of a lock and its name there.
@@ -14,6 +15,8 @@ pub type Lock = (usize, u32);
 
 /// How far past the end of a strand its next part may begin.
 const GAP: usize = 8;
+/// How far down a strand its tip begins.
+const TIP: f64 = 0.75;
 
 #[derive(Debug, Default)]
 pub struct Ties {
@@ -39,6 +42,11 @@ impl Ties {
             ties.trunks.extend(own(hang.trunk).map(|by| (lock, by)));
             ties.catches.extend(own(hang.caught).map(|by| (lock, by)));
         }
+        let guide = |(layer, name): Lock| hangs[layer].get(&name).map(|hang| &*hang.guide);
+        ties.trunks.retain(|&lock, &mut by| {
+            let guides = guide(lock).zip(guide(by));
+            !guides.is_some_and(|(own, over)| from_tip(own, over))
+        });
         let still = |(layer, name): Lock| hangs[layer].get(&name).is_none_or(|hang| hang.still);
         for (lock, hang) in locks() {
             if hang.still || ties.trunks.contains_key(&lock) {
@@ -99,6 +107,13 @@ impl Ties {
     }
 }
 
+/// Whether a strand along `own` comes out from under the tip of the shorter
+/// one along `over`. It is held on the head there, not by that tip.
+fn from_tip(own: &[DVec2], over: &[DVec2]) -> bool {
+    let [line, short] = [own, over].map(Line::new);
+    line.length() > short.length() && short.along(own[0]) > TIP * short.length()
+}
+
 /// The other layer in which the hair that ends at `p` goes on along `way`, and
 /// the lock there unless it is hair that rests.
 fn goes_on(
@@ -130,4 +145,20 @@ fn goes_on(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::dvec2;
+
+    use super::*;
+
+    #[test]
+    fn a_long_strand_does_not_hang_from_the_tip_of_a_short_one() {
+        let bang = [dvec2(0.0, 0.0), dvec2(10.0, 50.0)];
+        let below = |from: f64, to: f64| [dvec2(from / 5.0, from), dvec2(20.0, to)];
+        assert!(from_tip(&below(45.0, 200.0), &bang));
+        assert!(!from_tip(&below(20.0, 200.0), &bang));
+        assert!(!from_tip(&below(45.0, 70.0), &bang));
+    }
 }

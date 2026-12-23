@@ -578,8 +578,9 @@ impl Maps {
         // A small island would show by itself, as whatever hides it moves.
         let left = kept.zip(added, |&kept, &added| kept.max(added) > 0.02);
         let left = left.zip(&self.back, |&left, &back| left && back);
-        let islands = label(&left, true);
-        let areas = islands.areas();
+        // In cells this coarse a thin strand falls apart into dots.
+        let islands = label(&dilate(&left, &square(3), 1), true);
+        let areas = islands.counts(&left);
         let shown = islands.counts(&locks);
         let small = islands.mask_where(|island| {
             (areas[island - 1] as f64) < ISLAND * CELLS * CELLS && shown[island - 1] == 0
@@ -998,6 +999,49 @@ mod tests {
         let hidden = Stack::new(hidden.world, hidden.layers);
         let a = frame::measure(&hidden).unwrap();
         assert_eq!(lies_below(&hidden, &a), Some(a.shoulder_y));
+    }
+
+    #[test]
+    fn a_thin_strand_along_a_sleeve_stays_whole() {
+        // Four texels a pixel, and thinner than a pixel.
+        let strand = |y: f64| 114.5 + 0.3 * (y - 108.0);
+        let hair = Rgba8::from_fn(800, 600, |y, x| {
+            let (x, y) = (x as f64 / 4.0, y as f64 / 4.0);
+            let within = y < 100.0 && x > 20.0 && x < 125.0;
+            if within || (x - strand(y)).abs() < 0.45 {
+                REAR
+            } else {
+                [0; 4]
+            }
+        });
+        let rear = Layer::new("back hair", [75.0, 20.0, 150.0, 200.0], hair);
+        let front = Layer::new(
+            "front hair",
+            [90.0, 35.0, 120.0, 20.0],
+            Rgba8::new(20, 120, LOCK),
+        );
+        let mut stack = portrait(rear, front);
+        for layer in &mut stack.layers {
+            if layer.tag == "topwear" {
+                *layer = Layer::new(
+                    "torso",
+                    [70.0, 125.0, 118.0, 200.0],
+                    Rgba8::new(200, 118, [9, 9, 9, 255]),
+                );
+            }
+        }
+        let before = Stack::new(stack.world, stack.layers);
+        let after = fitted(&before);
+        for y in 110..190 {
+            let y = f64::from(y);
+            let [old, new] = [&before, &after].map(|stack| {
+                stack
+                    .get("back hair")
+                    .unwrap()
+                    .sample(dvec2(75.0 + strand(y), 20.0 + y))
+            });
+            assert!((old - new).abs() < 0.02, "{y}: {old} {new}");
+        }
     }
 
     #[test]
