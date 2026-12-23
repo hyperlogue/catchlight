@@ -1,6 +1,7 @@
 //! Reads a picture of the body's parts in flat colours, and moves the borders
 //! between them onto the lines of the drawing.
 
+use super::ends::{self, Drawn};
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::ops::color::luma;
 use crate::ops::cv::{self, Border};
@@ -49,9 +50,10 @@ const SCRAP: f64 = 0.03;
 pub const SNAP: f64 = 0.012;
 /// The face height, in texels, that the filters below are made for.
 const FACE: f64 = 415.0;
-/// How far from a piece its outline reaches, and how much darker than its
-/// surroundings it is.
-const LINE: f64 = 5.0;
+/// How wide a line is at most, how far from a border on it it reaches, and how
+/// much darker than its surroundings it is.
+const LINE: f64 = 10.0;
+const HALF: f64 = 3.0;
 const INK: f32 = 14.0;
 /// The least length of a line that is no part of a pattern, in face heights.
 const LONG: f64 = 0.12;
@@ -271,23 +273,43 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, band: f64, unit: f64) -> Gri
     });
     let held = morph::dilate(&lines, &morph::square(3), (1.5 * fine).round() as usize);
     let mut claimed = evened(&claimed, &held, unit);
+    let shown = layer.alpha.crop(window).map(|&alpha| alpha > 0.5);
+    let outside = sample::distance(&shown);
+    let lined = Drawn {
+        dark: &dark,
+        ink: INK,
+        outside: &outside,
+        unit,
+    };
+    ends::along_lines(&mut claimed, &lined);
+    // Dark cloth beside a light hand is darker than its surroundings as well,
+    // but no narrower than a line.
+    let size = [(LINE * fine.max(1.0)).round() as usize + 1; 2].into();
+    let closed = filter::minimum(&filter::maximum(&blurred[0], size), size);
+    let stroke = closed.zip(&blurred[0], |&closed, &here| closed - here > INK);
     for name in names.into_iter().skip(1).map(u32::from) {
         let own: Mask = claimed.map(|&piece| piece == name);
         if !own.any() {
             continue;
         }
         let near = sample::distance(&own.not());
-        let behind = |at| claimed[at] > 0 && claimed[at] < name;
+        // Where two lines part around a gap, the farther one is the outline of
+        // the piece behind.
+        let behind = |at| claimed[at] > 0 && claimed[at] < name && near[at] <= outside[at];
         let ink = Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
-            own[at] || behind(at) && near[at] <= LINE * fine && dark[at] > INK
+            own[at] || behind(at) && near[at] <= HALF * fine.max(1.0) && stroke[at]
         });
         let close = near.map(|&near| near <= (2.0 * fine).max(2.0));
         let lined = morph::propagate(&ink.and(&close), &ink, &morph::square(3));
         let lined = morph::dilate(&lined, &morph::square(3), 1);
         let grown = Grid::from_fn(h, w, |y, x| lined[(y, x)] && behind((y, x)));
+        let grown = own.or(&grown).map(|&on| f32::from(u8::from(on)));
+        let grown = cv::gaussian_blur(&grown, 1.5, Border::Reflect101);
+        let grown = Grid::from_fn(h, w, |y, x| grown[(y, x)] > 0.5 && behind((y, x)));
         claimed.fill_where(&grown, name);
     }
+    ends::outlined(&mut claimed, &shown, unit);
     let claimed = without_specks(&claimed, unit);
     pieces.paste(window.y0, window.x0, &claimed.map(|&piece| piece as u8));
     pieces
@@ -416,5 +438,22 @@ mod tests {
         let last = row.iter().rposition(|&piece| piece == LIMBS[0]).unwrap();
         assert!((74..=76).contains(&first), "{first}");
         assert!((123..=125).contains(&last), "{last}");
+    }
+
+    #[test]
+    fn a_light_hand_takes_no_more_than_its_line_from_dark_cloth() {
+        let image = Rgba8::from_fn(300, 200, |y, x| match (y, x) {
+            (20..220, 78..80 | 120..122) => [10, 10, 10, 255],
+            (20..220, 80..120) => [250, 220, 200, 255],
+            _ => [90, 40, 30, 255],
+        });
+        let body = layer(image);
+        let pieces = read(&body, &sleeve(), 400.0).map(|&label| match side(label) {
+            Some(_) => LIMBS[0],
+            None => REST,
+        });
+        let snapped = snapped(&body, pieces, SNAP, 400.0);
+        let first = (0..200).find(|&x| snapped[(100, x)] == LIMBS[0]).unwrap();
+        assert!((75..=78).contains(&first), "{first}");
     }
 }

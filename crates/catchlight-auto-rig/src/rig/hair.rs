@@ -8,7 +8,7 @@ mod fill;
 mod flap;
 mod outline;
 mod paint;
-mod paths;
+pub(super) mod paths;
 mod ribbon;
 mod shade;
 mod sheet;

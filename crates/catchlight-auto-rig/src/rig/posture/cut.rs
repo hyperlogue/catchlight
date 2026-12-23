@@ -3,6 +3,7 @@
 
 use glam::dvec2;
 
+use super::outline::Hidden;
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::ops::color::luma;
 use crate::ops::math::{percentile_f32, smoothstep};
@@ -16,6 +17,9 @@ const FADE: f64 = 0.2;
 /// The share of the way through to the far side of the piece above that it
 /// may take, so that it never comes out there.
 const THROUGH: f64 = 0.62;
+/// How far it stays inside the figure at rest, in face heights, so that it
+/// does not thicken the outline.
+const INSET: f64 = 0.014;
 /// What evens out the hidden outline, and how wide it is, in face heights.
 const EVEN: f64 = 0.01;
 const LINE: f64 = 0.0045;
@@ -28,6 +32,11 @@ const CLEAR: f64 = 2.5;
 /// little any other counts.
 const ALIKE: f32 = 30.0;
 const ODD: f32 = 0.03;
+/// How far away such cloth may be: from this share of its distance on the
+/// nearest paint is as good, and up to the first it is all there is.
+const NEAR: [f64; 2] = [0.25, 0.6];
+/// What evens out the weave of a sleeve, in face heights.
+const WEAVE: f64 = 0.03;
 /// How far a piece reaches past its border, over paint that is the same.
 const FEATHER: f64 = 1.5;
 const SOLID: u8 = 254;
@@ -132,9 +141,15 @@ fn paint(
     let clear = sample::distance(&over.not());
     // Where the drawing is cut off, the paint under a piece goes on to its end.
     let through = sample::distance(&own.or(&over));
+    let outline = Hidden::new(&own, &over, unit, DEPTH + FADE);
     // The outline goes on where this is zero, texels inside it above.
-    let within = away.zip(&through, |&away, &through| {
-        THROUGH * (away + through) - away
+    let within = Grid::par_from_fn(h, w, |y, x| {
+        let (away, through) = (away[(y, x)], through[(y, x)]);
+        let part = THROUGH * (away + through) - away;
+        let [depth, sure] = outline
+            .as_ref()
+            .map_or([0.0; 2], |outline| outline.at(y, x));
+        (part + sure * (depth * unit - part)).min(through - INSET * unit)
     });
     let within = filter::gaussian(&within, EVEN * unit);
     let inside = |y: usize, x: usize| {
@@ -153,23 +168,29 @@ fn paint(
     let sleeve = Mask::from_fn(h, w, |y, x| sleeves[order[at(y, x)]] && over[(y, x)]);
     if sleeve.any() {
         let sewn = sleeve.map(|&sleeve| f32::from(u8::from(sleeve)));
-        let sewn = sample::spread(&rgb, &sewn);
+        let sewn = filter::blur_rgb(&sample::spread(&rgb, &sewn), WEAVE * unit);
         let like = |a: [f32; 3], b: [f32; 3], reach: f32| {
             let apart: f32 = a.into_iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
             (-apart / (3.0 * reach * reach)).exp()
         };
         let weight = Grid::par_from_fn(h, w, |y, x| {
             let at = (y, x);
-            known[at] * (ODD + like(rgb[at], sewn[at], ALIKE))
+            known[at] * like(rgb[at], sewn[at], ALIKE)
         });
-        let alike = sample::spread(&rgb, &weight);
+        let there = sample::distance(&weight.map(|&weight| weight < 0.5));
+        let alike = sample::spread(
+            &rgb,
+            &weight.zip(&known, |weight, known| weight + ODD * known),
+        );
         tone = Grid::par_from_fn(h, w, |y, x| {
             let at = (y, x);
             if !sleeve[at] {
                 return tone[at];
             }
-            // Where the garment has no such cloth, its nearest paint will do.
-            let share = like(alike[at], sewn[at], 2.0 * ALIKE);
+            // Such cloth may be far behind the paint at hand, or nowhere.
+            let near = (away[at] + CLEAR) / there[at].max(CLEAR);
+            let near = smoothstep((near - NEAR[0]) / (NEAR[1] - NEAR[0])) as f32;
+            let share = near * like(alike[at], sewn[at], 2.0 * ALIKE);
             std::array::from_fn(|c| tone[at][c] + share * (alike[at][c] - tone[at][c]))
         });
     }

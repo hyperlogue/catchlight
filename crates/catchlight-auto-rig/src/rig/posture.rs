@@ -7,8 +7,10 @@
 //! their joints and leaves a resting hand where it is.
 
 pub(super) mod cut;
+mod ends;
 mod limb;
 pub(super) mod map;
+mod outline;
 
 use glam::{DVec2, dvec2};
 
@@ -711,10 +713,17 @@ pub(crate) mod tests {
             let off = (0..4).map(|c| made[c].abs_diff(drawn[c])).max();
             assert!(off <= Some(2) || drawn[3] == 0 && made[3] == 0, "{made:?}");
         }
-        // The chest goes on for a while under the arm, in its own colour.
-        let under = torso.to_texel(dvec2(198.0, 220.0));
-        let paint = stack.piece("torso").unwrap().image[(under.y as usize, under.x as usize)];
-        assert!(paint[3] > 200 && paint[0].abs_diff(190) < 30, "{paint:?}");
+        // The chest goes on under the arm in its own colour, and ends where its
+        // side would.
+        let chest = |x: f64, y: f64| {
+            let at = torso.to_texel(dvec2(x, y));
+            stack.piece("torso").unwrap().image[(at.y as usize, at.x as usize)]
+        };
+        for y in [200.0, 205.0, 210.0] {
+            let paint = chest(192.0, y);
+            assert!(paint[3] > 200 && paint[0].abs_diff(190) < 30, "{paint:?}");
+            assert_eq!(chest(199.0, y)[3], 0);
+        }
     }
 
     #[test]
