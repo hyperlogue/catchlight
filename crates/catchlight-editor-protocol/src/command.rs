@@ -1965,6 +1965,10 @@ pub enum ExportTextures {
     /// As the model holds them.
     #[default]
     Original,
+    /// PNG and TGA textures as WebP: lossless for characters, and lossy at
+    /// [`DEFAULT_WEBP_QUALITY`] for a scene's background and foreground. A
+    /// model without a scene is all character.
+    WebpAuto,
     /// PNG and TGA textures as lossless WebP.
     WebpLossless,
     /// PNG and TGA textures as lossy WebP at `quality`, 1 to 100. Alpha stays
@@ -1972,7 +1976,8 @@ pub enum ExportTextures {
     Webp { quality: u8 },
 }
 
-/// The [`ExportTextures::Webp`] quality an export uses unless told another.
+/// The quality [`ExportTextures::WebpAuto`] stores a scene's background and
+/// foreground at.
 pub const DEFAULT_WEBP_QUALITY: u8 = 90;
 
 impl ExportTextures {
@@ -2045,19 +2050,23 @@ mod tests {
             ));
             assert_eq!(serde_json::to_string(&command).unwrap(), request);
         }
-        let command: Command = serde_json::from_str(
-            r#"{"cmd":"clm_export","session":1,"path":"out.clm",
-                "textures":{"kind":"webp","quality":80},"version":3}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            command,
-            Command::ExportClm {
-                textures: ExportTextures::Webp { quality: 80 },
-                version: Some(3),
-                ..
-            }
-        ));
+        for (sent, want) in [
+            (r#"{"kind":"webp_auto"}"#, ExportTextures::WebpAuto),
+            (
+                r#"{"kind":"webp","quality":80}"#,
+                ExportTextures::Webp { quality: 80 },
+            ),
+        ] {
+            let request = format!(
+                r#"{{"cmd":"clm_export","session":1,"path":"out.clm","textures":{sent},"version":3}}"#
+            );
+            let command: Command = serde_json::from_str(&request).unwrap();
+            assert!(matches!(
+                command,
+                Command::ExportClm { textures, version: Some(3), .. } if textures == want
+            ));
+            assert_eq!(serde_json::to_string(&command).unwrap(), request);
+        }
     }
 
     #[test]

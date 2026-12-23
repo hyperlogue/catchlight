@@ -11,6 +11,7 @@ from catchlight import (
     Client,
     ErrorCode,
     ExportTexturesWebp,
+    ExportTexturesWebpAuto,
     ExportTexturesWebpLossless,
     HttpTransport,
     LaunchedServer,
@@ -198,7 +199,11 @@ def test_an_export_compresses_textures_and_leaves_the_model_alone(
     source = write_png(tmp_path / "body.png", 256, 256)
     texture = either.add_texture(session, part, source)
     plain = either.export_model(session)
-    for textures in (ExportTexturesWebp(quality=90), ExportTexturesWebpLossless()):
+    for textures in (
+        ExportTexturesWebpAuto(),
+        ExportTexturesWebp(quality=90),
+        ExportTexturesWebpLossless(),
+    ):
         packed = either.export_model(session, textures=textures)
         assert b"WEBP" in packed and b"WEBP" not in plain
         assert len(packed) < len(plain)

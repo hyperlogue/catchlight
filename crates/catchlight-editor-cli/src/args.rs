@@ -4,8 +4,8 @@ use std::io::Read;
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_protocol::{
-    Camera, DEFAULT_WEBP_QUALITY, ExportTextures, LiveInput, ModelAt, NodeKindArg, ParamId,
-    ParamPose, PreviewBackground, SlotId, SlotPair,
+    Camera, ExportTextures, LiveInput, ModelAt, NodeKindArg, ParamId, ParamPose, PreviewBackground,
+    SlotId, SlotPair,
 };
 
 pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
@@ -37,11 +37,10 @@ pub struct WebpArg {
         num_args = 0..=1,
         require_equals = true,
         value_parser = parse_webp,
-        help = format!(
-            "Store PNG and TGA textures as WebP, for a smaller file: lossy at a \
-             quality of 1 to 100, {DEFAULT_WEBP_QUALITY} unless given, or `lossless`. \
-             Without it they stay as the model holds them"
-        ),
+        help = "Store PNG and TGA textures as WebP, for a smaller file: lossless for \
+                characters, lossy for a scene's background and foreground. A quality \
+                of 1 to 100 makes every texture lossy, `lossless` none. Without it \
+                they stay as the model holds them",
     )]
     webp: Option<Option<ExportTextures>>,
 }
@@ -50,9 +49,7 @@ impl WebpArg {
     pub const fn textures(&self) -> ExportTextures {
         match self.webp {
             None => ExportTextures::Original,
-            Some(None) => ExportTextures::Webp {
-                quality: DEFAULT_WEBP_QUALITY,
-            },
+            Some(None) => ExportTextures::WebpAuto,
             Some(Some(textures)) => textures,
         }
     }
@@ -271,11 +268,13 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        let lossy = |quality| ExportTextures::Webp { quality };
         for (args, want) in [
             (&[][..], (ExportTextures::Original, None)),
-            (&["--webp"][..], (lossy(DEFAULT_WEBP_QUALITY), None)),
-            (&["--webp=75"][..], (lossy(75), None)),
+            (&["--webp"][..], (ExportTextures::WebpAuto, None)),
+            (
+                &["--webp=75"][..],
+                (ExportTextures::Webp { quality: 75 }, None),
+            ),
             (
                 &["--webp=lossless", "--version", "3"][..],
                 (ExportTextures::WebpLossless, Some(3)),

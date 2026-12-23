@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use catchlight_editor_protocol::{
-    Command, DEFAULT_WEBP_QUALITY, ErrorCode, Event, ExportTextures, NodeId, ReadOnly, Reply,
-    ResponseBody, SessionId, SessionInfo,
+    Command, ErrorCode, Event, ExportTextures, NodeId, ReadOnly, Reply, ResponseBody, SessionId,
+    SessionInfo,
 };
 use catchlight_editor_server::{Editor, EditorError, OnLaunch, Subscription};
 
@@ -961,9 +961,7 @@ impl Workbench {
             session,
             path: key,
             textures: if compress {
-                ExportTextures::Webp {
-                    quality: DEFAULT_WEBP_QUALITY,
-                }
+                ExportTextures::WebpAuto
             } else {
                 ExportTextures::Original
             },

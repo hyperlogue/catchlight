@@ -18,6 +18,7 @@ use catchlight_editor_protocol::{
     ResponseBody, ReviewAuthor, SessionId, SessionSource,
 };
 use catchlight_editor_server::{Attachments, Editor, Storage};
+use catchlight_extension_scene::Scene;
 use image::RgbaImage;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use sha2::{Digest, Sha256};
@@ -153,6 +154,66 @@ fn model_of(textures: Vec<ModelTexture>) -> Model {
     model
 }
 
+/// A character and a guest between a sky and a table, one texture to a part
+/// and named after it. The guest's hand lies on the table's layer, and the
+/// `coat` hangs in the background as well as on the character.
+fn staged() -> Model {
+    let mut model = Model::new();
+    let root = model.root().unwrap().clone();
+    let drawn = png(&drawing(128).into());
+    let id = |name: &str| NodeId::new(name).unwrap();
+    for (name, parent) in [
+        ("sky", &root),
+        ("table", &root),
+        ("body", &root),
+        ("guest", &root),
+        ("hand", &id("guest")),
+        ("coat", &id("body")),
+    ] {
+        let kind = ModelNodeKind::Part(ModelPart::new(ClmMesh::default()));
+        model
+            .add_node_with_id(id(name), parent, ModelNode::new(name, kind))
+            .unwrap();
+        let png = texture(TextureEncoding::Png, drawn.clone());
+        model
+            .add_texture_with_id(TexId::new(name).unwrap(), &id(name), png)
+            .unwrap();
+    }
+    let rack = ModelNodeKind::Part(ModelPart::new(ClmMesh::default()));
+    model
+        .add_node_with_id(id("rack"), &root, ModelNode::new("rack", rack))
+        .unwrap();
+    model
+        .set_part_albedo(&id("rack"), Some(TexId::new("coat").unwrap()))
+        .unwrap();
+    let layout = serde_json::from_value(serde_json::json!({
+        "reference_height": 1500,
+        "planes": [
+            {"id": "far", "depth": -1, "layers": [
+                {"id": "background", "items": [{"id": "view", "nodes": ["sky", "rack"]}]},
+            ]},
+            {"id": "stage", "depth": 0, "layers": [
+                {"id": "characters", "items": [
+                    {"id": "rest", "remainder": true},
+                    {"id": "seat", "cast_slot": {
+                        "name": "Seat",
+                        "position": [0, 0],
+                        "default_occupant": {
+                            "node": "guest",
+                            "bindings": [{"node": "hand", "layer": "foreground"}],
+                        },
+                    }},
+                ]},
+                {"id": "foreground", "items": [{"id": "desk", "nodes": ["table"]}]},
+            ]},
+        ],
+    }))
+    .unwrap();
+    let scene = Scene::new(&model, layout).unwrap();
+    *model.extension_or_default::<Scene>().unwrap() = scene;
+    model
+}
+
 fn texture(encoding: TextureEncoding, data: Vec<u8>) -> ModelTexture {
     ModelTexture {
         encoding,
@@ -216,6 +277,43 @@ fn colour_error(before: &RgbaImage, after: &RgbaImage) -> f64 {
         }
     }
     sum as f64 / f64::from(count)
+}
+
+fn same_visible_pixels(before: &RgbaImage, after: &RgbaImage) -> bool {
+    before
+        .pixels()
+        .zip(after.pixels())
+        .all(|(a, b)| a.0[3] == b.0[3] && (a.0[3] == 0 || a == b))
+}
+
+/// The textures of `model` stored lossily in `clm`, whose every texture is WebP.
+fn stored_lossily(model: &Model, clm: &[u8]) -> Vec<String> {
+    let (source, file) = (model.to_clm_file().unwrap(), clm::decode(clm).unwrap());
+    textures(&source)
+        .iter()
+        .zip(textures(&file))
+        .filter(|((before, was), (after, is))| {
+            assert_eq!(before.id, after.id);
+            assert_eq!(after.encoding, TextureEncoding::Webp, "{}", after.id);
+            !same_visible_pixels(was, is)
+        })
+        .map(|((before, _), _)| before.id.to_string())
+        .collect()
+}
+
+fn save_version(editor: &Editor, session: SessionId) {
+    let author = ReviewAuthor::Human {
+        id: None,
+        name: None,
+    };
+    let command = Command::VersionSave {
+        session,
+        label: Some("round 1".into()),
+        summary: None,
+        author,
+        key: None,
+    };
+    ok(editor, command);
 }
 
 /// The smallest texture of the committed character that is still a real
@@ -287,12 +385,27 @@ fn lossless_webp_keeps_every_visible_pixel() {
     for ((before, was), (after, is)) in textures(&source).iter().zip(textures(&file)) {
         assert_eq!(after.encoding, TextureEncoding::Webp);
         assert!(after.data.len() < before.data.len());
-        assert!(
-            was.pixels()
-                .zip(is.pixels())
-                .all(|(a, b)| { a.0[3] == b.0[3] && (a.0[3] == 0 || a == b) })
-        );
+        assert!(same_visible_pixels(was, &is));
     }
+}
+
+#[test]
+fn auto_webp_is_lossy_only_for_a_scenes_background_and_foreground() {
+    let store = Arc::new(MemoryStore::default());
+    let mut model = staged();
+    let (editor, session) = open_in(store.clone(), &model);
+    let live = export(&editor, session, ExportTextures::WebpAuto);
+    assert_eq!(stored_lossily(&model, &live), ["sky", "table"]);
+
+    save_version(&editor, session);
+    let reply = export_clm(&editor, session, ExportTextures::WebpAuto, Some(1));
+    assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
+    assert!(store.read(OUT).unwrap() == live);
+
+    model.remove_extension::<Scene>();
+    let (editor, session) = open(&model);
+    let bare = export(&editor, session, ExportTextures::WebpAuto);
+    assert!(stored_lossily(&model, &bare).is_empty());
 }
 
 #[test]
@@ -332,19 +445,7 @@ fn a_version_exports_as_saved_or_compressed() {
     let drawn = image::DynamicImage::from(drawing(64));
     let model = model_of(vec![texture(TextureEncoding::Png, png(&drawn))]);
     let (editor, session) = open_in(store.clone(), &model);
-    ok(
-        &editor,
-        Command::VersionSave {
-            session,
-            label: Some("round 1".into()),
-            summary: None,
-            author: ReviewAuthor::Human {
-                id: None,
-                name: None,
-            },
-            key: None,
-        },
-    );
+    save_version(&editor, session);
     ok(
         &editor,
         Command::NodeAdd {

@@ -1814,6 +1814,9 @@ export type ExportTextures =
     "kind": "original"
   }
   | {
+    "kind": "webp_auto"
+  }
+  | {
     "kind": "webp_lossless"
   }
   | {

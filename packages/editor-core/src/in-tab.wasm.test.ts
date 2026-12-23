@@ -197,7 +197,7 @@ test.skipIf(!built)("the tab exports textures as they are and refuses to compres
     const session = created.body.session;
     await backend.send({ cmd: "clm_export", session, path: "a.clm", textures: { kind: "original" } });
     expect(await backend.readFile("a.clm")).toBeDefined();
-    for (const textures of [{ kind: "webp", quality: 90 }, { kind: "webp_lossless" }] as const) {
+    for (const textures of [{ kind: "webp_auto" }, { kind: "webp", quality: 90 }, { kind: "webp_lossless" }] as const) {
       const refusal = { code: "native_only", message: expect.stringContaining("cannot compress textures") };
       await expect(backend.send({ cmd: "clm_export", session, path: "b.clm", textures })).rejects.toMatchObject(refusal);
       await expect(

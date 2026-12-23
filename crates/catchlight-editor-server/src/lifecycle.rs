@@ -9,9 +9,9 @@ use catchlight_extension_expressions::Expressions;
 use catchlight_extension_humanoid::Humanoid;
 use sha2::{Digest, Sha256};
 
-use catchlight_core::formats::clm::{self, ClmFile, TextureEncoding as CoreTextureEncoding};
+use catchlight_core::formats::clm::TextureEncoding as CoreTextureEncoding;
 use catchlight_core::id::Name;
-use catchlight_core::{LoadBudget, LoadError, Model, ModelError};
+use catchlight_core::{LoadBudget, Model, ModelError};
 use catchlight_editor_core::{Manifest, ModelManifestExt as _, TextureData};
 use catchlight_editor_protocol::*;
 
@@ -639,7 +639,7 @@ impl Editor {
             let bytes = if textures.is_original() {
                 saved
             } else {
-                compressed(clm::decode(&saved).map_err(LoadError::from)?, textures)?
+                exported(&Model::from_clm_bytes(&saved)?, textures)?
             };
             (bytes, captured.rev)
         } else {
@@ -693,18 +693,13 @@ fn exported(model: &Model, textures: ExportTextures) -> Result<Vec<u8>, EditorEr
     if textures.is_original() {
         return Ok(model.to_clm_bytes()?);
     }
-    compressed(model.to_clm_file()?, textures)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn compressed(mut file: ClmFile, textures: ExportTextures) -> Result<Vec<u8>, EditorError> {
-    crate::export_textures::compress(&mut file, textures)?;
-    Ok(file.encode().map_err(ModelError::Encode)?)
-}
-
-/// The encoder is C, which this build does not carry.
-#[cfg(target_arch = "wasm32")]
-fn compressed(_: ClmFile, _: ExportTextures) -> Result<Vec<u8>, EditorError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let file = crate::export_textures::compress(model, textures)?;
+        Ok(file.encode().map_err(ModelError::Encode)?)
+    }
+    // The encoder is C, which this build does not carry.
+    #[cfg(target_arch = "wasm32")]
     Err(EditorError::NoTextureEncoder)
 }
 

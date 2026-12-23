@@ -5156,6 +5156,21 @@ class ExportTexturesOriginal:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ExportTexturesWebpAuto:
+    """PNG and TGA textures as WebP: lossless for characters, and lossy at
+    [`DEFAULT_WEBP_QUALITY`] for a scene's background and foreground. A
+    model without a scene is all character.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "webp_auto"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ExportTexturesWebpLossless:
     """PNG and TGA textures as lossless WebP."""
 
@@ -5186,12 +5201,14 @@ class ExportTexturesWebp:
 # How an export stores the model's textures. The model itself keeps its own.
 ExportTextures = (
     ExportTexturesOriginal
+    | ExportTexturesWebpAuto
     | ExportTexturesWebpLossless
     | ExportTexturesWebp
 )
 
 EXPORT_TEXTURES_VARIANTS: dict[str, type[ExportTextures]] = {
     "original": ExportTexturesOriginal,
+    "webp_auto": ExportTexturesWebpAuto,
     "webp_lossless": ExportTexturesWebpLossless,
     "webp": ExportTexturesWebp,
 }
@@ -9940,6 +9957,7 @@ __all__ = [
     "SESSION_SOURCE_VARIANTS",
     "parse_session_source",
     "ExportTexturesOriginal",
+    "ExportTexturesWebpAuto",
     "ExportTexturesWebpLossless",
     "ExportTexturesWebp",
     "ExportTextures",
