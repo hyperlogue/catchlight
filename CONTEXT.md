@@ -347,7 +347,7 @@ _Avoid_: keypoint (that's an authored binding cell)
 
 **Import**:
 Creating catchlight data from something else: a model in a foreign format
-(inochi2d, LivLiv) converted to a model file; loose artwork added as new
+(inochi2d) converted to a model file; loose artwork added as new
 parts to an open model; or a manifest or a structure with its images made
 into a new session. A structure that is a fragment can instead be installed
 into an existing session.

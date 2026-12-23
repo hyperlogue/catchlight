@@ -280,8 +280,7 @@ Catchlight is heavily inspired by
 [inochi2d](https://github.com/Inochi2D/inochi2d) and
 [inox2d](https://github.com/Inochi2D/inox2d). It started as an effort to render
 inochi2d models on WebGPU and has since grown its own model format and
-semantics. The `catchlight-importer` crate can convert both inochi2d and
-LivLiv models.
+semantics. The `catchlight-importer` crate can convert inochi2d models.
 
 See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for attribution and
 upstream licenses.

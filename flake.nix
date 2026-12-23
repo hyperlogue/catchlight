@@ -70,8 +70,6 @@
             ./crates/catchlight-cli/tests/fixtures/render-spec.json
             ./crates/catchlight-project/src/conformance/cases.json
             ./crates/catchlight-extension-expressions/src/lipsync/shapes.bin
-            ./crates/catchlight-importer/src/livliv/model-v4.json
-            ./crates/catchlight-importer/src/livliv/keyforms-v1.json
             (lib.fileset.fileFilter (file: file.hasExt "svg") ./crates/catchlight-ui/icons)
             (lib.fileset.fileFilter (file: file.hasExt "py") ./crates/catchlight-editor-cli/skill)
           ];
