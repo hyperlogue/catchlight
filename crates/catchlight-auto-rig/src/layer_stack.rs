@@ -39,6 +39,7 @@ struct Piece {
     hair_depth: Option<String>,
     hair_sway: Option<String>,
     body_parts: Option<String>,
+    cloth_sway: Option<String>,
     tag: Option<String>,
     place: Place,
     opacity: Option<f64>,
@@ -133,6 +134,7 @@ impl Character {
         let mut depths = Vec::new();
         let mut sways = Vec::new();
         let mut body_parts = None;
+        let mut cloths = Vec::new();
         for piece in layout.layers {
             let name = piece.name;
             let image = textures.next().unwrap_or_default();
@@ -141,6 +143,9 @@ impl Character {
             }
             if let Some(key) = piece.hair_sway {
                 sways.push((name.clone(), key));
+            }
+            if let Some(key) = piece.cloth_sway {
+                cloths.push((name.clone(), key));
             }
             if let Some(key) = piece.body_parts {
                 if name != "torso" {
@@ -242,7 +247,10 @@ impl Character {
         if let Some(key) = body_parts {
             character = character.with_body_parts(&read(&key)?)?;
         }
-        timing.stage("body parts map");
+        for (name, key) in cloths {
+            character = character.with_cloth_sway(&name, &read(&key)?)?;
+        }
+        timing.stage("body maps");
         Ok(character.with_clothing(clothing))
     }
 }
@@ -634,13 +642,20 @@ mod tests {
     }
 
     #[test]
-    fn a_hair_sway_map_named_in_the_manifest_reaches_the_character() {
+    fn sway_maps_named_in_the_manifest_reach_the_character() {
         let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let mut textures = BTreeMap::new();
         let mut layers = Vec::new();
         for layer in complete(crate::rig::frame::tests::portrait().layers) {
             textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
-            layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+            let mut piece = json!({"name":layer.name,"file":layer.name,"place":layer.place});
+            if layer.name == "torso" {
+                piece["cloth_sway"] = "cloth".into();
+                let [_, _, w, h] = layer.place;
+                let cloth = Rgba8::new(h as usize, w as usize, [90, 90, 90, 255]);
+                textures.insert("cloth".into(), pil::encode_png(&cloth).unwrap());
+            }
+            layers.push(piece);
         }
         let lock = Rgba8::new(60, 120, [35, 30, 50, 250]);
         textures.insert("lock".into(), pil::encode_png(&lock).unwrap());
@@ -663,6 +678,7 @@ mod tests {
             character.hair_sway.keys().collect::<Vec<_>>(),
             ["front hair"]
         );
+        assert_eq!(character.cloth_sway.keys().collect::<Vec<_>>(), ["torso"]);
         let hair = character.stack.get("front hair").unwrap();
         assert_eq!(hair.image[(30, 60)], [35, 30, 50, 255]);
         let missing = read("absent").unwrap_err().to_string();

@@ -6,6 +6,7 @@ use catchlight_core::formats::clm::{ClmFile, ClmStructure};
 use glam::{DVec2, dvec2};
 
 use super::body::{Body, Lean, Role};
+use super::cloth::{self, Cloth};
 use super::expr::{self, Closure, Profile, mouth_expression_strength};
 use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{self, Feature, Override, Tuning};
@@ -22,7 +23,7 @@ use super::parts::{COVER, Detail, PartMesh, band_mesh, mesh, painted_grid, split
 use super::pitch::CONTROL as BODY_PITCH;
 use super::posture::{Hold, Limb, Posture};
 use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Weld, flatten};
-use super::{arm_front, compact, expression_art, eyelid, hair, limbs, mouth_draw};
+use super::{arm_front, compact, expression_art, eyelid, hair, limbs, mouth_draw, posture};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
@@ -187,6 +188,14 @@ pub struct Rig {
     pub(crate) hair_rest: Option<f64>,
     arms: arm_front::Split,
     posture: Option<Posture>,
+    pub(crate) cloth: Cloth,
+}
+
+/// Pictures over the clothes that say how they move.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Maps<'a> {
+    pub body_parts: Option<&'a Rgba8>,
+    pub cloth_sway: Option<&'a BTreeMap<String, cloth::Map>>,
 }
 
 impl Rig {
@@ -201,7 +210,8 @@ impl Rig {
     ) -> Result<Self> {
         let anchors = frame::measure(stack)?;
         let tuning = fields::single_image_tuning(&anchors);
-        Self::measured(stack, anchors, tuning, guides, overrides, None)
+        let maps = Maps::default();
+        Self::measured(stack, anchors, tuning, guides, overrides, maps)
     }
 
     pub(crate) fn measured(
@@ -210,7 +220,7 @@ impl Rig {
         mut tuning: Tuning,
         guides: Option<&ExpressionGuides>,
         overrides: &[Override],
-        body_parts: Option<&Rgba8>,
+        maps: Maps<'_>,
     ) -> Result<Self> {
         let guide = guides.and_then(|guides| guides.mouth.as_ref());
         let eyes = guides.and_then(|guides| guides.closed_eyes.as_ref());
@@ -232,7 +242,8 @@ impl Rig {
         let roll = anchors.roll;
         let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
         let stack = super::legs::underpaint(super::legs::parted(stack));
-        let posture = body_parts
+        let posture = maps
+            .body_parts
             .zip(stack.piece("torso"))
             .filter(|_| limbs::arm_pieces().all(|(_, name)| stack.piece(&name).is_none()))
             .map(|(map, torso)| Posture::read(torso, map, &anchors));
@@ -255,6 +266,15 @@ impl Rig {
         if let Some(posture) = &posture {
             posture.cut(&mut stack);
         }
+        let torn = posture.as_ref().map(|_| posture::CAPE_OVER);
+        let lean = Lean {
+            roll: tuning.body_roll_degrees,
+            ..Lean::default()
+        };
+        let moves = |p| body.posed(&[p], lean, Role::Torso)[0].distance(p);
+        let cloth = maps.cloth_sway.map_or_else(Cloth::default, |maps| {
+            cloth::cut(&mut stack, maps, torn.as_slice(), &anchors, moves)
+        });
         Ok(Self {
             body,
             mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
@@ -278,6 +298,7 @@ impl Rig {
             hair_sway: BTreeMap::new(),
             arms,
             posture,
+            cloth,
         })
     }
 
@@ -1635,7 +1656,7 @@ impl<'a> Builder<'a> {
             .filter(|(layer, piece)| *piece == HairPiece::Front && !layer.tag.contains("shadow"));
         let front: Vec<_> = front.map(|(layer, _)| *layer).collect();
         let gap = cheek_locks(&front, self.a);
-        let tilts = self.tilts();
+        let tilts = self.tilts(Role::Head);
         par::map(&layers, |&(layer, piece)| {
             let strands = &mut self.rig.strands.iter();
             let strand = strands.find(|strand| strand.parts.contains(&layer.name));
@@ -1692,8 +1713,8 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// How the head tilts by itself and with the body.
-    fn tilts(&self) -> [hair::Tilt<'a>; 2] {
+    /// How the head tilts by itself, and `role` with the body.
+    fn tilts(&self, role: Role<'a>) -> [hair::Tilt<'a>; 2] {
         let (rig, tuning) = (self.rig, self.tuning);
         let head = self.head_roll();
         let lean = Lean {
@@ -1707,7 +1728,7 @@ impl<'a> Builder<'a> {
             },
             hair::Tilt {
                 param: BODY_ROLL,
-                pose: Arc::new(move |p| rig.body.posed(&[p], lean, Role::Head)[0]),
+                pose: Arc::new(move |p| rig.body.posed(&[p], lean, role)[0]),
             },
         ]
     }
@@ -1949,6 +1970,7 @@ impl<'a> Builder<'a> {
         let grips = posture.map_or(&[][..], |posture| &posture.grips);
         let mut posed: Vec<Vec<Node<'a>>> = vec![Vec::new(); limbs.len()];
         let mut held: Vec<Vec<Node<'a>>> = vec![Vec::new(); grips.len()];
+        let mut cape = Vec::new();
         let neck_roll = self.rig.neck_roll();
         let neck_follow = self.rig.neck_follow();
         let motion = &self.rig.body;
@@ -1959,14 +1981,29 @@ impl<'a> Builder<'a> {
                 arms.insert(side, limbs::arm(&mut rest, self.stack, side, seam));
             }
         }
+        let [_, lean] = self.tilts(Role::Torso);
         for mut part in rest {
-            let name = part.layer.name.as_str();
+            let mut name = part.layer.name.as_str();
+            if let Some((piece, source)) = self.rig.cloth.find(name) {
+                if let Some(mesh) = piece.mesh(part.layer) {
+                    part.mesh = mesh;
+                }
+                let share: hair::Share<'a> = Arc::new(|p| piece.share(p));
+                let tilts = std::slice::from_ref(&lean);
+                part.deforms
+                    .extend(piece.swing.deforms(tilts, Some(&share)));
+                name = source;
+            }
             if let Some(at) = limbs.iter().position(|limb| limb.name == name) {
                 posed[at].push(part.into());
                 continue;
             }
             if let Some(at) = grips.iter().position(|grip| grip.name == name) {
                 held[at].push(part.into());
+                continue;
+            }
+            if !limbs.is_empty() && name == posture::CAPE_OVER {
+                cape.push(part.into());
                 continue;
             }
             if part.layer.tag == "neck" {
@@ -2018,6 +2055,7 @@ impl<'a> Builder<'a> {
             let hold = Carrier::Held(grip.hold, self.a.face.h());
             groups.push(self.carried(name, hold, parts));
         }
+        groups.push(self.carried("Cape", Carrier::Draped(limbs), cape));
         let moved = Deform::each([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], |p, v| {
             p + motion.translation(v[0] / 10.0)
         });
@@ -2041,7 +2079,7 @@ impl<'a> Builder<'a> {
                 ((8, 10), rows.clone(), rows)
             }
             Carrier::Held(..) => ((8, 8), Vec::new(), Vec::new()),
-            Carrier::Body(_) | Carrier::Limb(_) => {
+            Carrier::Body(_) | Carrier::Limb(_) | Carrier::Draped(_) => {
                 let rows = motion.guide_rows().to_vec();
                 ((16, 36), rows.clone(), rows)
             }
@@ -2101,7 +2139,9 @@ impl<'a> Builder<'a> {
         let planted = match by {
             Carrier::Body(Role::Torso) => "Planted Feet".to_owned(),
             Carrier::Body(_) => return Some(leaned),
-            Carrier::Limb(_) | Carrier::Held(..) => format!("{name} Planted"),
+            Carrier::Limb(_) | Carrier::Draped(_) | Carrier::Held(..) => {
+                format!("{name} Planted")
+            }
         };
         // The whole body has moved already.
         let grounded = Deform::new([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], move |points, v| {
@@ -2127,6 +2167,8 @@ impl<'a> Builder<'a> {
 enum Carrier<'a> {
     Body(Role<'a>),
     Limb(&'a Limb),
+    /// These arms, under it.
+    Draped(&'a [Limb]),
     /// What moves a hand, and the height of the face.
     Held(Hold, f64),
 }
@@ -2142,6 +2184,7 @@ impl Carrier<'_> {
         match self {
             Self::Body(role) => field(points, role),
             Self::Limb(limb) => limb.follow(points, torso),
+            Self::Draped(limbs) => posture::drape(limbs, points, torso),
             Self::Held(hold, face) => {
                 let hand = hold.motion(face, torso);
                 points.iter().map(|&p| hand.at(p)).collect()
@@ -2295,12 +2338,15 @@ fn build_meshes(rig: &Rig) -> Result<Model> {
 
 fn install_springs(doc: &mut ClmStructure, model: &Model, rig: &Rig) -> Result<()> {
     let mut followed = hair::Followed::new();
-    for strand in &rig.strands {
-        let Some(swing) = &strand.swing else { continue };
+    let strands = rig.strands.iter();
+    let strands = strands.filter_map(|s| Some((s.swing.as_ref()?, s.parts.as_slice())));
+    let cloth = rig.cloth.pieces.iter();
+    let cloth = cloth.map(|piece| (&piece.swing, piece.parts.as_slice()));
+    for (swing, names) in strands.chain(cloth) {
         let mut parts = Vec::new();
         for (at, node) in model.nodes.iter().enumerate() {
             if let NodeKind::Part(part) = &node.kind
-                && strand.parts.contains(&node.name)
+                && names.contains(&node.name)
             {
                 let verts = part.mesh.verts.iter();
                 let verts = verts.map(|&p| super::tree::to_canvas(p, rig.stack.world));
@@ -2340,7 +2386,7 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
     let mut model = model?;
     let mut textures = textures.into_iter().collect::<Result<Vec<_>>>()?;
     if let Some(fit) = &rig.body.pitch_fit {
-        fit.shade(&mut model, stack, &mut textures)?;
+        fit.shade(&mut model, stack, &rig.cloth, &mut textures)?;
     }
     let mut doc = model.structure()?;
     install_springs(&mut doc, &model, rig)?;
@@ -3180,6 +3226,19 @@ mod tests {
             "{steps:?}"
         );
         assert!((steps[4] - 1.0).abs() < 1e-6);
+
+        puppet.set_param_value(&ParamId::new("body_pitch").unwrap(), 3.6);
+        let mut shades = |bend: f32| {
+            puppet.set_param_value(&elbow, bend);
+            puppet.tick(&model, 1.0 / 60.0);
+            ["front", "reach"].map(|copy| {
+                let shade = format!("forearm-l-{copy}-pitch-forward");
+                puppet.opacity(idx(&puppet, &shade)).unwrap()
+            })
+        };
+        let ([front, reach], bent) = (shades(0.0), shades(0.25));
+        assert!(front > 0.0 && reach == 0.0, "{front} {reach}");
+        assert_eq!(bent, [front; 2]);
 
         let pieces = ["forearm-l", "forearm-l-front", "forearm-l-reach"].map(node);
         let bent = crate::rigmeasure::geometry(&model, &[(&elbow, 0.7)], &pieces).unwrap();

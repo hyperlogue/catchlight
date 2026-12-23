@@ -23,22 +23,43 @@ const LINE: f64 = 0.0045;
 const FAINT: f32 = 0.8;
 /// How far from a border its paint is free of the line along it, in texels.
 const CLEAR: f64 = 2.5;
+/// A garment goes on under a sleeve as cloth like the sleeve's, not as the
+/// trim beside it: how near in colour paint is that counts in full, and how
+/// little any other counts.
+const ALIKE: f32 = 30.0;
+const ODD: f32 = 0.03;
 /// How far a piece reaches past its border, over paint that is the same.
 const FEATHER: f64 = 1.5;
 const SOLID: u8 = 254;
 
 /// `layer` as one layer for each of `names`, back to front, the first of them
-/// with all that belongs to none.
-pub fn cut(layer: &Layer, pieces: &Grid<u8>, names: &[(u8, &str)], unit: f64) -> Vec<Layer> {
-    let order = pieces.map(
-        |&piece| match names.iter().position(|(name, _)| *name == piece) {
-            Some(at) => at + 1,
-            None => usize::from(piece > 0),
-        },
-    );
+/// with all that belongs to none. What lies under one of the `sleeves` is
+/// most likely cloth like it.
+pub fn cut(
+    layer: &Layer,
+    pieces: &Grid<u8>,
+    names: &[(u8, &str)],
+    sleeves: &[u8],
+    unit: f64,
+) -> Vec<Layer> {
+    // The faint edge of the drawing goes with the piece beside it.
+    let (_, nearest) = sample::nearest(&pieces.map(|&piece| piece == 0));
+    let order = layer.image.zip(&nearest, |pixel, &at| {
+        let rank = names.iter().position(|(name, _)| *name == pieces[at]);
+        if pixel[3] > 0 {
+            rank.map_or(1, |rank| rank + 1)
+        } else {
+            0
+        }
+    });
     let ranks: Vec<usize> = (1..=names.len()).collect();
     let ink = outline(layer, unit);
-    let images = par::map(&ranks, |&rank| paint(layer, &order, rank, unit, ink));
+    let sleeves: Vec<bool> = std::iter::once(false)
+        .chain(names.iter().map(|(piece, _)| sleeves.contains(piece)))
+        .collect();
+    let images = par::map(&ranks, |&rank| {
+        paint(layer, &order, rank, &sleeves, unit, ink)
+    });
     let cut = names.iter().zip(images).enumerate();
     cut.filter_map(|(i, (&(_, name), image))| {
         let whole = Layer {
@@ -85,7 +106,14 @@ fn outline(layer: &Layer, unit: f64) -> f32 {
 }
 
 /// The paint of the piece of that `rank`.
-fn paint(layer: &Layer, order: &Grid<usize>, rank: usize, unit: f64, ink: f32) -> Rgba8 {
+fn paint(
+    layer: &Layer,
+    order: &Grid<usize>,
+    rank: usize,
+    sleeves: &[bool],
+    unit: f64,
+    ink: f32,
+) -> Rgba8 {
     let solid = |at| layer.image[at][3] >= SOLID;
     let own = order.map(|&other| other == rank);
     let mut image = layer.image.clone();
@@ -102,7 +130,8 @@ fn paint(layer: &Layer, order: &Grid<usize>, rank: usize, unit: f64, ink: f32) -
     let own = own.crop(window);
     let away = sample::distance(&own.not());
     let clear = sample::distance(&over.not());
-    let through = sample::inset(&own.or(&over));
+    // Where the drawing is cut off, the paint under a piece goes on to its end.
+    let through = sample::distance(&own.or(&over));
     // The outline goes on where this is zero, texels inside it above.
     let within = away.zip(&through, |&away, &through| {
         THROUGH * (away + through) - away
@@ -113,13 +142,37 @@ fn paint(layer: &Layer, order: &Grid<usize>, rank: usize, unit: f64, ink: f32) -
         let across = within[(y, (x + 1).min(w - 1))] - within[(y, x.saturating_sub(1))];
         within[(y, x)] / (0.5 * down.hypot(across)).max(0.2)
     };
-    let weight = Grid::from_fn(h, w, |y, x| {
+    let rgb = layer.image.crop(window).rgb();
+    let known = Grid::from_fn(h, w, |y, x| {
         let here = (y, x);
         f32::from(u8::from(
             own[here] && clear[here] >= CLEAR && solid(at(y, x)),
         ))
     });
-    let tone = sample::spread(&layer.image.crop(window).rgb(), &weight);
+    let mut tone = sample::spread(&rgb, &known);
+    let sleeve = Mask::from_fn(h, w, |y, x| sleeves[order[at(y, x)]] && over[(y, x)]);
+    if sleeve.any() {
+        let sewn = sleeve.map(|&sleeve| f32::from(u8::from(sleeve)));
+        let sewn = sample::spread(&rgb, &sewn);
+        let like = |a: [f32; 3], b: [f32; 3], reach: f32| {
+            let apart: f32 = a.into_iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
+            (-apart / (3.0 * reach * reach)).exp()
+        };
+        let weight = Grid::par_from_fn(h, w, |y, x| {
+            let at = (y, x);
+            known[at] * (ODD + like(rgb[at], sewn[at], ALIKE))
+        });
+        let alike = sample::spread(&rgb, &weight);
+        tone = Grid::par_from_fn(h, w, |y, x| {
+            let at = (y, x);
+            if !sleeve[at] {
+                return tone[at];
+            }
+            // Where the garment has no such cloth, its nearest paint will do.
+            let share = like(alike[at], sewn[at], 2.0 * ALIKE);
+            std::array::from_fn(|c| tone[at][c] + share * (alike[at][c] - tone[at][c]))
+        });
+    }
 
     for (pixel, &other) in image.data_mut().iter_mut().zip(order.data()) {
         if other != rank {

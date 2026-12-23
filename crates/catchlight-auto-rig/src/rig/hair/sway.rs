@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+use std::fmt;
 use std::sync::Arc;
 
 use catchlight_core::formats::clm::{ClmNode, ClmNodeKind, ClmSlot, ClmStructure, ClmTransform};
@@ -17,22 +18,52 @@ use crate::error::{Result, RigError};
 use crate::ops::math::smoothstep;
 use crate::rig::tree::{Axis, Deform, Field, Param, param_id};
 
-/// The period of a strand one face width long, in seconds. A longer one
-/// swings slower by the root of its length, as a pendulum does.
-const PERIOD: f64 = 0.62;
-const PERIODS: [f64; 2] = [0.36, 1.05];
+/// How readily something swings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Feel {
+    /// The period of a strand one face width long, in seconds, and the bounds
+    /// of any. A longer one swings slower by the root of its length, as a
+    /// pendulum does.
+    period: f64,
+    periods: [f64; 2],
+    /// The damping of the first spring and of those below it.
+    damping: [f64; 2],
+    /// How strongly it trails what moves it, and swings out in a turn of the
+    /// head.
+    trail: f64,
+    turn: f64,
+    /// The sine of the widest bend.
+    limit: f64,
+    /// How far a nod or a bounce draws it out or together.
+    lift: f64,
+}
+
+impl Feel {
+    pub const HAIR: Self = Self {
+        period: 0.62,
+        periods: [0.36, 1.05],
+        damping: [0.42, 0.52],
+        trail: 0.62,
+        turn: 0.12,
+        limit: 0.55,
+        lift: 0.8,
+    };
+    /// Cloth is wide and light, so the air slows it.
+    pub const CLOTH: Self = Self {
+        period: 0.74,
+        periods: [0.42, 1.25],
+        damping: [0.5, 0.6],
+        trail: 0.5,
+        turn: 0.0,
+        limit: 0.4,
+        lift: 0.4,
+    };
+}
+
 /// How far the periods of like strands lie apart, so that each keeps its own
 /// time.
 const VARY: f64 = 0.14;
-/// The damping of the first spring and of those below it.
-const DAMPING: [f64; 2] = [0.42, 0.52];
-/// How strongly a strand trails what moves it, and swings out in a turn.
-const TRAIL: f64 = 0.62;
-const TURN: f64 = 0.12;
-/// The sine of the widest bend.
-const LIMIT: f64 = 0.55;
-/// How far a nod or a bounce draws a strand out or together.
-const LIFT: f64 = 0.8;
+/// The most that a strand is drawn out or together.
 const LIFT_LIMIT: f64 = 0.09;
 const LIFT_DAMPING: f64 = 0.5;
 /// How far a long strand turns back towards the ground as the head tilts.
@@ -46,6 +77,13 @@ const TUCKED: f64 = 0.6;
 pub struct Tilt<'a> {
     pub param: Param,
     pub pose: Arc<dyn Fn(DVec2) -> DVec2 + Send + Sync + 'a>,
+}
+
+impl fmt::Debug for Tilt<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("Tilt");
+        out.field("param", &self.param).finish_non_exhaustive()
+    }
 }
 
 /// How much of its swing each place takes.
@@ -77,6 +115,9 @@ pub struct Swing {
     pub trunk: Option<Hold>,
     /// What its end lies under.
     pub caught: Option<Hold>,
+    pub feel: Feel,
+    /// Whether it is wide against its length, as a hem is.
+    pub sheet: bool,
 }
 
 /// What a param does to a strand: where it takes each place, and the angle it
@@ -131,7 +172,8 @@ impl Swing {
     }
 
     fn period(&self) -> f64 {
-        let own = (PERIOD * self.size().sqrt()).clamp(PERIODS[0], PERIODS[1]);
+        let [least, most] = self.feel.periods;
+        let own = (self.feel.period * self.size().sqrt()).clamp(least, most);
         // Golden steps never put two neighbours close together.
         let place = (self.number as f64 * 0.618_034).fract();
         own * (1.0 + VARY * (2.0 * place - 1.0))
@@ -153,12 +195,24 @@ impl Swing {
     }
 
     fn bend_param(&self, joint: usize) -> Param {
-        let limit = LIMIT / self.joints() as f64;
+        let limit = self.feel.limit / self.joints() as f64;
         self.param(&format!("bend_{}", joint + 1), limit)
     }
 
     fn lift_param(&self) -> Param {
         self.param("lift", LIFT_LIMIT)
+    }
+
+    /// How it goes where its line turns by an angle at each distance along it.
+    fn bent(&self) -> impl Fn(&[DVec2], &dyn Fn(f64) -> f64) -> Vec<DVec2> + Send + Sync + use<> {
+        let (line, sheet) = (Arc::clone(&self.line), self.sheet);
+        move |points, angle| {
+            if sheet {
+                line.slid(points, angle)
+            } else {
+                line.bent(points, angle)
+            }
+        }
     }
 
     /// How far its own first spring has taken over from what it hangs from.
@@ -267,12 +321,12 @@ impl Swing {
         }
         let own = self.clone();
         let turned = Arc::new(move |v: f64, along: f64| turn(v, at) * (1.0 - own.taken(along)));
-        let (line, angle) = (Arc::clone(&self.line), Arc::clone(&turned));
+        let (bent, angle) = (self.bent(), Arc::clone(&turned));
         Some(Motion {
             axis: motion.axis.clone(),
             field: Arc::new(move |points, v| {
                 let start = start(v[0]);
-                let bent = line.bent(points, |along| angle(v[0], along));
+                let bent = bent(points, &|along| angle(v[0], along));
                 bent.into_iter().map(|p| p + start).collect()
             }),
             turn: turned,
@@ -333,14 +387,14 @@ impl Swing {
             let held = held.as_ref().map_or(0.0, |held| held(v));
             held * (1.0 - free) + v / max * back * turn * free
         });
-        let (line, turn) = (Arc::clone(&self.line), Arc::clone(&angle));
+        let (bent, turn) = (self.bent(), Arc::clone(&angle));
         Some(Motion {
             axis: Axis::new(&tilt.param, [min, 0.0, max]),
             field: Arc::new(move |points, v| {
                 let start = from
                     .as_ref()
                     .map_or(DVec2::ZERO, |f| f(&[root], v)[0] - root);
-                let bent = line.bent(points, |along| turn(v[0], along));
+                let bent = bent(points, &|along| turn(v[0], along));
                 bent.into_iter().map(|p| p + start).collect()
             }),
             turn: angle,
@@ -392,10 +446,10 @@ impl Swing {
             // The canvas has its y down, so a turn to the right is negative.
             -(v * joints as f64).clamp(-0.95, 0.95).asin() * weight(along)
         });
-        let (line, angle) = (Arc::clone(&self.line), Arc::clone(&turn));
+        let (bent, angle) = (self.bent(), Arc::clone(&turn));
         Motion {
             axis: Axis::new(&param, [min, min / 2.0, 0.0, max / 2.0, max]),
-            field: Arc::new(move |points, v| line.bent(points, |along| angle(v[0], along))),
+            field: Arc::new(move |points, v| bent(points, &|along| angle(v[0], along))),
             turn,
         }
     }
@@ -428,7 +482,7 @@ impl Swing {
             .map(|joint| source(joint as f64 / joints as f64 * length, across))
             .collect::<Result<Vec<_>>>()?;
         let period = self.period();
-        let lift = vec![input(lift, LIFT)];
+        let lift = vec![input(lift, self.feel.lift)];
         let output = self.lift_param();
         respond(doc, parent, &output, lift, 0.8 * period, LIFT_DAMPING)?;
         let mut above = parent.clone();
@@ -444,17 +498,19 @@ impl Swing {
             }
         }
         for (joint, source) in sources.into_iter().enumerate() {
-            let own = input(source.clone(), TRAIL);
+            let own = input(source.clone(), self.feel.trail);
             let inputs = if let Some((before, scale)) = before {
                 // Only what it moves more than the joint above.
-                let above = input(before, -TRAIL * scale);
+                let above = input(before, -self.feel.trail * scale);
                 vec![input(ResponseSource::Parent, scale), own, above]
-            } else {
-                let turn = TURN * self.face * PI / 180.0 / length * across.x;
+            } else if self.feel.turn > 0.0 {
+                let turn = self.feel.turn * self.face * PI / 180.0 / length * across.x;
                 let param = ParamId::new("head_yaw").map_err(ModelError::from)?;
                 vec![own, input(ResponseSource::PoseParam { param }, turn)]
+            } else {
+                vec![own]
             };
-            let damping = DAMPING[joint.min(1)];
+            let damping = self.feel.damping[joint.min(1)];
             let output = self.bend_param(joint);
             above = respond(doc, &above, &output, inputs, period, damping)?;
             followed.insert(output.id.to_string(), source.clone());
@@ -546,6 +602,8 @@ mod tests {
             tucked: false,
             trunk: None,
             caught: None,
+            feel: Feel::HAIR,
+            sheet: false,
         }
     }
 

@@ -80,6 +80,16 @@ The rig cuts the arms, the hands with what they hold and the cape out of the
 layer along the lines drawn near those borders, and paints what they hide. It
 ignores the map where the arms have layers of their own.
 
+To let loose cloth swing, such as the tails of a bow, a drawstring, an open
+jacket or a cape, set `cloth_sway` on a garment in `layers.json` to the key of
+a grayscale RGBA PNG, or call `Character::with_cloth_sway`. The map covers the
+layer's `place` and may have any resolution. Black, or transparent, goes along
+with the body. Each loose piece grows evenly brighter from black where the
+garment holds it to white at its free end, and swings by springs of its own.
+The rig cuts the pieces out along the lines drawn near their borders and
+paints what they hide. Cloth that lies on something which keeps still, as a
+skirt on a lap does, stays there.
+
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with
 `Character::guides` and reuse it with `build_with_guides` on clones of that
@@ -93,7 +103,8 @@ paint order. Each layer has a unique `name`, a `file` key, `place` in drawing
 pixels (left, top, width, height), and optional `tag`, `opacity`, `blend` and
 `masks` naming other layers. A cleaned garment may supply `drawn`, the key of
 its original PNG with the same dimensions and alpha. A hair layer may supply
-`hair_depth` and `hair_sway`, and the torso `body_parts`, described above.
+`hair_depth` and `hair_sway`, the torso `body_parts`, and a garment
+`cloth_sway`, described above.
 
 Name the pieces from this list, where `*` is `l` or `r`, the character's own
 left or right:

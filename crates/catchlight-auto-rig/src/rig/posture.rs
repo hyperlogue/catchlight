@@ -6,13 +6,13 @@
 //! with the paint it hid carried on beneath it. A lean then bends them at
 //! their joints and leaves a resting hand where it is.
 
-mod cut;
+pub(super) mod cut;
 mod limb;
-mod map;
+pub(super) mod map;
 
 use glam::{DVec2, dvec2};
 
-pub use self::limb::{Hold, Limb};
+pub use self::limb::{Hold, Limb, drape};
 use self::map::{ARMS, CAPE, COVER, GRIPS, HELD, LEGS, LIMBS, REST, TORSO};
 use super::frame::Anchors;
 use super::layers::{Layer, Stack};
@@ -27,6 +27,8 @@ use crate::{Result, RigError};
 const NAMES: [&str; 2] = ["arm-l", "arm-r"];
 const HANDS: [&str; 2] = ["grip-l", "grip-r"];
 const BOTH: &str = "grip";
+/// The layer of a cape that lies over an arm.
+pub const CAPE_OVER: &str = "cape";
 
 /// The line a body drawn in one piece bends along, from where it rests up to
 /// its shoulders.
@@ -370,7 +372,7 @@ impl Posture {
             let mut near = pieces.crop(window);
             (limbs, grips) = arrange(&view, &mut near, face);
             pieces.paste(window.y0, window.x0, &near);
-            pieces = map::snapped(body, pieces, unit);
+            pieces = map::snapped(body, pieces, map::SNAP, unit);
         }
 
         let bottom = labels.map(|&label| label > 0).bounds().map_or(0, |b| b.y1);
@@ -419,9 +421,11 @@ impl Posture {
             return;
         }
         if self.pieces.data().contains(&COVER) {
-            names.push((COVER, "cape"));
+            names.push((COVER, CAPE_OVER));
         }
-        let cut = cut::cut(&stack.layers[at], &self.pieces, &names, self.unit);
+        names.sort_by_key(|(piece, _)| *piece);
+        let sleeves = [LIMBS[0], LIMBS[1], COVER];
+        let cut = cut::cut(&stack.layers[at], &self.pieces, &names, &sleeves, self.unit);
         let mut layers = std::mem::take(&mut stack.layers);
         layers.splice(at..=at, cut);
         *stack = Stack::new(stack.world, layers);

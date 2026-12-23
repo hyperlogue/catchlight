@@ -84,6 +84,26 @@ impl Line {
     /// Where `points` go when the line turns by `angle` at each distance
     /// along it.
     pub fn bent(&self, points: &[DVec2], angle: impl Fn(f64) -> f64) -> Vec<DVec2> {
+        let (turns, shifts) = self.turned(angle);
+        let place = |&p: &DVec2| {
+            let along = self.along(p);
+            let from = self.at(along);
+            let turn = self.mixed(along, |i| turns[i]).normalize_or(DVec2::X);
+            from + self.mixed(along, |i| shifts[i]) + turn.rotate(p - from)
+        };
+        points.iter().map(place).collect()
+    }
+
+    /// As [`Self::bent`], for a sheet that is wide against the line: what lies
+    /// beside the line goes with it and does not turn.
+    pub fn slid(&self, points: &[DVec2], angle: impl Fn(f64) -> f64) -> Vec<DVec2> {
+        let (_, shifts) = self.turned(angle);
+        let place = |&p: &DVec2| p + self.mixed(self.along(p), |i| shifts[i]);
+        points.iter().map(place).collect()
+    }
+
+    /// How far each of its points turns and moves.
+    fn turned(&self, angle: impl Fn(f64) -> f64) -> (Vec<DVec2>, Vec<DVec2>) {
         let turns: Vec<_> = (0..POINTS)
             .map(|i| DVec2::from_angle(angle(i as f64 * self.step)))
             .collect();
@@ -96,13 +116,7 @@ impl Line {
             }
             shifts.push(shift);
         }
-        let place = |&p: &DVec2| {
-            let along = self.along(p);
-            let from = self.at(along);
-            let turn = self.mixed(along, |i| turns[i]).normalize_or(DVec2::X);
-            from + self.mixed(along, |i| shifts[i]) + turn.rotate(p - from)
-        };
-        points.iter().map(place).collect()
+        (turns, shifts)
     }
 }
 

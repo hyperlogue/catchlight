@@ -1,6 +1,7 @@
 pub(crate) mod arm_front;
 pub mod body;
 pub mod build;
+pub(crate) mod cloth;
 mod collar;
 pub mod compact;
 mod ear;

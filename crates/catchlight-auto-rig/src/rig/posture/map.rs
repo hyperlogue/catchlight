@@ -5,7 +5,7 @@ use crate::grid::{Grid, Mask, Rgba8};
 use crate::ops::color::luma;
 use crate::ops::cv::{self, Border};
 use crate::ops::label::{claim, label};
-use crate::ops::{morph, par, sample};
+use crate::ops::{filter, morph, par, sample};
 use crate::rig::layers::Layer;
 
 /// What a texel shows. Zero is nothing at all, 1 the head and neck.
@@ -33,20 +33,20 @@ const PALETTE: [[u8; 3]; 11] = [
 /// How far a colour may be from the one it stands for.
 const TOLERANCE: i32 = 70;
 
-/// The pieces a body comes apart into: what stays on it, each arm, each hand
-/// with what it holds, and a cape that lies over an arm. A later one is drawn
+/// The pieces a body comes apart into: what stays on it, each arm, a cape that
+/// lies over an arm, and each hand with what it holds. A later one is drawn
 /// over the ones before it.
 pub const REST: u8 = 1;
 pub const LIMBS: [u8; 2] = [2, 3];
-pub const GRIPS: [u8; 2] = [4, 5];
-pub const COVER: u8 = 6;
+pub const COVER: u8 = 4;
+pub const GRIPS: [u8; 2] = [5, 6];
 
 /// The least area, in square face heights, of a patch of colour that counts,
 /// and of one that is not a scrap of what surrounds it.
 const SPECK: f64 = 0.0005;
 const SCRAP: f64 = 0.03;
 /// How far a border may be from the line it follows, in face heights.
-const SNAP: f64 = 0.012;
+pub const SNAP: f64 = 0.012;
 /// The face height, in texels, that the filters below are made for.
 const FACE: f64 = 415.0;
 /// How far from a piece its outline reaches, and how much darker than its
@@ -212,10 +212,10 @@ fn absorbed(mut labels: Grid<u8>, unit: f64) -> Grid<u8> {
     labels
 }
 
-/// Moves the borders between the pieces onto the lines drawn there, each line
-/// going to the piece in front.
-pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, unit: f64) -> Grid<u8> {
-    let band = SNAP * unit;
+/// Moves the borders between the pieces onto the lines drawn at most `band`
+/// away, each line going to the piece in front.
+pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, band: f64, unit: f64) -> Grid<u8> {
+    let band = band * unit;
     let front = pieces.map(|&piece| piece > REST).bounds();
     let Some(window) = front.map(|front| front.grown((4.0 * band) as usize, pieces.shape())) else {
         return pieces;
@@ -242,25 +242,33 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, unit: f64) -> Grid<u8> {
         (2.0 * dark[(y, x)] + 0.5 * across.hypot(down)) as u32
     });
 
-    let names: Vec<u8> = (REST..=COVER).collect();
+    let last = drawn.data().iter().copied().max().unwrap_or(REST);
+    let names: Vec<u8> = (REST..=last).collect();
+    let reach = 2 * band.ceil() as usize + 1;
     let seeds = par::map(&names, |&name| {
-        let own = drawn.map(|&piece| piece == name);
         let apart = sample::distance(&drawn.map(|&piece| piece == 0 || piece == name));
-        let patches = label(&own, false);
-        let mut deepest = vec![0.0_f64; patches.count + 1];
-        for (&id, &apart) in patches.map.data().iter().zip(apart.data()) {
-            deepest[id as usize] = deepest[id as usize].max(apart);
-        }
+        let apart = apart.zip(
+            &drawn,
+            |&apart, &piece| if piece == name { apart } else { 0.0 },
+        );
         // A finger is narrower than the band beside it.
-        patches.map.zip(&apart, |&id, &apart| {
-            id > 0 && apart > band.min(0.5 * deepest[id as usize])
-        })
+        let deepest = filter::maximum(&apart, (reach, reach));
+        apart.zip(&deepest, |&apart, &deepest| apart > band.min(0.5 * deepest))
     });
     let mut seeded = Grid::new(h, w, 0_u32);
     for (&name, seeds) in names.iter().zip(&seeds) {
         seeded.fill_where(seeds, u32::from(name));
     }
     let claimed = claim(&seeded, &toll, &drawn.map(|&piece| piece > 0));
+    // A texel of the outline that touches its piece at a corner only is out
+    // of the claim's reach.
+    let claimed = claimed.zip(&drawn, |&claimed, &piece| {
+        if claimed > 0 {
+            claimed
+        } else {
+            u32::from(piece)
+        }
+    });
     let held = morph::dilate(&lines, &morph::square(3), (1.5 * fine).round() as usize);
     let mut claimed = evened(&claimed, &held, unit);
     for name in names.into_iter().skip(1).map(u32::from) {
@@ -280,6 +288,7 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, unit: f64) -> Grid<u8> {
         let grown = Grid::from_fn(h, w, |y, x| lined[(y, x)] && behind((y, x)));
         claimed.fill_where(&grown, name);
     }
+    let claimed = without_specks(&claimed, unit);
     pieces.paste(window.y0, window.x0, &claimed.map(|&piece| piece as u8));
     pieces
 }
@@ -288,7 +297,8 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, unit: f64) -> Grid<u8> {
 /// drawn line keeps them.
 fn evened(pieces: &Grid<u32>, held: &Mask, unit: f64) -> Grid<u32> {
     let (h, w) = pieces.shape();
-    let names: Vec<u32> = (REST..=COVER).map(u32::from).collect();
+    let last = pieces.data().iter().copied().max().unwrap_or(0);
+    let names: Vec<u32> = (u32::from(REST)..=last).collect();
     let shares = par::map(&names, |&name| {
         let own = pieces.map(|&piece| f32::from(u8::from(piece == name)));
         cv::gaussian_blur(&own, EVEN * unit, Border::Reflect101)
@@ -302,15 +312,26 @@ fn evened(pieces: &Grid<u32>, held: &Mask, unit: f64) -> Grid<u32> {
         let most = shares.max_by(|(_, a), (_, b)| a[at].total_cmp(&b[at]));
         most.map_or(pieces[at], |(&name, _)| name)
     });
-    let mut specks = Mask::new(h, w, false);
-    for name in names {
-        let patches = label(&evened.map(|&piece| piece == name), false);
+    without_specks(&evened, unit)
+}
+
+/// Gives each speck to the piece beside it.
+fn without_specks(pieces: &Grid<u32>, unit: f64) -> Grid<u32> {
+    let last = pieces.data().iter().copied().max().unwrap_or(0);
+    let mut specks = pieces.map(|&piece| piece == 0);
+    for name in u32::from(REST)..=last {
+        let patches = label(&pieces.map(|&piece| piece == name), false);
         let areas = patches.areas();
         let small = patches.mask_where(|i| (areas[i - 1] as f64) < SPECK * unit * unit);
         specks = specks.or(&small);
     }
     let (_, nearest) = sample::nearest(&specks);
-    nearest.par_map(|&at| evened[at])
+    pieces.zip(
+        &nearest,
+        |&piece, &at| {
+            if piece == 0 { 0 } else { pieces[at] }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -389,7 +410,7 @@ mod tests {
                 REST
             }
         });
-        let snapped = snapped(&body, pieces, 200.0);
+        let snapped = snapped(&body, pieces, SNAP, 200.0);
         let row: Vec<u8> = (0..200).map(|x| snapped[(100, x)]).collect();
         let first = row.iter().position(|&piece| piece == LIMBS[0]).unwrap();
         let last = row.iter().rposition(|&piece| piece == LIMBS[0]).unwrap();

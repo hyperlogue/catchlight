@@ -6,17 +6,17 @@ use crate::expressions::{self, ArtRequest, Drawing, decode, enhance, on_white, s
 use crate::face_landmarks::FaceLandmarker;
 use crate::grid::{Rgb8, Rgba8};
 use crate::headgraph;
-use crate::rig::build::{Rig, document};
+use crate::rig::build::{Maps, Rig, document};
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
 use crate::rig::frame::{self, Anchors};
-use crate::rig::hair_sway;
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
 use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
 use crate::rig::layers::{
     HairPiece, Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face,
 };
+use crate::rig::{cloth, hair_sway};
 use crate::rig::{mouth_follow, speech};
 
 #[derive(Debug, Clone, Default)]
@@ -51,6 +51,7 @@ pub struct Character {
     hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
     pub(crate) hair_sway: std::collections::BTreeMap<String, hair_sway::Map>,
     body_parts: Option<Rgba8>,
+    pub(crate) cloth_sway: std::collections::BTreeMap<String, cloth::Map>,
     pub(crate) pictures: ExpressionPictures,
     clothing: crate::Clothing,
 }
@@ -105,6 +106,7 @@ impl Character {
             hair_depth: Default::default(),
             hair_sway: Default::default(),
             body_parts: None,
+            cloth_sway: Default::default(),
             pictures: ExpressionPictures::default(),
             clothing: crate::Clothing::new(),
         })
@@ -183,20 +185,36 @@ impl Character {
         Ok(self)
     }
 
-    /// The hair layer called `name` and its grey map.
+    /// Place a PNG of any resolution over a garment that says in greys what
+    /// hangs loose on it, so that this swings. Black, or transparent, goes
+    /// along with the body. A ribbon's tail, an open jacket's front, a hem or
+    /// a cape grows evenly brighter from where it is held to white at its free
+    /// end.
+    pub fn with_cloth_sway(mut self, name: &str, png: &[u8]) -> Result<Self> {
+        let garment = |layer: &crate::rig::layers::Layer| cloth::swings(layer);
+        let (layer, map) = self.grey_map(name, png, "cloth sway", garment)?;
+        let key = layer.name.clone();
+        match map.map(|map| cloth::Map::new(layer, &map)) {
+            Some(map) => self.cloth_sway.insert(key, map),
+            None => self.cloth_sway.remove(&key),
+        };
+        Ok(self)
+    }
+
+    /// The layer called `name` and its grey map.
     fn grey_map(
         &self,
         name: &str,
         png: &[u8],
         what: &str,
-        hair: impl Fn(&crate::rig::layers::Layer) -> bool,
+        fits: impl Fn(&crate::rig::layers::Layer) -> bool,
     ) -> Result<(&crate::rig::layers::Layer, Option<Rgba8>)> {
-        let hair = |l: &crate::rig::layers::Layer| {
-            hair(l)
+        let fits = |l: &crate::rig::layers::Layer| {
+            fits(l)
                 && l.tag != "hair-shadow"
                 && (l.name == name || l.name.replace(' ', "-") == name)
         };
-        let (layer, map) = self.map_over(name, png, what, hair)?;
+        let (layer, map) = self.map_over(name, png, what, fits)?;
         let pixels = map.iter().flat_map(Rgba8::data);
         if pixels
             .into_iter()
@@ -398,6 +416,10 @@ impl Character {
     fn assemble(self, guides: &ExpressionGuides) -> Result<Model> {
         let mut timing = crate::Timings::start();
         guides.check()?;
+        let maps = Maps {
+            body_parts: self.body_parts.as_ref(),
+            cloth_sway: Some(&self.cloth_sway),
+        };
         let mut rig = if let Some(head) = self.head {
             drop(self.stack);
             let mut rig = Rig::measured(
@@ -406,7 +428,7 @@ impl Character {
                 head.tuning,
                 Some(guides),
                 &self.tuning,
-                self.body_parts.as_ref(),
+                maps,
             )?
             .with_track(head.track);
             rig.cast = head.cast;
@@ -416,8 +438,7 @@ impl Character {
             let stack = prepare(self.stack, self.anchors, None);
             let anchors = frame::measure(&stack)?;
             let tuning = fields::single_image_tuning(&anchors);
-            let map = self.body_parts.as_ref();
-            Rig::measured(&stack, anchors, tuning, Some(guides), &self.tuning, map)?
+            Rig::measured(&stack, anchors, tuning, Some(guides), &self.tuning, maps)?
         };
         rig.hair_depth = self.hair_depth;
         rig.hair_sway = self.hair_sway;
@@ -678,6 +699,60 @@ mod tests {
         let cleared = mapped.with_body_parts(&blank).unwrap();
         let whole = cleared.build(&art).unwrap();
         assert!(Points::on(&whole, "arm-l", &points).is_err());
+    }
+
+    #[test]
+    fn a_cloth_sway_map_swings_the_tails_of_a_ribbon_and_nothing_else() {
+        use crate::rig::cloth::tests::{TAILS, TORSO, garment, map};
+        use crate::rig::fixture::Points;
+
+        let mut stack = character();
+        let index = stack.position("topwear").unwrap();
+        stack.layers[index] = garment("torso", TORSO);
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let base = Character::from_stack(stack, reference).unwrap();
+        let png = |map: &Rgba8| pil::encode_png(map).unwrap();
+        let sway = map(TORSO);
+        let coloured = sway.map(|&[grey, ..]| [grey, 10, 60, 255]);
+        assert!(
+            base.clone()
+                .with_cloth_sway("torso", &png(&coloured))
+                .is_err()
+        );
+        assert!(base.clone().with_cloth_sway("face", &png(&sway)).is_err());
+
+        let mapped = base.with_cloth_sway("torso", &png(&sway)).unwrap();
+        let art = ExpressionArt::default();
+        let model = mapped.clone().build(&art).unwrap();
+        let [knot, tip] = TAILS[0];
+        let world = |p: glam::DVec2| glam::dvec2(p.x - 150.0, 200.0 - p.y);
+        let points = [0.2, 0.95].map(|at| world(knot.lerp(tip, at)));
+        let tail = Points::on(&model, "torso-loose", &points).unwrap();
+        let torso = Points::on(&model, "torso", &[world(glam::dvec2(150.0, 260.0))]).unwrap();
+        let bends = model.param_ids().iter().filter(|id| {
+            let id = id.as_str();
+            id.starts_with("cloth_") && id.ends_with("bend_1")
+        });
+        let bends: Vec<_> = bends.cloned().collect();
+        assert_eq!(bends.len(), 2);
+        let swung = |points: &Points, bend: &ParamId| {
+            let limit = model.param(bend).unwrap().max;
+            points.posed(&model, &[(bend, f64::from(limit))]).unwrap()
+        };
+        let travel = bends
+            .iter()
+            .map(|bend| swung(&tail, bend)[1].distance(points[1]));
+        assert!(travel.fold(0.0, f64::max) > 5.0);
+        for bend in &bends {
+            assert!(swung(&tail, bend)[0].distance(points[0]) < 1.0);
+            let still = swung(&torso, bend)[0];
+            assert!(still.distance(world(glam::dvec2(150.0, 260.0))) < 1e-3);
+        }
+
+        let blank = sway.map(|_| [0; 4]);
+        let cleared = mapped.with_cloth_sway("torso", &png(&blank)).unwrap();
+        let whole = cleared.build(&art).unwrap();
+        assert!(Points::on(&whole, "torso-loose", &points).is_err());
     }
 
     #[test]

@@ -24,11 +24,11 @@ use std::sync::Arc;
 use glam::{DVec2, dvec2};
 
 pub use fill::{FILL, Fill};
-pub use sway::{Followed, Share, Swing, Tilt};
+pub use ribbon::Line;
+pub use sway::{Feel, Followed, Share, Swing, Tilt};
 
 use self::draft::{BOTTOM, Draft, REAR, TOP};
 use self::paint::{Painter, Patch};
-use self::ribbon::Line;
 use self::shade::Shade;
 use self::sheet::{Cover, Head, Sheet, Strokes, Under};
 use self::split::Split;
@@ -116,6 +116,11 @@ impl Strand {
         let swing = self.swing.as_ref()?;
         Some(ribbon::mesh(layer, &self.line, swing.face))
     }
+}
+
+/// The mesh of something narrow that swings.
+pub fn strand_mesh(layer: &Layer, swing: &Swing) -> PartMesh {
+    ribbon::mesh(layer, &swing.line, swing.face)
 }
 
 fn is_strands(layer: &Layer) -> bool {
@@ -424,6 +429,8 @@ fn named(
                 tucked: hang.tucked,
                 trunk: held(trunk, first),
                 caught: held(ties.catches.get(&lock), end),
+                feel: Feel::HAIR,
+                sheet: false,
             };
             let strand = Strand {
                 name: format!("{}{STRAND}{number}", layers[lock.0].name),

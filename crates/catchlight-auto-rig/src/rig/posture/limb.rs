@@ -22,6 +22,10 @@ const OVER: f64 = 0.45;
 /// How far around the elbow and the wrist the arm bends, in its widths.
 const BENDS: [f64; 2] = [0.55, 0.35];
 
+/// How near an arm a cape lies on it, and from where on it hangs free, in the
+/// arm's widths.
+const DRAPED: [f64; 2] = [0.5, 1.8];
+
 /// What a hand goes along with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hold {
@@ -146,6 +150,32 @@ impl Limb {
             })
             .collect()
     }
+}
+
+/// Where a cape's points go when the body moves as `torso` says: with the arms
+/// it lies on, and elsewhere with the body.
+pub fn drape(
+    limbs: &[Limb],
+    points: &[DVec2],
+    torso: impl Fn(&[DVec2]) -> Vec<DVec2>,
+) -> Vec<DVec2> {
+    let mut posed = torso(points);
+    let body = posed.clone();
+    for limb in limbs {
+        let [s, e, w] = limb.joints;
+        let along = limb.follow(points, &torso);
+        for (i, &p) in points.iter().enumerate() {
+            let away = [(s, e), (e, w)].map(|(a, b)| {
+                let bone = b - a;
+                let at = (p - a).dot(bone) / bone.length_squared().max(1.0);
+                p.distance(a + bone * at.clamp(0.0, 1.0))
+            });
+            let away = away[0].min(away[1]) / limb.width.max(1.0);
+            let on = 1.0 - smoothstep((away - DRAPED[0]) / (DRAPED[1] - DRAPED[0]));
+            posed[i] += on * (along[i] - body[i]);
+        }
+    }
+    posed
 }
 
 #[cfg(test)]

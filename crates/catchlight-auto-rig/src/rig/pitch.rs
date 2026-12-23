@@ -5,8 +5,10 @@ use catchlight_core::formats::clm::{ClmBindingValues, ClmCells};
 use glam::{DVec2, dvec2};
 
 use super::body::Role;
+use super::cloth::Cloth;
 use super::layers::{Layer, Rect, Stack};
-use super::tree::{Axis, Binding, Model, Param, cells};
+use super::parts::{Detail, PartMesh, mesh};
+use super::tree::{Axis, Binding, Model, Param, cells, to_world};
 use crate::clm::{Node, NodeKind, Part};
 use crate::error::Result;
 use crate::grid::{Grid, Rgba8};
@@ -268,6 +270,7 @@ impl Fit {
         &self,
         model: &mut Model,
         stack: &Stack,
+        cloth: &Cloth,
         textures: &mut Vec<Vec<u8>>,
     ) -> Result<()> {
         let mut hosts: Vec<(usize, &Layer)> = Vec::new();
@@ -277,6 +280,7 @@ impl Fit {
                 && matches!(&*layer.tag, "topwear" | "bottomwear")
                 && layer.opacity != 0.0
                 && part.masks.is_empty()
+                && cloth.find(&layer.name).is_none()
             {
                 hosts.push((index, layer));
             }
@@ -284,11 +288,33 @@ impl Fit {
         if hosts.is_empty() {
             return Ok(());
         }
+        // The loose pieces lie right over what they were cut from, so one
+        // shadow falls on them all.
+        let wholes: Vec<_> = hosts
+            .iter()
+            .map(|(host, layer)| {
+                let (whole, pieces) = cloth.cut_from(&layer.name)?;
+                let named = |name: &str| model.nodes.iter().position(|node| node.name == name);
+                let on = pieces.into_iter().filter_map(named);
+                let on: Vec<usize> = std::iter::once(*host).chain(on).collect();
+                let mut mesh = mesh(whole, Detail::Body, None);
+                for p in &mut mesh.verts {
+                    *p = to_world(*p, stack.world);
+                }
+                Some((mesh, on))
+            })
+            .collect();
         for direction in [Direction::Back, Direction::Forward] {
             let texture = textures.len();
             textures.push(pil::encode_png(&direction.shade())?);
-            for &(host, layer) in &hosts {
-                if let Some(shadow) = self.shadow(host, &model.nodes[host], layer, texture) {
+            for (&(host, layer), whole) in hosts.iter().zip(&wholes) {
+                if let Some(mut shadow) = self.shadow(host, &model.nodes[host], layer, texture) {
+                    if let (Some((mesh, on)), NodeKind::Part(part)) = (whole, &mut shadow.kind) {
+                        part.mesh = self.shaded(mesh, layer);
+                        part.masks = on.iter().map(|&on| (on, MaskMode::Mask)).collect();
+                        let front = on.iter().map(|&on| model.nodes[on].z_order);
+                        shadow.z_order = front.fold(f64::NEG_INFINITY, f64::max) + 0.1;
+                    }
                     model.nodes.push(Node {
                         name: format!("{} pitch {}", layer.name, direction.name()),
                         ..shadow
@@ -300,26 +326,31 @@ impl Fit {
         Ok(())
     }
 
-    fn shadow(&self, host: usize, node: &Node, layer: &Layer, texture: usize) -> Option<Node> {
-        let NodeKind::Part(part) = &node.kind else {
-            return None;
-        };
+    /// `mesh` over `layer` with its shade in place of the paint.
+    fn shaded(&self, mesh: &PartMesh, layer: &Layer) -> PartMesh {
         let [x, y, w, h] = layer.place;
-        let mut mesh = part.mesh.clone();
+        let mut mesh = mesh.clone();
         for uv in &mut mesh.uvs {
             *uv = self.material(*uv * dvec2(w, h) + dvec2(x, y));
             uv.x = f64::midpoint(uv.x, 1.0);
         }
+        mesh
+    }
+
+    fn shadow(&self, host: usize, node: &Node, layer: &Layer, texture: usize) -> Option<Node> {
+        let NodeKind::Part(part) = &node.kind else {
+            return None;
+        };
         Some(Node {
             kind: NodeKind::Part(Part {
-                mesh,
+                mesh: self.shaded(&part.mesh, layer),
                 albedo: texture,
                 opacity: part.opacity,
                 blend: Blend::Multiply,
                 masks: vec![(host, MaskMode::Mask)],
             }),
             id: None,
-            z_order: node.z_order - 0.1,
+            z_order: node.z_order + 0.1,
             ..node.clone()
         })
     }
@@ -327,8 +358,15 @@ impl Fit {
 
 fn bind_shadow(model: &mut Model, host: usize, direction: Direction) {
     let node = model.nodes.len() - 1;
-    let moves = |b: &&Binding| b.node == host && matches!(b.values, ClmBindingValues::Deform(_));
-    let follow: Vec<Binding> = model.bindings.iter().filter(moves).cloned().collect();
+    let follows = |b: &&Binding| {
+        let values = &b.values;
+        b.node == host
+            && matches!(
+                values,
+                ClmBindingValues::Deform(_) | ClmBindingValues::Opacity(_)
+            )
+    };
+    let follow: Vec<Binding> = model.bindings.iter().filter(follows).cloned().collect();
     model
         .bindings
         .extend(follow.into_iter().map(|b| Binding { node, ..b }));
@@ -466,11 +504,13 @@ mod tests {
         let root = Group::new("Body", [], (1, 1), children);
         let mut model = flatten(&root, &stack).unwrap();
         let mut textures = vec![Vec::new(); 2];
-        fit().shade(&mut model, &stack, &mut textures).unwrap();
+        fit()
+            .shade(&mut model, &stack, &Cloth::default(), &mut textures)
+            .unwrap();
         assert_eq!((textures.len(), model.nodes.len()), (4, 6));
         let shadow = &model.nodes[5];
         assert_eq!(shadow.name, "topwear pitch forward");
-        assert_eq!((shadow.parent, shadow.z_order), (Some(1), -0.1));
+        assert_eq!((shadow.parent, shadow.z_order), (Some(1), 0.1));
         let NodeKind::Part(part) = &shadow.kind else {
             unreachable!()
         };
