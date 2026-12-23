@@ -7,6 +7,8 @@
 //! [`FROZEN`] files are in a format the writer no longer produces. They sit
 //! under `tests/models/legacy/`, apart from the current-format files that
 //! round-trip tests sweep, and are checked against their builders instead.
+//! `format6_two_param_grid.clm` beside them has no builder: it is
+//! `two_param_grid.clm` as format 6 wrote it.
 
 use anyhow::{Context, Result, anyhow};
 use std::io::Cursor;

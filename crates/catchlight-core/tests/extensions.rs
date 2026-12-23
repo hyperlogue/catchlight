@@ -13,6 +13,7 @@ use std::sync::Arc;
 use catchlight_core::formats::clm::{
     self as clm, ClmExtension, ClmExtensionBlob, ClmExtensionMarker, ClmFile, ClmStructure,
 };
+use catchlight_core::formats::container;
 use catchlight_core::id::ExtensionKey;
 use catchlight_core::{ExtensionValue, InstallError, Model, ModelError};
 
@@ -104,10 +105,11 @@ fn saving_a_model_without_extensions_omits_the_extension_data() {
         }
         bare += 1;
         let encoded = model.to_clm_bytes().unwrap();
-        let parsed = catchlight_core::formats::container::read(&encoded, &clm::MAGIC).unwrap();
+        let parsed = container::read(&encoded, &clm::MAGIC).unwrap();
         assert!(parsed.section(3).is_none());
-        let structure: serde_json::Value =
-            ciborium::from_reader(parsed.section(0).unwrap()).unwrap();
+        let feed = model.to_structure_bytes().unwrap();
+        let feed = container::read(&feed, &clm::MAGIC).unwrap();
+        let structure: serde_json::Value = ciborium::from_reader(feed.section(0).unwrap()).unwrap();
         assert!(structure.get("extensions").is_none());
         assert!(encoded == committed, "saving changed {}", path.display());
     }

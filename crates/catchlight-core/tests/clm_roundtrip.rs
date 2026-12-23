@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use catchlight_core::formats::clm::{self, ClmMesh};
+use catchlight_core::formats::container;
 use catchlight_core::id::{Name, ParamId, SeededHex};
 use catchlight_core::{
     BindingKey, BindingTarget, Model, ModelNode, ModelNodeKind, ModelParam, ModelPart,
@@ -86,12 +87,27 @@ fn every_committed_fixture_round_trips_byte_for_byte() {
             Model::from_clm_bytes(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 
         let encoded = model.to_clm_bytes().unwrap();
-        assert_eq!(
-            encoded,
-            bytes,
-            "{} is not what the writer would write",
-            path.display()
-        );
+        let committed = container::read(&bytes, &clm::MAGIC).unwrap();
+        if committed.version == clm::FORMAT_VERSION {
+            assert_eq!(
+                encoded,
+                bytes,
+                "{} is not what the writer would write",
+                path.display()
+            );
+        } else {
+            // Format 6 held the same sections with the structure as plain
+            // CBOR, as a feed does.
+            let feed = model.to_structure_bytes().unwrap();
+            let feed = container::read(&feed, &clm::MAGIC).unwrap();
+            let written = container::read(&encoded, &clm::MAGIC).unwrap();
+            assert!(
+                feed.section(0) == committed.section(0)
+                    && written.section(1) == committed.section(1),
+                "{} does not hold what the writer would write",
+                path.display()
+            );
+        }
         let reopened = Model::from_clm_bytes(&encoded).unwrap();
         assert_eq!(reopened.to_clm_bytes().unwrap(), encoded);
         assert!(model.authored_eq(&reopened).unwrap());
@@ -108,7 +124,12 @@ fn every_committed_fixture_round_trips_byte_for_byte() {
 fn both_readers_and_both_writers_agree_on_every_fixture() {
     for path in fixtures() {
         let name = path.display();
-        let bytes = read_fixture(&path);
+        let committed = read_fixture(&path);
+        // The same bytes, unless the file is in an older format.
+        let bytes = clm::decode(&committed)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .encode()
+            .unwrap();
 
         let file = clm::decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(

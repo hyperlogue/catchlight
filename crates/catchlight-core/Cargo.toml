@@ -25,6 +25,10 @@ serde_bytes.workspace = true
 # is already cleared; `default-features = false` drops std and rayon, which
 # this needs none of and which keep it wasm-safe.
 blake3 = { version = "1", default-features = false }
+fdeflate = "0.3.7"
+# Not flate2, whose backend, and so the bytes it writes, any crate in the build
+# can switch.
+miniz_oxide = "0.8.9"
 ts-rs = { workspace = true, optional = true }
 
 schemars = { workspace = true, optional = true }

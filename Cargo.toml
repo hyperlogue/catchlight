@@ -195,6 +195,14 @@ missing_const_for_fn = "warn"
 # there. Not paired with rustc's `unreachable_pub`, which asks the opposite.
 redundant_pub_crate = "warn"
 
+# Unoptimized, these make a debug build take seconds to read or write a large
+# model.
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
 # Release profile for the browser player and editor.
 [profile.wasm-release]
 inherits = "release"
@@ -202,8 +210,9 @@ opt-level = "z"
 lto = "thin"
 codegen-units = 1
 
-# Size optimization slows model loading and texture decoding. Keep the
-# animation core, CBOR reader and PNG inflater optimized for throughput.
+# Size optimization slows model loading and saving and texture decoding. Keep
+# the animation core, the CBOR reader and the inflater and deflater of models
+# and PNGs optimized for throughput.
 [profile.wasm-release.package.catchlight-core]
 opt-level = 3
 
@@ -211,4 +220,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.wasm-release.package.fdeflate]
+opt-level = 3
+
+[profile.wasm-release.package.miniz_oxide]
 opt-level = 3

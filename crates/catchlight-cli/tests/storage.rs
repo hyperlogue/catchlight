@@ -24,6 +24,18 @@ fn a_reader_that_closes_the_pipe_ends_the_command_quietly() {
     assert!(stderr.is_empty(), "{stderr}");
 }
 
+fn assert_categories_add_up(report: &storage::Report) {
+    assert_eq!(
+        report
+            .canonical_categories
+            .iter()
+            .map(|s| s.bytes)
+            .sum::<usize>(),
+        report.canonical_bytes - report.canonical_structure.packed_bytes
+            + report.canonical_structure.cbor_bytes
+    );
+}
+
 #[test]
 fn canonical_categories_partition_every_byte_without_decoding_textures() {
     let mut model = common::decode(&common::fixture("welded_seam"));
@@ -46,15 +58,13 @@ fn canonical_categories_partition_every_byte_without_decoding_textures() {
     let report = storage::inspect(&bytes, Path::new("example.clm")).unwrap();
     assert!(report.canonical_matches_input);
     assert_eq!(report.stored_sections.len(), 3);
-    assert_eq!(report.canonical_bytes, bytes.len());
+    assert_eq!(report.stored_sections[0].name, "packed_structure");
     assert_eq!(
-        report
-            .canonical_categories
-            .iter()
-            .map(|s| s.bytes)
-            .sum::<usize>(),
-        bytes.len()
+        report.stored_sections[0].bytes,
+        report.canonical_structure.packed_bytes
     );
+    assert_eq!(report.canonical_bytes, bytes.len());
+    assert_categories_add_up(&report);
     let texture = report
         .textures
         .iter()
@@ -122,8 +132,7 @@ fn unknown_fields_are_not_misreported_as_exact_element_sizes() {
     let base = common::decode(&common::fixture("welded_seam"));
     let encoded = clm::encode(&base.doc, &base.textures, &base.extensions).unwrap();
     let original = container::read(&encoded, &clm::MAGIC).unwrap();
-    let mut value: ciborium::value::Value =
-        ciborium::from_reader(original.section(0).unwrap()).unwrap();
+    let mut value = ciborium::value::Value::serialized(&base.doc).unwrap();
     let ciborium::value::Value::Map(fields) = &mut value else {
         panic!("structure must be a map")
     };
@@ -150,14 +159,7 @@ fn unknown_fields_are_not_misreported_as_exact_element_sizes() {
     assert_eq!(report.stored_bytes, input.len());
     assert_eq!(report.stored_sections[0].bytes, structure.len());
     assert_eq!(report.canonical_bytes, encoded.len());
-    assert_eq!(
-        report
-            .canonical_categories
-            .iter()
-            .map(|s| s.bytes)
-            .sum::<usize>(),
-        encoded.len()
-    );
+    assert_categories_add_up(&report);
 }
 
 #[test]

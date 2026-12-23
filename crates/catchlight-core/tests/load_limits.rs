@@ -86,10 +86,10 @@ fn a_hand_built_file_still_has_its_payloads_charged() {
     assert_eq!(limit_error(err).resource, LoadResource::EncodedBytes);
 }
 
-/// The section here is not CBOR, so the error says whether the charge came
-/// before the parse.
+/// The sections here are not CBOR or not zlib, so the error says whether the
+/// charge came before the parse or the inflate.
 #[test]
-fn the_structure_section_is_charged_before_it_is_parsed() {
+fn the_structure_section_is_charged_before_it_is_read() {
     let garbage = [0xFFu8; 64];
     let complete = container::write(
         &clm::MAGIC,
@@ -97,6 +97,18 @@ fn the_structure_section_is_charged_before_it_is_parsed() {
         &[Section {
             kind: 0,
             data: &garbage,
+        }],
+    )
+    .unwrap();
+    // A packed structure is charged the CBOR length it states first.
+    let mut stated = garbage;
+    stated[..4].copy_from_slice(&64u32.to_le_bytes());
+    let packed = container::write(
+        &clm::MAGIC,
+        clm::FORMAT_VERSION,
+        &[Section {
+            kind: 4,
+            data: &stated[..20],
         }],
     )
     .unwrap();
@@ -135,6 +147,21 @@ fn the_structure_section_is_charged_before_it_is_parsed() {
     let err = clm::decode_with_budget(&complete, &mut budget(exact)).unwrap_err();
     assert!(matches!(err, ClmError::Decode(_)), "{err:?}");
 
+    let err = clm::decode_with_budget(&packed, &mut budget(over)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ClmError::LoadLimit(LoadLimitError {
+                resource: LoadResource::StructureBytes,
+                limit: 63,
+                got: 64,
+            })
+        ),
+        "{err:?}"
+    );
+    let err = clm::decode_with_budget(&packed, &mut budget(exact)).unwrap_err();
+    assert!(matches!(err, ClmError::PackedStructure(_)), "{err:?}");
+
     let err = clm::decode_structure_with_budget(&structure_only, &mut budget(over)).unwrap_err();
     assert!(
         matches!(
@@ -153,13 +180,14 @@ fn the_structure_section_is_charged_before_it_is_parsed() {
 #[test]
 fn the_largest_committed_structure_is_far_under_the_default_limit() {
     let bytes = fixture("assets/characters/lan.clm");
-    let file = container::read(&bytes, &clm::MAGIC).unwrap();
-    let structure = file.section(0).unwrap().len() as u64;
+    let model = Model::from_clm_bytes(&bytes).expect("lan loads under the defaults");
+    let feed = model.to_structure_bytes().unwrap();
+    let feed = container::read(&feed, &clm::MAGIC).unwrap();
+    let structure = feed.section(0).unwrap().len() as u64;
     assert!(
         structure * 8 <= LoadLimits::default().structure_bytes,
         "lan's structure is {structure} bytes"
     );
-    Model::from_clm_bytes(&bytes).expect("lan loads under the defaults");
 }
 
 fn charge(doc: &ClmStructure, set: impl FnOnce(&mut LoadLimits)) -> Result<(), LoadLimitError> {

@@ -1,7 +1,10 @@
 //! Storage accounting without decoding images or evaluating a puppet.
 //!
-//! Element sizes count canonical re-encoded bytes; they are exact on-disk
-//! attribution only when `canonical_matches_input` (a byte comparison) holds.
+//! Element sizes count canonical re-encoded bytes, and describe the input
+//! exactly only when `canonical_matches_input` (a byte comparison) holds.
+//! Everything in the structure counts as CBOR, before the file packs it, so
+//! the categories add up to the file with `canonical_structure.cbor_bytes` in
+//! place of its `packed_bytes`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -14,6 +17,8 @@ use catchlight_core::formats::{
 use serde::Serialize;
 
 use crate::{Error, file};
+
+const PACKED_STRUCTURE: u32 = 4;
 
 #[derive(Debug, Serialize)]
 pub struct Size {
@@ -65,12 +70,19 @@ pub struct Element {
 }
 
 #[derive(Debug, Serialize)]
+pub struct Structure {
+    pub packed_bytes: usize,
+    pub cbor_bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Report {
     pub stored_bytes: usize,
     pub format_version: u16,
     pub stored_sections: Vec<Size>,
     pub canonical_bytes: usize,
     pub canonical_matches_input: bool,
+    pub canonical_structure: Structure,
     pub canonical_categories: Vec<Size>,
     pub textures: Vec<Texture>,
     pub elements: Vec<Element>,
@@ -88,6 +100,10 @@ pub fn inspect(bytes: &[u8], path: &Path) -> Result<Report, Error> {
         .map_err(|source| file::not_a_clm(path, bytes, source.into()))?;
     let model = file::decode(bytes, path)?;
     let canonical = file::encode(&model, path)?;
+    let packed_structure = container::read(&canonical, &clm::MAGIC)
+        .map_err(|source| file::not_a_clm(path, &canonical, source.into()))?
+        .section(PACKED_STRUCTURE)
+        .map_or(0, <[u8]>::len);
     let mut categories = BTreeMap::<String, usize>::new();
     let mut elements = BTreeMap::new();
     let mut meshes = Vec::new();
@@ -224,7 +240,7 @@ pub fn inspect(bytes: &[u8], path: &Path) -> Result<Report, Error> {
     categories.insert("binary_extensions".into(), extensions);
     categories.insert(
         "container_overhead".into(),
-        canonical.len() - structure - texture_table - extensions,
+        canonical.len() - packed_structure - texture_table - extensions,
     );
 
     let stored_sections = input
@@ -236,6 +252,7 @@ pub fn inspect(bytes: &[u8], path: &Path) -> Result<Report, Error> {
                 1 => "textures".into(),
                 2 => "texture_manifest".into(),
                 3 => "extensions".into(),
+                PACKED_STRUCTURE => "packed_structure".into(),
                 other => format!("unknown_{other}"),
             },
             bytes: section.data.len(),
@@ -257,6 +274,10 @@ pub fn inspect(bytes: &[u8], path: &Path) -> Result<Report, Error> {
         stored_sections,
         canonical_bytes: canonical.len(),
         canonical_matches_input: canonical == bytes,
+        canonical_structure: Structure {
+            packed_bytes: packed_structure,
+            cbor_bytes: structure,
+        },
         canonical_categories,
         textures,
         elements,

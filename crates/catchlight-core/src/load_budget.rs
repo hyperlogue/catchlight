@@ -98,9 +98,10 @@ pub struct LoadLimits {
     pub manifest_grid_cells: u64,
     pub response_inputs: u64,
     pub slots: u64,
-    /// Checked before parsing: a section decodes to as much as ~30x its size,
-    /// and the counts below are read too late to bound that. Default 64 MiB,
-    /// about 8x the largest committed model's structure.
+    /// The structure's CBOR, however the file stores it. Checked before
+    /// inflating or parsing: CBOR decodes to as much as ~30x its size, and the
+    /// counts below are read too late to bound that. Default 64 MiB, about 8x
+    /// the largest committed model's structure.
     pub structure_bytes: u64,
     pub weld_pairs: u64,
     pub extension_bytes: u64,

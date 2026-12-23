@@ -1,7 +1,8 @@
 #![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
-//! The committed format-5 model reads as the current format with every part
-//! where the format-5 tree put it. The expected placements come from the
-//! file's own format-5 structure, read here as plain CBOR.
+//! The committed models in older formats. The format-5 one reads as the
+//! current format with every part where the format-5 tree put it. The expected
+//! placements come from the file's own format-5 structure, read here as plain
+//! CBOR.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -12,9 +13,10 @@ use catchlight_core::formats::container;
 use catchlight_core::{Mat4, Model, NodeId, ParamId, Puppet, Vec3};
 use ciborium::Value;
 
-fn bytes() -> Vec<u8> {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models/legacy/format5_spines.clm");
+fn committed(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/models")
+        .join(name);
     let bytes = std::fs::read(&path).unwrap();
     assert!(
         !bytes.starts_with(b"version https://git-lfs"),
@@ -22,6 +24,10 @@ fn bytes() -> Vec<u8> {
         path.display()
     );
     bytes
+}
+
+fn bytes() -> Vec<u8> {
+    committed("legacy/format5_spines.clm")
 }
 
 fn id(s: &str) -> NodeId {
@@ -154,4 +160,19 @@ fn writing_the_read_model_gives_the_current_format_and_the_same_model() {
     assert!(reopened.migration_warnings().is_empty());
     assert!(model.authored_eq(&reopened).unwrap());
     assert_eq!(reopened.to_clm_bytes().unwrap(), written);
+}
+
+/// `format6_two_param_grid.clm` is `two_param_grid.clm` as format 6 wrote it.
+#[test]
+fn the_format_6_model_reads_and_writes_as_the_current_one() {
+    let old = committed("legacy/format6_two_param_grid.clm");
+    let current = committed("two_param_grid.clm");
+    let version = |bytes| container::read(bytes, &clm::MAGIC).unwrap().version;
+    assert_eq!((version(&old), version(&current)), (6, clm::FORMAT_VERSION));
+
+    let read = clm::decode(&old).unwrap();
+    assert!(read.migration_warnings.is_empty());
+    assert_eq!(read, clm::decode(&current).unwrap());
+    let model = Model::from_clm_bytes(&old).unwrap();
+    assert_eq!(model.to_clm_bytes().unwrap(), current);
 }

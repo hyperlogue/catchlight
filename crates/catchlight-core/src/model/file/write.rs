@@ -320,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn a_structure_carries_the_files_own_structure_section() {
+    fn a_structure_carries_what_the_file_does_without_payloads() {
         let m = sample();
         let file = clm::decode(&m.to_clm_bytes().unwrap()).unwrap();
         let structure = clm::decode_structure(&m.to_structure_bytes().unwrap()).unwrap();
@@ -333,10 +333,6 @@ mod tests {
                 .map(ClmTextureRef::from)
                 .collect::<Vec<_>>(),
             "the manifest is the texture table with the payloads taken out",
-        );
-        assert!(
-            m.to_structure_bytes().unwrap().len() < m.to_clm_bytes().unwrap().len(),
-            "a structure carries no payloads",
         );
         assert_eq!(
             m.to_structure_bytes().unwrap(),

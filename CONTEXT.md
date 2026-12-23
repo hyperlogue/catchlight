@@ -636,7 +636,7 @@ _Avoid_: mirror, cache, local model
 
 **Structure**:
 A model with the bytes of its textures and byte extensions taken out. It is
-what a feed carries and what the first section of a model file holds.
+what a feed carries and what the first section of a model file holds, packed.
 _Avoid_: skeleton, metadata
 
 **Feed**:

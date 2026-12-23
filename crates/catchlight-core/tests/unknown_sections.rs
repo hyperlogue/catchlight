@@ -31,7 +31,7 @@ fn fixture() -> Vec<u8> {
 fn file_from_the_future() -> Vec<u8> {
     let bytes = fixture();
     let original = container::read(&bytes, &clm::MAGIC).unwrap();
-    let (structure, textures) = (original.section(0).unwrap(), original.section(1).unwrap());
+    let (structure, textures) = (original.section(4).unwrap(), original.section(1).unwrap());
     container::write(
         &clm::MAGIC,
         clm::FORMAT_VERSION,
@@ -41,7 +41,7 @@ fn file_from_the_future() -> Vec<u8> {
                 data: b"first",
             },
             Section {
-                kind: 0,
+                kind: 4,
                 data: structure,
             },
             Section {
@@ -103,7 +103,7 @@ fn a_decoded_file_writes_its_unknown_sections_back() {
     assert_eq!(
         kinds(&saved),
         vec![
-            (0, original.section(0).unwrap().to_vec()),
+            (4, original.section(4).unwrap().to_vec()),
             (1, original.section(1).unwrap().to_vec()),
             (FUTURE, b"first".to_vec()),
             (FURTHER, vec![0, 159, 146, 150, 255]),
@@ -237,7 +237,7 @@ fn an_extracted_addon_carries_none() {
 
 #[test]
 fn a_section_of_a_known_kind_cannot_be_carried_as_unknown() {
-    for kind in 0..=3 {
+    for kind in 0..=4 {
         let mut file = clm::decode(&fixture()).unwrap();
         file.unknown_sections.push(ClmUnknownSection {
             kind,
@@ -254,7 +254,7 @@ fn a_section_of_a_known_kind_cannot_be_carried_as_unknown() {
 fn a_known_section_kind_appears_once() {
     let bytes = fixture();
     let original = container::read(&bytes, &clm::MAGIC).unwrap();
-    for kind in 0..=3 {
+    for kind in 0..=4 {
         let mut sections = sections_of(&original);
         // Twice, for a kind the fixture does not carry.
         sections.extend([Section { kind, data: b"x" }, Section { kind, data: b"x" }]);
@@ -271,6 +271,17 @@ fn a_known_section_kind_appears_once() {
             "kind {kind}"
         );
     }
+    let mut both_structures = sections_of(&original);
+    both_structures.push(Section {
+        kind: 0,
+        data: b"x",
+    });
+    let bytes = container::write(&clm::MAGIC, clm::FORMAT_VERSION, &both_structures).unwrap();
+    assert!(matches!(
+        clm::decode(&bytes),
+        Err(ClmError::DuplicateSection(4))
+    ));
+
     let mut repeated_unknown = sections_of(&original);
     repeated_unknown.extend([
         Section {

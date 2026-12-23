@@ -1,7 +1,8 @@
-//! `.clm`: a [`super::container`] with a `Structure` (CBOR) section and a
-//! `Textures` section of verbatim source-encoded bytes, plus an optional
-//! `Extensions` section. A structure-only container carries `Structure` beside
-//! a `TextureManifest` instead; each reader refuses the other shape.
+//! `.clm`: a [`super::container`] with a `PackedStructure` section, CBOR
+//! compressed as `clm/pack.rs` describes, and a `Textures` section of verbatim
+//! source-encoded bytes, plus an optional `Extensions` section. A
+//! structure-only container carries its structure as plain CBOR in `Structure`,
+//! beside a `TextureManifest`; each reader refuses the other shape.
 //!
 //! The same Model always writes the same bytes: the editor's dirty check rests
 //! on save→save being a no-op. Never add `deny_unknown_fields`; see
@@ -18,6 +19,7 @@ use crate::extension::IdRef;
 use crate::id::{ExtensionKey, NodeId, ParamId, SlotId, TexId};
 use crate::interpolate::InterpolateMode;
 
+mod pack;
 mod v5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,13 +130,14 @@ pub struct ClmCell<T> {
 }
 
 pub const MAGIC: [u8; 8] = *b"NYANPASU";
-pub const FORMAT_VERSION: u16 = 6;
+pub const FORMAT_VERSION: u16 = 7;
 
 const SECTION_STRUCTURE: u32 = 0;
 const SECTION_TEXTURES: u32 = 1;
 /// Its presence marks a structure-only container.
 const SECTION_TEXTURE_MANIFEST: u32 = 2;
 const SECTION_EXTENSIONS: u32 = 3;
+const SECTION_PACKED_STRUCTURE: u32 = 4;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -161,6 +164,8 @@ pub enum ClmError {
     Decode(#[source] ciborium::de::Error<std::io::Error>),
     #[error("missing {0} section")]
     MissingSection(&'static str),
+    #[error("packed structure: {0}")]
+    PackedStructure(&'static str),
     #[error("unsupported .clm format_version {0}")]
     UnsupportedVersion(u16),
     #[error(
@@ -687,10 +692,7 @@ pub struct ClmSlotPair {
     pub weight: f32,
 }
 
-fn cbor_into<T: Serialize>(
-    value: &T,
-    out: &mut container::SectionWriter<'_>,
-) -> Result<(), ClmError> {
+fn cbor_into<T: Serialize>(value: &T, out: impl std::io::Write) -> Result<(), ClmError> {
     ciborium::into_writer(value, out).map_err(ClmError::Encode)
 }
 
@@ -790,7 +792,11 @@ pub fn encode_borrowed(
 const fn is_known_section(kind: u32) -> bool {
     matches!(
         kind,
-        SECTION_STRUCTURE | SECTION_TEXTURES | SECTION_TEXTURE_MANIFEST | SECTION_EXTENSIONS
+        SECTION_STRUCTURE
+            | SECTION_TEXTURES
+            | SECTION_TEXTURE_MANIFEST
+            | SECTION_EXTENSIONS
+            | SECTION_PACKED_STRUCTURE
     )
 }
 
@@ -812,7 +818,13 @@ fn encode_sections<T: Serialize>(
     // Omitted when empty, so files without byte extensions keep their bytes.
     let sections = 2 + usize::from(!extensions.is_empty()) + unknown_sections.len();
     let mut file = container::Writer::new(&MAGIC, FORMAT_VERSION, sections)?;
-    file.section(SECTION_STRUCTURE, |out| cbor_into(doc, out))?;
+    let mut structure = Vec::new();
+    cbor_into(doc, &mut structure)?;
+    let structure = pack::pack(&structure)?;
+    file.section(SECTION_PACKED_STRUCTURE, |out| {
+        out.extend_from_slice(&structure);
+        Ok::<(), ClmError>(())
+    })?;
     let carried: usize = unknown_sections.iter().map(|s| s.data.len()).sum();
     file.reserve(
         usize::try_from(payloads)
@@ -832,7 +844,8 @@ fn encode_sections<T: Serialize>(
     Ok(file.finish())
 }
 
-/// The `Structure` section is byte-identical to the one [`encode`] writes.
+/// The structure stays plain CBOR: this container is sent on every commit and
+/// never stored, so packing it would only cost time.
 pub fn encode_structure(
     doc: &ClmStructure,
     textures: &[ClmTextureRef],
@@ -1066,23 +1079,27 @@ fn texture_spans(section: &[u8]) -> Option<Vec<ClmTextureSpan<'_>>> {
     Some(out)
 }
 
-/// Charges the section length first: it is the only bound available before
+/// Charges the CBOR's length first: it is the only bound available before
 /// decoding allocates.
 fn decode_structure_section(
     file: &container::Container<'_>,
     budget: &mut crate::load_budget::LoadBudget,
 ) -> Result<(ClmStructure, Vec<MigrationWarning>), ClmError> {
-    let structure = file
-        .section(SECTION_STRUCTURE)
-        .ok_or(ClmError::MissingSection("Structure"))?;
-    budget.charge(
-        crate::load_budget::LoadResource::StructureBytes,
-        structure.len() as u64,
-    )?;
+    let structure = if let Some(plain) = file.section(SECTION_STRUCTURE) {
+        budget.charge(
+            crate::load_budget::LoadResource::StructureBytes,
+            plain.len() as u64,
+        )?;
+        std::borrow::Cow::Borrowed(plain)
+    } else if let Some(packed) = file.section(SECTION_PACKED_STRUCTURE) {
+        std::borrow::Cow::Owned(pack::unpack(packed, budget)?)
+    } else {
+        return Err(ClmError::MissingSection("Structure"));
+    };
     if file.version == v5::VERSION {
-        return v5::structure(structure);
+        return v5::structure(&structure);
     }
-    Ok((cbor_from_slice(structure)?, Vec::new()))
+    Ok((cbor_from_slice(&structure)?, Vec::new()))
 }
 
 /// A structure-only container is never stored, so only the current format
@@ -1095,13 +1112,14 @@ fn read_current_container(bytes: &[u8]) -> Result<container::Container<'_>, ClmE
     Ok(file)
 }
 
-/// Reads the current format and the one before it.
+/// Reads formats 5 to the current one. Format 6 differs from it only in
+/// storing the structure as plain CBOR.
 fn read_container(bytes: &[u8]) -> Result<container::Container<'_>, ClmError> {
     let file = container::read(bytes, &MAGIC)?;
-    if file.version != FORMAT_VERSION && file.version != v5::VERSION {
+    if !(v5::VERSION..=FORMAT_VERSION).contains(&file.version) {
         return Err(ClmError::UnsupportedVersion(file.version));
     }
-    let mut known = Vec::with_capacity(4);
+    let mut known = Vec::with_capacity(5);
     for section in &file.sections {
         if is_known_section(section.kind) {
             if known.contains(&section.kind) {
@@ -1109,6 +1127,9 @@ fn read_container(bytes: &[u8]) -> Result<container::Container<'_>, ClmError> {
             }
             known.push(section.kind);
         }
+    }
+    if known.contains(&SECTION_STRUCTURE) && known.contains(&SECTION_PACKED_STRUCTURE) {
+        return Err(ClmError::DuplicateSection(SECTION_PACKED_STRUCTURE));
     }
     Ok(file)
 }
@@ -1450,8 +1471,7 @@ mod tests {
     fn an_older_or_newer_version_is_refused_not_silently_misread() {
         let (doc, textures) = sample();
         let bytes = encode(&doc, &textures, &[]).unwrap();
-        let older = (0..FORMAT_VERSION).filter(|&v| v != v5::VERSION);
-        for version in older.chain([FORMAT_VERSION + 1, u16::MAX]) {
+        for version in (0..v5::VERSION).chain([FORMAT_VERSION + 1, u16::MAX]) {
             let mut bytes = bytes.clone();
             bytes[8..10].copy_from_slice(&version.to_le_bytes());
             match decode(&bytes) {

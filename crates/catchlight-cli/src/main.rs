@@ -95,6 +95,8 @@ enum Cmd {
     /// Report encoded storage by section, texture, node and binding as JSON.
     /// No images are decoded. Element sizes use canonical serialization;
     /// `canonical_matches_input` says whether those bytes match the input exactly.
+    /// Sizes within the structure are its CBOR before packing, and
+    /// `canonical_structure` gives its size both ways.
     Storage { file: PathBuf },
     /// Read the vendor annotations a file carries.
     #[command(subcommand)]

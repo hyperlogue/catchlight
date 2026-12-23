@@ -50,7 +50,7 @@ fn migrate_writes_the_current_format_and_prints_what_it_changed() {
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(
         stdout,
-        format!("{}: format 5 -> 6, 2 warnings\n", old.display())
+        format!("{}: format 5 -> 7, 2 warnings\n", old.display())
     );
     assert_eq!(stderr, warned(&old, &v5::WARNINGS));
     assert_eq!(read(&old), v5::file(), "the input is left alone");
@@ -62,9 +62,29 @@ fn migrate_writes_the_current_format_and_prints_what_it_changed() {
 
     let (code, stdout, stderr) = run(&["migrate".as_ref(), new.as_ref()]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, format!("{}: already format 6\n", new.display()));
+    assert_eq!(stdout, format!("{}: already format 7\n", new.display()));
     assert!(stderr.is_empty(), "{stderr}");
     assert_eq!(read(&new), written, "a current file is left as it is");
+}
+
+#[test]
+fn a_format_6_file_migrates_silently_to_what_the_writer_writes() {
+    let dir = tmp("migrate-v6");
+    let old = models_dir().join("legacy/format6_two_param_grid.clm");
+    let new = dir.join("new.clm");
+    let (code, stdout, stderr) = run(&[
+        "migrate".as_ref(),
+        old.as_ref(),
+        "-o".as_ref(),
+        new.as_ref(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        format!("{}: format 6 -> 7, 0 warnings\n", old.display())
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(read(&new), read(&models_dir().join("two_param_grid.clm")));
 }
 
 #[test]
@@ -121,7 +141,7 @@ fn a_hundred_spines_print_a_few_lines() {
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(
         stdout,
-        format!("{}: format 5 -> 6, 5 warnings\n", old.display())
+        format!("{}: format 5 -> 7, 5 warnings\n", old.display())
     );
     assert_eq!(stderr, warned(&old, &v5::HUNDRED));
 }
@@ -152,7 +172,7 @@ fn the_committed_format_5_model_migrates_reads_and_diffs_clean() {
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(
         stdout,
-        format!("{}: format 5 -> 6, 3 warnings\n", old.display())
+        format!("{}: format 5 -> 7, 3 warnings\n", old.display())
     );
     assert_eq!(stderr, warned(&old, &expected));
     assert_eq!(read(&old), committed, "the input is left alone");
