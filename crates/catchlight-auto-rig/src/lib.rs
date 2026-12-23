@@ -31,6 +31,7 @@ mod repair;
 pub mod restholes;
 pub mod rig;
 pub mod rigmeasure;
+mod spill;
 mod standard;
 pub mod tags;
 mod tuning;

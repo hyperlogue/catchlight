@@ -44,7 +44,7 @@ fn prepare(stack: Stack, anchors: Anchors, middle: Option<&headgraph::Front>) ->
 #[derive(Debug, Clone)]
 pub struct Character {
     picture: Rgb8,
-    stack: Stack,
+    pub(crate) stack: Stack,
     anchors: Anchors,
     head: Option<FittedHead>,
     tuning: Vec<Override>,
@@ -57,7 +57,13 @@ pub struct Character {
 impl Character {
     /// Start from repaired paint, before the head, chest and neck joins.
     /// The reference uses the same canvas as the stack.
-    pub fn from_stack(stack: Stack, picture: Rgb8) -> Result<Self> {
+    pub fn from_stack(mut stack: Stack, picture: Rgb8) -> Result<Self> {
+        crate::rig::ear_pieces::gather(&mut stack.layers);
+        Self::from_whole_ears(stack, picture)
+    }
+
+    /// The same, once each ear has all of itself.
+    pub(crate) fn from_whole_ears(stack: Stack, picture: Rgb8) -> Result<Self> {
         let (height, width) = picture.shape();
         if stack.world.x != width as f64 || stack.world.y != height as f64 {
             return Err(RigError::Source(
@@ -87,8 +93,7 @@ impl Character {
                 layer.name
             )));
         }
-        let mut stack = crate::rig::whole_limb::split_hands(stack);
-        crate::rig::ear_pieces::gather(&mut stack);
+        let stack = crate::rig::whole_limb::split_hands(stack);
         let anchors = frame::measure(&stack)?;
         Ok(Self {
             picture,

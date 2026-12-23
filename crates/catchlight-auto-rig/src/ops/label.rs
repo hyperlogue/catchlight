@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::ops::Range;
 
 use super::math::argmax;
@@ -157,6 +159,41 @@ impl Labels {
     }
 }
 
+/// Gives each cell of `within` to the label with the easiest way to it: where
+/// the hardest cell to pass, by `toll`, is the least, then the shortest. Labels
+/// so meet in narrow or barred places.
+#[must_use]
+pub fn claim(seeds: &Grid<u32>, toll: &Grid<u32>, within: &Mask) -> Grid<u32> {
+    let mut map = seeds.clone();
+    let far = (u32::MAX, u32::MAX);
+    let mut cost = seeds.map(|&seed| if seed > 0 { (0, 0) } else { far });
+    let starts = seeds.map(|&seed| seed > 0).points();
+    let mut open: BinaryHeap<_> = starts.into_iter().map(|at| Reverse(((0, 0), at))).collect();
+    while let Some(Reverse((here, (y, x)))) = open.pop() {
+        if here > cost[(y, x)] {
+            continue;
+        }
+        let beside = [
+            (y.wrapping_sub(1), x),
+            (y + 1, x),
+            (y, x.wrapping_sub(1)),
+            (y, x + 1),
+        ];
+        for at in beside {
+            if at.0 >= map.h() || at.1 >= map.w() || !within[at] {
+                continue;
+            }
+            let there = (here.0.max(toll[at]), here.1 + 1);
+            if there < cost[at] {
+                cost[at] = there;
+                map[at] = map[(y, x)];
+                open.push(Reverse((there, at)));
+            }
+        }
+    }
+    map
+}
+
 #[must_use]
 pub fn largest(mask: &Mask) -> Mask {
     let labels = label(mask, false);
@@ -217,6 +254,14 @@ mod tests {
         assert_eq!(labels.counts(&low), [3, 1, 0]);
         assert_eq!(labels.touched(&low), [1, 2]);
         assert_eq!(labels.mask_of(&[2, 3]).points(), [(1, 0), (2, 0), (3, 1)]);
+    }
+
+    #[test]
+    fn labels_meet_where_it_is_hardest_to_pass() {
+        let row = |cells: [u32; 7]| Grid::from_vec(1, 7, cells.to_vec()).unwrap();
+        let (seeds, toll) = (row([1, 0, 0, 0, 0, 2, 0]), row([0, 9, 1, 1, 1, 0, 0]));
+        let claimed = claim(&seeds, &toll, &mask(&["######."]));
+        assert_eq!(claimed.data(), [1, 1, 2, 2, 2, 2, 0]);
     }
 
     #[test]

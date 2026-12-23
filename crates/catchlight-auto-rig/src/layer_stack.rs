@@ -14,7 +14,7 @@ use crate::ops::color::{linear_u8, srgb_u8};
 use crate::ops::label::label;
 use crate::ops::{par, pil};
 use crate::repair::neck_shadow_split;
-use crate::rig::layers::{Layer, Stack};
+use crate::rig::layers::{HairPiece, Layer, Stack};
 use crate::rig::whole_limb;
 use crate::{Character, ExpressionPictures, MouthName, Result, RigError, eye_pieces, parts};
 
@@ -187,7 +187,16 @@ impl Character {
         }
         join_segments(&mut layers, &mut originals);
         eye_pieces::separate(&mut layers);
+        // The neck's copy of an ear is still of one colour with it.
+        crate::rig::ear_pieces::gather(&mut layers);
+        // The page would shine through where the hair behind draws back.
+        for layer in &mut layers {
+            if HairPiece::of(layer).is_some() {
+                solidify(layer);
+            }
+        }
         split_cast(&mut layers, &mut originals, &picture);
+        crate::spill::trim(&mut layers, &picture);
         let clothing = layers
             .iter()
             .filter_map(|layer| {
@@ -196,7 +205,7 @@ impl Character {
             })
             .collect();
         let mut character =
-            Self::from_stack(Stack::new(dvec2(w as f64, h as f64), layers), picture)?;
+            Self::from_whole_ears(Stack::new(dvec2(w as f64, h as f64), layers), picture)?;
         character.pictures = ExpressionPictures {
             mouths: layout
                 .mouths
@@ -285,7 +294,7 @@ pub fn plain(layer: &Layer) -> bool {
 }
 
 // A nearly opaque cutout over a second cutout darkens just the overlap.
-// Keep soft outlines, but make the interiors of the joint pieces solid.
+// Keep soft outlines, but make the interiors solid.
 fn solidify(layer: &mut Layer) {
     if !plain(layer) {
         return;
@@ -619,7 +628,7 @@ mod tests {
             textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
             layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
         }
-        let lock = Rgba8::new(60, 120, [35, 30, 50, 255]);
+        let lock = Rgba8::new(60, 120, [35, 30, 50, 250]);
         textures.insert("lock".into(), pil::encode_png(&lock).unwrap());
         let ramp = Rgba8::from_fn(15, 30, |y, _| {
             let grey = (y * 255 / 14) as u8;
@@ -640,6 +649,8 @@ mod tests {
             character.hair_sway.keys().collect::<Vec<_>>(),
             ["front hair"]
         );
+        let hair = character.stack.get("front hair").unwrap();
+        assert_eq!(hair.image[(30, 60)], [35, 30, 50, 255]);
         let missing = read("absent").unwrap_err().to_string();
         assert!(missing.contains("absent"), "{missing}");
         let stretched = read("wrong").unwrap_err().to_string();
