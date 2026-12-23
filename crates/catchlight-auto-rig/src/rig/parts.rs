@@ -345,14 +345,26 @@ pub fn contour_mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMe
     if points.len() < 3 {
         return rectangle(layer);
     }
-    let mut tris = delaunay(&points);
-    let mut kept: Vec<bool> = tris
-        .iter()
-        .map(|&[a, b, c]| at(&region, (points[a] + points[b] + points[c]) / 3.0))
-        .collect();
+    let tris = delaunay(&points);
+    let within = |&[a, b, c]: &Triangle| at(&region, (points[a] + points[b] + points[c]) / 3.0);
+    let tris = covering(&points, tris, &cover, within);
+    let verts: Vec<DVec2> = points.iter().map(|&p| layer.to_canvas(p)).collect();
+    let uvs: Vec<DVec2> = points.iter().map(|&p| p / size).collect();
+    PartMesh::used(&verts, &uvs, tris)
+}
+
+/// Those of `tris` that `keep` picks or that hold a texel of `cover` which these
+/// leave out. `points` are in texels.
+fn covering(
+    points: &[DVec2],
+    mut tris: Vec<Triangle>,
+    cover: &Mask,
+    keep: impl Fn(&Triangle) -> bool,
+) -> Vec<Triangle> {
+    let mut kept: Vec<bool> = tris.iter().map(keep).collect();
     let shown = tris.iter().zip(&kept).filter(|t| *t.1).map(|t| t.0);
-    let missing = cover.and_not(&raster(&points, shown, cover.shape()));
-    let locator = Locator::new(&points, &tris, FIND_SIMPLEX_TOLERANCE);
+    let missing = cover.and_not(&raster(points, shown, cover.shape()));
+    let locator = Locator::new(points, &tris, FIND_SIMPLEX_TOLERANCE);
     for (y, x) in missing.points() {
         if let Some((hit, _)) = locator.find(dvec2(x as f64 + 0.5, y as f64 + 0.5)) {
             kept[hit] = true;
@@ -360,9 +372,7 @@ pub fn contour_mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMe
     }
     let mut kept = kept.into_iter();
     tris.retain(|_| kept.next() == Some(true));
-    let verts: Vec<DVec2> = points.iter().map(|&p| layer.to_canvas(p)).collect();
-    let uvs: Vec<DVec2> = points.iter().map(|&p| p / size).collect();
-    PartMesh::used(&verts, &uvs, tris)
+    tris
 }
 
 fn spokes(rim: &[DVec2], hub: DVec2) -> Vec<DVec2> {
@@ -508,8 +518,7 @@ pub fn refill(layer: &Layer, mesh: &PartMesh, fill: usize) -> PartMesh {
         let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (b - a).perp_dot(p - a));
         sides.iter().all(|&side| side >= 0.0) || sides.iter().all(|&side| side <= 0.0)
     };
-    let mut tris = delaunay(&verts);
-    tris.retain(|t| {
+    let shows = |t: &Triangle| {
         let corners = t.map(|i| verts[i]);
         let [a, b, c] = corners;
         let centre = (a + b + c) / 3.0;
@@ -521,7 +530,10 @@ pub fn refill(layer: &Layer, mesh: &PartMesh, fill: usize) -> PartMesh {
         area > 1e-3 * step * step
             && probes.any(|p| layer.sample(p) > COVER)
             && old.iter().any(|triangle| within(triangle, centre))
-    });
+    };
+    let spots: Vec<DVec2> = verts.iter().map(|&p| layer.to_texel(p)).collect();
+    let cover = layer.alpha.map(|&alpha| alpha > COVER as f32);
+    let tris = covering(&spots, delaunay(&verts), &cover, shows);
     PartMesh {
         uvs: verts.iter().map(|&p| layer.uv(p)).collect(),
         verts,
@@ -754,6 +766,23 @@ mod tests {
         let grid = painted_grid(&disc, HAIR_FILL);
         assert!(covers(&disc, &grid));
         assert!(area(&grid) < 1100.0);
+    }
+
+    #[test]
+    fn the_mesh_of_a_sleeve_reaches_into_its_tip() {
+        for (lean, power) in [(-1.5, 1.5), (0.5, 2.0), (1.5, 1.5)] {
+            let image = Rgba8::from_fn(600, 400, |y, x| {
+                let (x, y) = (x as f64 / 2.0 + 0.25, y as f64 / 2.0 + 0.25);
+                let t = (y / 10.0).min(1.0);
+                let middle = 100.0 + lean * 10.0 * (1.0 - t);
+                let wide = 25.0 * t.powf(power);
+                [200, 80, 70, if (x - middle).abs() < wide { 255 } else { 0 }]
+            });
+            let mut sleeve = Layer::new("arm-r", [0.0, 0.0, 200.0, 300.0], image);
+            sleeve.tag = "topwear".into();
+            let mesh = mesh(&sleeve, Detail::Body, None);
+            assert!(covers(&sleeve, &mesh), "{lean} {power}");
+        }
     }
 
     #[test]
