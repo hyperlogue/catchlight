@@ -4,7 +4,6 @@
 use glam::{DVec2, dvec2};
 
 use super::draft::{Draft, TOP};
-use super::paint::spread;
 use super::sheet::Head;
 use crate::grid::{Grid, Mask, Rgb, Rgba8};
 use crate::ops::color::luma;
@@ -88,7 +87,7 @@ impl Shade {
             let by = (most / luma(rgb).max(1e-3)).min(1.0);
             rgb.map(|v| v * by)
         });
-        let rgb = cv::gaussian_blur(&spread(&near, &weight), 4.0, Border::Reflect101);
+        let rgb = cv::gaussian_blur(&sample::spread(&near, &weight), 4.0, Border::Reflect101);
         Some(Self { origin, step, rgb })
     }
 

@@ -35,6 +35,7 @@ pub mod mouth_ribbon;
 mod neck;
 pub mod parts;
 pub mod pitch;
+pub mod posture;
 pub mod sampling;
 mod scalp;
 pub mod seam;

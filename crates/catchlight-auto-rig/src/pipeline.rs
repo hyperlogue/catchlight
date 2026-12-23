@@ -4,7 +4,7 @@ use crate::ExpressionPictures;
 use crate::error::{Result, RigError};
 use crate::expressions::{self, ArtRequest, Drawing, decode, enhance, on_white, small_enough};
 use crate::face_landmarks::FaceLandmarker;
-use crate::grid::Rgb8;
+use crate::grid::{Rgb8, Rgba8};
 use crate::headgraph;
 use crate::rig::build::{Rig, document};
 use crate::rig::expression_guides::ExpressionGuides;
@@ -50,6 +50,7 @@ pub struct Character {
     tuning: Vec<Override>,
     hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
     pub(crate) hair_sway: std::collections::BTreeMap<String, hair_sway::Map>,
+    body_parts: Option<Rgba8>,
     pub(crate) pictures: ExpressionPictures,
     clothing: crate::Clothing,
 }
@@ -103,6 +104,7 @@ impl Character {
             tuning: Vec::new(),
             hair_depth: Default::default(),
             hair_sway: Default::default(),
+            body_parts: None,
             pictures: ExpressionPictures::default(),
             clothing: crate::Clothing::new(),
         })
@@ -137,7 +139,7 @@ impl Character {
         let hair = |layer: &crate::rig::layers::Layer| {
             HairPiece::of(layer).is_some() || layer.tag == "headwear"
         };
-        let (layer, map) = self.hair_map(name, png, "hair depth", hair)?;
+        let (layer, map) = self.grey_map(name, png, "hair depth", hair)?;
         let key = layer.name.clone();
         match map.map(|map| crate::rig::hair_depth::Guide::new(layer, &map, self.anchors.rx)) {
             Some(guide) => self.hair_depth.insert(key, guide),
@@ -154,7 +156,7 @@ impl Character {
         let hair = |layer: &crate::rig::layers::Layer| {
             HairPiece::of(layer).is_some() && layer.tag != "headwear"
         };
-        let (layer, map) = self.hair_map(name, png, "hair sway", hair)?;
+        let (layer, map) = self.grey_map(name, png, "hair sway", hair)?;
         let key = layer.name.clone();
         match map.map(|map| hair_sway::Map::new(layer, &map, self.anchors.rx)) {
             Some(map) => self.hair_sway.insert(key, map),
@@ -163,27 +165,65 @@ impl Character {
         Ok(self)
     }
 
-    /// The hair layer called `name` and its grey map, or `None` for a map
-    /// that is transparent throughout.
-    fn hair_map(
+    /// Place a PNG of any resolution over the `torso` layer that says in flat
+    /// colours what each part of it is, so that the arms drawn on it bend at
+    /// their joints and its hands stay where they rest. The arm on the
+    /// picture's left is red down to the elbow, orange down to the wrist and
+    /// yellow at the hand, the other one dark green, bright green and cyan.
+    /// The torso is blue, the hips and legs mid-grey, what the hands hold
+    /// black, a cape brown, the neck and head white. Any other colour takes on
+    /// what is nearest to it.
+    pub fn with_body_parts(mut self, png: &[u8]) -> Result<Self> {
+        let torso = |layer: &crate::rig::layers::Layer| layer.name == "torso";
+        let (layer, map) = self.map_over("torso", png, "body parts", torso)?;
+        if let Some(map) = &map {
+            crate::rig::posture::check(layer, map)?;
+        }
+        self.body_parts = map;
+        Ok(self)
+    }
+
+    /// The hair layer called `name` and its grey map.
+    fn grey_map(
         &self,
         name: &str,
         png: &[u8],
         what: &str,
         hair: impl Fn(&crate::rig::layers::Layer) -> bool,
-    ) -> Result<(&crate::rig::layers::Layer, Option<crate::grid::Rgba8>)> {
+    ) -> Result<(&crate::rig::layers::Layer, Option<Rgba8>)> {
+        let hair = |l: &crate::rig::layers::Layer| {
+            hair(l)
+                && l.tag != "hair-shadow"
+                && (l.name == name || l.name.replace(' ', "-") == name)
+        };
+        let (layer, map) = self.map_over(name, png, what, hair)?;
+        let pixels = map.iter().flat_map(Rgba8::data);
+        if pixels
+            .into_iter()
+            .any(|&[r, g, b, a]| a != 0 && (r != g || g != b))
+        {
+            return Err(RigError::Source(format!(
+                "expected grayscale {what} for {name}"
+            )));
+        }
+        Ok((layer, map))
+    }
+
+    /// The layer a map is for and the map, or `None` for one that is
+    /// transparent throughout.
+    fn map_over(
+        &self,
+        name: &str,
+        png: &[u8],
+        what: &str,
+        wanted: impl Fn(&crate::rig::layers::Layer) -> bool,
+    ) -> Result<(&crate::rig::layers::Layer, Option<Rgba8>)> {
         use crate::ops::pil;
 
-        let layer = self
-            .stack
-            .layers
-            .iter()
-            .find(|l| {
-                hair(l)
-                    && l.tag != "hair-shadow"
-                    && (l.name == name || l.name.replace(' ', "-") == name)
-            })
-            .ok_or_else(|| RigError::Source(format!("no hair layer named {name:?}")))?;
+        let mut layers = self.stack.layers.iter();
+        let layer = layers
+            .find(|layer| wanted(layer))
+            .ok_or_else(|| RigError::Source(format!("no layer named {name:?} for {what}")))?;
         let (rows, cols) = pil::shape(png)?;
         small_enough((rows, cols), what)?;
         let [_, _, width, height] = layer.place;
@@ -194,15 +234,6 @@ impl Character {
             )));
         }
         let map = pil::decode_rgba(png)?;
-        if map
-            .data()
-            .iter()
-            .any(|&[r, g, b, a]| a != 0 && (r != g || g != b))
-        {
-            return Err(RigError::Source(format!(
-                "expected grayscale {what} for {name}"
-            )));
-        }
         let painted = map.data().iter().any(|p| p[3] != 0);
         Ok((layer, painted.then_some(map)))
     }
@@ -375,6 +406,7 @@ impl Character {
                 head.tuning,
                 Some(guides),
                 &self.tuning,
+                self.body_parts.as_ref(),
             )?
             .with_track(head.track);
             rig.cast = head.cast;
@@ -382,7 +414,10 @@ impl Character {
             rig
         } else {
             let stack = prepare(self.stack, self.anchors, None);
-            Rig::tuned(&stack, Some(guides), &self.tuning)?
+            let anchors = frame::measure(&stack)?;
+            let tuning = fields::single_image_tuning(&anchors);
+            let map = self.body_parts.as_ref();
+            Rig::measured(&stack, anchors, tuning, Some(guides), &self.tuning, map)?
         };
         rig.hair_depth = self.hair_depth;
         rig.hair_sway = self.hair_sway;
@@ -418,7 +453,7 @@ mod tests {
         stack.layers.push(crate::rig::layers::Layer::new(
             "blush-l",
             [166., 103., 26., 9.],
-            crate::grid::Rgba8::new(9, 26, [215, 125, 105, 110]),
+            Rgba8::new(9, 26, [215, 125, 105, 110]),
         ));
         let reference = expressions::reference(&expressions::tests::layers(&stack));
         Character::from_stack(stack, reference).unwrap()
@@ -535,8 +570,8 @@ mod tests {
             let error = base.clone().with_hair_sway(layer, png).unwrap_err();
             error.to_string()
         };
-        assert!(refused("face", &grey).contains("no hair layer"));
-        assert!(refused("hair-shadow", &map(20, 50, [90, 90, 90, 255])).contains("no hair layer"));
+        assert!(refused("face", &grey).contains("no layer named \"face\""));
+        assert!(refused("hair-shadow", &map(20, 50, [90, 90, 90, 255])).contains("no layer named"));
         let coloured = refused("front-hair", &map(50, 60, [1, 50, 70, 255]));
         assert!(coloured.contains("grayscale hair sway"), "{coloured}");
         let stretched = refused("front-hair", &map(60, 60, [90, 90, 90, 255]));
@@ -599,6 +634,50 @@ mod tests {
                 assert!((travel[i] - travel[i + 5]).abs() < 1.0, "{travel:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_body_parts_map_bends_the_arms_and_leaves_the_hands_in_the_lap() {
+        use crate::rig::fixture::Points;
+        use crate::rig::posture::tests as posture;
+
+        let mut shapes = vec![posture::trunk(300.0), posture::lap()];
+        shapes.extend(posture::arms(posture::ARM));
+        let (torso, map) = posture::draw(&shapes);
+        let stack = posture::figure(&torso);
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let base = Character::from_stack(stack, reference).unwrap();
+        let plum = map.map(|_| [90, 40, 90, 255]);
+        let narrow = Rgba8::from_fn(map.h(), map.w() / 2, |y, x| map[(y, x)]);
+        for wrong in [plum, narrow] {
+            let png = pil::encode_png(&wrong).unwrap();
+            assert!(base.clone().with_body_parts(&png).is_err());
+        }
+
+        let png = pil::encode_png(&map).unwrap();
+        let mapped = base.with_body_parts(&png).unwrap();
+        let art = ExpressionArt::default();
+        let model = mapped.clone().build(&art).unwrap();
+        let roll = ParamId::new("body_roll").unwrap();
+        let [shoulder, elbow, wrist, tip] = posture::ARM;
+        let hand = wrist.midpoint(tip);
+        let world = |p: glam::DVec2| glam::dvec2(p.x - 150.0, 200.0 - p.y);
+        let points = [shoulder, elbow, hand].map(world);
+        let arm = Points::on(&model, "arm-l", &points).unwrap();
+        for lean in [-10.0, 10.0] {
+            let moved = arm.posed(&model, &[(&roll, lean)]).unwrap();
+            let travel = [0, 1, 2].map(|i| moved[i].distance(points[i]));
+            assert!(
+                travel[0] > travel[1] && travel[1] > travel[2] + 1.0,
+                "{travel:?}"
+            );
+            assert!(travel[2] < 0.8, "{travel:?}");
+        }
+
+        let blank = pil::encode_png(&map.map(|_| [0; 4])).unwrap();
+        let cleared = mapped.with_body_parts(&blank).unwrap();
+        let whole = cleared.build(&art).unwrap();
+        assert!(Points::on(&whole, "arm-l", &points).is_err());
     }
 
     #[test]
@@ -861,7 +940,7 @@ mod tests {
     fn a_drawn_mouth_line_speaks_without_mouth_art() {
         let mut stack = character();
         let at = stack.position("mouth").unwrap();
-        let line = crate::grid::Rgba8::from_fn(9, 101, |y, x| {
+        let line = Rgba8::from_fn(9, 101, |y, x| {
             let u = (x as f64 - 50.0) / 48.0;
             let on = u.abs() <= 1.0 && (y as f64 - 4.0 + u * u).abs() < 1.5;
             [70, 30, 30, if on { 255 } else { 0 }]
@@ -909,7 +988,7 @@ mod tests {
         stack.layers.retain(|layer| !layer.name.contains("hair"));
         let hair = |name: &str, place: [f64; 4]| {
             let size = (place[3] as usize, place[2] as usize);
-            let image = crate::grid::Rgba8::new(size.0, size.1, [90, 60, 120, 255]);
+            let image = Rgba8::new(size.0, size.1, [90, 60, 120, 255]);
             crate::rig::layers::Layer::new(name, place, image)
         };
         // The back hair hangs past the waist; the front hair stays on the head.
@@ -965,7 +1044,7 @@ mod tests {
     #[test]
     fn a_hand_without_its_arm_is_named_in_the_notes() {
         let mut stack = portrait().stack;
-        let image = crate::grid::Rgba8::new(24, 16, [230, 190, 170, 255]);
+        let image = Rgba8::new(24, 16, [230, 190, 170, 255]);
         let hand = crate::rig::layers::Layer::new("hand-l", [214.0, 250.0, 16.0, 24.0], image);
         stack.layers.push(hand);
         let stack = Stack::new(stack.world, stack.layers);

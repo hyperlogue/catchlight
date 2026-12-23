@@ -119,43 +119,6 @@ impl Paint {
     }
 }
 
-/// Colours spread smoothly from where they have weight over all the rest.
-pub fn spread(rgb: &Rgb, weight: &Gray) -> Rgb {
-    let mut levels = vec![rgb.zip(weight, |&[r, g, b], &w| [r * w, g * w, b * w, w])];
-    while let Some(fine) = levels.last().filter(|q| q.h().min(q.w()) > 2) {
-        let (h, w) = fine.shape();
-        let coarse = Grid::par_from_fn(h.div_ceil(2), w.div_ceil(2), |y, x| {
-            let mut sum = [0.0; 4];
-            for y in 2 * y..(2 * y + 2).min(h) {
-                for x in 2 * x..(2 * x + 2).min(w) {
-                    for (sum, v) in sum.iter_mut().zip(fine[(y, x)]) {
-                        *sum += 0.25 * v;
-                    }
-                }
-            }
-            sum
-        });
-        levels.push(coarse);
-    }
-    let last = levels.last().map_or(&[][..], Grid::data);
-    let all = last
-        .iter()
-        .fold([0.0; 4], |sum, q| std::array::from_fn(|k| sum[k] + q[k]));
-    let mean = [0, 1, 2].map(|c| all[c] / all[3].max(1e-9));
-    let shape = levels.last().map_or((0, 0), Grid::shape);
-    let mut out: Rgb = Grid::new(shape.0, shape.1, mean);
-    for fine in levels.iter().rev().skip(1) {
-        let wide = cv::resize_linear(&out, (2 * out.h(), 2 * out.w()));
-        out = Grid::par_from_fn(fine.h(), fine.w(), |y, x| {
-            let ([r, g, b, w], up) = (fine[(y, x)], wide[(y, x)]);
-            let share = (4.0 * w).clamp(0.0, 1.0);
-            let own = [r, g, b].map(|v| v / w.max(1e-6));
-            std::array::from_fn(|c| own[c] * share + up[c] * (1.0 - share))
-        });
-    }
-    out
-}
-
 fn blur(grid: &Gray, sigma: f64) -> Gray {
     cv::gaussian_blur(grid, sigma, Border::Reflect101)
 }
@@ -309,7 +272,7 @@ impl<'a> Painter<'a> {
             locks[at] != 0 && drawn[at] > 0.9 && line[at] < 0.16
         });
         let plain = morph::erode(&plain, &morph::square(3), 1).to_gray();
-        let tone = spread(&draft.rgb.crop(window), &plain);
+        let tone = sample::spread(&draft.rgb.crop(window), &plain);
         let soft = 0.02 * draft.face;
         self.render(&Paint {
             window,
@@ -1165,7 +1128,7 @@ fn carried_on(
     let known = blur(&mirrored.map(|at| f32::from(u8::from(known(at)))), 1.5);
     let weight = blur(&clean.to_gray(), 1.0);
     let weight = weight.zip(clean, |&w, &clean| if clean { w } else { 0.0 });
-    let tone = spread(rgb, &weight);
+    let tone = sample::spread(rgb, &weight);
     let deep = gap.map(|&gap| smoothstep((gap / face - strokes) / 0.05) as f32);
     let fill = Grid::par_from_fn(h, w, |y, x| {
         let at = (y, x);

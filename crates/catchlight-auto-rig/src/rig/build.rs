@@ -20,10 +20,12 @@ use super::mouth::{self, Mouth};
 use super::mouth_art::is_mouth;
 use super::parts::{COVER, Detail, PartMesh, band_mesh, mesh, painted_grid, split_at_row};
 use super::pitch::CONTROL as BODY_PITCH;
+use super::posture::{Hold, Limb, Posture};
 use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Weld, flatten};
 use super::{arm_front, compact, expression_art, eyelid, hair, limbs, mouth_draw};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
+use crate::grid::Rgba8;
 use crate::ops::math::{arange, interp, linspace, median, smoothstep};
 use crate::ops::par;
 
@@ -184,6 +186,7 @@ pub struct Rig {
     /// head's frame.
     pub(crate) hair_rest: Option<f64>,
     arms: arm_front::Split,
+    posture: Option<Posture>,
 }
 
 impl Rig {
@@ -198,7 +201,7 @@ impl Rig {
     ) -> Result<Self> {
         let anchors = frame::measure(stack)?;
         let tuning = fields::single_image_tuning(&anchors);
-        Self::measured(stack, anchors, tuning, guides, overrides)
+        Self::measured(stack, anchors, tuning, guides, overrides, None)
     }
 
     pub(crate) fn measured(
@@ -207,6 +210,7 @@ impl Rig {
         mut tuning: Tuning,
         guides: Option<&ExpressionGuides>,
         overrides: &[Override],
+        body_parts: Option<&Rgba8>,
     ) -> Result<Self> {
         let guide = guides.and_then(|guides| guides.mouth.as_ref());
         let eyes = guides.and_then(|guides| guides.closed_eyes.as_ref());
@@ -228,7 +232,16 @@ impl Rig {
         let roll = anchors.roll;
         let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
         let stack = super::legs::underpaint(super::legs::parted(stack));
-        let body = Body::measure(&anchors, &stack, &tuning);
+        let posture = body_parts
+            .zip(stack.piece("torso"))
+            .filter(|_| limbs::arm_pieces().all(|(_, name)| stack.piece(&name).is_none()))
+            .map(|(map, torso)| Posture::read(torso, map, &anchors));
+        let spine = posture.as_ref().map(|posture| posture.spine);
+        let body = Body::posed_as(&anchors, &stack, &tuning, spine);
+        let mut stack = stack;
+        let shoulder = |side: &str| body.arms.get(side).map(|arm| arm.root);
+        let sizes = [anchors.face.h(), anchors.waist_y];
+        arm_front::tuck(&mut stack, shoulder, sizes);
         let (stack, arms) = arm_front::split(stack, |side| {
             body.arms.get(side).and_then(|arm| arm.seam.as_ref())
         });
@@ -239,6 +252,9 @@ impl Rig {
             fill,
             contact,
         } = hair::cut(&mut stack, &anchors);
+        if let Some(posture) = &posture {
+            posture.cut(&mut stack);
+        }
         Ok(Self {
             body,
             mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
@@ -261,6 +277,7 @@ impl Rig {
             hair_depth: BTreeMap::new(),
             hair_sway: BTreeMap::new(),
             arms,
+            posture,
         })
     }
 
@@ -1927,6 +1944,11 @@ impl<'a> Builder<'a> {
         }
         let welds = self.welds(&mut rest);
         let mut torso = limbs::legs(&mut rest, self.stack);
+        let posture = self.rig.posture.as_ref();
+        let limbs = posture.map_or(&[][..], |posture| &posture.limbs);
+        let grips = posture.map_or(&[][..], |posture| &posture.grips);
+        let mut posed: Vec<Vec<Node<'a>>> = vec![Vec::new(); limbs.len()];
+        let mut held: Vec<Vec<Node<'a>>> = vec![Vec::new(); grips.len()];
         let neck_roll = self.rig.neck_roll();
         let neck_follow = self.rig.neck_follow();
         let motion = &self.rig.body;
@@ -1938,6 +1960,15 @@ impl<'a> Builder<'a> {
             }
         }
         for mut part in rest {
+            let name = part.layer.name.as_str();
+            if let Some(at) = limbs.iter().position(|limb| limb.name == name) {
+                posed[at].push(part.into());
+                continue;
+            }
+            if let Some(at) = grips.iter().position(|grip| grip.name == name) {
+                held[at].push(part.into());
+                continue;
+            }
             if part.layer.tag == "neck" {
                 super::neck::apply_head_motion(
                     &mut part,
@@ -1955,12 +1986,37 @@ impl<'a> Builder<'a> {
             }
         }
         let mut groups = vec![
-            self.carried("Torso", Role::Torso, torso),
-            self.carried("Head Carriage", Role::Head, vec![head.into()]),
+            self.carried("Torso", Carrier::Body(Role::Torso), torso),
+            self.carried(
+                "Head Carriage",
+                Carrier::Body(Role::Head),
+                vec![head.into()],
+            ),
         ];
         for (side, name) in [("l", "Left Arm"), ("r", "Right Arm")] {
             let arm = motion.arms.get(side).zip(arms.remove(side));
-            groups.push(arm.and_then(|(arm, parts)| self.carried(name, Role::Arm(arm), parts)));
+            groups.push(
+                arm.and_then(|(arm, parts)| {
+                    self.carried(name, Carrier::Body(Role::Arm(arm)), parts)
+                }),
+            );
+        }
+        for (limb, parts) in limbs.iter().zip(posed) {
+            let name = if limb.name.ends_with('l') {
+                "Left Arm"
+            } else {
+                "Right Arm"
+            };
+            groups.push(self.carried(name, Carrier::Limb(limb), parts));
+        }
+        for (grip, parts) in grips.iter().zip(held) {
+            let name = match grip.name {
+                "grip-l" => "Left Hand",
+                "grip-r" => "Right Hand",
+                _ => "Hands",
+            };
+            let hold = Carrier::Held(grip.hold, self.a.face.h());
+            groups.push(self.carried(name, hold, parts));
         }
         let moved = Deform::each([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], |p, v| {
             p + motion.translation(v[0] / 10.0)
@@ -1972,19 +2028,20 @@ impl<'a> Builder<'a> {
     fn carried(
         &self,
         name: &str,
-        role: Role<'a>,
+        by: Carrier<'a>,
         mut children: Vec<Node<'a>>,
     ) -> Option<Group<'a>> {
         if children.is_empty() {
             return None;
         }
         let (motion, tuning) = (&self.rig.body, self.tuning);
-        let (cells, rows, rib) = match role {
-            Role::Head => {
+        let (cells, rows, rib) = match by {
+            Carrier::Body(Role::Head) => {
                 let rows = motion.hanging_rows();
                 ((8, 10), rows.clone(), rows)
             }
-            Role::Torso | Role::Arm(_) => {
+            Carrier::Held(..) => ((8, 8), Vec::new(), Vec::new()),
+            Carrier::Body(_) | Carrier::Limb(_) => {
                 let rows = motion.guide_rows().to_vec();
                 ((16, 36), rows.clone(), rows)
             }
@@ -1994,7 +2051,7 @@ impl<'a> Builder<'a> {
         // Long hair reaching the waist shares its parent grids with the
         // face. Keep the upper guide so that moving the waist down to the
         // hem does not coarsen interpolation across the jaw.
-        if matches!(role, Role::Head)
+        if matches!(by, Carrier::Body(Role::Head))
             && let Some(row) = frame::chest_guide(self.stack, self.a)
         {
             for child in &mut children {
@@ -2009,7 +2066,9 @@ impl<'a> Builder<'a> {
         let axes = [halves(&BODY_YAW), Axis::new(&BODY_MOVE_Y, UNIT)];
         let turned = Deform::new(axes, move |points, v| {
             let yaw = v[0] / 30.0 * tuning.body_turn_degrees;
-            motion.breathing(&motion.turn(points, yaw, role), v[1], role)
+            by.carry(points, |points, role| {
+                motion.breathing(&motion.turn(points, yaw, role), v[1], role)
+            })
         });
         let turned = Group {
             guide_rows: breathing_rows,
@@ -2026,7 +2085,9 @@ impl<'a> Builder<'a> {
                 pitch,
                 roll,
             });
-            motion.posed(&motion.posed(points, rolled, role), pitched, role)
+            by.carry(points, |points, role| {
+                motion.posed(&motion.posed(points, rolled, role), pitched, role)
+            })
         });
         let leaned = Group {
             guide_rows: rows.clone(),
@@ -2037,16 +2098,55 @@ impl<'a> Builder<'a> {
                 vec![turned.into()],
             )
         };
-        if role != Role::Torso {
-            return Some(leaned);
-        }
-        let planted = Deform::each([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], |p, v| {
-            motion.ground_correction(p, v[0] / 10.0)
+        let planted = match by {
+            Carrier::Body(Role::Torso) => "Planted Feet".to_owned(),
+            Carrier::Body(_) => return Some(leaned),
+            Carrier::Limb(_) | Carrier::Held(..) => format!("{name} Planted"),
+        };
+        // The whole body has moved already.
+        let grounded = Deform::new([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], move |points, v| {
+            let amount = v[0] / 10.0;
+            let moved = motion.translation(amount);
+            let posed = by.carry(points, |points, _| {
+                let points = points.iter();
+                points
+                    .map(|&p| motion.ground_correction(p, amount) + moved)
+                    .collect()
+            });
+            posed.into_iter().map(|p| p - moved).collect()
         });
         Some(Group {
             guide_rows: rows,
-            ..Group::new("Planted Feet", [planted], cells, vec![leaned.into()])
+            ..Group::new(planted, [grounded], cells, vec![leaned.into()])
         })
+    }
+}
+
+/// What a group of the body's parts goes along with.
+#[derive(Clone, Copy)]
+enum Carrier<'a> {
+    Body(Role<'a>),
+    Limb(&'a Limb),
+    /// What moves a hand, and the height of the face.
+    Held(Hold, f64),
+}
+
+impl Carrier<'_> {
+    /// Where `points` go when the body moves as `field` says.
+    fn carry(
+        self,
+        points: &[DVec2],
+        field: impl Fn(&[DVec2], Role<'_>) -> Vec<DVec2>,
+    ) -> Vec<DVec2> {
+        let torso = |points: &[DVec2]| field(points, Role::Torso);
+        match self {
+            Self::Body(role) => field(points, role),
+            Self::Limb(limb) => limb.follow(points, torso),
+            Self::Held(hold, face) => {
+                let hand = hold.motion(face, torso);
+                points.iter().map(|&p| hand.at(p)).collect()
+            }
+        }
     }
 }
 

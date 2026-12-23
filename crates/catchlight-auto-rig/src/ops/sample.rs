@@ -1,6 +1,6 @@
 use super::filter::Edge;
-use super::par;
-use crate::grid::{Grid, Mask, Real, Window};
+use super::{cv, par};
+use crate::grid::{Gray, Grid, Mask, Real, Rgb, Window};
 
 fn place(at: f64, n: usize, edge: Edge) -> Option<([usize; 2], [f64; 2])> {
     let last = n.checked_sub(1)? as f64;
@@ -290,6 +290,44 @@ pub fn nearest_scaled(mask: &Mask, sampling: (f64, f64)) -> (Grid<f64>, Grid<(us
         )
     });
     (distances(&found, sampling), cells)
+}
+
+/// Colours spread smoothly from where they have weight over all the rest.
+#[must_use]
+pub fn spread(rgb: &Rgb, weight: &Gray) -> Rgb {
+    let mut levels = vec![rgb.zip(weight, |&[r, g, b], &w| [r * w, g * w, b * w, w])];
+    while let Some(fine) = levels.last().filter(|q| q.h().min(q.w()) > 2) {
+        let (h, w) = fine.shape();
+        let coarse = Grid::par_from_fn(h.div_ceil(2), w.div_ceil(2), |y, x| {
+            let mut sum = [0.0; 4];
+            for y in 2 * y..(2 * y + 2).min(h) {
+                for x in 2 * x..(2 * x + 2).min(w) {
+                    for (sum, v) in sum.iter_mut().zip(fine[(y, x)]) {
+                        *sum += 0.25 * v;
+                    }
+                }
+            }
+            sum
+        });
+        levels.push(coarse);
+    }
+    let last = levels.last().map_or(&[][..], Grid::data);
+    let all = last
+        .iter()
+        .fold([0.0; 4], |sum, q| std::array::from_fn(|k| sum[k] + q[k]));
+    let mean = [0, 1, 2].map(|c| all[c] / all[3].max(1e-9));
+    let shape = levels.last().map_or((0, 0), Grid::shape);
+    let mut out: Rgb = Grid::new(shape.0, shape.1, mean);
+    for fine in levels.iter().rev().skip(1) {
+        let wide = cv::resize_linear(&out, (2 * out.h(), 2 * out.w()));
+        out = Grid::par_from_fn(fine.h(), fine.w(), |y, x| {
+            let ([r, g, b, w], up) = (fine[(y, x)], wide[(y, x)]);
+            let share = (4.0 * w).clamp(0.0, 1.0);
+            let own = [r, g, b].map(|v| v / w.max(1e-6));
+            std::array::from_fn(|c| own[c] * share + up[c] * (1.0 - share))
+        });
+    }
+    out
 }
 
 #[cfg(test)]

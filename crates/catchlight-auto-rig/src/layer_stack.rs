@@ -38,6 +38,7 @@ struct Piece {
     drawn: Option<String>,
     hair_depth: Option<String>,
     hair_sway: Option<String>,
+    body_parts: Option<String>,
     tag: Option<String>,
     place: Place,
     opacity: Option<f64>,
@@ -131,6 +132,7 @@ impl Character {
         let mut originals = BTreeMap::new();
         let mut depths = Vec::new();
         let mut sways = Vec::new();
+        let mut body_parts = None;
         for piece in layout.layers {
             let name = piece.name;
             let image = textures.next().unwrap_or_default();
@@ -139,6 +141,14 @@ impl Character {
             }
             if let Some(key) = piece.hair_sway {
                 sways.push((name.clone(), key));
+            }
+            if let Some(key) = piece.body_parts {
+                if name != "torso" {
+                    return Err(RigError::Source(format!(
+                        "body parts go with the torso, not with {name}"
+                    )));
+                }
+                body_parts = Some(key);
             }
             let mut layer = Layer::new(name, piece.place, image);
             if let Some(tag) = piece.tag {
@@ -229,6 +239,10 @@ impl Character {
             character = character.with_hair_sway(&name, &read(&key)?)?;
         }
         timing.stage("hair sway maps");
+        if let Some(key) = body_parts {
+            character = character.with_body_parts(&read(&key)?)?;
+        }
+        timing.stage("body parts map");
         Ok(character.with_clothing(clothing))
     }
 }

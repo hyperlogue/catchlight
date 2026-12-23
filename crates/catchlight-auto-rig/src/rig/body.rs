@@ -6,6 +6,7 @@ use super::fields::{self, Tuning};
 use super::frame::{Anchors, SIDES, mean};
 use super::layers::{Rect, SOLID, Stack};
 use super::pitch::Fit;
+use super::posture::Spine;
 use super::seam::Seam;
 use crate::ops::math::{interp, linspace, percentile, smoothstep};
 
@@ -55,9 +56,9 @@ pub struct Body {
     pub pitch_fit: Option<Fit>,
     /// How far the drawing turns the chest, in radians to the viewer's right.
     facing: f64,
-    /// The arms, the lap and whatever they rest on are part of the torso's
-    /// drawing. They hold still while the chest moves over them.
-    whole: bool,
+    /// What a body drawn in one piece bends along. Its lap is part of the
+    /// torso's drawing and holds still while the chest moves over it.
+    spine: Option<Spine>,
 }
 
 /// A chest turns farther from the viewer than the face above it, which
@@ -97,14 +98,26 @@ fn lap_reach(stack: &Stack, chest: (f64, f64), top: f64, bottom: f64) -> f64 {
     reaches.iter().sum::<f64>() / (reaches.len() as f64).max(1.0)
 }
 
-struct Rigid {
-    anchor: DVec2,
-    target: DVec2,
-    turn: DVec2,
+/// Turns and scales by `turn` about `anchor`, which goes to `target`.
+#[derive(Debug, Clone, Copy)]
+pub struct Rigid {
+    pub anchor: DVec2,
+    pub target: DVec2,
+    pub turn: DVec2,
 }
 
 impl Rigid {
-    fn at(&self, p: DVec2) -> DVec2 {
+    #[must_use]
+    pub const fn at_rest() -> Self {
+        Self {
+            anchor: DVec2::ZERO,
+            target: DVec2::ZERO,
+            turn: DVec2::X,
+        }
+    }
+
+    #[must_use]
+    pub fn at(&self, p: DVec2) -> DVec2 {
         self.target + self.turn.rotate(p - self.anchor)
     }
 }
@@ -121,22 +134,23 @@ struct Bent<'a> {
 
 impl<'a> Bent<'a> {
     fn new(body: &'a Body, lean: Lean) -> Self {
-        let roll = if body.whole {
-            0.0
-        } else {
-            lean.roll / body.tuning.body_roll_degrees.max(1.0)
+        let roll = lean.roll / body.tuning.body_roll_degrees.max(1.0);
+        let root = match body.spine {
+            Some(spine) => spine.base.extend(0.0),
+            None => dvec3(
+                body.centre - 0.06 * body.length() * roll,
+                body.pelvis_y() + 0.01 * body.length() * roll * roll,
+                -0.15 * body.length() * lean.pitch.to_radians().sin(),
+            ),
         };
-        let root = dvec3(
-            body.centre - 0.06 * body.length() * roll,
-            body.pelvis_y() + 0.01 * body.length() * roll * roll,
-            -0.15 * body.length() * lean.pitch.to_radians().sin(),
-        );
         let frame = |y| body.lean_at(y, lean).rotation();
         let mut rows = linspace(body.pelvis_y(), body.a.chin_y, 65);
         let mut spine = vec![root];
         for pair in rows.windows(2) {
-            let step = frame(f64::midpoint(pair[0], pair[1])).y_axis * (pair[1] - pair[0]);
-            spine.push(spine[spine.len() - 1] + step);
+            let across = body.middle(pair[1]) - body.middle(pair[0]);
+            let step = dvec3(across, pair[1] - pair[0], 0.0);
+            let turned = frame(f64::midpoint(pair[0], pair[1])) * step;
+            spine.push(spine[spine.len() - 1] + turned);
         }
         rows.reverse();
         spine.reverse();
@@ -161,9 +175,12 @@ impl<'a> Bent<'a> {
                 .hypot(body.tuning.torso_depth / 100.0 * turn.sin())
         };
         let width = wide(body.facing + turn) / wide(body.facing) + body.facing.tan() * sin;
-        let x = p.x - body.centre;
+        let x = p.x - body.middle(p.y);
         let x = x + x.clamp(-radius, radius) * (width / cos.max(0.1) - 1.0);
         let pelvis = body.pelvis_y();
+        if p.y >= pelvis && body.spine.is_some() {
+            return p.extend(depth);
+        }
         if p.y >= pelvis {
             let lower = self.root + self.low * dvec3(x, p.y - pelvis, depth);
             let planted = body.ground(p.y);
@@ -194,7 +211,11 @@ impl<'a> Bent<'a> {
         let camera = dvec2(body.centre, body.shoulder_y - 0.7 * body.length());
         let distance = body.length() * body.tuning.turn_camera;
         let scale = (distance - depth) / (distance - surface.z).max(0.35 * distance);
-        (camera + (surface.truncate() - camera) * scale, scale)
+        let mut at = camera + (surface.truncate() - camera) * scale;
+        if let Some(spine) = &body.spine {
+            at.y = p.y + (at.y - p.y) * spine.lifts(p.y);
+        }
+        (at, scale)
     }
 
     fn rigid(&self, anchor: DVec2, swing: f64) -> Rigid {
@@ -210,6 +231,16 @@ impl<'a> Bent<'a> {
 impl Body {
     #[must_use]
     pub fn measure(a: &Anchors, stack: &Stack, tuning: &Tuning) -> Self {
+        Self::posed_as(a, stack, tuning, None)
+    }
+
+    /// [`Self::measure`] for a body whose drawing gives it that spine.
+    pub(super) fn posed_as(
+        a: &Anchors,
+        stack: &Stack,
+        tuning: &Tuning,
+        drawn: Option<Spine>,
+    ) -> Self {
         let mut centre = a.torso.map_or(a.cx, |torso| torso.cx());
         let length = a.waist_y - a.shoulder_y;
         let (low, high) = (a.shoulder_y + length * 0.3, a.waist_y - length * 0.1);
@@ -261,7 +292,7 @@ impl Body {
             "footwear-r",
             "footwear-l",
         ];
-        let whole = arms.is_empty() && a.torso.is_some() && stack.bbox(&lower).is_none();
+        let whole = arms.is_empty() && (drawn.is_some() || stack.bbox(&lower).is_none());
         let mut facing = BODY_LEADS * a.facing;
         if whole && let Some((x0, x1)) = chest_span(stack, low, high) {
             centre = f64::midpoint(x0, x1);
@@ -305,7 +336,9 @@ impl Body {
             tuning: tuning.clone(),
             pitch_fit: Fit::from_garments(a.torso, stack.bbox(&["bottomwear"]), ankle_y),
             facing: facing.clamp(-MOST_TURNED, MOST_TURNED),
-            whole,
+            spine: a.torso.filter(|_| whole).map(|torso| {
+                drawn.unwrap_or_else(|| Spine::guess(centre, a.chin_y, a.face.h(), torso.y1))
+            }),
         }
     }
 
@@ -316,7 +349,15 @@ impl Body {
 
     #[must_use]
     pub fn pelvis_y(&self) -> f64 {
-        self.a.waist_y + 0.25 * self.length()
+        self.spine.map_or_else(
+            || self.a.waist_y + 0.25 * self.length(),
+            |spine| spine.base.y,
+        )
+    }
+
+    /// Where the body's middle line crosses the row at `y`.
+    fn middle(&self, y: f64) -> f64 {
+        self.spine.map_or(self.centre, |spine| spine.middle(y))
     }
 
     #[must_use]
@@ -340,15 +381,16 @@ impl Body {
     }
 
     fn lean_at(&self, y: f64, lean: Lean) -> Lean {
-        let pelvis = self.pelvis_y();
-        let chest = smoothstep((pelvis - y) / (pelvis - self.rib_y()));
-        if self.whole {
+        if let Some(spine) = &self.spine {
+            let share = spine.share(y);
             return Lean {
-                yaw: lean.yaw * chest,
-                pitch: lean.pitch * chest,
-                roll: lean.roll * chest,
+                yaw: lean.yaw * share,
+                pitch: lean.pitch * share,
+                roll: lean.roll * share,
             };
         }
+        let pelvis = self.pelvis_y();
+        let chest = smoothstep((pelvis - y) / (pelvis - self.rib_y()));
         Lean {
             yaw: lean.yaw * (0.65 + 0.35 * chest),
             pitch: lean.pitch * (0.25 + 0.75 * chest),
@@ -357,9 +399,8 @@ impl Body {
     }
 
     fn ground(&self, y: f64) -> f64 {
-        if self.whole {
-            let waist = self.a.waist_y;
-            return smoothstep((waist - y) / (waist - self.rib_y()).max(1.0));
+        if let Some(spine) = &self.spine {
+            return smoothstep(1.2 * spine.share(y));
         }
         let span = (self.ankle_y - self.pelvis_y()) * 2.0 * self.tuning.turn_fade;
         smoothstep((self.ankle_y - y) / span.max(1.0))
@@ -371,7 +412,7 @@ impl Body {
         let radius = self.half * (0.4 + 0.6 * neck);
         // Carry the centre seam around the rib cage while easing into the
         // side seams with a flat tangent, where the sleeves take over.
-        let across = (p.x - self.centre).abs() / radius.max(1.0);
+        let across = (p.x - self.middle(p.y)).abs() / radius.max(1.0);
         let chest = smoothstep((p.y - chin) / (self.rib_y() - chin).max(1.0));
         let bulge = (1.0 + 0.4 * chest) * smoothstep(1.0 - across);
         let depth = radius * self.tuning.torso_depth / 100.0 * bulge;
@@ -383,7 +424,7 @@ impl Body {
         let wide = 1.4 * self.half;
         let chin = self.a.chin_y;
         let neck = smoothstep((p.y - chin) / (self.shoulder_y - chin).max(1.0));
-        let across = (self.centre - p.x).clamp(-wide, wide);
+        let across = (self.middle(p.y) - p.x).clamp(-wide, wide);
         across * self.facing.tan() * neck * self.ground(p.y)
     }
 
@@ -465,6 +506,9 @@ impl Body {
         let waist = self.a.waist_y;
         let reach = (waist - self.rib_y()).max(1.0);
         let posed = self.posed(points, lean, role);
+        if self.spine.is_some() {
+            return posed;
+        }
         // The waist pins the shirt, but a hanging hand still follows its
         // shoulder. Fade the attachment at the shoulder, never at the cuff.
         if let Role::Arm(arm) = role {
@@ -665,7 +709,7 @@ mod tests {
 
     /// A seated figure in one piece, its thighs reaching to `side`.
     fn seated(side: f64) -> Body {
-        let image = Rgba8::from_fn(260, 300, |y, x| {
+        let image = Rgba8::from_fn(330, 300, |y, x| {
             let (x, y) = (x as f64 - 150.0, y as f64);
             let chest = x.abs() < 60.0 && y < 210.0;
             let lap = (170.0..240.0).contains(&y) && (-60.0..140.0).contains(&(x * side));
@@ -678,7 +722,7 @@ mod tests {
             .retain(|layer| !matches!(&*layer.tag, "topwear" | "bottomwear"));
         stack
             .layers
-            .push(Layer::new("torso", [0.0, 180.0, 300.0, 260.0], image));
+            .push(Layer::new("torso", [0.0, 180.0, 300.0, 330.0], image));
         let a = measure(&stack).unwrap();
         Body::measure(&a, &stack, &Tuning::default())
     }

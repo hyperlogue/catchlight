@@ -9,14 +9,14 @@
 //! are cast again over its visible part, so at rest the split draws the
 //! original.
 
-use glam::dvec2;
+use glam::{DVec2, dvec2};
 
 use super::layers::{Layer, Stack};
 use super::limbs;
 use super::seam::Seam;
-use crate::grid::Mask;
+use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::Blend;
-use crate::ops::cv;
+use crate::ops::{cv, sample};
 
 const FRONT: &str = "-front";
 const REACH: &str = "-reach";
@@ -74,6 +74,99 @@ pub struct Split {
     /// casts it only while the arm is where the drawing put it, so it fades
     /// as the arm reaches in front.
     pub recast: Vec<(String, &'static str)>,
+}
+
+/// How far a hanging arm goes past the chest as that leans all the way, for
+/// each unit below the shoulder, and the most of it that counts, in face
+/// heights.
+const SWINGS: f64 = 0.25;
+const MOST: f64 = 0.14;
+/// Over how much of the body above the waist that starts, in face heights.
+const RISE: f64 = 0.3;
+/// Paint this many texels from where it shows is part of a soft edge there.
+const BESIDE: f64 = 3.0;
+
+/// Clears paint of the chest that lies hidden behind an arm, near the arm's
+/// free edge, where a lean would bring it out: a shirt's sleeve under that of
+/// a jacket. `shoulder` gives where each side's arm hangs from.
+pub fn tuck(stack: &mut Stack, shoulder: impl Fn(&str) -> Option<DVec2>, [face, waist]: [f64; 2]) {
+    let pieces: Vec<(&Layer, DVec2)> = limbs::arm_pieces()
+        .filter_map(|(side, piece)| Some((stack.piece(&piece)?, shoulder(side)?)))
+        .collect();
+    let trunk: Vec<&Layer> = stack.layers.iter().filter(|l| is_trunk(l)).collect();
+    let cleared: Vec<(usize, Rgba8)> = trunk
+        .iter()
+        .filter_map(|layer| {
+            let above = pieces.iter().filter(|(piece, _)| piece.rank > layer.rank);
+            let above: Vec<_> = above.copied().collect();
+            Some((layer.rank, clear(layer, &above, &trunk, [face, waist])?))
+        })
+        .collect();
+    for (rank, image) in cleared {
+        stack.layers[rank].alpha = image.alpha_unit();
+        stack.layers[rank].image = image;
+    }
+}
+
+fn clear(
+    layer: &Layer,
+    arms: &[(&Layer, DVec2)],
+    trunk: &[&Layer],
+    [face, waist]: [f64; 2],
+) -> Option<Rgba8> {
+    let (h, w) = layer.alpha.shape();
+    let at = |y: f64, x: f64| layer.to_canvas(dvec2(x, y) + 0.5);
+    let below = |p: DVec2| {
+        let arm = arms.iter().find(|(arm, _)| arm.sample(p) > COVERED);
+        arm.map(|&(_, shoulder)| p.distance(shoulder))
+    };
+    let painted = Mask::from_fn(h, w, |y, x| layer.image[(y, x)][3] > 0);
+    let covered = Mask::par_from_fn(h, w, |y, x| {
+        painted[(y, x)] && below(at(y as f64, x as f64)).is_some()
+    });
+    if !covered.any() {
+        return None;
+    }
+    let shown = painted.and_not(&covered);
+    let apart = if shown.any() {
+        sample::distance(&shown.not())
+    } else {
+        Grid::new(h, w, f64::INFINITY)
+    };
+    let hidden = covered.zip(&apart, |&covered, &apart| covered && apart > BESIDE);
+    let window = hidden.bounds()?;
+    let unit = layer.texels_per_unit().x;
+    let most = MOST * face * unit;
+    // An arm's edge may lie outside the layer.
+    let around = most.ceil() as usize + 1;
+    let (high, wide) = (window.h() + 2 * around, window.w() + 2 * around);
+    let [top, left] = [window.y0, window.x0].map(|v| v as f64 - around as f64);
+    let drawn = Mask::par_from_fn(high, wide, |y, x| {
+        let p = at(y as f64 + top, x as f64 + left);
+        let mut body = trunk.iter().chain(arms.iter().map(|(arm, _)| arm));
+        body.any(|layer| layer.opacity * layer.sample(p) > 0.5)
+    });
+    let free = sample::inset(&drawn);
+    let mut image = layer.image.clone();
+    let mut changed = false;
+    for y in window.y0..window.y1 {
+        for x in window.x0..window.x1 {
+            let p = at(y as f64, x as f64);
+            let Some(below) = below(p).filter(|_| hidden[(y, x)]) else {
+                continue;
+            };
+            let free = free[(y - window.y0 + around, x - window.x0 + around)];
+            let above = ((waist - p.y) / (RISE * face)).clamp(0.0, 1.0);
+            let clear = (SWINGS * below * unit).min(most) * above;
+            let kept = (free - clear + 0.5).clamp(0.0, 1.0);
+            if kept < 1.0 {
+                let alpha = &mut image[(y, x)][3];
+                *alpha = (f64::from(*alpha) * kept).round() as u8;
+                changed = true;
+            }
+        }
+    }
+    changed.then_some(image)
 }
 
 /// `stack` with each arm piece split around the body above it. `seam` gives
@@ -260,6 +353,26 @@ mod tests {
         }
         assert_eq!(front.image[(5, 1)], [200, 150, 100, 255]);
         assert_eq!(behind.image[(5, 15)], [200, 150, 100, 255]);
+    }
+
+    #[test]
+    fn a_sleeve_under_an_arm_stays_clear_of_the_arms_free_edge() {
+        // The shirt reaches as far out as the arm that hides its sleeve.
+        let shirt = layer("neck", [10.0, 0.0, 80.0, 100.0], [250, 250, 250, 255]);
+        let arm = layer("upper-arm-l", [60.0, 0.0, 30.0, 100.0], [50, 50, 50, 255]);
+        let mut stack = Stack::new(dvec2(120.0, 120.0), vec![shirt, arm]);
+        tuck(&mut stack, |_| Some(dvec2(75.0, 0.0)), [100.0, 90.0]);
+        let shirt = stack.piece("neck").unwrap();
+        let alpha = |x: usize, y: usize| shirt.image[(y, x - 10)][3];
+        // Farther down a lean takes the arm farther from the body, but what
+        // is below the waist stays.
+        for (y, clear) in [(20, 6), (40, 11), (59, 14), (92, 0)] {
+            let row: Vec<u8> = (60..90).map(|x| alpha(x, y)).collect();
+            let kept = row.iter().filter(|&&alpha| alpha > 127).count();
+            assert!(kept.abs_diff(30 - clear) <= 1, "{y} {kept}");
+            assert_eq!(alpha(30, y), 255);
+        }
+        assert_eq!(shirt.alpha, shirt.image.alpha_unit());
     }
 
     #[test]

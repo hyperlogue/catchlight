@@ -59,6 +59,27 @@ held to its tip: a hard edge between black and white tears the hair. Alpha
 controls how much to trust the map, and where it is transparent the strands
 swing as they would without one.
 
+A body drawn in one piece, sitting or leaning on something, bends above what
+holds it up. To also bend its arms at their joints and keep its hands on what
+they rest on, set `body_parts` on the `torso` layer to the key of a PNG that
+shows what each place is, or call `Character::with_body_parts`. The map covers
+the layer's `place`, may have any resolution, and says it in flat colours,
+left and right as in the picture:
+
+| Colour | Part |
+| --- | --- |
+| `#FF0000`, `#FF8000`, `#FFFF00` | upper arm, forearm and hand on the left |
+| `#008000`, `#00FF00`, `#00FFFF` | upper arm, forearm and hand on the right |
+| `#0000FF` | the trunk and what is worn on it |
+| `#808080` | hips and legs |
+| `#000000` | what the hands hold |
+| `#8C4614` | a cape |
+| `#FFFFFF` | neck and head |
+
+The rig cuts the arms, the hands with what they hold and the cape out of the
+layer along the lines drawn near those borders, and paints what they hide. It
+ignores the map where the arms have layers of their own.
+
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with
 `Character::guides` and reuse it with `build_with_guides` on clones of that
@@ -72,7 +93,7 @@ paint order. Each layer has a unique `name`, a `file` key, `place` in drawing
 pixels (left, top, width, height), and optional `tag`, `opacity`, `blend` and
 `masks` naming other layers. A cleaned garment may supply `drawn`, the key of
 its original PNG with the same dimensions and alpha. A hair layer may supply
-`hair_depth` and `hair_sway`, described above.
+`hair_depth` and `hair_sway`, and the torso `body_parts`, described above.
 
 Name the pieces from this list, where `*` is `l` or `r`, the character's own
 left or right:
