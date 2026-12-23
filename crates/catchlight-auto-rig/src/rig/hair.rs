@@ -1018,4 +1018,40 @@ mod tests {
         let (_, most) = moved(&held);
         assert!(most < 0.01, "{most}");
     }
+
+    #[test]
+    fn hair_a_map_paints_black_turns_with_the_skin_under_it() {
+        let place = |x: f64| dvec2(x - 150.0, 125.0);
+        let over = [125.0, 151.0, 175.0].map(place);
+        let turned = |black: bool| {
+            let mut rig = RIG.clone();
+            let layer = fringe();
+            let layer = layer.get("front hair").unwrap();
+            let sheet = |grey| Rgba8::new(24, 28, [grey, grey, grey, 255]);
+            let radius = rig.anchors.rx;
+            let depth = crate::rig::hair_depth::Guide::new(layer, &sheet(220), radius);
+            rig.hair_depth.insert("front hair".to_owned(), depth);
+            if black {
+                let map = Map::new(layer, &sheet(0), radius);
+                rig.hair_sway.insert("front hair".to_owned(), map);
+            }
+            let model = model(&rig);
+            let [yaw, pitch] = ["head_yaw", "head_pitch"].map(|id| ParamId::new(id).unwrap());
+            let posed = |stem: &str, points: &[DVec2]| {
+                let on = Points::on(&model, stem, points).unwrap();
+                on.posed(&model, &[(&yaw, 24.0), (&pitch, 10.0)]).unwrap()
+            };
+            let slid = posed("front-hair", &over)
+                .into_iter()
+                .zip(posed("face", &over));
+            let slid = slid.map(|(hair, skin)| hair.distance(skin));
+            let beside = posed("front-hair", &[place(89.0)])[0];
+            (slid.fold(0.0_f64, f64::max), beside)
+        };
+        let ((free, beside), (held, still_beside)) = (turned(false), turned(true));
+        assert!(free > 2.0 && held < 0.5, "{free} {held}");
+        // No skin shows at the outline of the head.
+        let beside = beside.distance(still_beside);
+        assert!(beside < 1.0, "{beside}");
+    }
 }

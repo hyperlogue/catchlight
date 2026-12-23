@@ -42,10 +42,19 @@ impl Map {
     /// 0 for hair that keeps still at `p`, 1 where it swings freely or the map
     /// says nothing.
     pub fn share(&self, p: DVec2) -> f64 {
+        self.along(p, FREE)
+    }
+
+    /// 0 for hair that keeps still at `p`, rising to 1 at the tip of its lock.
+    /// Slower than `share`, so that a lock leans off its root without a kink.
+    pub fn reach(&self, p: DVec2) -> f64 {
+        self.along(p, 1.)
+    }
+
+    fn along(&self, p: DVec2, free: f64) -> f64 {
         let cell = (p - self.origin) * self.scale - 0.5;
         let [trust, grey] = sample::at_rgb(&self.field, cell.y, cell.x, filter::Edge::Nearest);
-        let free = smoothstep(grey / trust.max(1e-6) / FREE);
-        1. - trust * (1. - free)
+        1. - trust * (1. - smoothstep(grey / trust.max(1e-6) / free))
     }
 }
 

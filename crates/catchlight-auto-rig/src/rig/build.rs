@@ -57,6 +57,9 @@ const JAW_DROP: f64 = 0.15;
 const HAIR_CELL: f64 = 0.13;
 /// How far a cheek carries the front hair drawn along it, in face radii.
 const CHEEK: f64 = 0.8;
+/// How far across the face, in half widths of it, hair that a map holds goes
+/// with the skin, and where it no longer does.
+const OVER_FACE: [f64; 2] = [0.85, 1.2];
 
 const FACE_TAGS: [&str; 3] = ["face", "face-shadow", "head"];
 const FEATURE_TAGS: [&str; 8] = [
@@ -1694,6 +1697,9 @@ impl<'a> Builder<'a> {
             let hangs_behind = strand.is_some_and(|strand| strand.ends[0] == 1.0);
             if piece.front() && !fill && !hangs_behind {
                 turn = self.on_cheek(turn);
+                if let Some(map) = self.rig.hair_sway.get(layer.source()) {
+                    turn = self.on_scalp(map, turn);
+                }
             }
             let cells = layer.place[2].max(layer.place[3]) / (HAIR_CELL * self.a.face.w());
             let mesh = strand.and_then(|strand| strand.mesh(layer));
@@ -1847,6 +1853,29 @@ impl<'a> Builder<'a> {
                 let q = a.roll.to_aligned(p);
                 let down = (q.y - a.eye_y) / (a.chin_y - a.eye_y);
                 let hold = near * smoothstep(down / 0.4);
+                if hold > 0.0 {
+                    *moved = moved.lerp(a.roll.to_canvas(q + skin(q, yaw, pitch)), hold);
+                }
+            }
+            moved
+        })
+    }
+
+    /// `turn` for hair in front that a map holds still. Over the face it goes
+    /// where the skin under it goes, which the dome of hair slides past beside
+    /// the middle of the brow. At the outline of the head, where no skin shows,
+    /// it keeps to the dome, so that the outline stays smooth.
+    fn on_scalp(&self, map: &'a super::hair_sway::Map, turn: Deform<'a>) -> Deform<'a> {
+        let (rig, a) = (self.rig, self.a);
+        Deform::new(turn_axes(), move |points, v| {
+            let (yaw, pitch) = rig.angles(v);
+            let skin = rig.scalp();
+            let mut moved = (turn.field)(points, v);
+            for (moved, &p) in moved.iter_mut().zip(points) {
+                let q = a.roll.to_aligned(p);
+                let across = (q.x - a.axis).abs() / a.rx;
+                let beside = smoothstep((across - OVER_FACE[0]) / (OVER_FACE[1] - OVER_FACE[0]));
+                let hold = (1.0 - map.reach(p)) * (1.0 - beside);
                 if hold > 0.0 {
                     *moved = moved.lerp(a.roll.to_canvas(q + skin(q, yaw, pitch)), hold);
                 }

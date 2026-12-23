@@ -63,12 +63,12 @@ may lie a few pixels off.
 To hold hair to the head, set `hair_sway` on a hair layer in `layers.json` to
 the key of a grayscale RGBA PNG, or call `Character::with_hair_sway`. The map
 covers the layer's `place` and may have any resolution. Black is held to the
-head and does not swing at all, white is the free tip of its lock, and
-intermediate grays say how far along the lock the hair is. It swings freely
-from about a third of the way. Paint a smooth ramp from where the hair is
-held to its tip: a hard edge between black and white tears the hair. Alpha
-controls how much to trust the map, and where it is transparent the strands
-swing as they would without one.
+head and does not swing at all. In front of the face it turns with the skin
+under it. White is the free tip of its lock, and intermediate grays say how
+far along the lock the hair is. It swings freely from about a third of the
+way. Paint a smooth ramp from where the hair is held to its tip: a hard edge
+between black and white tears the hair. Alpha controls how much to trust the
+map, and where it is transparent the strands swing as they would without one.
 
 A body drawn in one piece, sitting or leaning on something, bends above what
 holds it up. To also bend its arms at their joints and keep its hands on what
