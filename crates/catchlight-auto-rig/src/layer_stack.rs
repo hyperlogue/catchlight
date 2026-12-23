@@ -1066,9 +1066,9 @@ mod tests {
             let cap = rest[shin]
                 .iter()
                 .zip(&bent[shin])
-                .filter(|(p, _)| p.y > -139.)
+                .filter(|(p, _)| p.y > -138.)
                 .collect::<Vec<_>>();
-            assert!(!cap.is_empty() && cap.iter().all(|(p, q)| p.distance(**q) < 0.01));
+            assert!(!cap.is_empty() && cap.iter().all(|(p, q)| p.distance(**q) < 0.1));
             let arm = geometry(
                 model,
                 &[

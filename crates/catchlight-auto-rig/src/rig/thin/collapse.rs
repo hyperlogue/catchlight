@@ -1,8 +1,11 @@
+mod tidy;
+
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use glam::{DVec2, Vec2};
 
+use self::tidy::Ground;
 use crate::ops::mesh::Triangle;
 
 pub struct Sheet {
@@ -34,10 +37,19 @@ pub trait Surface {
     fn carry(&self, at: DVec2, spot: DVec2, source: &Source) -> Option<Vec<Vec2>>;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Thinned {
     pub tris: Vec<Triangle>,
     pub sources: Vec<Source>,
+    pub probes: Vec<Held>,
+}
+
+/// The triangle a probe lies in and the shares of its corners, on the thinned
+/// sheet and on the one it came from.
+#[derive(Debug, Clone)]
+pub struct Held {
+    pub now: (Triangle, [f64; 3]),
+    pub was: (Triangle, [f64; 3]),
 }
 
 #[derive(Clone)]
@@ -92,13 +104,25 @@ impl Ord for Offer {
 #[derive(Clone, Copy)]
 struct Probe {
     at: DVec2,
-    want: usize,
+    /// Among the probes of the sheet.
+    index: usize,
 }
 
 struct Face {
     corners: Triangle,
     at: [DVec2; 3],
     area: f64,
+}
+
+impl Face {
+    fn new<'v>(corners: Triangle, place: impl Fn(usize) -> &'v Vertex) -> Self {
+        let at = corners.map(|i| place(i).at);
+        Self {
+            corners,
+            at,
+            area: area(at),
+        }
+    }
 }
 
 fn area([a, b, c]: [DVec2; 3]) -> f64 {
@@ -137,6 +161,9 @@ struct Work<'a, S> {
     tris: Vec<Option<Triangle>>,
     probes: Vec<Vec<Probe>>,
     wanted: Vec<Vec2>,
+    ground: Ground,
+    /// Whether the given triangles run the other way around than `tris`.
+    turned: bool,
 }
 
 impl<S: Surface> Work<'_, S> {
@@ -203,15 +230,13 @@ impl<S: Surface> Work<'_, S> {
             }
             let round = [last, v, next].map(|i| &self.verts[i]);
             let turn = area(round.map(|p| p.at));
-            let [first, ..] = self.verts[v].fan[..] else {
-                return false;
-            };
-            let inner = area(self.corners(first).map(|i| self.verts[i].at));
             let spots = round.map(|p| p.spot);
             // Without a corner that sticks out the sheet loses the corner,
             // and without one that dents it the sheet gains the dent.
-            if turn * inner > 0.0 && self.surface.loses(spots)
-                || turn * inner < 0.0 && self.surface.gains(spots)
+            if turn > 0.0 && self.surface.loses(spots)
+                || turn < 0.0
+                    && (self.surface.gains(spots)
+                        || self.crosses(round[0].at, round[2].at, [last, v, next]))
             {
                 return false;
             }
@@ -267,13 +292,30 @@ impl<S: Surface> Work<'_, S> {
         if faces.is_empty() {
             return None;
         }
+        let (worst, _) = self.misses(&fan, &faces, place)?;
+        // Between equals, prefer even corners.
+        let needle = |face: &Face| 1.0 - face.area.abs() / longest(face.at).powi(2);
+        let needle = faces.iter().map(needle).fold(0.0, f64::max);
+        Some(worst + 0.05 * needle)
+    }
+
+    /// How far the probes of the triangles `old` land from their places on
+    /// `faces`, as a share of the allowed error, and the face that holds
+    /// each. None past the allowed error.
+    fn misses<'v>(
+        &self,
+        old: &[usize],
+        faces: &[Face],
+        place: impl Fn(usize) -> &'v Vertex,
+    ) -> Option<(f64, Vec<usize>)> {
         let limit = (self.sheet.error * self.sheet.error) as f32;
         let mut worst = 0.0_f32;
-        for probe in fan.iter().flat_map(|&t| &self.probes[t]) {
-            let (face, w) = holder(&faces, probe.at)?;
-            let [a, b, c] = face.corners.map(|i| &place(i).row[..]);
+        let mut held = Vec::new();
+        for probe in old.iter().flat_map(|&t| &self.probes[t]) {
+            let (face, w) = holder(faces, probe.at)?;
+            let [a, b, c] = faces[face].corners.map(|i| &place(i).row[..]);
             let w = w.map(|w| w as f32);
-            let want = &self.wanted[probe.want..][..self.poses];
+            let want = &self.wanted[probe.index * self.poses..][..self.poses];
             for (k, &weight) in self.sheet.weights.iter().enumerate() {
                 let gap = a[k] * w[0] + b[k] * w[1] + c[k] * w[2] - want[k];
                 worst = worst.max((gap * weight).length_squared());
@@ -281,11 +323,9 @@ impl<S: Surface> Work<'_, S> {
             if worst > limit {
                 return None;
             }
+            held.push(face);
         }
-        // Between equals, prefer even corners.
-        let needle = |face: &Face| 1.0 - face.area.abs() / longest(face.at).powi(2);
-        let needle = faces.iter().map(needle).fold(0.0, f64::max);
-        Some(f64::from(worst).sqrt() / self.sheet.error + 0.05 * needle)
+        Some((f64::from(worst).sqrt() / self.sheet.error, held))
     }
 
     /// The corner that can stand for both ends of the outline edge `a`-`b`:
@@ -326,7 +366,10 @@ impl<S: Surface> Work<'_, S> {
             return None;
         }
         let spot = ends.iter().zip(w).map(|(p, w)| p.spot * w).sum();
-        if self.surface.gains([ends[0].spot, ends[1].spot, spot]) {
+        if self.surface.gains([ends[0].spot, ends[1].spot, spot])
+            || self.crosses(corners[0], at, [a, b, before])
+            || self.crosses(corners[1], at, [a, b, after])
+        {
             return None;
         }
         let mut source = Source::new();
@@ -440,18 +483,9 @@ impl<S: Surface> Work<'_, S> {
             }
             self.verts[v].gone = true;
         }
-        let faces: Vec<Face> = moved
-            .iter()
-            .map(|&t| {
-                let corners = self.corners(t);
-                let at = corners.map(|i| self.verts[i].at);
-                Face {
-                    corners,
-                    at,
-                    area: area(at),
-                }
-            })
-            .collect();
+        let place = |i: usize| &self.verts[i];
+        let faces = moved.iter().map(|&t| Face::new(self.corners(t), place));
+        let faces: Vec<Face> = faces.collect();
         for probe in loose {
             let near = |f: &Face| least(shares(f.at, f.area, probe.at));
             let nearest =
@@ -465,15 +499,15 @@ impl<S: Surface> Work<'_, S> {
 }
 
 /// The face that holds `p`, and the shares of its corners there.
-fn holder(faces: &[Face], p: DVec2) -> Option<(&Face, [f64; 3])> {
-    let mut best: Option<(&Face, [f64; 3])> = None;
-    for face in faces {
+fn holder(faces: &[Face], p: DVec2) -> Option<(usize, [f64; 3])> {
+    let mut best: Option<(usize, [f64; 3])> = None;
+    for (i, face) in faces.iter().enumerate() {
         let w = shares(face.at, face.area, p);
         if best
             .as_ref()
             .is_none_or(|(_, held)| least(w) > least(*held))
         {
-            best = Some((face, w));
+            best = Some((i, w));
         }
         if least(w) >= 0.0 {
             break;
@@ -497,13 +531,18 @@ pub fn thinned(sheet: &Sheet, surface: impl Surface) -> Thinned {
         stamp: 0,
     });
     let corners = |t: usize| sheet.tris[t].map(|i| sheet.rest[i]);
+    let size: f64 = (0..sheet.tris.len()).map(|t| area(corners(t))).sum();
+    let turned = size < 0.0;
+    let around = |&[a, b, c]: &Triangle| if turned { [a, c, b] } else { [a, b, c] };
     let mut work = Work {
         sheet,
         surface,
         poses,
-        size: (0..sheet.tris.len()).map(|t| area(corners(t)).abs()).sum(),
+        size: size.abs(),
+        ground: Ground::new(sheet),
+        turned,
         verts: verts.collect(),
-        tris: sheet.tris.iter().copied().map(Some).collect(),
+        tris: sheet.tris.iter().map(around).map(Some).collect(),
         probes: vec![Vec::new(); sheet.tris.len()],
         wanted: Vec::with_capacity(sheet.probes.len() * poses),
     };
@@ -512,14 +551,13 @@ pub fn thinned(sheet: &Sheet, surface: impl Surface) -> Thinned {
             work.verts[v].fan.push(t);
         }
     }
-    for &(t, w) in &sheet.probes {
+    for (index, &(t, w)) in sheet.probes.iter().enumerate() {
         let [a, b, c] = sheet.tris[t].map(row);
         let at = corners(t).iter().zip(w).map(|(&p, w)| p * w).sum();
-        let want = work.wanted.len();
         let w = w.map(|w| w as f32);
         let moved = (0..poses).map(|k| a[k] * w[0] + b[k] * w[1] + c[k] * w[2]);
         work.wanted.extend(moved);
-        work.probes[t].push(Probe { at, want });
+        work.probes[t].push(Probe { at, index });
     }
     let mut offers: BinaryHeap<_> = (0..work.verts.len())
         .filter_map(|v| work.offer(v))
@@ -539,23 +577,39 @@ pub fn thinned(sheet: &Sheet, surface: impl Surface) -> Thinned {
             offers.extend(work.offer(i));
         }
     }
+    work.tidy();
     work.finish()
 }
 
 impl<S> Work<'_, S> {
-    fn finish(self) -> Thinned {
+    fn finish(mut self) -> Thinned {
         let mut place = vec![0; self.verts.len()];
         let mut sources = Vec::new();
-        for (i, vertex) in self.verts.into_iter().enumerate() {
+        for (vertex, place) in self.verts.iter_mut().zip(&mut place) {
             if !vertex.fan.is_empty() {
-                place[i] = sources.len();
-                sources.push(vertex.source);
+                *place = sources.len();
+                sources.push(std::mem::take(&mut vertex.source));
             }
         }
-        let tris = self.tris.into_iter().flatten();
+        let mut tris = Vec::new();
+        let mut probes = Vec::with_capacity(self.sheet.probes.len());
+        for (tri, held) in self.tris.iter().zip(&self.probes) {
+            let Some(tri) = *tri else { continue };
+            let at = tri.map(|i| self.verts[i].at);
+            let [a, b, c] = tri.map(|i| place[i]);
+            probes.extend(held.iter().map(|probe| {
+                let (t, w) = self.sheet.probes[probe.index];
+                Held {
+                    now: ([a, b, c], shares(at, area(at), probe.at)),
+                    was: (self.sheet.tris[t], w),
+                }
+            }));
+            tris.push(if self.turned { [a, c, b] } else { [a, b, c] });
+        }
         Thinned {
-            tris: tris.map(|t| t.map(|i| place[i])).collect(),
+            tris,
             sources,
+            probes,
         }
     }
 }
@@ -597,7 +651,7 @@ mod tests {
         }
     }
 
-    fn sheet(rest: Vec<DVec2>, motion: impl Fn(DVec2) -> DVec2, error: f64) -> Sheet {
+    pub(super) fn sheet(rest: Vec<DVec2>, motion: impl Fn(DVec2) -> DVec2, error: f64) -> Sheet {
         let tris = delaunay(&rest);
         Sheet {
             moves: rest.iter().map(|&p| (motion(p) - p).as_vec2()).collect(),
@@ -615,14 +669,14 @@ mod tests {
         }
     }
 
-    fn square(cells: usize) -> Vec<DVec2> {
+    pub(super) fn square(cells: usize) -> Vec<DVec2> {
         let at = |i: usize| i as f64 / cells as f64 * 100.0;
         let rows = 0..=cells;
         rows.flat_map(|y| (0..=cells).map(move |x| dvec2(at(x), at(y))))
             .collect()
     }
 
-    fn places(sheet: &Sheet, thin: &Thinned) -> Vec<DVec2> {
+    pub(super) fn places(sheet: &Sheet, thin: &Thinned) -> Vec<DVec2> {
         let mix = |s: &Source| s.iter().map(|&(i, w)| sheet.rest[i] * w).sum();
         thin.sources.iter().map(mix).collect()
     }

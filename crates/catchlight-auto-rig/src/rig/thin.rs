@@ -5,14 +5,17 @@
 //! draws the same picture whatever the mesh is.
 
 mod collapse;
+mod fit;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use catchlight_core::geometry::EvaluatedGeometry;
 use catchlight_core::{Model, ModelNodeKind, NodeId, ParamId, Pose, Puppet, SlotId};
 use glam::{DAffine2, DVec2, Vec2, dvec2};
 
 use self::collapse::{Sheet, Source, Surface, Thinned, thinned};
+use self::fit::Fit;
 use super::layers::Rect;
 use super::mouth_follow;
 use super::parts::PartMesh;
@@ -30,6 +33,8 @@ const ELSEWHERE: f64 = 0.0028;
 const SPRUNG: f32 = 0.5;
 /// Texels the outline keeps from the paint, for the filter to fade it out.
 const MARGIN: usize = 2;
+/// Alpha, of 255, too weak to be seen.
+const FAINT: u8 = 8;
 /// Cells along each side of the map of what a grid carries.
 const CELLS: usize = 384;
 
@@ -42,6 +47,12 @@ struct Mesh {
     on_face: bool,
     /// Vertices a weld joins to another part.
     slots: BTreeMap<usize, Vec<SlotId>>,
+}
+
+impl Mesh {
+    fn fit<'a>(&self, done: &'a Thinned) -> Fit<'a> {
+        Fit::new(done, |vertex| self.slots.contains_key(&vertex))
+    }
 }
 
 /// One corner of a binding's keys, with every other param at its default.
@@ -187,7 +198,7 @@ impl Motion {
 
 /// The least rectangle around each point of `mesh`, wherever its own params
 /// take it before its grid does.
-fn travel(model: &Model, id: &NodeId, rest: &[DVec2], sources: Option<&[Source]>) -> Vec<Rect> {
+fn travel(model: &Model, id: &NodeId, rest: &[DVec2], fit: Option<&Fit<'_>>) -> Vec<Rect> {
     let mut out: Vec<Rect> = rest.iter().map(|p| Rect::new(p.x, p.y, p.x, p.y)).collect();
     let mut range = Vec::new();
     for binding in model.bindings_of_node(id) {
@@ -195,8 +206,8 @@ fn travel(model: &Model, id: &NodeId, rest: &[DVec2], sources: Option<&[Source]>
         range.resize(out.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
         for cell in binding.values().deform_cells().unwrap_or_default() {
             let offsets = pairs(&cell.value);
-            for (i, range) in range.iter_mut().enumerate() {
-                let p = sources.map_or_else(|| offsets[i], |s| mix(&s[i], &offsets));
+            let moved = fit.map(|fit| fit.offsets(&offsets));
+            for (range, p) in range.iter_mut().zip(moved.unwrap_or(offsets)) {
                 *range = range.union(&Rect::new(p.x, p.y, p.x, p.y));
             }
         }
@@ -221,15 +232,15 @@ fn mix(source: &Source, values: &[DVec2]) -> DVec2 {
     source.iter().map(|&(i, share)| values[i] * share).sum()
 }
 
-/// Whether any cell under a triangle is on.
-fn touches(on: &Mask, spots: [DVec2; 3]) -> bool {
+/// The cells under a triangle of a map of this shape, row by row.
+fn under((h, w): (usize, usize), spots: [DVec2; 3]) -> impl Iterator<Item = (usize, Range<usize>)> {
     let cells = |low: f64, high: f64, n: usize| {
         let end = (high.floor() + 1.0).clamp(0.0, n as f64) as usize;
         (low.max(0.0) as usize).min(end)..end
     };
     let ys = spots.map(|p| p.y);
     let (low, high) = (ys[0].min(ys[1]).min(ys[2]), ys[0].max(ys[1]).max(ys[2]));
-    cells(low, high, on.h()).any(|row| {
+    cells(low, high, h).map(move |row| {
         let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
         for i in 0..3 {
             let (p, q) = (spots[i], spots[(i + 1) % 3]);
@@ -246,21 +257,40 @@ fn touches(on: &Mask, spots: [DVec2; 3]) -> bool {
             left = left.min(ends[0]).min(ends[1]);
             right = right.max(ends[0]).max(ends[1]);
         }
-        on.row(row)[cells(left, right, on.w())].contains(&true)
+        (row, cells(left, right, w))
     })
 }
+
+/// Whether any cell under a triangle is on.
+fn touches(on: &Mask, spots: [DVec2; 3]) -> bool {
+    under(on.shape(), spots).any(|(row, cells)| on.row(row)[cells].contains(&true))
+}
+
+/// The cells of a map of this shape that a mesh covers.
+fn shown(shape: (usize, usize), spots: &[DVec2], tris: &[Triangle]) -> Mask {
+    let mut out = Mask::new(shape.0, shape.1, false);
+    for t in tris {
+        for (row, cells) in under(shape, t.map(|i| spots[i])) {
+            out.row_mut(row)[cells].fill(true);
+        }
+    }
+    out
+}
+
+/// How a pose carries a new vertex: the vertices' own offsets, and where the
+/// grid's vertices are.
+type Carried<'a> = (Vec<DVec2>, Option<&'a [DVec2]>);
 
 /// What a mesh must keep covered.
 struct Cover<'a> {
     mesh: &'a Mesh,
-    /// Paint, with room around it.
+    /// Paint the mesh shows, with room around it.
     near: Mask,
-    bare: Mask,
+    /// Paint the mesh leaves out.
+    hidden: Mask,
     /// Where a wrong motion can be seen.
     seen: Mask,
-    /// How each pose carries a new vertex: the vertices' own offsets, and
-    /// where the grid's vertices are.
-    carried: Vec<(Vec<DVec2>, Option<&'a [DVec2]>)>,
+    carried: Vec<Carried<'a>>,
     grid: Option<(&'a PartMesh, &'a Locator)>,
     /// From a spot back to the place it is drawn at, where the drawing bends
     /// at rest.
@@ -273,11 +303,12 @@ impl Surface for &Cover<'_> {
     }
 
     fn gains(&self, spots: [DVec2; 3]) -> bool {
-        touches(&self.bare, spots)
+        touches(&self.hidden, spots)
     }
 
     fn carry(&self, at: DVec2, spot: DVec2, source: &Source) -> Option<Vec<Vec2>> {
-        if self.mesh.is_grid {
+        // The grid around it reaches no farther than this one does now.
+        if self.mesh.is_grid && source.iter().any(|(_, share)| *share < -1e-6) {
             return None;
         }
         let mut row = Vec::with_capacity(self.carried.len() + 1);
@@ -377,10 +408,10 @@ struct Thinner<'a> {
 }
 
 impl Thinner<'_> {
-    /// The paint of all the parts that draw on this same mesh, and where it is
-    /// not all one colour.
-    fn paint(&self, family: &[usize]) -> Result<Option<[Mask; 2]>> {
-        let mut all: Option<[Mask; 2]> = None;
+    /// The paint of all the parts that draw on this same mesh, what can be
+    /// seen of it, and where it is not all one colour.
+    fn paint(&self, family: &[usize]) -> Result<Option<[Mask; 3]>> {
+        let mut all: Option<[Mask; 3]> = None;
         for &i in family {
             let id = &self.meshes[i].id;
             let Some(ModelNodeKind::Part(part)) = self.model.node(id).map(|n| &n.kind) else {
@@ -391,6 +422,7 @@ impl Thinner<'_> {
             };
             let picture = pil::decode_rgba(&texture.data)?;
             let paint = picture.map(|pixel| pixel[3] > 0);
+            let strong = picture.map(|pixel| pixel[3] > FAINT);
             let (h, w) = picture.shape();
             // Nothing is painted past the picture's border.
             let at = |y: usize, x: usize| {
@@ -407,8 +439,10 @@ impl Thinner<'_> {
                 near.copied().any(|(j, i)| at(j, i) != at(y, x))
             });
             all = Some(match all {
-                None => [paint, edges],
-                Some([p, e]) if p.shape() == paint.shape() => [p.or(&paint), e.or(&edges)],
+                None => [paint, strong, edges],
+                Some([p, s, e]) if p.shape() == paint.shape() => {
+                    [p.or(&paint), s.or(&strong), e.or(&edges)]
+                }
                 Some(_) => return Ok(None),
             });
         }
@@ -418,40 +452,45 @@ impl Thinner<'_> {
     fn part(&self, family: &[usize]) -> Result<Option<Thinned>> {
         let i = family[0];
         let mesh = &self.meshes[i];
-        let Some([bare, edges]) = self.paint(family)? else {
+        let Some([paint, strong, edges]) = self.paint(family)? else {
             return Ok(None);
         };
-        let size = dvec2(bare.w() as f64, bare.h() as f64);
+        let size = dvec2(paint.w() as f64, paint.h() as f64);
         let spots: Vec<DVec2> = mesh.shape.uvs.iter().map(|&uv| uv * size).collect();
         let Some((flat, miss)) = affine(&spots, &mesh.shape.verts) else {
             return Ok(None);
         };
-        let carried = self.motion.moved[i].iter().map(|(pose, _)| {
-            let own = self.own(i, *pose);
-            let grid = mesh.grid.and_then(|g| {
-                let moved = self.motion.moved[g].iter();
-                moved
-                    .clone()
-                    .find(|(p, _)| p == pose)
-                    .map(|(_, at)| &at[..])
-            });
-            (own, grid)
-        });
         let room = morph::square(2 * MARGIN + 1);
-        let near = morph::dilate(&bare, &room, 1);
+        let shown = shown(paint.shape(), &spots, &mesh.shape.tris);
+        let near = morph::dilate(&paint, &room, 1).and(&shown);
+        let (carried, grid) = self.carried(i);
         let cover = Cover {
             mesh,
             seen: morph::dilate(&edges, &room, 1).and(&near),
             near,
-            bare,
-            carried: carried.collect(),
-            grid: mesh.grid.and_then(|g| {
-                let locator = self.locators[g].as_ref()?;
-                Some((&self.meshes[g].shape, locator))
-            }),
+            hidden: strong.and_not(&morph::dilate(&shown, &morph::square(3), 1)),
+            carried,
+            grid,
             bent: (miss > 0.02).then_some(flat),
         };
         Ok(Some(self.thin(i, spots, &cover)))
+    }
+
+    /// What carries a new vertex of a mesh in each pose.
+    fn carried(&self, i: usize) -> (Vec<Carried<'_>>, Option<(&PartMesh, &Locator)>) {
+        let holder = self.meshes[i].grid;
+        let carried = self.motion.moved[i].iter().map(|(pose, _)| {
+            let grid = holder.and_then(|g| {
+                let mut moved = self.motion.moved[g].iter();
+                moved.find(|(p, _)| p == pose).map(|(_, at)| &at[..])
+            });
+            (self.own(i, *pose), grid)
+        });
+        let grid = holder.and_then(|g| {
+            let locator = self.locators[g].as_ref()?;
+            Some((&self.meshes[g].shape, locator))
+        });
+        (carried.collect(), grid)
     }
 
     fn own(&self, i: usize, pose: usize) -> Vec<DVec2> {
@@ -492,17 +531,24 @@ impl Thinner<'_> {
             }
             travel.iter().for_each(&mut mark);
         }
-        let spots = verts.iter().map(|&p| (p - corner) * scale).collect();
+        let spots: Vec<DVec2> = verts.iter().map(|&p| (p - corner) * scale).collect();
+        let shown = shown(on.shape(), &spots, &self.meshes[i].shape.tris);
+        let (carried, grid) = self.carried(i);
         let cover = Cover {
             mesh: &self.meshes[i],
-            near: on.clone(),
-            seen: on.clone(),
-            bare: on,
-            carried: Vec::new(),
-            grid: None,
+            hidden: on.and_not(&morph::dilate(&shown, &morph::square(3), 1)),
+            near: on.and(&shown),
+            seen: on,
+            carried,
+            grid,
             bent: None,
         };
         self.thin(i, spots, &cover)
+    }
+
+    fn error(&self, i: usize) -> f64 {
+        let on_face = self.meshes[i].on_face;
+        self.face * if on_face { ON_FACE } else { ELSEWHERE }
     }
 
     fn thin(&self, i: usize, spots: Vec<DVec2>, cover: &Cover<'_>) -> Thinned {
@@ -535,7 +581,7 @@ impl Thinner<'_> {
                 .map(|v| mesh.slots.contains_key(&v))
                 .collect(),
             spots,
-            error: self.face * if mesh.on_face { ON_FACE } else { ELSEWHERE },
+            error: self.error(i),
         };
         thinned(&sheet, cover)
     }
@@ -587,10 +633,7 @@ pub fn meshes(model: &mut Model) -> Result<()> {
     {
         let done = done?;
         for &i in family {
-            thin[i] = done.as_ref().map(|done| Thinned {
-                tris: done.tris.clone(),
-                sources: done.sources.clone(),
-            });
+            thin[i].clone_from(&done);
         }
     }
     // Grids must reach the outlines as they are now.
@@ -603,13 +646,27 @@ pub fn meshes(model: &mut Model) -> Result<()> {
             None => travel(thinner.model, id, rest, None),
             Some(done) => {
                 let verts: Vec<DVec2> = done.sources.iter().map(|s| mix(s, rest)).collect();
-                travel(thinner.model, id, &verts, Some(&done.sources))
+                travel(thinner.model, id, &verts, Some(&meshes[i].fit(done)))
             }
         };
-        if id.as_str() == mouth_follow::MOUTH {
-            for r in &mut out {
-                *r = Rect::new(r.x0 - lead, r.y0, r.x1 + lead, r.y1);
-            }
+        // A grid is yet to be thinned, and may stray as it is.
+        let stray = if meshes[i].is_grid {
+            2.0 * thinner.error(i)
+        } else {
+            0.0
+        };
+        let lead = if id.as_str() == mouth_follow::MOUTH {
+            lead
+        } else {
+            0.0
+        };
+        for r in &mut out {
+            *r = Rect::new(
+                r.x0 - lead - stray,
+                r.y0 - stray,
+                r.x1 + lead + stray,
+                r.y1 + stray,
+            );
         }
         out
     });
@@ -647,9 +704,9 @@ fn install(model: &mut Model, mesh: &Mesh, done: &Thinned) -> Result<()> {
         uvs: all(&mesh.shape.uvs),
         tris: done.tris.clone(),
     };
+    let fit = mesh.fit(done);
     model.set_node_mesh_with(&mesh.id, crate::clm::mesh(&shape), |_, _, offsets| {
-        let offsets = pairs(offsets);
-        let moved = done.sources.iter().map(|s| mix(s, &offsets));
+        let moved = fit.offsets(&pairs(offsets)).into_iter();
         moved.flat_map(|p| p.as_vec2().to_array()).collect()
     })?;
     for (at, source) in done.sources.iter().enumerate() {
@@ -663,8 +720,8 @@ fn install(model: &mut Model, mesh: &Mesh, done: &Thinned) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
-    use catchlight_core::{ModelError, ModelMeshGroup, ModelNode, ModelTexture, TexId};
+    use catchlight_core::formats::clm::{ClmIndices, TextureAlpha, TextureEncoding};
+    use catchlight_core::{ModelError, ModelMeshGroup, ModelNode, ModelPart, ModelTexture, TexId};
 
     use super::*;
     use crate::grid::Rgba8;
@@ -764,6 +821,76 @@ mod tests {
         let (lock, copy) = (mesh(&model, &node("lock")?)?, mesh(&model, &node("copy")?)?);
         assert_eq!(lock, copy);
         assert!(lock.verts.len() > 4);
+        Ok(())
+    }
+
+    /// Which points of a drawing `shown` paints lie under the thinned mesh
+    /// that had only the cells `kept`, and under how many of its triangles.
+    fn covered(
+        shown: impl Fn(usize, usize) -> bool,
+        kept: impl Fn(usize, usize) -> bool,
+    ) -> Result<impl Fn(f64, f64) -> usize> {
+        const CELLS: usize = 20;
+        let mut model = head()?;
+        let root = model.roots()[0].clone();
+        let mut full = sheet(Rect::new(-40.0, -40.0, 40.0, 40.0), CELLS);
+        let ClmIndices::U16(indices) = &full.indices else {
+            unreachable!("a small sheet")
+        };
+        let cells = indices.chunks(6).enumerate();
+        let cells = cells.filter(|(i, _)| kept(i / CELLS, i % CELLS));
+        let indices = cells.flat_map(|(_, cell)| cell).copied().collect();
+        full.indices = ClmIndices::U16(indices);
+        let id = node("hand")?;
+        let part = ModelNodeKind::Part(ModelPart::new(full));
+        model.add_node_with_id(id.clone(), &root, ModelNode::new("hand", part))?;
+        let picture = Rgba8::from_fn(80, 80, |y, x| {
+            [90, 60, 40, if shown(y, x) { 255 } else { 0 }]
+        });
+        let texture = ModelTexture {
+            encoding: TextureEncoding::Png,
+            alpha: TextureAlpha::Straight,
+            data: pil::encode_png(&picture)?.into(),
+        };
+        let albedo = TexId::new("tex-hand").map_err(ModelError::from)?;
+        model.add_texture_with_id(albedo, &id, texture)?;
+        meshes(&mut model)?;
+        let thin = mesh(&model, &id)?;
+        Ok(move |y: f64, x: f64| {
+            let p = dvec2(x, y) / 80.0;
+            let holds = |t: &&Triangle| {
+                let [a, b, c] = t.map(|i| thin.uvs[i] - p);
+                let sides = [a.perp_dot(b), b.perp_dot(c), c.perp_dot(a)];
+                sides.iter().all(|&s| s > 1e-9) || sides.iter().all(|&s| s < -1e-9)
+            };
+            thin.tris.iter().filter(holds).count()
+        })
+    }
+
+    #[test]
+    fn what_lies_in_a_dent_is_painted_once() -> Result<()> {
+        let within = |v: usize, ends: Range<usize>| ends.contains(&v);
+        let cup = |y, x| within(y, 6..74) && within(x, 6..74) && !(y < 60 && within(x, 20..60));
+        let shown = |y, x| cup(y, x) || within(y, 30..44) && within(x, 34..46);
+        let covered = covered(shown, |_, _| true)?;
+        for y in 0..80 {
+            for x in 0..80 {
+                let count = covered(y as f64 + 0.47, x as f64 + 0.53);
+                assert!(count < 2, "{count} at {y} {x}");
+                assert!(count == 1 || !shown(y, x), "bare at {y} {x}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn paint_a_mesh_leaves_out_stays_out() -> Result<()> {
+        // The mesh ends in teeth across the drawing.
+        let covered = covered(|_, _| true, |row, column| column < 9 + row % 2)?;
+        for y in 0..80 {
+            assert_eq!(covered(f64::from(y) + 0.47, 43.0), 0, "{y}");
+            assert_eq!(covered(f64::from(y) + 0.47, 35.0), 1, "{y}");
+        }
         Ok(())
     }
 }
