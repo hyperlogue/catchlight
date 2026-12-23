@@ -300,7 +300,7 @@ impl Workbench {
                 } else {
                     "Turn export compression on"
                 },
-                "Store an exported model's textures as WebP, about a quarter of the size",
+                "Store an exported model's textures as WebP, lossless for characters",
                 "composite",
                 true,
             ),
