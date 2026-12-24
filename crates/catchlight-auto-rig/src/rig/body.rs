@@ -229,12 +229,12 @@ impl<'a> Bent<'a> {
 }
 
 impl Body {
-    #[must_use]
+    #[cfg(test)]
     pub fn measure(a: &Anchors, stack: &Stack, tuning: &Tuning) -> Self {
         Self::posed_as(a, stack, tuning, None)
     }
 
-    /// [`Self::measure`] for a body whose drawing gives it that spine.
+    /// `drawn` is the spine of a body that does not stand upright.
     pub(super) fn posed_as(
         a: &Anchors,
         stack: &Stack,

@@ -5,14 +5,13 @@ use std::collections::BTreeMap;
 use glam::{DVec2, dvec2};
 
 use crate::drawn_mouth;
-use crate::expressions::{decode, small_enough};
 use crate::grid::{Mask, Rgba8};
+use crate::images;
 use crate::mouthsheet::teeth_share;
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::label::largest;
 use crate::ops::math::{interp, linspace, percentiles_f32};
-use crate::ops::pil;
 use crate::paint::contact;
 use crate::rig::expr::{self, Curve};
 use crate::rig::expression_guides::{
@@ -35,10 +34,6 @@ pub struct ExpressionPictures {
 
 fn refused(message: impl Into<String>) -> RigError {
     RigError::Expression(message.into())
-}
-
-fn image(bytes: &[u8], name: &str) -> Result<Rgba8> {
-    decode(bytes, name, small_enough, pil::decode_rgba)
 }
 
 struct Stroke {
@@ -385,7 +380,7 @@ impl ExpressionPictures {
     fn mouth(&self, stack: &Stack) -> Result<MouthGuide> {
         let mut pictures = BTreeMap::new();
         for (&name, bytes) in &self.mouths {
-            pictures.insert(name, image(bytes, &format!("{name:?} mouth"))?);
+            pictures.insert(name, images::read(bytes, &format!("{name:?} mouth"))?);
         }
         mouth_guide(pictures, stack)
     }
@@ -409,7 +404,7 @@ impl ExpressionPictures {
                     continue;
                 };
                 let name = format!("blink-{side}");
-                let lash_image = image(bytes, &name)?;
+                let lash_image = images::read(bytes, &name)?;
                 let stroke = Stroke::measure(&lash_image, &name)?;
                 let reference_height = stack
                     .get(&format!("eye-aperture-{side}"))
@@ -438,6 +433,7 @@ mod tests {
     use super::*;
     use crate::expressions::tests::character;
     use crate::grid::Rgb8;
+    use crate::ops::pil;
     use crate::{Character, ExpressionArt};
     use catchlight_extension_expressions::{Expressions, Group};
 

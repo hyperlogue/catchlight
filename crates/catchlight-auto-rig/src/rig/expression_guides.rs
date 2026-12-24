@@ -83,10 +83,12 @@ pub struct ClosedEye {
     pub reference_height: f64,
 }
 
+/// What a character's mouth and lids look like in its expressions, as
+/// [`Character::guides`](crate::Character::guides) reads them from drawings.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExpressionGuides {
-    pub mouth: Option<MouthGuide>,
-    pub closed_eyes: Option<BTreeMap<&'static str, ClosedEye>>,
+    pub(crate) mouth: Option<MouthGuide>,
+    pub(crate) closed_eyes: Option<BTreeMap<&'static str, ClosedEye>>,
 }
 
 fn require(fine: bool, message: &str) -> Result<()> {
@@ -106,7 +108,7 @@ fn positive(value: f64) -> bool {
 }
 
 impl ExpressionGuides {
-    pub fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         if let Some(mouth) = &self.mouth {
             mouth.check()?;
         }
@@ -359,7 +361,7 @@ pub fn transfer_y(y: f64, source: (f64, f64), target: (f64, f64)) -> f64 {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
 
     pub fn guide() -> MouthGuide {

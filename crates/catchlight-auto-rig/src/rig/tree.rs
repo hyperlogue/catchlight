@@ -332,10 +332,6 @@ pub struct Placed {
 const PAD: f64 = 0.06;
 const PAD_LEAST: f64 = 3.0;
 
-pub fn place(group: &Group<'_>) -> Result<Placed> {
-    layout(group, None)
-}
-
 type Samples = Vec<(Vec<Axis>, ClmCells<Vec<f32>>)>;
 
 fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<Placed> {
@@ -768,16 +764,16 @@ mod tests {
         moving.deforms.push(shift(&YAW, &[-30.0, 30.0], 1.0));
         let inner = Group::new("Inner", [], (1, 1), vec![moving.into()]);
         let mut outer = Group::new("Outer", [], (1, 1), vec![inner.into()]);
-        let placed = place(&outer).unwrap();
+        let placed = layout(&outer, None).unwrap();
         let held = &placed.groups[0].reach;
         assert!((held.x0 - (-20.0 - 64.0 * 0.06)).abs() < 1e-9);
         assert!((held.y1 - 17.0).abs() < 1e-9);
         assert!(placed.reach.x0 < held.x0);
 
         outer.guide_points = Some(vec![dvec2(12.0, 12.0)]);
-        assert_eq!(place(&outer).unwrap().verts.len(), 5);
+        assert_eq!(layout(&outer, None).unwrap().verts.len(), 5);
         outer.children.clear();
-        assert!(place(&outer).is_err());
+        assert!(layout(&outer, None).is_err());
     }
 
     #[test]
@@ -788,7 +784,7 @@ mod tests {
             moving.deforms.push(shift(&YAW, &[-30.0, 30.0], 1.0));
             moving.deforms.push(shift(&YAW, &[-30.0, 30.0], 1.0));
             let group = Group::new("Head", [], (1, 1), vec![moving.into()]);
-            let frame = place(&group).unwrap().reach;
+            let frame = layout(&group, None).unwrap().reach;
             assert!(frame.x1 > reach && frame.x1 < reach + 12.0, "{frame:?}");
         }
     }

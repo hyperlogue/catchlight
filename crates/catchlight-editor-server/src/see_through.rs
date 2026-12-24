@@ -1,8 +1,8 @@
 //! Rigging See-through layers, and drawing their expression art.
 
 use crate::split::{Export, SeeThrough};
-use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::face_landmarks::FaceLandmarker;
+use catchlight_auto_rig::images;
 use catchlight_auto_rig::{
     ArtRequest, Character, Drawing, ExpressionArt, ExpressionPictures, HeadFit, Options, Override,
     RigError, ServiceFailure,
@@ -47,7 +47,7 @@ fn fit_head(
     graph: &[u8],
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
 ) -> Result<HeadFit, RigError> {
-    decode(graph, "head graph", small_enough, on_white)?;
+    images::read_on_white(graph, "head graph")?;
     character.fit_head(graph, &landmarker()?)
 }
 
@@ -251,7 +251,7 @@ pub fn split_drawing_with(
     step: &mut dyn FnMut(SplitStep) -> bool,
 ) -> Result<Option<NamedBytes>, EditorError> {
     use crate::split;
-    let drawing = decode(drawing, "drawing", small_enough, on_white).map_err(|e| refused(&e))?;
+    let drawing = images::read_on_white(drawing, "drawing").map_err(|e| refused(&e))?;
     let body = match kept.take() {
         Some(body) => body,
         None => {

@@ -530,7 +530,7 @@ fn arrange(view: &View<'_>, pieces: &mut Grid<u8>, face: f64) -> (Vec<Limb>, Vec
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
     use crate::rig::body::{Body, Lean, Role};
     use crate::rig::frame::{measure, tests::portrait};

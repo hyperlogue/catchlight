@@ -117,7 +117,7 @@ impl Part {
     }
 
     #[must_use]
-    pub fn sample_grid(&self, place: Place, field: &Gray, edge: Edge) -> Gray {
+    pub(crate) fn sample_grid(&self, place: Place, field: &Gray, edge: Edge) -> Gray {
         let [x, y, w, h] = place;
         let (rows, columns) = (field.h() as f64, field.w() as f64);
         Grid::from_fn(self.image.h(), self.image.w(), |row, column| {
@@ -128,7 +128,7 @@ impl Part {
     }
 
     #[must_use]
-    pub fn sample_grid_rgb(&self, place: Place, field: &Rgb, edge: Edge) -> Rgb {
+    pub(crate) fn sample_grid_rgb(&self, place: Place, field: &Rgb, edge: Edge) -> Rgb {
         let [x, y, w, h] = place;
         let (rows, columns) = (field.h() as f64, field.w() as f64);
         Grid::from_fn(self.image.h(), self.image.w(), |row, column| {
@@ -357,6 +357,30 @@ impl Layers {
         }
     }
 
+    /// The drawing they were split from, or else what they show on white.
+    #[must_use]
+    pub fn drawing(&self) -> Rgb8 {
+        if let Some(source) = &self.source {
+            return source.clone();
+        }
+        let mut page = Rgba8::new(self.height, self.width, [255; 4]);
+        for part in &self.parts {
+            let start = |at: f64| (at.max(0.0) as usize, (-at).max(0.0) as usize);
+            let ((x, left), (y, top)) = (start(part.place[0]), start(part.place[1]));
+            let (h, w) = part.image.shape();
+            if left < w && top < h {
+                let visible = part.image.crop(Window {
+                    y0: top,
+                    y1: h,
+                    x0: left,
+                    x1: w,
+                });
+                pil::alpha_composite(&mut page, &visible, (y, x));
+            }
+        }
+        page.rgb8()
+    }
+
     #[must_use]
     pub fn rest_composite(&self) -> (Rgb, Gray) {
         self.composite(self.parts.iter(), [1.0; 3])
@@ -431,6 +455,26 @@ fn canvas_index(origin: i64, offset: usize, size: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_source_is_composed_from_its_parts_and_cropped() {
+        let part = |x: f64, y: f64, value: u8| {
+            let image = Rgba8::new(2, 2, [value, 0, 0, 255]);
+            Part::new("part", [x, y, 2.0, 2.0], image)
+        };
+        let mut layers = Layers {
+            width: 3,
+            height: 2,
+            parts: vec![part(-1.0, 0.0, 10), part(2.0, 1.0, 20), part(-5.0, 9.0, 30)],
+            source: None,
+            mattes: BTreeMap::new(),
+            head: None,
+        };
+        let (a, b, white) = ([10, 0, 0], [20, 0, 0], [255; 3]);
+        assert_eq!(layers.drawing().data(), [a, white, white, a, white, b]);
+        layers.source = Some(Rgb8::new(1, 1, [4; 3]));
+        assert_eq!(layers.drawing().data(), [[4; 3]]);
+    }
 
     #[test]
     fn a_cover_is_its_canvas() {

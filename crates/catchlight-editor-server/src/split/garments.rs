@@ -1,8 +1,7 @@
 use catchlight_auto_rig::grid::Grid;
+use catchlight_auto_rig::images::{convolve_valid, interp, median};
 use catchlight_auto_rig::layers::Place;
-use catchlight_auto_rig::ops::math::{convolve_valid, interp, median};
-use catchlight_auto_rig::rig::layers::{Layer, SOLID, Stack, cut_layer};
-use catchlight_auto_rig::{garmentshadow, tags};
+use catchlight_auto_rig::{Layer, Stack, garmentshadow, tags};
 use std::collections::BTreeMap;
 
 fn cut(layer: &Layer) -> Vec<Layer> {
@@ -20,7 +19,7 @@ fn cut(layer: &Layer) -> Vec<Layer> {
         let keep = Grid::from_fn(h, w, |y, x| {
             belongs(y, x as f64 >= divider.columns[y]) && layer.alpha[(y, x)] > 0.0
         });
-        cut_layer(layer, &keep, name)
+        layer.cut_out(&keep, name)
     };
     [
         piece(tag, &|y, _| y < start + under),
@@ -38,7 +37,7 @@ struct Divider {
 }
 
 fn divide(layer: &Layer) -> Option<Divider> {
-    let solid = layer.alpha.map(|&alpha| alpha >= SOLID as f32);
+    let solid = layer.solid();
     let window = solid.bounds()?;
     let column = |share: f64| (window.x0 as f64 + share * (window.w() - 1) as f64) as usize;
     let (low, high) = (column(0.36), column(0.64));

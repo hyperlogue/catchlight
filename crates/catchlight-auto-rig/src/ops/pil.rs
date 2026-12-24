@@ -139,7 +139,6 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
 pub enum Filter {
     Box,
     Bilinear,
-    Bicubic,
     Lanczos,
 }
 
@@ -148,7 +147,6 @@ impl Filter {
         match self {
             Self::Box => 0.5,
             Self::Bilinear => 1.0,
-            Self::Bicubic => 2.0,
             Self::Lanczos => 3.0,
         }
     }
@@ -165,8 +163,6 @@ impl Filter {
         match self {
             Self::Box if x > -0.5 && x <= 0.5 => 1.0,
             Self::Bilinear if d < 1.0 => 1.0 - d,
-            Self::Bicubic if d < 1.0 => (1.5 * d - 2.5) * d * d + 1.0,
-            Self::Bicubic if d < 2.0 => ((-0.5 * d + 2.5) * d - 4.0) * d + 2.0,
             Self::Lanczos if (-3.0..3.0).contains(&x) => sinc(x) * sinc(x / 3.0),
             _ => 0.0,
         }
@@ -434,14 +430,6 @@ pub fn decode_rgba(data: &[u8]) -> Result<Rgba8> {
     Ok(Grid::from_vec(h as usize, w as usize, pixels).unwrap_or_default())
 }
 
-pub fn decode_rgb(data: &[u8]) -> Result<Rgb8> {
-    let image = decode(data)?.into_rgb8();
-    let (w, h) = image.dimensions();
-    Ok(Grid::from_fn(h as usize, w as usize, |y, x| {
-        image.get_pixel(x as u32, y as u32).0
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,7 +451,6 @@ mod tests {
         for (filter, wanted) in [
             (Filter::Box, [128, 30, 145, 15, 250, 50]),
             (Filter::Bilinear, [109, 93, 153, 14, 152, 51]),
-            (Filter::Bicubic, [111, 95, 149, 14, 158, 52]),
             (Filter::Lanczos, [116, 99, 141, 13, 158, 53]),
         ] {
             assert_eq!(resize(&image, (4, 3), filter).data()[..6], wanted);
@@ -547,11 +534,10 @@ mod tests {
     }
 
     #[test]
-    fn png_round_trips_and_rgb_drops_alpha() {
+    fn png_round_trips() {
         let image = rows(&[[[1, 2, 3, 4], [250, 0, 9, 0]]]);
         let png = encode_png(&image).unwrap();
         assert_eq!(decode_rgba(&png).unwrap(), image);
-        assert_eq!(decode_rgb(&png).unwrap(), image.rgb8());
         assert!(decode_rgba(b"not an image").is_err());
     }
 
@@ -572,7 +558,7 @@ mod tests {
         let image = Grid::from_fn(2, 3, |y, x| [y as u8, x as u8, 9]);
         let png = encode_rgb_png(&image).unwrap();
         assert_eq!(png[25], 2);
-        assert_eq!(decode_rgb(&png).unwrap(), image);
+        assert_eq!(decode_rgba(&png).unwrap().rgb8(), image);
         assert_eq!(shape(&png[..60.min(png.len())]).unwrap(), (2, 3));
         assert!(shape(b"not an image").is_err());
     }

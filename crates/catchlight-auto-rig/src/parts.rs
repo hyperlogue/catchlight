@@ -231,7 +231,7 @@ pub fn notes(layers: &[Layer]) -> Vec<String> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
     use crate::grid::Rgba8;
 

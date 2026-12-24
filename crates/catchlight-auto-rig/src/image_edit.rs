@@ -13,8 +13,8 @@ pub use gpt::GptEditor;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, RigError};
-use crate::expressions::{decode, small_enough};
 use crate::grid::{Rgb8, Rgba8, Window};
+use crate::images;
 use crate::ops::pil;
 
 pub const DEFAULT_MODEL: &str = "gpt-image-2.6-sunburst";
@@ -107,7 +107,7 @@ impl Reply {
 
     fn image(&self, index: usize) -> Result<Rgba8> {
         let bytes = &self.images[index];
-        decode(bytes, "reply's image", small_enough, pil::decode_rgba)
+        images::read(bytes, "reply's image")
             .map_err(|e| unusable(format!("image {} of the reply: {e}", index + 1)))
     }
 
@@ -132,6 +132,11 @@ impl Reply {
                 })
             }
         })
+    }
+
+    /// [`Self::picture`] as the PNG the rig reads.
+    pub fn png(&self) -> Result<Vec<u8>> {
+        pil::encode_rgb_png(&self.picture()?)
     }
 
     /// Every image as a layer of the picture asked for, at the size the

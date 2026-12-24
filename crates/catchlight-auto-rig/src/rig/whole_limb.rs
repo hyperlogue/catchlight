@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use glam::{DVec2, dvec2};
 
 use super::frame::SIDES;
-use super::layers::{Layer, SOLID, Stack, cut_layer};
+use super::layers::{Layer, SOLID, Stack};
 use super::limbs;
 use crate::grid::{Grid, Mask};
 use crate::parts::default_tag;
@@ -167,7 +167,7 @@ fn pieces(whole: &Layer, side: &str, cuts: &[Cut]) -> Vec<Layer> {
     cuts.iter()
         .enumerate()
         .filter_map(|(i, (name, pivot, keep))| {
-            let mut piece = cut_layer(whole, keep, &format!("{name}-{side}"))?;
+            let mut piece = whole.cut_out(keep, &format!("{name}-{side}"))?;
             piece.tag = default_tag(&piece.name);
             piece.pivot = Some(*pivot);
             piece.cut = i + 1 < cuts.len();

@@ -8,7 +8,7 @@ use serde_json::json;
 
 use catchlight_auto_rig::grid::{Rgb8, Rgba8, Window};
 use catchlight_auto_rig::image_edit::{LayerSplitter, Reply};
-use catchlight_auto_rig::ops::{par, pil};
+use catchlight_auto_rig::images::{self, par_map};
 use catchlight_auto_rig::{Result, RigError};
 mod garments;
 mod psd;
@@ -240,9 +240,9 @@ pub fn ask_face(
     let at = head_box(body)?;
     let canvas = body[HEAD].shape();
     let side = (FACE_SIDE, FACE_SIDE);
-    let framed = |picture: &Rgb8| pil::resize(&cut(picture, at), side, pil::Filter::Lanczos);
-    let head = framed(&pil::on_white(&body[HEAD]));
-    let reference = framed(&pil::resize(drawing, canvas, pil::Filter::Lanczos));
+    let framed = |picture: &Rgb8| images::resize(&cut(picture, at), side, images::Filter::Lanczos);
+    let head = framed(&images::on_white(&body[HEAD]));
+    let reference = framed(&images::resize(drawing, canvas, images::Filter::Lanczos));
     splitter.ask_layers(&[&head, &reference], prompt, side)
 }
 
@@ -274,7 +274,7 @@ fn part(name: &str, mut layer: Rgba8, (left, top): (i64, i64)) -> Result<Option<
         left + window.x1 as i64,
         top + window.y1 as i64,
     ];
-    let png = pil::encode_png(&layer.crop(window))?;
+    let png = images::encode_png(&layer.crop(window))?;
     Ok(Some((name.to_owned(), xyxy, png)))
 }
 
@@ -308,7 +308,8 @@ pub fn assemble(
     let canvas = (scaled(h as f64) as usize, scaled(w as f64) as usize);
     let corner = (scaled(left as f64) as i64, scaled(top as f64) as i64);
     let face_side = scaled(side as f64) as usize;
-    let placed = |layer: &Rgba8| pil::resize(layer, (face_side, face_side), pil::Filter::Lanczos);
+    let placed =
+        |layer: &Rgba8| images::resize(layer, (face_side, face_side), images::Filter::Lanczos);
     let skin = placed(&face[SKIN]);
     let columns_of_skin = skin.map(|pixel| pixel[3] > 0).any_column();
     let middle = match (
@@ -318,10 +319,10 @@ pub fn assemble(
         (Some(first), Some(last)) => (first + last) / 2,
         _ => return Err(refused("the image model drew no face")),
     };
-    let found = par::map(&ORDER, |&(name, from)| -> Result<Vec<Part>> {
+    let found = par_map(&ORDER, |&(name, from)| -> Result<Vec<Part>> {
         let parts = match from {
             From::Body(layer) => {
-                let layer = pil::resize(&body[layer], canvas, pil::Filter::Lanczos);
+                let layer = images::resize(&body[layer], canvas, images::Filter::Lanczos);
                 vec![part(name, layer, (0, 0))?]
             }
             // The viewer's left is the character's right.
@@ -349,13 +350,13 @@ pub fn assemble(
         }
     }
     let info = json!({"frame_size": [canvas.0, canvas.1], "parts": info});
-    let drawing = pil::resize(drawing, canvas, pil::Filter::Lanczos);
+    let drawing = images::resize(drawing, canvas, images::Filter::Lanczos);
     Ok(SeeThrough {
         export: Export::Optimized {
             info: serde_json::to_vec_pretty(&info)?,
             images,
         },
-        drawing: Some(pil::encode_rgb_png(&drawing)?),
+        drawing: Some(images::encode_rgb_png(&drawing)?),
         head: None,
     })
 }

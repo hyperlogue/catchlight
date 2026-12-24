@@ -153,7 +153,7 @@ struct OpenMouth {
     tongue: Paint,
 }
 
-pub(crate) fn tooth_mask(image: &Rgba8) -> Mask {
+pub fn tooth_mask(image: &Rgba8) -> Mask {
     largest(&image.map(|&[r, g, b, a]| {
         let low = r.min(g).min(b);
         a > 100 && low > 185 && r.max(g).max(b) - low < 24

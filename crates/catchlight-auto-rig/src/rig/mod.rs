@@ -1,46 +1,53 @@
-pub(crate) mod arm_front;
-pub mod body;
+pub mod arm_front;
+mod body;
 pub mod build;
-pub(crate) mod cloth;
+pub mod cloth;
 mod collar;
 pub mod compact;
 mod ear;
-pub(crate) mod ear_pieces;
+pub mod ear_pieces;
 pub mod expr;
 pub mod expression_art;
 pub mod expression_guides;
-pub mod eyelid;
+mod eyelid;
 pub mod fields;
 #[cfg(test)]
 pub mod fixture;
+#[expect(clippy::redundant_pub_crate, reason = "until the new head turn")]
 pub mod frame;
-pub mod gaze_rotation;
-pub(crate) mod hair;
+mod gaze_rotation;
+pub mod hair;
 mod hair_backing;
-pub(crate) mod hair_depth;
-pub(crate) mod hair_sway;
+pub mod hair_depth;
+pub mod hair_sway;
+#[cfg_attr(
+    test,
+    expect(clippy::redundant_pub_crate, reason = "until the new head turn")
+)]
 pub mod head_fit;
+#[cfg_attr(not(test), expect(dead_code, reason = "until the new head turn"))]
 pub mod head_track;
-pub(crate) mod jaw_shadow;
+pub mod jaw_shadow;
+#[expect(clippy::redundant_pub_crate, reason = "until the new head turn")]
 pub mod layers;
 mod legs;
-pub(crate) mod limbs;
+pub mod limbs;
 pub mod material;
-pub mod meshing;
-pub mod mouth;
-pub mod mouth_art;
+mod meshing;
+mod mouth;
+mod mouth_art;
 mod mouth_contact;
-pub mod mouth_draw;
+mod mouth_draw;
 pub mod mouth_follow;
-pub mod mouth_ribbon;
+mod mouth_ribbon;
 mod neck;
 pub mod parts;
-pub mod pitch;
+mod pitch;
 pub mod posture;
-pub mod sampling;
+mod sampling;
 mod scalp;
-pub mod seam;
+mod seam;
 pub mod speech;
-pub(crate) mod thin;
+pub mod thin;
 pub mod tree;
 pub mod whole_limb;

@@ -2,9 +2,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::grid::Rgba8;
-use catchlight_auto_rig::ops::pil;
+use catchlight_auto_rig::images;
 use catchlight_editor_server::ImageModel;
 use catchlight_editor_server::split;
 
@@ -85,7 +84,7 @@ fn read(folder: &Path) -> Result<Vec<Rgba8>> {
         .map(|index| {
             let path = layer(folder, index);
             let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
-            let layer = decode(&bytes, "layer", small_enough, pil::decode_rgba);
+            let layer = images::read(&bytes, "layer");
             layer.with_context(|| path.display().to_string())
         })
         .collect()
@@ -108,7 +107,7 @@ impl Split {
         std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
         for (index, pixels) in layers.iter().enumerate() {
             let path = layer(&folder, index);
-            std::fs::write(&path, pil::encode_png(pixels)?)
+            std::fs::write(&path, images::encode_png(pixels)?)
                 .with_context(|| path.display().to_string())?;
         }
         eprintln!("{name} layers: {}", folder.display());
@@ -118,7 +117,7 @@ impl Split {
     fn run(&self) -> Result<()> {
         let bytes =
             std::fs::read(&self.drawing).with_context(|| self.drawing.display().to_string())?;
-        let drawing = decode(&bytes, "drawing", small_enough, on_white)?;
+        let drawing = images::read_on_white(&bytes, "drawing")?;
         let splitter = || {
             let image_model = ImageModel::for_user()
                 .ok_or_else(|| anyhow!("no per-user directory for settings; set HOME"))?;
@@ -207,12 +206,12 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         for index in 0..split::LAYERS - 1 {
             let pixels = Rgba8::new(2, 3, [index as u8, 0, 0, 255]);
-            std::fs::write(layer(&folder, index), pil::encode_png(&pixels).unwrap()).unwrap();
+            std::fs::write(layer(&folder, index), images::encode_png(&pixels).unwrap()).unwrap();
         }
         let missing = format!("{:#}", read(&folder).unwrap_err());
         assert!(missing.contains("layer_9.png"), "{missing}");
         let last = Rgba8::new(2, 3, [9, 0, 0, 255]);
-        std::fs::write(layer(&folder, 9), pil::encode_png(&last).unwrap()).unwrap();
+        std::fs::write(layer(&folder, 9), images::encode_png(&last).unwrap()).unwrap();
         let layers = read(&folder).unwrap();
         assert_eq!((layers.len(), layers[9][(0, 0)]), (10, [9, 0, 0, 255]));
         std::fs::remove_dir_all(folder).unwrap();

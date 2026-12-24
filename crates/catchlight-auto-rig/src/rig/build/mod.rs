@@ -74,7 +74,7 @@ pub struct Rig {
 
 /// What a caller gives beside the artwork.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Given<'a> {
+pub struct Given<'a> {
     pub guides: Option<&'a ExpressionGuides>,
     pub tuning: &'a [Override],
     pub body_parts: Option<&'a Rgba8>,
@@ -430,7 +430,7 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use catchlight_core::formats::clm::ClmNodeKind;
     use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
 

@@ -2,8 +2,8 @@
 //! where the layer alone decides the drawing's pixel at rest, every other
 //! texel kept as it is.
 
+use catchlight_auto_rig::images::{linear, srgb};
 use catchlight_auto_rig::layers::Blend;
-use catchlight_auto_rig::ops::color::{linear, srgb};
 use catchlight_core::{Model, NodeId, NodeIdx, Puppet};
 use catchlight_editor_protocol::{LeftUnder, RepaintedLayer, SessionId};
 use catchlight_extension_animations::{AnimationPlayer, LiveInputs, Rig};

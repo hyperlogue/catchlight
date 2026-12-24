@@ -705,7 +705,7 @@ fn files_are_given_chosen_and_read_back_and_layers_come_as_a_folder() {
         },
         Vec::new(),
     );
-    let layer = pil::decode_rgba(&layer.unwrap().bytes).unwrap();
+    let layer = images::decode_rgba(&layer.unwrap().bytes).unwrap();
     assert_eq!(layer.shape(), (260, 300));
     let (_, composed) = agent.send_with(
         Command::CharacterJobFileGet {
@@ -715,7 +715,7 @@ fn files_are_given_chosen_and_read_back_and_layers_come_as_a_folder() {
         },
         Vec::new(),
     );
-    let composed = pil::decode_rgba(&composed.unwrap().bytes).unwrap();
+    let composed = images::decode_rgba(&composed.unwrap().bytes).unwrap();
     assert_eq!(composed.shape(), (260, 300));
 
     // Other layers by name make a second set; the first is chosen again.
@@ -800,7 +800,7 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
         .character_jobs()
         .layer_set_picture(session, set, 128)
         .unwrap();
-    assert_eq!(pil::shape(&small).unwrap(), (128, 34));
+    assert_eq!(images::shape(&small).unwrap(), (128, 34));
     let (_, info) = agent.send_with(
         Command::CharacterJobFileGet {
             session,
@@ -904,7 +904,7 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
         .iter()
         .find(|layer| layer["name"] == "mouth")
         .unwrap();
-    let picture = pil::decode_rgba(&given(mouth["file"].as_str().unwrap())).unwrap();
+    let picture = images::decode_rgba(&given(mouth["file"].as_str().unwrap())).unwrap();
     let [left, top] = [0, 1].map(|i| mouth["place"][i].as_f64().unwrap().round() as usize + 10);
     let moved = Rgba8::from_fn(970, 256, |y, x| {
         let (ly, lx) = (y.wrapping_sub(top), x.wrapping_sub(left));
@@ -920,7 +920,7 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
             key: "layers/mouth".to_owned(),
             file_name: Some("mouth.png".to_owned()),
         },
-        vec![("file".to_owned(), pil::encode_png(&moved).unwrap())],
+        vec![("file".to_owned(), images::encode_png(&moved).unwrap())],
     );
     let (rebuilt, ..) = source(&agent);
     for (layer, given) in rebuilt["layers"]

@@ -8,7 +8,6 @@ pub enum Edge {
     Reflect,
     Nearest,
     Constant,
-    Mirror,
 }
 
 impl Edge {
@@ -21,11 +20,6 @@ impl Edge {
             Self::Reflect => {
                 let i = i.rem_euclid(2 * len);
                 i.min(2 * len - 1 - i)
-            }
-            Self::Mirror => {
-                let period = (2 * len - 2).max(1);
-                let i = i.rem_euclid(period);
-                i.min(period - i)
             }
         };
         usize::try_from(found).ok()
@@ -51,7 +45,7 @@ pub fn per_channel<T: Copy + Send + Sync, const N: usize>(
     out
 }
 
-pub(crate) fn line<T: Copy>(values: &[T]) -> Grid<T> {
+pub fn line<T: Copy>(values: &[T]) -> Grid<T> {
     Grid::from_fn(1, values.len(), |_, x| values[x])
 }
 
@@ -588,7 +582,7 @@ fn window<T: Copy + Default>(
     out
 }
 
-pub(crate) fn footprint<T: Copy + Default>(
+pub fn footprint<T: Copy + Default>(
     grid: &Grid<T>,
     shape: &Mask,
     before: (usize, usize),
@@ -631,7 +625,7 @@ pub(crate) fn footprint<T: Copy + Default>(
     out
 }
 
-pub(crate) fn flipped(shape: &Mask) -> Mask {
+pub fn flipped(shape: &Mask) -> Mask {
     let (h, w) = shape.shape();
     Grid::from_fn(h, w, |y, x| shape[(h - 1 - y, w - 1 - x)])
 }
@@ -652,11 +646,6 @@ pub fn maximum<T: Copy + Default + PartialOrd>(grid: &Grid<T>, size: (usize, usi
 #[must_use]
 pub fn minimum<T: Copy + Default + PartialOrd>(grid: &Grid<T>, size: (usize, usize)) -> Grid<T> {
     window(grid, size, (size.0 / 2, size.1 / 2), Edge::Reflect, smaller)
-}
-
-#[must_use]
-pub fn maximum_1d<T: Copy + Default + PartialOrd>(values: &[T], size: usize) -> Vec<T> {
-    maximum(&line(values), (1, size)).into_data()
 }
 
 #[must_use]
@@ -695,7 +684,6 @@ mod tests {
             (Edge::Reflect, 0.058824480914579896, 1.981167734078831),
             (Edge::Nearest, 0.05439261929454863, 2.152406331454851),
             (Edge::Constant, 0.05439261929454863, 1.2508215354889975),
-            (Edge::Mirror, 0.10878523858909726, 1.304812662909702),
         ] {
             let got = gaussian_1d(&line, 1.0, edge);
             close(&[got[0], got[4]], &[first, last]);
@@ -796,6 +784,5 @@ mod tests {
             grey_closing_1d(&[5., 1., 4., 2., 8., 3., 7., 6.], 4),
             [5., 5., 5., 5., 8., 7., 7., 7.]
         );
-        assert_eq!(maximum_1d(&[false, false, true], 3), [false, true, true]);
     }
 }

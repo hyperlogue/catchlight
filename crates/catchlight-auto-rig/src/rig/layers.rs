@@ -101,15 +101,6 @@ pub enum HairPiece {
 }
 
 impl HairPiece {
-    pub const ALL: [Self; 6] = [
-        Self::Back,
-        Self::Ponytail,
-        Self::Right,
-        Self::Left,
-        Self::Front,
-        Self::Fringe,
-    ];
-
     #[must_use]
     pub fn of(layer: &Layer) -> Option<Self> {
         match layer.source() {
@@ -138,29 +129,8 @@ impl HairPiece {
     }
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Front => "Front Hair",
-            Self::Back => "Back Hair",
-            Self::Fringe => "Fringe",
-            Self::Ponytail => "Ponytail",
-            Self::Left => "Left Side Hair",
-            Self::Right => "Right Side Hair",
-        }
-    }
-
-    #[must_use]
     pub const fn front(self) -> bool {
         !matches!(self, Self::Back | Self::Ponytail)
-    }
-
-    #[must_use]
-    pub fn output(param: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|piece| {
-            param.strip_prefix(piece.key()).is_some_and(|tail| {
-                tail == "_lift" || tail.starts_with("_strand") || tail.starts_with("_chain_")
-            })
-        })
     }
 }
 
@@ -211,6 +181,34 @@ impl Layer {
     pub fn repaint(&mut self, image: Rgba8) {
         self.alpha = image.alpha_unit();
         self.image = image;
+    }
+
+    /// Which pixels hold enough paint to count as the piece.
+    #[must_use]
+    pub fn solid(&self) -> Mask {
+        self.alpha.map(|&alpha| alpha >= SOLID as f32)
+    }
+
+    /// What `keep` covers, as a piece of its own.
+    #[must_use]
+    pub fn cut_out(&self, keep: &Mask, name: &str) -> Option<Self> {
+        let window = keep.bounds()?;
+        let mut image = self.image.crop(window);
+        image.zip_apply(&keep.crop(window), |pixel, &keep| {
+            if !keep {
+                pixel[3] = 0;
+            }
+        });
+        let corner = self.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
+        let size = dvec2(window.w() as f64, window.h() as f64) / self.texels_per_unit();
+        Some(Self {
+            name: name.to_owned(),
+            tag: name.to_owned(),
+            place: [corner.x, corner.y, size.x, size.y],
+            alpha: image.alpha_unit(),
+            image,
+            ..self.clone()
+        })
     }
 
     #[must_use]
@@ -413,7 +411,7 @@ fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
     layer
 }
 
-#[must_use]
+#[cfg(test)]
 pub fn with_side_face(stack: Stack) -> Stack {
     let anchors = frame::measure(&stack).ok();
     with_head_guide(stack, anchors, None, true)
@@ -1234,27 +1232,6 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     Some((index, neck))
 }
 
-#[must_use]
-pub fn cut_layer(layer: &Layer, keep: &Mask, name: &str) -> Option<Layer> {
-    let window = keep.bounds()?;
-    let mut image = layer.image.crop(window);
-    image.zip_apply(&keep.crop(window), |pixel, &keep| {
-        if !keep {
-            pixel[3] = 0;
-        }
-    });
-    let corner = layer.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
-    let size = dvec2(window.w() as f64, window.h() as f64) / layer.texels_per_unit();
-    Some(Layer {
-        name: name.to_owned(),
-        tag: name.to_owned(),
-        place: [corner.x, corner.y, size.x, size.y],
-        alpha: image.alpha_unit(),
-        image,
-        ..layer.clone()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1576,7 +1553,7 @@ mod tests {
     fn a_cut_layer_keeps_its_place() {
         let layer = layer("legwear", [10.0, 20.0, 4.0, 2.0], (4, 8), [9, 9, 9, 255]);
         let keep = Grid::from_fn(4, 8, |y, x| y >= 1 && x >= 2 && (y, x) != (1, 2));
-        let cut = cut_layer(&layer, &keep, "legwear-l").unwrap();
+        let cut = layer.cut_out(&keep, "legwear-l").unwrap();
         assert_eq!(cut.place, [11.0, 20.5, 3.0, 1.5]);
         assert_eq!(cut.image.shape(), (3, 6));
         assert_eq!(cut.image[(0, 0)], [9, 9, 9, 0]);

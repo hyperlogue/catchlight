@@ -119,14 +119,6 @@ pub struct Travel {
 }
 
 impl Travel {
-    #[must_use]
-    pub const fn even(travel: DVec2) -> Self {
-        Self {
-            low: travel,
-            high: travel,
-        }
-    }
-
     /// The offset at `pose`, each axis scaled by the travel on its side.
     #[must_use]
     pub fn at(&self, pose: DVec2) -> DVec2 {
@@ -300,13 +292,20 @@ mod tests {
     use super::*;
     use crate::grid::Rgba8;
 
+    const fn even(travel: DVec2) -> Travel {
+        Travel {
+            low: travel,
+            high: travel,
+        }
+    }
+
     fn look(values: [f64; 2]) -> Vec<DVec2> {
         let stack = portrait();
         let anchors = measure(&stack).unwrap();
         let aperture = stack.get("eyewhite-r").unwrap();
         let iris = stack.get("irides-r").unwrap();
         let mut part = Part::new(iris, mesh(iris, Detail::Feature, None));
-        let travel = Travel::even(dvec2(3.6, 1.2));
+        let travel = even(dvec2(3.6, 1.2));
         let parts = std::slice::from_ref(&part);
         let gaze = Gaze::fit(aperture, parts, &anchors.roll, travel).unwrap();
         let drivers = ["x", "y"].map(|id| Param::new(id, -1.0, 1.0, 0.0));
@@ -346,6 +345,6 @@ mod tests {
             [0.0, 0.0, 4.0, 4.0],
             Rgba8::new(4, 4, [0; 4]),
         );
-        assert!(Gaze::fit(&blank, &[], &anchors.roll, Travel::even(DVec2::ONE)).is_none());
+        assert!(Gaze::fit(&blank, &[], &anchors.roll, even(DVec2::ONE)).is_none());
     }
 }

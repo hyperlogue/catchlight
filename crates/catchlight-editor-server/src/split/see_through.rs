@@ -4,11 +4,9 @@ use serde::Deserialize;
 
 use super::psd;
 use catchlight_auto_rig::grid::{Rgb, Rgba8, Window};
+use catchlight_auto_rig::images::{self, gaussian, label, nearest};
 use catchlight_auto_rig::layers::{Cover, Layers, Part, Region};
 use catchlight_auto_rig::layers::{MAX_PIXELS, MAX_SIDE};
-use catchlight_auto_rig::ops::filter::gaussian;
-use catchlight_auto_rig::ops::label::label;
-use catchlight_auto_rig::ops::{pil, sample};
 use catchlight_auto_rig::tags;
 use catchlight_auto_rig::{Result, RigError};
 
@@ -101,7 +99,7 @@ impl SeeThrough {
             );
             images.insert(
                 layer.name.clone(),
-                pil::encode_png(&layer.pixels.crop(window))?,
+                images::encode_png(&layer.pixels.crop(window))?,
             );
         }
         let info = serde_json::json!({ "frame_size": [psd.height, psd.width], "parts": parts });
@@ -151,14 +149,14 @@ impl SeeThrough {
             head: None,
         };
         if let Some(bytes) = &self.drawing {
-            let drawing = pil::decode_rgba(bytes)?;
+            let drawing = images::decode_rgba(bytes)?;
             if drawing.shape() != (height, width) {
                 let (h, w) = drawing.shape();
                 return Err(source(format!(
                     "the original drawing is {w}x{h}, but the layers are {width}x{height}"
                 )));
             }
-            layers.source = Some(pil::on_white(&drawing));
+            layers.source = Some(images::on_white(&drawing));
             tuck_hair(&mut layers, &garments);
             layers.mattes = layers
                 .parts
@@ -169,7 +167,7 @@ impl SeeThrough {
                 })
                 .collect();
             if let Some(bytes) = &self.head {
-                layers.head = Some(pil::decode_rgba(bytes)?)
+                layers.head = Some(images::decode_rgba(bytes)?)
                     .filter(|head| head.shape() == (height, width))
                     .filter(|head| head.data().iter().any(|pixel| pixel[3] < 255));
             }
@@ -266,7 +264,7 @@ fn optimized(info: &[u8], images: &BTreeMap<String, Vec<u8>>) -> Result<(usize, 
         let bytes = images
             .get(&name)
             .ok_or_else(|| source(format!("{name}.png is missing")))?;
-        let pixels = pil::decode_rgba(bytes)?;
+        let pixels = images::decode_rgba(bytes)?;
         let [left, top, right, bottom] = part.xyxy;
         let size = (
             i64::from(bottom) - i64::from(top),
@@ -437,7 +435,7 @@ fn sides(tag: String, pixels: Rgba8, left: f64, axis: f64) -> Vec<(String, Rgba8
         .iter()
         .map(|(sum, count)| sum / count + left < axis)
         .collect();
-    let (_, nearest) = sample::nearest(&solid.not());
+    let (_, nearest) = nearest(&solid.not());
     [("r", true), ("l", false)]
         .into_iter()
         .filter(|(_, side)| on_right.contains(side))

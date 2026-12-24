@@ -3,10 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::split::{self, Export, SeeThrough};
-use catchlight_auto_rig::expressions::{decode, small_enough};
 use catchlight_auto_rig::grid::{Grid, Rgba8, Window};
+use catchlight_auto_rig::images;
 use catchlight_auto_rig::layers::{Blend, MAX_SIDE};
-use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::{Character, Options};
 use serde::Deserialize;
 
@@ -96,12 +95,12 @@ impl Manifest {
 
 /// `bytes` as a PNG of the canvas's height and width.
 fn at_canvas(bytes: Vec<u8>, [h, w]: [usize; 2]) -> Result<Vec<u8>, EditorError> {
-    let drawing =
-        decode(&bytes, "drawing", small_enough, pil::decode_rgba).map_err(|e| refused(&e))?;
+    let drawing = images::read(&bytes, "drawing").map_err(|e| refused(&e))?;
     if drawing.shape() == (h, w) {
         return Ok(bytes);
     }
-    pil::encode_png(&pil::resize(&drawing, (h, w), pil::Filter::Lanczos)).map_err(|e| refused(&e))
+    images::encode_png(&images::resize(&drawing, (h, w), images::Filter::Lanczos))
+        .map_err(|e| refused(&e))
 }
 
 fn read_info(bytes: &[u8]) -> Result<Info, EditorError> {
@@ -138,12 +137,12 @@ pub fn placed_layer(
     [h, w]: [usize; 2],
     current: Option<([i64; 4], (usize, usize))>,
 ) -> Result<(Vec<u8>, [i64; 4]), EditorError> {
-    let pixels = decode(bytes, key, small_enough, pil::decode_rgba).map_err(|e| refused(&e))?;
+    let pixels = images::read(bytes, key).map_err(|e| refused(&e))?;
     let (given_h, given_w) = pixels.shape();
     if (given_h, given_w) == (h, w) {
         let window = pixels.bounds_where(|pixel| pixel[3] > 0);
         let window = window.ok_or_else(|| bad(format!("{key} draws nothing")))?;
-        let png = pil::encode_png(&pixels.crop(window)).map_err(|e| refused(&e))?;
+        let png = images::encode_png(&pixels.crop(window)).map_err(|e| refused(&e))?;
         let xyxy = [window.x0, window.y0, window.x1, window.y1].map(|v| v as i64);
         return Ok((png, xyxy));
     }
@@ -164,16 +163,16 @@ pub fn placed_layer(
 /// The layer `png` filling the box `xyxy`, on a transparent canvas of
 /// `frame`'s height and width, as a PNG.
 pub fn on_canvas(png: &[u8], xyxy: [i64; 4], [h, w]: [usize; 2]) -> Result<Vec<u8>, EditorError> {
-    let layer = pil::decode_rgba(png).map_err(|e| refused(&e))?;
+    let layer = images::decode_rgba(png).map_err(|e| refused(&e))?;
     let (box_w, box_h) = size(xyxy);
     let fits = layer.shape() == (box_h as usize, box_w as usize);
     let layer = if fits || box_w < 1 || box_h < 1 {
         layer
     } else {
-        pil::resize(
+        images::resize(
             &layer,
             (box_h as usize, box_w as usize),
-            pil::Filter::Lanczos,
+            images::Filter::Lanczos,
         )
     };
     let (left, top) = (xyxy[0], xyxy[1]);
@@ -186,7 +185,7 @@ pub fn on_canvas(png: &[u8], xyxy: [i64; 4], [h, w]: [usize; 2]) -> Result<Vec<u
             [0; 4]
         }
     });
-    pil::encode_png(&canvas).map_err(|e| refused(&e))
+    images::encode_png(&canvas).map_err(|e| refused(&e))
 }
 
 /// Layers the person gave, checked and laid out as a layer set keeps them.
@@ -417,18 +416,18 @@ impl Effective {
     pub fn composed(&self, max_side: usize) -> Result<Rgba8, EditorError> {
         let [h, w] = self.frame;
         let side = max_side.max(1);
-        let (out_h, out_w) = pil::thumbnail_size((h, w), (side, side));
+        let (out_h, out_w) = images::thumbnail_size((h, w), (side, side));
         let (sx, sy) = (out_w as f64 / w as f64, out_h as f64 / h as f64);
         let mut canvas = Rgba8::new(out_h, out_w, [0; 4]);
         for &(_, [x0, y0, x1, y1], _, ref png) in &self.parts {
             let at = |v: i64, scale: f64| (v as f64 * scale).round() as i64;
             let (left, top) = (at(x0, sx), at(y0, sy));
             let (lw, lh) = ((at(x1, sx) - left).max(1), (at(y1, sy) - top).max(1));
-            let layer = pil::decode_rgba(png).map_err(|e| refused(&e))?;
+            let layer = images::decode_rgba(png).map_err(|e| refused(&e))?;
             let layer = if layer.shape() == (lh as usize, lw as usize) {
                 layer
             } else {
-                pil::resize(&layer, (lh as usize, lw as usize), pil::Filter::Lanczos)
+                images::resize(&layer, (lh as usize, lw as usize), images::Filter::Lanczos)
             };
             let (cx0, cy0) = ((-left).max(0) as usize, (-top).max(0) as usize);
             let (cx1, cy1) = (
@@ -444,7 +443,7 @@ impl Effective {
                 x0: cx0,
                 x1: cx1,
             });
-            pil::alpha_composite(
+            images::alpha_composite(
                 &mut canvas,
                 &seen,
                 (top.max(0) as usize, left.max(0) as usize),
@@ -550,7 +549,7 @@ pub(super) fn effective(files: &KeptFiles, set: &Set) -> Result<Effective, Edito
         let xyxy =
             xyxy.ok_or_else(|| bad(format!("the layer {:?} has no part in the info", layer.tag)))?;
         let png = content(files, &version.content)?;
-        let (h, w) = pil::shape(&png).map_err(|e| refused(&e))?;
+        let (h, w) = images::shape(&png).map_err(|e| refused(&e))?;
         let (box_w, box_h) = size(xyxy);
         if set.stack.is_none() && (box_w, box_h) != (w as i64, h as i64) {
             return Err(bad(format!(

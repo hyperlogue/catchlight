@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::error::{Result, RigError};
 use crate::eyesheet::{self, Frame, Marks};
-use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8, Window};
+use crate::grid::{Gray, Grid, Mask, Rgb8, Window};
 use crate::headgraph;
 use crate::image_edit::{ImageEditor, Reply};
-use crate::layers::Layers;
+use crate::images;
 use crate::layers::MAX_SIDE;
 use crate::mouthsheet;
 use crate::ops::{cv, pil};
@@ -18,29 +18,6 @@ const PORTRAIT: usize = 1024;
 
 fn refused(message: impl Into<String>) -> RigError {
     RigError::Expression(message.into())
-}
-
-#[must_use]
-pub fn reference(layers: &Layers) -> Rgb8 {
-    if let Some(source) = &layers.source {
-        return source.clone();
-    }
-    let mut page = Rgba8::new(layers.height, layers.width, [255; 4]);
-    for part in &layers.parts {
-        let start = |at: f64| (at.max(0.0) as usize, (-at).max(0.0) as usize);
-        let ((x, left), (y, top)) = (start(part.place[0]), start(part.place[1]));
-        let (h, w) = part.image.shape();
-        if left < w && top < h {
-            let visible = part.image.crop(Window {
-                y0: top,
-                y1: h,
-                x0: left,
-                x1: w,
-            });
-            pil::alpha_composite(&mut page, &visible, (y, x));
-        }
-    }
-    page.rgb8()
 }
 
 fn eye_frame(reference: &Rgb8, anchors: &Anchors) -> Result<Frame> {
@@ -126,7 +103,7 @@ pub enum Drawing {
 }
 
 impl Drawing {
-    /// The prompt [`request`] sends for this drawing.
+    /// The prompt an [`ArtRequest`] for this drawing carries.
     #[must_use]
     pub const fn prompt(self) -> &'static str {
         match self {
@@ -160,13 +137,8 @@ impl ArtRequest {
     }
 
     pub fn draw(&self, editor: &dyn ImageEditor) -> Result<Vec<u8>> {
-        read_drawn(&self.ask(editor)?)
+        self.ask(editor)?.png()
     }
-}
-
-/// A picture's reply as the PNG the rig reads.
-pub fn read_drawn(reply: &Reply) -> Result<Vec<u8>> {
-    pil::encode_rgb_png(&reply.picture()?)
 }
 
 pub fn request(
@@ -213,7 +185,7 @@ pub fn enhance(
         if anchors.mouth.is_none() {
             return Err(refused("a mouth sheet needs a measured mouth"));
         }
-        let read = mouthsheet::read(&decode(file, "mouth sheet", small_enough, on_white)?)?;
+        let read = mouthsheet::read(&images::read_on_white(file, "mouth sheet")?)?;
         if !read.doubts.is_empty() {
             let doubts = read.doubts.join(", ");
             return Err(refused(format!("unreadable mouth sheet: {doubts}")));
@@ -225,16 +197,13 @@ pub fn enhance(
             return Err(refused("a closed-eye image needs a measured eye opening"));
         }
         let sent = eye_frame(reference, anchors)?;
-        let matches = |shape: (usize, usize), name: &str| {
-            if shape == sent.picture.shape() {
-                return Ok(());
-            }
+        let page = images::read_on_white(file, "closed-eye picture")?;
+        if page.shape() != sent.picture.shape() {
             let size = sent.size;
-            Err(refused(format!(
-                "{name} must match the framed reference at {size:?}"
-            )))
-        };
-        let page = decode(file, "closed-eye picture", matches, on_white)?;
+            return Err(refused(format!(
+                "closed-eye picture must match the framed reference at {size:?}"
+            )));
+        }
         let hair = cover(stack, &sent);
         let read = eyesheet::read(&page, &sent.picture, &sent.eyes, &hair);
         if !read.doubts.is_empty() {
@@ -248,9 +217,10 @@ pub fn enhance(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
-    use crate::layers::Part;
+    use crate::grid::Rgba8;
+    use crate::layers::{Layers, Part};
     use crate::mouthsheet::tests::atlas;
     use crate::rig::frame::{self, tests::portrait};
     use crate::rig::layers::Layer;
@@ -341,7 +311,7 @@ pub(crate) mod tests {
     pub fn setting(sag: f64) -> (Stack, Anchors, Rgb8, Pages) {
         let stack = character();
         let anchors = frame::measure(&stack).unwrap();
-        let picture = reference(&layers(&stack));
+        let picture = layers(&stack).drawing();
         let sent = eye_frame(&picture, &anchors).unwrap();
         let shut = shut(&sent, sag, &cover(&stack, &sent));
         let sheet = atlas();
@@ -381,20 +351,6 @@ pub(crate) mod tests {
         );
         let eyes = read(None, Some(&shut));
         assert_eq!((eyes.mouth, eyes.closed_eyes), (None, drawn.closed_eyes));
-    }
-
-    #[test]
-    fn a_missing_source_is_composed_from_its_parts_and_cropped() {
-        let part = |x: f64, y: f64, value: u8| {
-            let image = Rgba8::new(2, 2, [value, 0, 0, 255]);
-            Part::new("part", [x, y, 2.0, 2.0], image)
-        };
-        let mut layers = layers(&Stack::new(glam::dvec2(3.0, 2.0), Vec::new()));
-        layers.parts = vec![part(-1.0, 0.0, 10), part(2.0, 1.0, 20), part(-5.0, 9.0, 30)];
-        let (a, b, white) = ([10, 0, 0], [20, 0, 0], [255; 3]);
-        assert_eq!(reference(&layers).data(), [a, white, white, a, white, b]);
-        layers.source = Some(Rgb8::new(1, 1, [4; 3]));
-        assert_eq!(reference(&layers).data(), [[4; 3]]);
     }
 
     #[test]

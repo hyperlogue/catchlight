@@ -31,9 +31,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::split;
 use catchlight_auto_rig::Drawing;
-use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::face_landmarks::FaceLandmarker;
-use catchlight_auto_rig::ops::pil;
+use catchlight_auto_rig::images;
 use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
 use catchlight_core::Model;
 use catchlight_editor_protocol::{
@@ -1348,7 +1347,7 @@ impl<'a> CharacterJobs<'a> {
                     (Some(at), Some(version)) => {
                         let png = content(writer.files(), &version.content)?;
                         let shape =
-                            pil::shape(&png).map_err(|e| crate::see_through::refused(&e))?;
+                            images::shape(&png).map_err(|e| crate::see_through::refused(&e))?;
                         Some((at, shape))
                     }
                     _ => None,
@@ -1429,7 +1428,7 @@ impl<'a> CharacterJobs<'a> {
             return Ok(png);
         }
         let composed = source::composed(&held.files, set, max_side)?;
-        let png = pil::encode_png(&composed).map_err(|e| crate::see_through::refused(&e))?;
+        let png = images::encode_png(&composed).map_err(|e| crate::see_through::refused(&e))?;
         lock(&self.caches().composed).put(cached, png.clone());
         Ok(png)
     }
@@ -1453,10 +1452,10 @@ impl<'a> CharacterJobs<'a> {
         if let Some(png) = lock(&self.caches().thumbnails).get(&cached) {
             return Ok(png);
         }
-        let image = pil::decode_rgba(&content(&held.files, &found.content)?)
+        let image = images::decode_rgba(&content(&held.files, &found.content)?)
             .map_err(|e| crate::see_through::refused(&e))?;
-        let small = pil::thumbnail(&image, (side, side), pil::Filter::Lanczos);
-        let png = pil::encode_png(&small).map_err(|e| crate::see_through::refused(&e))?;
+        let small = images::thumbnail(&image, (side, side), images::Filter::Lanczos);
+        let png = images::encode_png(&small).map_err(|e| crate::see_through::refused(&e))?;
         lock(&self.caches().thumbnails).put(cached, png.clone());
         Ok(png)
     }
@@ -1967,14 +1966,14 @@ fn take_layers(
 }
 
 fn check_drawing(bytes: &[u8]) -> Result<(), EditorError> {
-    decode(bytes, "drawing", small_enough, on_white)
+    images::read_on_white(bytes, "drawing")
         .map(|_| ())
         .map_err(|e| crate::see_through::refused(&e))
 }
 
 fn check_picture(bytes: &[u8], key: &str) -> Result<(), EditorError> {
     let name = key.replace('_', " ");
-    decode(bytes, &name, small_enough, pil::decode_rgba)
+    images::read(bytes, &name)
         .map(|_| ())
         .map_err(|e| crate::see_through::refused(&e))
 }

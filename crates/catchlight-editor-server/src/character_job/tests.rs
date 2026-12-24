@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
-use catchlight_auto_rig::ops::pil;
+use catchlight_auto_rig::images;
 use catchlight_auto_rig::{RigError, ServiceFailure};
 use std::path::Path;
 
@@ -147,7 +147,7 @@ fn broken(mut reply: Reply, broken: Option<Broken>) -> Reply {
         }
         Some(Broken::NineImages) => reply.images.truncate(9),
         Some(Broken::MixedSizes) => {
-            reply.images[3] = pil::encode_png(&Rgba8::new(5, 7, [0; 4])).unwrap();
+            reply.images[3] = images::encode_png(&Rgba8::new(5, 7, [0; 4])).unwrap();
         }
         Some(Broken::Undecodable) => reply.images[2] = b"not an image".to_vec(),
         None => {}
@@ -249,7 +249,7 @@ impl ImageEditor for Painter {
             Some(Broken::Undecodable) => reply.images[0] = b"not an image".to_vec(),
             Some(Broken::NoImage) => reply = broken(reply, Some(Broken::NoImage)),
             Some(_) => {
-                let extra = pil::encode_png(&Rgba8::new(5, 7, [0; 4])).unwrap();
+                let extra = images::encode_png(&Rgba8::new(5, 7, [0; 4])).unwrap();
                 reply.images.extend(vec![extra; 8]);
             }
             None => {}
@@ -668,23 +668,23 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut images = BTreeMap::new();
     for (name, part) in info["parts"].as_object_mut().unwrap() {
         let path = optimized.join(format!("{name}.png"));
-        let layer = pil::decode_rgba(&std::fs::read(path).unwrap()).unwrap();
+        let layer = images::decode_rgba(&std::fs::read(path).unwrap()).unwrap();
         let (h, w) = (small(layer.h() as f64), small(layer.w() as f64));
         let [x0, y0] = [0, 1].map(|i| (part["xyxy"][i].as_f64().unwrap() * SCALE).round() as usize);
         part["xyxy"] = serde_json::json!([x0, y0, x0 + w, y0 + h]);
-        let layer = pil::resize(&layer, (h, w), pil::Filter::Lanczos);
-        images.insert(name.clone(), pil::encode_png(&layer).unwrap());
+        let layer = images::resize(&layer, (h, w), images::Filter::Lanczos);
+        images.insert(name.clone(), images::encode_png(&layer).unwrap());
     }
     let [h, w] = [0, 1].map(|i| small(info["frame_size"][i].as_f64().unwrap()));
     info["frame_size"] = serde_json::json!([h, w]);
-    let drawing = pil::decode_rgba(&std::fs::read(lan.join("src_img.png")).unwrap()).unwrap();
+    let drawing = images::decode_rgba(&std::fs::read(lan.join("src_img.png")).unwrap()).unwrap();
     let export = SeeThrough {
         export: split::Export::Optimized {
             info: serde_json::to_vec(&info).unwrap(),
             images,
         },
         drawing: Some(
-            pil::encode_png(&pil::resize(&drawing, (h, w), pil::Filter::Lanczos)).unwrap(),
+            images::encode_png(&images::resize(&drawing, (h, w), images::Filter::Lanczos)).unwrap(),
         ),
         head: None,
     };
@@ -696,31 +696,31 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let layers = manifest["layers"].as_array_mut().unwrap();
     let hair = layers.iter_mut().find(|l| l["tag"] == "back hair").unwrap();
     let map = std::fs::read(folder.join(hair["file"].as_str().unwrap())).unwrap();
-    let mut map = pil::decode_rgba(&map).unwrap();
+    let mut map = images::decode_rgba(&map).unwrap();
     for [r, g, b, _] in map.data_mut() {
         [*r, *g, *b] = [0; 3];
     }
-    std::fs::write(folder.join("rear.png"), pil::encode_png(&map).unwrap()).unwrap();
+    std::fs::write(folder.join("rear.png"), images::encode_png(&map).unwrap()).unwrap();
     hair["hair_depth"] = "rear.png".into();
     let sway = Rgba8::from_fn(map.h(), map.w(), |y, x| {
         let grey = (y * 255 / map.h()) as u8;
         [grey, grey, grey, map[(y, x)][3]]
     });
-    std::fs::write(folder.join("sway.png"), pil::encode_png(&sway).unwrap()).unwrap();
+    std::fs::write(folder.join("sway.png"), images::encode_png(&sway).unwrap()).unwrap();
     hair["hair_sway"] = "sway.png".into();
     let torso = layers.iter_mut().find(|l| l["name"] == "torso").unwrap();
     let picture = std::fs::read(folder.join(torso["file"].as_str().unwrap())).unwrap();
-    let (h, w) = pil::decode_rgba(&picture).unwrap().shape();
+    let (h, w) = images::decode_rgba(&picture).unwrap().shape();
     for (key, colour) in [
         ("body_parts", [0, 0, 255, 255]),
         ("cloth_sway", [0, 0, 0, 255]),
     ] {
-        let map = pil::encode_png(&Rgba8::new(h, w, colour)).unwrap();
+        let map = images::encode_png(&Rgba8::new(h, w, colour)).unwrap();
         std::fs::write(folder.join(format!("{key}.png")), map).unwrap();
         torso[key] = format!("{key}.png").into();
     }
     let [w, h] = [0, 1].map(|i| manifest["world"][i].as_u64().unwrap() as usize);
-    let strands = pil::encode_png(&Rgba8::new(h / 4, w / 4, [255, 0, 0, 255])).unwrap();
+    let strands = images::encode_png(&Rgba8::new(h / 4, w / 4, [255, 0, 0, 255])).unwrap();
     std::fs::write(folder.join("strands.png"), strands).unwrap();
     manifest["hair_strands"] = "strands.png".into();
     std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
@@ -1423,14 +1423,14 @@ fn a_split_and_its_pictures_run_together_and_the_pictures_go_with_their_layers()
     let mouth = job.file_of("layers/mouth").unwrap();
     let canvas = jobs.full_canvas_layer(&id, "mouth").unwrap();
     let moved = {
-        let mut moved = pil::decode_rgba(&canvas).unwrap();
+        let mut moved = images::decode_rgba(&canvas).unwrap();
         let (h, w) = moved.shape();
         moved = Grid::from_fn(
             h,
             w,
             |y, x| if x + 3 < w { moved[(y, x + 3)] } else { [0; 4] },
         );
-        pil::encode_png(&moved).unwrap()
+        images::encode_png(&moved).unwrap()
     };
     jobs.give(&id, "layers/mouth", &moved, "mouth.png").unwrap();
     let job = jobs.open(&id).unwrap();
@@ -1466,9 +1466,9 @@ fn a_layer_takes_the_canvas_size_or_its_own_box_and_can_be_reverted() {
     let version = record.track("layers/mouth").unwrap().current().unwrap();
     assert_eq!(version.xyxy, Some([140, 170, 160, 180]));
     let kept = jobs.file_bytes(&id, "layers/mouth", None).unwrap();
-    assert_eq!(pil::shape(&kept).unwrap(), (10, 20));
+    assert_eq!(images::shape(&kept).unwrap(), (10, 20));
     let back = jobs.full_canvas_layer(&id, "mouth").unwrap();
-    let back = pil::decode_rgba(&back).unwrap();
+    let back = images::decode_rgba(&back).unwrap();
     assert_eq!(back.shape(), (260, 300));
     assert_eq!((back[(175, 150)][3], back[(100, 100)][3]), (255, 0));
 
@@ -1997,14 +1997,14 @@ fn pictures_for_the_panel_are_small_and_kept() {
     );
     let set = job.layer_sets()[0].id;
     let composed = jobs.layer_set_picture(&id, set, 64).unwrap();
-    let image = pil::decode_rgba(&composed).unwrap();
+    let image = images::decode_rgba(&composed).unwrap();
     assert_eq!(image.shape(), (55, 64));
     assert_eq!(image[(27, 32)][3], 255, "the face covers the middle");
     assert_eq!(jobs.layer_set_picture(&id, set, 64).unwrap(), composed);
 
     jobs.give(&id, DRAWING, &drawing(240), "girl.png").unwrap();
     let thumbnail = jobs.thumbnail(&id, DRAWING, None, 30).unwrap();
-    assert_eq!(pil::decode_rgba(&thumbnail).unwrap().shape(), (30, 20));
+    assert_eq!(images::decode_rgba(&thumbnail).unwrap().shape(), (30, 20));
     assert_eq!(jobs.thumbnail(&id, DRAWING, None, 30).unwrap(), thumbnail);
     let names = jobs.names(&id);
     assert!(
@@ -2032,7 +2032,7 @@ fn the_stores_caches_keep_only_the_latest_few() {
     let set = jobs.open(&id).unwrap().layer_sets()[0].id;
     for side in 1..=2 * RECENT {
         let png = jobs.layer_set_picture(&id, set, side * 8).unwrap();
-        let (h, w) = pil::decode_rgba(&png).unwrap().shape();
+        let (h, w) = images::decode_rgba(&png).unwrap().shape();
         assert_eq!(h.max(w), side * 8);
     }
     assert_eq!(lock(&jobs.editor.job_caches.composed).entries.len(), RECENT);
@@ -2574,8 +2574,8 @@ fn a_repaint_takes_the_drawings_colour_where_a_layer_shows_and_a_preview_changes
     let version = layers[0].version.expect("given");
     let job = jobs.open(&id).unwrap();
     assert_eq!(job.file_of("layers/mouth").unwrap().current, Some(version));
-    let after = pil::decode_rgba(&jobs.full_canvas_layer(&id, "mouth").unwrap()).unwrap();
-    let old = pil::decode_rgba(&before).unwrap();
+    let after = images::decode_rgba(&jobs.full_canvas_layer(&id, "mouth").unwrap()).unwrap();
+    let old = images::decode_rgba(&before).unwrap();
     let mut painted = 0;
     for y in 0..260 {
         for x in 0..300 {

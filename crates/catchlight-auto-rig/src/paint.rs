@@ -1,4 +1,4 @@
-pub(crate) mod contact;
+pub mod contact;
 
 use std::f64::consts::TAU;
 

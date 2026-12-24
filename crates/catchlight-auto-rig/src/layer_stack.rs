@@ -7,7 +7,6 @@ use std::path::Path;
 use glam::dvec2;
 use serde::Deserialize;
 
-use crate::expressions::{decode, on_white, small_enough};
 use crate::grid::{Rgb8, Rgba8};
 use crate::layers::{Blend, Layers, MAX_PIXELS, MAX_SIDE, Part, Place};
 use crate::ops::color::{linear_u8, srgb_u8};
@@ -17,7 +16,7 @@ use crate::repair::neck_shadow_split;
 use crate::rig::layers::{HairPiece, Layer, Stack};
 use crate::rig::whole_limb;
 use crate::{
-    Character, Clothing, ExpressionPictures, MouthName, Result, RigError, eye_pieces, parts,
+    Character, Clothing, ExpressionPictures, MouthName, Result, RigError, eye_pieces, images, parts,
 };
 
 #[derive(Deserialize)]
@@ -93,7 +92,7 @@ impl Character {
     ) -> Result<Self> {
         let mut timing = crate::Timings::start();
         let [w, h] = layout.world;
-        let picture = decode(drawing, "drawing", small_enough, on_white)?;
+        let picture = images::read_on_white(drawing, "drawing")?;
         if picture.shape() != (h, w) {
             return Err(RigError::Source("drawing and layer canvases differ".into()));
         }

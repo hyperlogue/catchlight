@@ -20,7 +20,7 @@ use crate::rig::layers::{
 };
 use crate::rig::{cloth, hair_sway};
 use crate::step::{LeftOut, Step};
-use crate::{ExpressionPictures, finish};
+use crate::{ExpressionPictures, finish, images};
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -516,17 +516,14 @@ impl Character {
 /// The map in `png` over something of the given `size` that is called `of`, or
 /// `None` for one that is transparent throughout.
 fn map_of(size: DVec2, of: &str, png: &[u8], what: &str) -> Result<Option<Rgba8>> {
-    use crate::ops::pil;
-
-    let (rows, cols) = pil::shape(png)?;
-    small_enough((rows, cols), what)?;
+    let map = images::read(png, what)?;
+    let (rows, cols) = map.shape();
     // A map made in another frame would stretch.
     if (rows as f64 * size.x - cols as f64 * size.y).abs() > size.max_element() {
         return Err(RigError::Source(format!(
             "{what} must have the proportions of {of}"
         )));
     }
-    let map = pil::decode_rgba(png)?;
     let painted = map.data().iter().any(|p| p[3] != 0);
     Ok(painted.then_some(map))
 }
@@ -548,7 +545,7 @@ mod tests {
             [166., 103., 26., 9.],
             Rgba8::new(9, 26, [215, 125, 105, 110]),
         ));
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         Character::from_stack(stack, reference).unwrap()
     }
 
@@ -567,7 +564,7 @@ mod tests {
             [90., 20., 120., 100.],
             Rgba8::new(50, 60, [55, 70, 80, 255]),
         );
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let base = Character::from_stack(stack, reference).unwrap();
         let art = ExpressionArt::default();
         let map = |colour| pil::encode_png(&Rgba8::new(50, 60, colour)).unwrap();
@@ -655,7 +652,7 @@ mod tests {
         shadow.tag = "hair-shadow".into();
         stack.layers.insert(index, shadow);
         let stack = Stack::new(stack.world, stack.layers);
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let base = Character::from_stack(stack, reference).unwrap();
         let map = |h, w, colour| pil::encode_png(&Rgba8::new(h, w, colour)).unwrap();
         let grey = map(50, 60, [90, 90, 90, 255]);
@@ -704,7 +701,7 @@ mod tests {
         use glam::dvec2;
 
         let stack = character();
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let base = Character::from_stack(stack, reference).unwrap();
         // One continuous ridge down the middle. The lower half repeats the
         // same profile with a pixel-scale checkerboard that should not move
@@ -757,7 +754,7 @@ mod tests {
         shapes.extend(posture::arms(posture::ARM));
         let (torso, map) = posture::draw(&shapes);
         let stack = posture::figure(&torso);
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let base = Character::from_stack(stack, reference).unwrap();
         let plum = map.map(|_| [90, 40, 90, 255]);
         let narrow = Rgba8::from_fn(map.h(), map.w() / 2, |y, x| map[(y, x)]);
@@ -800,7 +797,7 @@ mod tests {
         let mut stack = character();
         let index = stack.position("topwear").unwrap();
         stack.layers[index] = garment("torso", TORSO);
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let base = Character::from_stack(stack, reference).unwrap();
         let png = |map: &Rgba8| pil::encode_png(map).unwrap();
         let sway = map(TORSO);
@@ -1159,7 +1156,7 @@ mod tests {
         let arm = Layer::new("upper-arm-l", [195.0, 185.0, 20.0, 60.0], sleeve);
         stack.layers.insert(0, arm);
         let stack = Stack::new(stack.world, stack.layers);
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let base = Character::from_stack(stack.clone(), reference).unwrap();
         let guides = base.guides(&ExpressionArt::default()).unwrap();
         let rig = |character: Character| character.rig(&guides).unwrap();
@@ -1201,7 +1198,7 @@ mod tests {
         });
         stack.layers[at] = crate::rig::layers::Layer::new("mouth", [140.0, 129.0, 20.0, 1.8], line);
         let stack = Stack::new(stack.world, stack.layers);
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let character = Character::from_stack(stack, reference).unwrap();
         let guides = character.guides(&ExpressionArt::default()).unwrap();
         let mouth = guides.mouth.as_ref().unwrap();
@@ -1253,7 +1250,7 @@ mod tests {
             .layers
             .push(hair("front hair", [100.0, 30.0, 100.0, 40.0]));
         let stack = Stack::new(stack.world, stack.layers);
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let model = Character::from_stack(stack, reference)
             .unwrap()
             .build(&ExpressionArt::default())
@@ -1302,7 +1299,7 @@ mod tests {
         let hand = crate::rig::layers::Layer::new("hand-l", [214.0, 250.0, 16.0, 24.0], image);
         stack.layers.push(hand);
         let stack = Stack::new(stack.world, stack.layers);
-        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let reference = expressions::tests::layers(&stack).drawing();
         let model = Character::from_stack(stack, reference)
             .unwrap()
             .build(&ExpressionArt::default())

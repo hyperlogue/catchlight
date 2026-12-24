@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::split::{self, Export};
-use catchlight_auto_rig::expressions::{decode, on_white, read_drawn, small_enough};
 use catchlight_auto_rig::grid::{Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::Reply;
+use catchlight_auto_rig::images;
 use catchlight_editor_protocol::{ErrorCode, ImageService, SessionId};
 
 use super::record::{Fingerprint, Layer, MadeFrom, Origin, Record, Response, Set, Track, Version};
@@ -276,7 +276,9 @@ impl Running<'_> {
             .map_err(|e| refused(&e))?;
         let made = MadeFrom::Layers(from.clone());
         let response = self.keep(unit, service, editor.model, made, &reply)?;
-        let png = read_drawn(&reply).map_err(|error| self.unusable(response, &error))?;
+        let png = reply
+            .png()
+            .map_err(|error| self.unusable(response, &error))?;
         let at = self.jobs.now();
         self.jobs.update(self.session, |record, writer| {
             let content = writer.put(&png)?;
@@ -377,8 +379,7 @@ impl CharacterJobs<'_> {
                 .current
                 .ok_or_else(|| bad("There is no drawing to split yet."))?;
             let drawing = self.file_bytes(session, super::DRAWING, Some(from))?;
-            let drawing =
-                decode(&drawing, "drawing", small_enough, on_white).map_err(|e| refused(&e))?;
+            let drawing = images::read_on_white(&drawing, "drawing").map_err(|e| refused(&e))?;
             if running.cancelled() {
                 stop_rest(&mut ends, UnitEnd::Stopped);
                 return finish(ends);

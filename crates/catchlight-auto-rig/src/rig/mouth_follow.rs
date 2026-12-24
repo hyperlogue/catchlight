@@ -356,7 +356,7 @@ pub fn lead_range(model: &Model) -> Result<Option<LeadRange>> {
     Ok((max > min).then_some(LeadRange { min, max, default }))
 }
 
-pub(crate) fn with_lead(model: &Model, lead: f64) -> Result<Model> {
+pub fn with_lead(model: &Model, lead: f64) -> Result<Model> {
     if let Ok(turn) = measure(model)?
         && turn.unit() > 0.0
         && let Some(candidate) = turn.at(model, lead)?
