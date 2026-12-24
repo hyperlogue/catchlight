@@ -256,6 +256,276 @@ fn end_tails(alpha: &mut Grid<f64>, part: &Mask, starts: [f64; 2], limit: f64) {
     }
 }
 
+/// Where one eye lies on the page.
+struct Spot {
+    /// Its corners from left to right.
+    corners: [DVec2; 2],
+    opening: Rect,
+    width: f64,
+    /// How far above and below its corners a closed eye is looked for.
+    reach: f64,
+    window: Window,
+}
+
+impl Spot {
+    fn of(marks: &Marks, (h, w): (usize, usize)) -> Option<Self> {
+        let [mut l, mut r] = marks.corners;
+        if (r.x, r.y) < (l.x, l.y) {
+            (l, r) = (r, l);
+        }
+        let width = r.x - l.x;
+        let opening = Rect::of(&marks.opening);
+        let reach = opening.h().max(0.4 * width);
+        let cy = f64::midpoint(l.y, r.y);
+        let window = Window {
+            y0: (cy - 0.9 * reach) as usize,
+            y1: ((cy + 0.8 * reach) as usize).min(h),
+            x0: (l.x - MARGIN * width) as usize,
+            x1: ((r.x + MARGIN * width) as usize).min(w),
+        };
+        let sized = width > 0.0 && opening.h() > 0.0;
+        (sized && window.x0 < window.x1 && window.y0 < window.y1).then_some(Self {
+            corners: [l, r],
+            opening,
+            width,
+            reach,
+            window,
+        })
+    }
+
+    const fn origin(&self) -> DVec2 {
+        dvec2(self.window.x0 as f64, self.window.y0 as f64)
+    }
+
+    /// The columns of its corners in the window.
+    fn ends(&self) -> [f64; 2] {
+        self.corners.map(|corner| corner.x - self.origin().x)
+    }
+
+    /// Which columns of the window lie between its corners.
+    fn span(&self) -> Vec<bool> {
+        let [left, right] = self.ends();
+        let within = |x: usize| x as f64 >= left && x as f64 <= right;
+        (0..self.window.w()).map(within).collect()
+    }
+
+    /// Where a column of the window lies, from 0 at its left corner to 1.
+    fn along(&self, x: f64) -> f64 {
+        (x + self.origin().x - self.corners[0].x) / self.width
+    }
+}
+
+/// What the page shows around an eye over the skin there.
+struct Ink {
+    rgb: Rgb,
+    skin: Rgb,
+    /// How much darker than the skin it is, and how far it hides it.
+    dark: Gray,
+    alpha: Gray,
+    /// From what darkness on it is a line.
+    level: f32,
+    /// Clear of strands of hair that hang into the window.
+    clear: Mask,
+}
+
+impl Ink {
+    fn on(sheet: &Rgb8, source: &Rgb8, hair: &Mask, spot: &Spot) -> Self {
+        let (window, width) = (spot.window, spot.width);
+        let rgb = sheet.crop(window).to_rgb();
+        let skin = ground(sheet, window, width);
+        let mut dark = skin.zip(&rgb, |under, over| {
+            let [r, g, b]: [f32; 3] = std::array::from_fn(|c| under[c] - over[c]);
+            (r + g + b) / 3.0
+        });
+        let level = (0.45 * f64::from(percentile_f32(dark.data(), 99.7))).max(8.0);
+        let away = lab(&rgb).zip(&lab(&skin), |&a, &b| delta_e(a, b));
+        let mut alpha = away.zip(&dark, |away, dark| {
+            let alpha = smoothstep_f32((away - 3.5) / 9.0) * smoothstep_f32((dark + 6.0) / 4.0);
+            if alpha > FLOOR as f32 { alpha } else { 0.0 }
+        });
+        let before = source.crop(window).to_rgb();
+        let kept = kept_hair(&rgb, &before, &hair.crop(window), &spot.span(), width);
+        alpha.fill_where(&kept, 0.0);
+        dark.fill_where(&kept, 0.0);
+        let strands = strands(&alpha, spot.reach, width);
+        let near = rounded(0.025 * width, 2.0);
+        Self {
+            rgb,
+            skin,
+            dark,
+            alpha,
+            level: level as f32,
+            clear: morph::dilate(&strands, &morph::cross(), near).not(),
+        }
+    }
+
+    /// The line that reaches farthest between the corners.
+    fn lash(&self, spot: &Spot) -> Option<Mask> {
+        let bridge = morph::rect(3, rounded(0.03 * spot.width, 3.0));
+        let dark = self.dark.map(|&dark| dark > self.level);
+        let labels = label(&morph::close(&dark, &bridge, 1).and(&self.clear), false);
+        if labels.count == 0 {
+            return None;
+        }
+        let in_span = spot.span();
+        let span = Mask::from_fn(dark.h(), dark.w(), |_, x| in_span[x]);
+        let reaches: Vec<usize> = labels
+            .windows_within(&span)
+            .into_iter()
+            .map(|window| window.map_or(0, |window| window.w()))
+            .collect();
+        Some(labels.mask(1 + argmax(&reaches)))
+    }
+
+    /// The columns between the corners that show `lash`, and its middle there.
+    fn centres(&self, lash: &Mask, spot: &Spot) -> (Vec<f64>, Vec<f64>) {
+        let stroke = lash.zip(&self.dark, |&on, &dark| on && dark > 0.0);
+        let centres = stroke_centres(&self.dark, &stroke).into_iter();
+        let within = centres.zip(spot.span()).enumerate();
+        within
+            .filter(|(_, (_, in_span))| *in_span)
+            .filter_map(|(x, (y, _))| Some((x as f64, y?)))
+            .unzip()
+    }
+
+    /// The share of the open eye that is still there.
+    fn unchanged(&self, source: &Rgb8, marks: &Marks, spot: &Spot) -> f64 {
+        let corner = |p: DVec2| {
+            let p = p - spot.origin();
+            (p.x.round_ties_even() as i32, p.y.round_ties_even() as i32)
+        };
+        let mut inside = self.clear.map(|_| false);
+        cv::fill_convex_poly(&mut inside, &marks.opening.map(corner), true, 0);
+        let before = lab(&source.crop(spot.window).to_rgb());
+        let (now, skin) = (lab(&self.rgb), lab(&self.skin));
+        let (mut open, mut unchanged) = (0_usize, 0_usize);
+        for at in inside.points() {
+            let was_eye = delta_e(before[at], skin[at]) > 12.0;
+            open += 1;
+            unchanged += usize::from(was_eye && delta_e(before[at], now[at]) < 8.0);
+        }
+        unchanged as f64 / open.max(1) as f64
+    }
+}
+
+/// How a closed lash runs across the window.
+struct Stroke {
+    /// Its row in each column, and the one above which nothing belongs to it.
+    line: Vec<f64>,
+    cut: Vec<f64>,
+    thick: f64,
+}
+
+impl Stroke {
+    fn of(fit: &Polynomial, lash: &Mask, ink: &Ink, spot: &Spot) -> Self {
+        let (h, w) = lash.shape();
+        let line: Vec<f64> = (0..w)
+            .map(|x| spot.along(x as f64).clamp(-MARGIN, 1.0 + MARGIN))
+            .map(|t| fit.at(t))
+            .collect();
+        let (have, tops): (Vec<f64>, Vec<f64>) = (0..w)
+            .filter_map(|x| {
+                let top = (0..h).find(|&y| lash[(y, x)] && ink.alpha[(y, x)] > 0.5)?;
+                Some((x as f64, top as f64))
+            })
+            .unzip();
+        let upper: Vec<f64> = if have.is_empty() {
+            line.clone()
+        } else {
+            (0..w).map(|x| interp(x as f64, &have, &tops)).collect()
+        };
+        let upper = median_1d(&upper, count(0.12 * spot.width, 3.0), Edge::Nearest);
+        let upper: Vec<f64> = upper.iter().zip(&line).map(|(a, b)| a.min(*b)).collect();
+        let in_span = spot.span();
+        let within = (0..w).filter(|&x| in_span[x]);
+        let depths: Vec<f64> = within.map(|x| line[x] - upper[x]).collect();
+        let thick = median(&depths);
+        let rise = (0.35 * thick).max(0.012 * spot.width).max(1.5);
+        let cut = upper
+            .iter()
+            .zip(&line)
+            .map(|(upper, line)| upper.max(line - 3.0 * thick.max(1.0)) - rise)
+            .collect();
+        Self { line, cut, thick }
+    }
+}
+
+/// The lash that lies in `below`, with its tails cut short.
+fn lash_image(page: &mut Page, below: &Mask, clear: &Mask, spot: &Spot) -> Option<Rgba8> {
+    let shown = page.alpha.map(|&a| a > FLOOR);
+    let labels = label(&shown.and(below).and(clear), false);
+    if labels.count == 0 {
+        return None;
+    }
+    let mut part = heaviest(&labels, &page.alpha);
+    let firm = label(&part.zip(&page.alpha, |&on, &a| on && a > 0.3), false);
+    if firm.count > 0 {
+        let in_span = spot.span();
+        let span = Mask::from_fn(part.h(), part.w(), |_, x| in_span[x]);
+        let within = page.alpha.zip(&span, |&a, &on| if on { a } else { 0.0 });
+        let core = morph::dilate(&heaviest(&firm, &within), &morph::cross(), 3);
+        part = part.and(&span.or(&core));
+    }
+    end_tails(&mut page.alpha, &part, spot.ends(), 0.75 * spot.reach);
+    Some(page.lift(&part, 1))
+}
+
+/// The crease of the lid above `stroke`: the widest thin line there, and one
+/// clear of the lash before one that touches it.
+fn fold_image(
+    page: &Page,
+    below: &Mask,
+    clear: &Mask,
+    stroke: &Stroke,
+    spot: &Spot,
+) -> Option<Rgba8> {
+    let (h, w) = below.shape();
+    let ([l, r], origin, width) = (spot.corners, spot.origin(), spot.width);
+    let highest = spot.opening.y0 - origin.y - 0.2 * spot.opening.h();
+    let region = Mask::from_fn(h, w, |y, x| {
+        let row = y as f64;
+        !below[(y, x)] && row >= highest && row >= stroke.line[x] - 0.85 * spot.reach
+    });
+    let drawn = page.alpha.map(|&a| a > 0.08);
+    let labels = label(&drawn.and(&region).and(clear), false);
+    let mut best = (false, 0.0);
+    let mut fold = None;
+    for (window, found) in labels.windows().into_iter().zip(1..) {
+        let (wide, high) = (window.w() as f64, window.h() as f64);
+        let middle = (window.x0 + window.x1) as f64 / 2.0 + origin.x;
+        if wide < 0.35 * width || high > 0.6 * wide || middle < l.x || middle > r.x {
+            continue;
+        }
+        let part = labels.map.crop(window).map(|&l| l as usize == found);
+        let mut rows = vec![(0.0, 0.0); part.w()];
+        for (y, x) in part.points() {
+            rows[x].0 += (window.y0 + y) as f64;
+            rows[x].1 += 1.0;
+        }
+        let body = median(&rows.iter().map(|row| row.1).collect::<Vec<_>>());
+        if body > (0.04 * width).max(1.5 * stroke.thick) {
+            continue;
+        }
+        let middles: Vec<f64> = rows.iter().map(|(sum, count)| sum / count).collect();
+        let middles = median_1d(&middles, count(0.1 * width, 3.0), Edge::Nearest);
+        let cut = &stroke.cut[window.x0..window.x1];
+        let gaps: Vec<f64> = middles.iter().zip(cut).map(|(at, cut)| cut - at).collect();
+        let score = (median(&gaps) >= stroke.thick.max(2.0), wide);
+        if score > best {
+            let tall = (1.5 * body).max(2.5);
+            let mut band = Mask::new(h, w, false);
+            for (y, x) in part.points() {
+                let row = (window.y0 + y) as f64;
+                band[(window.y0 + y, window.x0 + x)] = (row - middles[x]).abs() <= tall;
+            }
+            let mut image = page.lift(&band, 2);
+            image.fill_where(&region.not(), [0; 4]);
+            (best, fold) = (score, Some(image));
+        }
+    }
+    fold
+}
+
 fn read_eye(
     sheet: &Rgb8,
     source: &Rgb8,
@@ -263,112 +533,35 @@ fn read_eye(
     side: &str,
     hair: &Mask,
 ) -> (ClosedEye, Vec<String>) {
-    let [mut l, mut r] = marks.corners;
-    if (r.x, r.y) < (l.x, l.y) {
-        (l, r) = (r, l);
-    }
-    let width = r.x - l.x;
-    let opening = Rect::of(&marks.opening);
-    let height = opening.h();
+    let height = Rect::of(&marks.opening).h();
     let no_lash = || format!("eye {side} has no closed lash");
-    let blank = |h: usize, w: usize| {
-        let eye = ClosedEye {
-            samples: [0.0; LAST + 1],
-            lash_image: Rgba8::new(h, w, [0; 4]),
-            fold_image: None,
-            corners: [DVec2::ZERO, DVec2::X],
-            reference_height: height,
-        };
-        (eye, vec![no_lash()])
+    let blank = |(h, w): (usize, usize)| ClosedEye {
+        samples: [0.0; LAST + 1],
+        lash_image: Rgba8::new(h, w, [0; 4]),
+        fold_image: None,
+        corners: [DVec2::ZERO, DVec2::X],
+        reference_height: height,
     };
-    let reach = height.max(0.4 * width);
-    let cy = f64::midpoint(l.y, r.y);
-    let window = Window {
-        y0: (cy - 0.9 * reach) as usize,
-        y1: ((cy + 0.8 * reach) as usize).min(sheet.h()),
-        x0: (l.x - MARGIN * width) as usize,
-        x1: ((r.x + MARGIN * width) as usize).min(sheet.w()),
+    let Some(spot) = Spot::of(marks, sheet.shape()) else {
+        return (blank((0, 0)), vec![no_lash()]);
     };
-    let sized = width > 0.0 && height > 0.0;
-    if !sized || window.x0 >= window.x1 || window.y0 >= window.y1 {
-        return blank(0, 0);
-    }
-    let origin = dvec2(window.x0 as f64, window.y0 as f64);
-    let (h, w) = (window.h(), window.w());
-    let (left, right) = (l.x - origin.x, r.x - origin.x);
-    let in_span: Vec<bool> = (0..w)
-        .map(|x| x as f64 >= left && x as f64 <= right)
-        .collect();
-    let rgb = sheet.crop(window).to_rgb();
-    let ground = ground(sheet, window, width);
-    let hair = hair.crop(window);
-
-    let mut dark = ground.zip(&rgb, |under, over| {
-        let [r, g, b]: [f32; 3] = std::array::from_fn(|c| under[c] - over[c]);
-        (r + g + b) / 3.0
-    });
-    let level = (0.45 * f64::from(percentile_f32(dark.data(), 99.7))).max(8.0);
-    let (rgb_lab, ground_lab) = (lab(&rgb), lab(&ground));
-    let away = rgb_lab.zip(&ground_lab, |&a, &b| delta_e(a, b));
-    let mut alpha = away.zip(&dark, |away, dark| {
-        let alpha = smoothstep_f32((away - 3.5) / 9.0) * smoothstep_f32((dark + 6.0) / 4.0);
-        if alpha > FLOOR as f32 { alpha } else { 0.0 }
-    });
-    let before = source.crop(window).to_rgb();
-    let kept = kept_hair(&rgb, &before, &hair, &in_span, width);
-    alpha.fill_where(&kept, 0.0);
-    dark.fill_where(&kept, 0.0);
-
-    let cross = morph::cross();
-    let strands = strands(&alpha, reach, width);
-    let clear = morph::dilate(&strands, &cross, rounded(0.025 * width, 2.0)).not();
-    let bridge = morph::rect(3, rounded(0.03 * width, 3.0));
-    let inked = morph::close(&dark.map(|&v| v > level as f32), &bridge, 1).and(&clear);
-    let labels = label(&inked, false);
-    if labels.count == 0 {
-        return blank(h, w);
-    }
-    let span = Mask::from_fn(h, w, |_, x| in_span[x]);
-    let reaches: Vec<usize> = labels
-        .windows_within(&span)
-        .into_iter()
-        .map(|window| window.map_or(0, |window| window.w()))
-        .collect();
-    let main = labels.mask(1 + argmax(&reaches));
-    let stroke = main.zip(&dark, |&on, &dark| on && dark > 0.0);
-    let (columns, centres): (Vec<f64>, Vec<f64>) = stroke_centres(&dark, &stroke)
-        .into_iter()
-        .enumerate()
-        .filter(|(x, _)| in_span[*x])
-        .filter_map(|(x, y)| Some((x as f64, y?)))
-        .unzip();
-    let corner = |p: DVec2| {
-        let p = p - origin;
-        (p.x.round_ties_even() as i32, p.y.round_ties_even() as i32)
+    let ink = Ink::on(sheet, source, hair, &spot);
+    let (h, w) = ink.alpha.shape();
+    let Some(lash) = ink.lash(&spot) else {
+        return (blank((h, w)), vec![no_lash()]);
     };
-    let mut inside = Mask::new(h, w, false);
-    cv::fill_convex_poly(&mut inside, &marks.opening.map(corner), true, 0);
-    let before = lab(&before);
-    let (mut open, mut unchanged) = (0_usize, 0_usize);
-    for (y, x, &inside) in inside.cells() {
-        if inside {
-            let was = before[(y, x)];
-            let was_eye = delta_e(was, ground_lab[(y, x)]) > 12.0;
-            open += 1;
-            unchanged += usize::from(was_eye && delta_e(was, rgb_lab[(y, x)]) < 8.0);
-        }
-    }
-    let remains = unchanged as f64 / open.max(1) as f64;
-    let still_open = (remains > 0.2).then(|| {
+    let (columns, centres) = ink.centres(&lash, &spot);
+    let unchanged = ink.unchanged(source, marks, &spot);
+    let still_open = (unchanged > 0.2).then(|| {
         format!(
             "eye {side} does not look closed ({:.0}% of the open eye is still there)",
-            remains * 100.0
+            unchanged * 100.0
         )
     });
 
     let elsewhere = || format!("the closed lash of eye {side} is not where the eye was");
     let mut doubts = Vec::new();
-    let seen = columns.len() as f64 / width.max(1.0);
+    let seen = columns.len() as f64 / spot.width.max(1.0);
     if seen < 0.7 {
         doubts.push(format!(
             "the closed lash of eye {side} is seen over {:.0}% of its width",
@@ -379,13 +572,10 @@ fn read_eye(
         doubts.push(elsewhere());
         doubts.extend(still_open);
         doubts.push(no_lash());
-        return (blank(h, w).0, doubts);
+        return (blank((h, w)), doubts);
     }
     let fit = if columns.len() > 8 {
-        let t: Vec<f64> = columns
-            .iter()
-            .map(|x| (x + origin.x - l.x) / width)
-            .collect();
+        let t: Vec<f64> = columns.iter().map(|&x| spot.along(x)).collect();
         Polynomial::fit_in(&t, &centres, 3, (0.0, 1.0))
     } else {
         Polynomial::new(vec![centres.iter().sum::<f64>() / centres.len() as f64])
@@ -402,119 +592,32 @@ fn read_eye(
             "the closed lid of eye {side} bends by {bend:.1} eye heights"
         ));
     }
-    let middle = fit.at(0.5) + origin.y;
+    let (opening, middle) = (spot.opening, fit.at(0.5) + spot.origin().y);
     if !(opening.y0 - 0.3 * height..=opening.y1 + 0.35 * height).contains(&middle) {
         doubts.push(elsewhere());
     }
-
-    let line: Vec<f64> = (0..w)
-        .map(|x| ((x as f64 + origin.x - l.x) / width).clamp(-MARGIN, 1.0 + MARGIN))
-        .map(|t| fit.at(t))
-        .collect();
-    let (have, tops): (Vec<f64>, Vec<f64>) = (0..w)
-        .filter_map(|x| {
-            let top = (0..h).find(|&y| main[(y, x)] && alpha[(y, x)] > 0.5)?;
-            Some((x as f64, top as f64))
-        })
-        .unzip();
-    let upper: Vec<f64> = if have.is_empty() {
-        line.clone()
-    } else {
-        (0..w).map(|x| interp(x as f64, &have, &tops)).collect()
-    };
-    let upper = median_1d(&upper, count(0.12 * width, 3.0), Edge::Nearest);
-    let upper: Vec<f64> = upper.iter().zip(&line).map(|(a, b)| a.min(*b)).collect();
-    let depths: Vec<f64> = (0..w)
-        .filter(|&x| in_span[x])
-        .map(|x| line[x] - upper[x])
-        .collect();
-    let thick = median(&depths);
-    let rise = (0.35 * thick).max(0.012 * width).max(1.5);
-    let cut: Vec<f64> = upper
-        .iter()
-        .zip(&line)
-        .map(|(upper, line)| upper.max(line - 3.0 * thick.max(1.0)) - rise)
-        .collect();
-
     doubts.extend(still_open);
+
+    let stroke = Stroke::of(&fit, &lash, &ink, &spot);
     let mut page = Page {
         alpha: Grid::from_fn(h, w, |y, x| {
             let border = x.min(y).min(w - 1 - x).min(h - 1 - y);
-            f64::from(alpha[(y, x)]) * (border as f64 / 4.0).clamp(0.0, 1.0)
+            f64::from(ink.alpha[(y, x)]) * (border as f64 / 4.0).clamp(0.0, 1.0)
         }),
-        rgb,
-        ground,
+        rgb: ink.rgb,
+        ground: ink.skin,
     };
-    let below = Mask::from_fn(h, w, |y, x| y as f64 >= cut[x]);
-    let shown = page.alpha.map(|&a| a > FLOOR);
-    let labels = label(&shown.and(&below).and(&clear), false);
-    let lash = (labels.count > 0).then(|| {
-        let mut part = heaviest(&labels, &page.alpha);
-        let firm = label(&part.zip(&page.alpha, |&on, &a| on && a > 0.3), false);
-        if firm.count > 0 {
-            let within = page.alpha.zip(&span, |&a, &on| if on { a } else { 0.0 });
-            let core = morph::dilate(&heaviest(&firm, &within), &cross, 3);
-            part = part.and(&span.or(&core));
-        }
-        end_tails(&mut page.alpha, &part, [left, right], 0.75 * reach);
-        page.lift(&part, 1)
-    });
-    let region = Mask::from_fn(h, w, |y, x| {
-        let row = y as f64;
-        !below[(y, x)]
-            && row >= opening.y0 - origin.y - 0.2 * height
-            && row >= line[x] - 0.85 * reach
-    });
-    let drawn = page.alpha.map(|&a| a > 0.08);
-    let labels = label(&drawn.and(&region).and(&clear), false);
-    let mut best = (false, 0.0);
-    let mut fold = None;
-    for (window, found) in labels.windows().into_iter().zip(1..) {
-        let (wide, high) = (window.w() as f64, window.h() as f64);
-        let middle = (window.x0 + window.x1) as f64 / 2.0 + origin.x;
-        if wide < 0.35 * width || high > 0.6 * wide || middle < l.x || middle > r.x {
-            continue;
-        }
-        let part = labels.map.crop(window).map(|&l| l as usize == found);
-        let mut rows = vec![(0.0, 0.0); part.w()];
-        for (y, x, &on) in part.cells() {
-            if on {
-                rows[x].0 += (window.y0 + y) as f64;
-                rows[x].1 += 1.0;
-            }
-        }
-        let body = median(&rows.iter().map(|row| row.1).collect::<Vec<_>>());
-        if body > (0.04 * width).max(1.5 * thick) {
-            continue;
-        }
-        let middles: Vec<f64> = rows.iter().map(|(sum, count)| sum / count).collect();
-        let middles = median_1d(&middles, count(0.1 * width, 3.0), Edge::Nearest);
-        let gaps: Vec<f64> = middles
-            .iter()
-            .zip(&cut[window.x0..window.x1])
-            .map(|(middle, cut)| cut - middle)
-            .collect();
-        let score = (median(&gaps) >= thick.max(2.0), wide);
-        if score > best {
-            let tall = (1.5 * body).max(2.5);
-            let mut band = Mask::new(h, w, false);
-            for (y, x, &on) in part.cells() {
-                let row = (window.y0 + y) as f64;
-                band[(window.y0 + y, window.x0 + x)] = on && (row - middles[x]).abs() <= tall;
-            }
-            let mut image = page.lift(&band, 2);
-            image.fill_where(&region.not(), [0; 4]);
-            (best, fold) = (score, Some(image));
-        }
-    }
-    let lash_image = lash.unwrap_or_else(|| {
+    let below = Mask::from_fn(h, w, |y, x| y as f64 >= stroke.cut[x]);
+    let lash_image = lash_image(&mut page, &below, &ink.clear, &spot);
+    let fold_image = fold_image(&page, &below, &ink.clear, &stroke, &spot);
+    if lash_image.is_none() {
         doubts.push(no_lash());
-        Rgba8::new(h, w, [0; 4])
-    });
+    }
+    let [left, right] = spot.ends();
     let eye = ClosedEye {
         samples: samples.map(|s| round_to(s - samples[0], 6)),
-        lash_image,
-        fold_image: fold,
+        lash_image: lash_image.unwrap_or_else(|| Rgba8::new(h, w, [0; 4])),
+        fold_image,
         corners: [dvec2(left, curve[0]), dvec2(right, curve[LAST])],
         reference_height: height,
     };
