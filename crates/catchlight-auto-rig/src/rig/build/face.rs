@@ -26,17 +26,22 @@ const FEATURE_TAGS: [&str; 8] = [
     "irides", "eye-", "eyewhite", "eyelash", "eyelid", "eyebrow", "mouth", "nose",
 ];
 
-// Once the temple separates from the face, only the outer stroke on the
-// skull should show. Sample the handoff close to neutral, before the two
-// strokes are far enough apart to read as parallel lines.
-fn cheek_fade(right: bool, degrees: f64) -> Fade<'static> {
-    let direction = if right { 1.0 } else { -1.0 };
-    let width = 3.0;
-    let key = (HEAD_YAW.max * width / degrees).clamp(1.0, 15.0);
-    let axis = [Axis::new(&HEAD_YAW, [-30.0, -key, 0.0, key, 30.0])];
-    Fade::new(axis, move |v| {
-        let angle = direction * degrees * v[0] / HEAD_YAW.max;
-        1.0 - (angle / width).clamp(0.0, 1.0)
+/// How the line along a cheek leaves as the side of the head behind it comes
+/// into view, where only the outer stroke on the skull should show. The
+/// handoff lies close to the front, before the two strokes are far enough
+/// apart to read as parallel lines. On a head drawn past the front it lies
+/// close to the drawing.
+fn cheek_fade(rig: &Rig, right: bool) -> Fade<'_> {
+    const HANDOFF: f64 = 3.0;
+    let side = if right { 1.0 } else { -1.0 };
+    let shown = move |yaw: f64| side * rig.look(&[yaw, 0.0]).yaw.to_degrees();
+    let from = shown(0.0).max(0.0);
+    let ends = [from, from + HANDOFF].map(|degrees| rig.slider(side * degrees.to_radians()));
+    let mut keys = vec![HEAD_YAW.min, ends[0], ends[1], HEAD_YAW.max];
+    keys.sort_by(f64::total_cmp);
+    keys.dedup();
+    Fade::new([Axis::new(&HEAD_YAW, keys)], move |v| {
+        1.0 - ((shown(v[0]) - from) / HANDOFF).clamp(0.0, 1.0)
     })
 }
 
@@ -191,10 +196,7 @@ impl<'a> Builder<'a> {
         for part in &mut lines {
             if part.layer.tag.contains(FACE_COVER) {
                 let right = part.layer.tag.ends_with('r');
-                let end = if right { HEAD_YAW.max } else { HEAD_YAW.min };
-                let turned = self.rig.look(&[end, 0.0]).yaw - self.a.facing;
-                part.fades
-                    .push(cheek_fade(right, turned.to_degrees().abs()));
+                part.fades.push(cheek_fade(self.rig, right));
             }
         }
         let mut members = self.take(Detail::Skin, &FACE_TAGS);
@@ -290,18 +292,22 @@ mod tests {
     }
 
     #[test]
-    fn the_inner_cheek_stroke_releases_before_the_first_half_turn() {
-        for right in [true, false] {
-            let sign = if right { 1.0 } else { -1.0 };
-            let fade = cheek_fade(right, 21.6);
-            let keys = &fade.axes[0].keys;
-            let release = keys[3];
-            assert!(0.0 < release && release < 15.0);
-            let at = |yaw| (fade.value)(&[sign * yaw]);
-            assert_eq!([at(-30.0), at(0.0), at(30.0)], [1.0, 1.0, 0.0]);
-            assert!((at(0.5 * release) - 0.5).abs() < 1e-9);
-            assert!(at(release) < 1e-9);
-            assert_eq!((cheek_fade(right, 0.0).value)(&[sign * 30.0]), 1.0);
+    fn the_line_along_a_cheek_stays_up_to_the_front_and_leaves_past_it() {
+        for drawn in [0.0, 20.0] {
+            let rig = facing(drawn);
+            for (right, side) in [(false, -1.0), (true, 1.0)] {
+                let fade = cheek_fade(&rig, right);
+                let at = |degrees: f64| (fade.value)(&[rig.slider(side * degrees.to_radians())]);
+                let last = f64::max(side * drawn, 0.0);
+                for degrees in [-15.0, -1.0, last - 0.1] {
+                    assert_eq!(at(degrees), 1.0, "{drawn} {side} {degrees}");
+                }
+                assert!((at(last + 1.5) - 0.5).abs() < 0.01, "{drawn} {side}");
+                assert!(at(last + 3.1) == 0.0, "{drawn} {side}");
+                assert_eq!((fade.value)(&[0.0]), 1.0);
+                let keys = &fade.axes[0].keys;
+                assert!(keys.is_sorted() && keys[0] == -30.0 && keys[keys.len() - 1] == 30.0);
+            }
         }
     }
 

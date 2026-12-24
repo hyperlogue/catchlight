@@ -88,6 +88,21 @@ impl Rig {
         }
     }
 
+    /// The value of the yaw slider that turns the head to `yaw`, or as near to
+    /// it as it goes.
+    pub(super) fn slider(&self, yaw: f64) -> f64 {
+        let (mut low, mut high) = (HEAD_YAW.min, HEAD_YAW.max);
+        for _ in 0..40 {
+            let middle = f64::midpoint(low, high);
+            if self.look(&[middle, 0.0]).yaw < yaw {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        f64::midpoint(low, high)
+    }
+
     /// How far `look` turns the head from the drawing, in shares of a full turn
     /// from the front.
     pub(in crate::rig) fn turned(&self, look: Look) -> f64 {
