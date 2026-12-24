@@ -531,6 +531,9 @@ impl Maps {
             Grid::new(h, w, f64::INFINITY)
         };
         let behind = &self.behind;
+        let cover = self.hair.or(&self.head);
+        let full = morph::open(&cover, &ellipse((2.0 * WISP * CELLS) as usize), 1);
+        let full = dilate(&full, &square(3), 1).and_not(&locks);
         let mut kept = Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
             // Long hair swings out from behind the body.
@@ -538,6 +541,10 @@ impl Maps {
                 return 1.0;
             }
             let root = 1.0 - smoothstep(from[at] / (ROOT * CELLS) - 1.0);
+            // It bends in from the outline of a full head of hair. Cut off
+            // straight across, the corner would come out as the two turn.
+            let bend = smoothstep((self.depth[at] - 0.7 * from[at]) / 1.5 + 1.0);
+            let root = if full[at] { root * bend } else { root };
             let above = smoothstep((hem - self.aligned(a, at).y) / (0.05 * a.rx));
             let copy = if behind[at] {
                 0.0
