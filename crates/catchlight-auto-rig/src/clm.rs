@@ -100,6 +100,7 @@ fn kind(kind: &NodeKind, ids: &[NodeId]) -> Result<ClmNodeKind> {
                     Blend::Normal => BlendMode::Normal,
                     Blend::Multiply => BlendMode::Multiply,
                     Blend::ColorBurn => BlendMode::ColorBurn,
+                    Blend::Add => BlendMode::Add,
                 },
                 tint: [1.0; 3],
                 screen_tint: [0.0; 3],

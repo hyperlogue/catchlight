@@ -86,9 +86,11 @@ may lie a few pixels off.
 
 A drawing darkens the skin and the clothes next to the hair. The rig finds
 that shade by comparing the drawing with its layers and lays it back as
-`hair-shadow` pieces that go with the strand casting them. A layer of your
-own tagged `hair-shadow` moves the same way and stands in for what the rig
-would find.
+`hair-shadow` pieces that go with the strand casting them. It also takes the
+ring of gloss off the front hair and lays it over the hair in two halves that
+slide as the head nods or turns and shine on the near side. A layer of your
+own tagged `hair-shadow`, or `hair-gloss` and the like, moves the same way and
+stands in for what the rig would find.
 
 To hold hair to the head, set `hair_sway` on a hair layer in `layers.json` to
 the key of a grayscale RGBA PNG, or call `Character::with_hair_sway`. The map

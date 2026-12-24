@@ -10,6 +10,7 @@ pub enum Blend {
     Normal,
     Multiply,
     ColorBurn,
+    Add,
 }
 
 impl Blend {
@@ -24,6 +25,7 @@ impl Blend {
                 let burnt = 1.0 - (1.0 - under) * alpha / paint.max(1e-4 * alpha);
                 under * (1.0 - alpha) + burnt.max(0.0) * alpha
             }
+            Self::Add => under + paint,
         }
     }
 }
@@ -431,6 +433,7 @@ impl Layers {
                             burnt * a + under * (1.0 - a)
                         }
                         Blend::Normal => rgb[c] * a + under * (1.0 - a),
+                        Blend::Add => srgb((linear(under) + a * linear(rgb[c])).min(1.0)),
                     };
                 }
             });

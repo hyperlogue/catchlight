@@ -26,6 +26,7 @@ use glam::{DVec2, dvec2};
 use crate::error::{Result, RigError};
 use crate::rig::arm_front;
 use crate::rig::build::Rig;
+use crate::rig::hair_gloss;
 use crate::rig::layers::HairPiece;
 use crate::rig::tree::to_world;
 
@@ -150,7 +151,7 @@ impl Waypoints {
         let body = &rig.body;
         let world = rig.stack.world;
         let layers = rig.stack.layers.iter();
-        let hair = layers.filter(|layer| HairPiece::of(layer).is_some());
+        let hair = layers.filter(|layer| HairPiece::of(layer).is_some() || hair_gloss::is(layer));
         Self {
             hair: hair.map(|layer| layer.name.clone()).collect(),
             chest: to_world(dvec2(body.centre, body.rib_y()), world),

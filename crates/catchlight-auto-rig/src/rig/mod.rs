@@ -18,6 +18,7 @@ mod gaze_rotation;
 pub mod hair;
 mod hair_backing;
 pub mod hair_depth;
+pub mod hair_gloss;
 mod hair_ride;
 mod hair_shadow;
 pub mod hair_sway;

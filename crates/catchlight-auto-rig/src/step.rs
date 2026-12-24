@@ -9,6 +9,7 @@ pub enum Step {
     ArmOrder,
     HairStrands,
     HairShadow,
+    HairGloss,
     Cloth,
     Visemes,
     Emotions,
@@ -18,12 +19,13 @@ pub enum Step {
 
 impl Step {
     /// In the order they are taken.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::NeckShadow,
         Self::BackHair,
         Self::ArmOrder,
         Self::HairStrands,
         Self::HairShadow,
+        Self::HairGloss,
         Self::Cloth,
         Self::Visemes,
         Self::Emotions,
@@ -41,6 +43,7 @@ impl Step {
             Self::ArmOrder => ("arm-order", "let the arms pass in front of the body"),
             Self::HairStrands => ("hair-strands", "cut the hair into strands that swing"),
             Self::HairShadow => ("hair-shadow", "let the shade the hair casts go with it"),
+            Self::HairGloss => ("hair-gloss", "let the gloss slide over the front hair"),
             Self::Cloth => ("cloth", "let loose cloth swing where a map marks it"),
             Self::Visemes => ("visemes", "write the mouth shapes of speech"),
             Self::Emotions => ("emotions", "write the standard emotions"),

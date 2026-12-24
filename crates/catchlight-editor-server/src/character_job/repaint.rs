@@ -249,6 +249,7 @@ fn blended(blend: Blend, under: Rgba<u8>, over: Rgba<u8>) -> bool {
                 burnt * a + u * (1.0 - a)
             }
             Blend::Normal => o * a + u * (1.0 - a),
+            Blend::Add => srgb((linear(u) + a * linear(o)).min(1.0)),
         };
         ((out - u) * 255.0).abs() > f64::from(PAINTS)
     })

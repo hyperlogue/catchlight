@@ -159,7 +159,7 @@ impl Swing {
         self.line.length() / self.face
     }
 
-    fn joints(&self) -> usize {
+    pub fn joints(&self) -> usize {
         match self.size() {
             ..0.6 => 2,
             ..1.5 => 3,

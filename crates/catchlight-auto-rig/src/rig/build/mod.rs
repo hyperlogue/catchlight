@@ -29,7 +29,7 @@ use super::parts::{Detail, PartMesh, mesh, painted_grid};
 use super::posture::{self, Posture};
 use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Model, Node, Param, Part, flatten};
-use super::{arm_front, compact, expression_art, hair_shadow, limbs, mouth_draw};
+use super::{arm_front, compact, expression_art, hair_gloss, hair_shadow, limbs, mouth_draw};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb8, Rgba8};
@@ -126,10 +126,10 @@ impl Rig {
         if let Some(guides) = guides {
             guides.check()?;
         }
-        let picture = given
-            .picture
-            .filter(|_| !given.left_out.has(Step::HairShadow));
+        let with = |step| !given.left_out.has(step);
+        let picture = given.picture.filter(|_| with(Step::HairShadow));
         let shades = picture.map(|picture| hair_shadow::find(stack, picture, &anchors));
+        let ring = with(Step::HairGloss).then(|| hair_gloss::find(stack, &anchors));
         let (stack, outline) = mouth_draw::draw(stack, &anchors, guide)?;
         let refused = |message: &str| Err(RigError::Expression(message.to_owned()));
         if guide.is_some() && outline.is_none() {
@@ -187,6 +187,9 @@ impl Rig {
         let cloth = sway.map_or_else(Cloth::default, |maps| {
             cloth::cut(&mut stack, maps, torn.as_slice(), &anchors, moves)
         });
+        if let Some(ring) = ring.flatten() {
+            ring.lift(&mut stack, &anchors);
+        }
         hair_shadow::lay(&mut stack, shades.unwrap_or_default());
         Ok(Self {
             body,

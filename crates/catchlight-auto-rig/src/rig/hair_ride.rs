@@ -1,5 +1,5 @@
 //! How a sheet goes with the hair beside it: the shade that a lock casts moves
-//! as that lock does. Lengths are in face widths.
+//! as that lock does, and so does the gloss on it. Lengths are in face widths.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use glam::{DVec2, dvec2};
 use super::hair::opacity;
 use super::layers::{Layer, Rect};
 use super::parts::{PartMesh, draped, lattice};
-use super::tree::Deform;
+use super::tree::{Axis, Deform};
 use crate::grid::Grid;
 use crate::ops::{par, sample};
 
@@ -25,6 +25,10 @@ const BLEND: f64 = 2.5;
 const LEAST: f64 = 0.03;
 /// The sides of the triangles of a sheet.
 const SIDE: f64 = 0.12;
+
+/// How far a sheet slides over the hair that carries it, by the axes and the
+/// values of a pose, at a place.
+pub type Slide<'a> = Arc<dyn Fn(&[Axis], &[f64], DVec2) -> DVec2 + Send + Sync + 'a>;
 
 /// The place on a lock that a point of a sheet goes with, and how far.
 struct Hold {
@@ -107,6 +111,15 @@ impl<'a> Ride<'a> {
         holds
     }
 
+    /// How much of `points` each piece of hair carries.
+    pub fn shares(&self, points: &[DVec2]) -> Vec<(&'a Layer, f64)> {
+        let mut shares: Vec<_> = self.locks.iter().map(|lock| (lock.0, 0.0)).collect();
+        for hold in self.holds(points) {
+            shares[hold.lock].1 += hold.share / points.len() as f64;
+        }
+        shares
+    }
+
     /// The deforms of a sheet with its vertices at `points`. `turn` gives how a
     /// piece of hair turns, with a name that it shares with all that turn alike,
     /// and `swings` what else moves places on it.
@@ -115,6 +128,7 @@ impl<'a> Ride<'a> {
         points: &[DVec2],
         turn: impl Fn(&'a Layer) -> (&'a str, Deform<'a>),
         swings: impl Fn(&'a Layer, &[DVec2]) -> Vec<Deform<'a>>,
+        slide: &Slide<'a>,
     ) -> Vec<Deform<'a>> {
         let mut on = vec![Vec::new(); self.locks.len()];
         for hold in self.holds(points) {
@@ -137,21 +151,27 @@ impl<'a> Ride<'a> {
             found.insert(String::new(), turns.into_values().collect());
         }
         let found = found.into_values();
-        let one = |moves| Arc::clone(self).together(moves);
+        let one = |moves| Arc::clone(self).together(moves, Arc::clone(slide));
         found.map(one).collect()
     }
 
     /// One deform that takes each place as far as those of the locks it goes
     /// with take them.
-    fn together(self: Arc<Self>, moves: Vec<(Vec<usize>, Deform<'a>)>) -> Deform<'a> {
-        Deform::new(moves[0].1.axes.clone(), move |points, v| {
+    fn together(
+        self: Arc<Self>,
+        moves: Vec<(Vec<usize>, Deform<'a>)>,
+        slide: Slide<'a>,
+    ) -> Deform<'a> {
+        let axes = moves[0].1.axes.clone();
+        Deform::new(axes.clone(), move |points, v| {
             let holds = self.holds(points);
             let mut out = points.to_vec();
             for (locks, deform) in &moves {
                 let own = holds.iter().filter(|hold| locks.contains(&hold.lock));
                 let at: Vec<_> = own.clone().map(|hold| hold.at).collect();
                 for (hold, to) in own.zip((deform.field)(&at, v)) {
-                    out[hold.point] += hold.share * (to - hold.at);
+                    let slid = slide(&axes, v, points[hold.point]);
+                    out[hold.point] += hold.share * (to - hold.at + slid);
                 }
             }
             out

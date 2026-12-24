@@ -1,29 +1,41 @@
-//! The hair, the tilts its strands swing with, and the shade that goes with it.
+//! The hair, the tilts its strands swing with, and the shade and gloss that go
+//! with it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use glam::{DVec2, dvec2};
 
-use super::{BODY_ROLL, Builder, HEAD_ROLL, Rig};
+use super::{BODY_ROLL, Builder, HEAD_ROLL, HEAD_YAW, Rig};
 use crate::ops::par;
 use crate::rig::body::{Lean, Role};
 use crate::rig::hair::Strand;
-use crate::rig::hair_ride::{self, Ride};
+use crate::rig::hair_ride::{self, Ride, Slide};
 use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::painted_grid;
-use crate::rig::tree::{Deform, Part};
-use crate::rig::{fields, hair, hair_backing, hair_shadow};
+use crate::rig::tree::{Axis, Deform, Fade, Part};
+use crate::rig::{fields, hair, hair_backing, hair_gloss, hair_shadow};
 use crate::step::Step;
 
 /// The cells of a mesh over still hair, in face widths.
 const HAIR_CELL: f64 = 0.13;
+/// How far gloss slides over the hair as the head nods or turns in full, and
+/// as a strand bends in full, in face widths.
+const SLIDE: f64 = 0.06;
+const SWUNG: f64 = 0.02;
+/// The most of a full turn or nod that it slides by.
+const FULL: f64 = 1.3;
+/// The least share of a sheet that a strand has to carry to let it shine.
+const CARRIES: f64 = 0.06;
 
 type Tilts<'a> = [hair::Tilt<'a>; 2];
 
 impl Rig {
-    /// Whether `layer` is shade that goes with the hair beside it.
+    /// Whether `layer` is shade or gloss that goes with the hair beside it.
     fn rides(&self, layer: &Layer) -> bool {
-        layer.tag == hair_shadow::TAG && !self.left_out.has(Step::HairShadow)
+        let left_out = |step| self.left_out.has(step);
+        (layer.tag == hair_shadow::TAG && !left_out(Step::HairShadow))
+            || (hair_gloss::is(layer) && !left_out(Step::HairGloss))
     }
 
     fn strand_of(&self, layer: &Layer) -> Option<&Strand> {
@@ -94,7 +106,7 @@ impl<'a> Builder<'a> {
         touch.map_or_else(Vec::new, |touch| touch.deforms(name, tilts, sway, points))
     }
 
-    /// The shade that hair casts.
+    /// The shade that hair casts and the gloss on it.
     pub(super) fn hair_light(&mut self) -> Vec<Part<'a>> {
         let sheets = self.stack.layers.iter();
         let sheets: Vec<_> = sheets.filter(|layer| self.rig.rides(layer)).collect();
@@ -103,21 +115,118 @@ impl<'a> Builder<'a> {
         par::map(&sheets, |&sheet| self.riding(sheet, &tilts))
     }
 
-    /// A sheet that goes with the hair over it.
+    /// A sheet that goes with the hair over it, or with what it shines on.
     fn riding(&self, sheet: &'a Layer, tilts: &Tilts<'a>) -> Part<'a> {
-        let over = |layer: &&Layer| layer.rank > sheet.rank && !self.rig.rides(layer);
-        let hair = self.stack.layers.iter().filter(over);
-        let hair: Vec<_> = hair
-            .filter(|layer| HairPiece::of(layer).is_some())
-            .collect();
+        let gloss = hair_gloss::is(sheet);
+        let hair = self.stack.layers.iter().filter_map(|layer| {
+            let below = layer.rank < sheet.rank;
+            let piece = HairPiece::of(layer).filter(|_| below == gloss && !self.rig.rides(layer));
+            Some((layer, piece?.front()))
+        });
+        let mut hair: Vec<_> = hair.collect();
+        if let Some(&(_, front)) = hair.last().filter(|_| gloss) {
+            // Past the edge of the front hair, its gloss does not go with what
+            // hangs behind the head.
+            hair.retain(|hair| hair.1 == front);
+        }
+        let hair: Vec<_> = hair.into_iter().map(|hair| hair.0).collect();
         let face = self.a.face.w();
         let ride = Arc::new(Ride::of(&hair, sheet, face));
         let mesh = hair_ride::mesh(sheet, face);
         let swings = |layer, points: &[DVec2]| self.swings_of(layer, tilts, points);
+        let slide = if gloss {
+            self.slide()
+        } else {
+            Arc::new(|_: &[Axis], _: &[f64], _| DVec2::ZERO)
+        };
         Part {
-            deforms: ride.deforms(&mesh.verts, |layer| self.turn_of(layer), swings),
+            deforms: ride.deforms(&mesh.verts, |layer| self.turn_of(layer), swings, &slide),
+            fades: if gloss {
+                self.shine(sheet, &ride, &mesh.verts)
+            } else {
+                Vec::new()
+            },
             ..Part::new(sheet, mesh)
         }
+    }
+
+    /// Gloss stays where the light falls: it slides up the hair as the head
+    /// nods, up the side that turns away, and along a strand that bends.
+    fn slide(&self) -> Slide<'a> {
+        let (rig, a) = (self.rig, self.a);
+        let face = a.face.w();
+        let crown = a.roll.to_canvas(dvec2(a.axis, a.crown_y - 0.25 * face));
+        let strands = rig
+            .strands
+            .iter()
+            .filter_map(|strand| strand.swing.as_ref());
+        let bends = strands.flat_map(|swing| {
+            let share = 1.0 / swing.joints() as f64;
+            (0..swing.joints()).map(move |joint| (swing.bend_param(joint).id, share))
+        });
+        let bends: BTreeMap<_, _> = bends.collect();
+        Arc::new(move |axes, v, p| {
+            let up = if let [axis] = axes {
+                let share = bends.get(&axis.param.id).copied().unwrap_or(0.0);
+                SWUNG * share * v[0] / axis.param.max
+            } else {
+                let look = rig.look(v);
+                let across = (a.roll.to_aligned(p).x - a.axis) / face;
+                let [nod, turn] =
+                    [rig.nodded(look), rig.turned(look)].map(|share| share.clamp(-FULL, FULL));
+                SLIDE * (across * turn - nod)
+            };
+            up * face * (crown - p).normalize_or_zero()
+        })
+    }
+
+    /// Gloss is brighter on the side of the head that turns to the viewer, and
+    /// glints where a strand swings.
+    fn shine(&self, sheet: &Layer, ride: &Ride<'a>, points: &[DVec2]) -> Vec<Fade<'a>> {
+        // One sheet for all of the hair has no near side.
+        let rig = self.rig;
+        let most = 1.0 / sheet.opacity;
+        let side = self.side(sheet);
+        let ends = [HEAD_YAW.min, 0.0, HEAD_YAW.max];
+        let mut fades = vec![Fade::new([Axis::new(&HEAD_YAW, ends)], move |v| {
+            let turn = rig.turned(rig.look(&[v[0], 0.0])).clamp(-1.0, 1.0);
+            let near = -side * turn;
+            let end = if near > 0.0 {
+                hair_gloss::NEAR.min(most)
+            } else {
+                hair_gloss::FAR
+            };
+            1.0 + near.abs() * (end - 1.0)
+        })];
+        let mut strands = BTreeMap::<&str, (&Strand, f64)>::new();
+        for (layer, share) in ride.shares(points) {
+            if let Some(strand) = rig.strand_of(layer) {
+                strands.entry(&strand.name).or_insert((strand, 0.0)).1 += share;
+            }
+        }
+        for (strand, share) in strands.into_values().filter(|&(_, share)| share > CARRIES) {
+            let bend = strand.swing.as_ref().map(|swing| swing.bend_param(0));
+            fades.extend(bend.map(|bend| {
+                let ends = [bend.min, 0.0, bend.max];
+                let glint = (1.0 + share * (hair_gloss::GLINT - 1.0)).min(most) - 1.0;
+                Fade::new([Axis::new(&bend, ends)], move |v| {
+                    1.0 + glint * (v[0] / bend.max).abs()
+                })
+            }));
+        }
+        fades
+    }
+
+    /// Which half of the head `gloss` lies on, from -1 on the viewer's left to
+    /// 1. It is close to 0 for a sheet over both.
+    fn side(&self, gloss: &Layer) -> f64 {
+        let (mut sum, mut all) = (0.0, 0.0);
+        for (y, x, &alpha) in gloss.alpha.cells() {
+            let across = self.a.roll.to_aligned(gloss.centre(y, x)).x - self.a.axis;
+            sum += f64::from(alpha) * across;
+            all += f64::from(alpha);
+        }
+        (sum / all.max(1e-6) / (0.2 * self.a.face.w())).clamp(-1.0, 1.0)
     }
 
     /// How the head tilts by itself, and `role` with the body.
@@ -160,7 +269,7 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use catchlight_core::{Model as Loaded, NodeId, ParamId};
+    use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
 
     use super::super::tests::{character, solid};
     use super::super::{Given, Tuning, document};
@@ -174,16 +283,21 @@ mod tests {
     use crate::rig::rest_view::RestView;
     use crate::rigmeasure::{geometry, mesh};
 
-    /// The fixture with a fringe of three locks down to the brows.
-    fn fringed() -> Stack {
+    /// The fixture with a fringe of three locks down to the brows and gloss
+    /// across them.
+    fn glossy() -> Stack {
         let mut layers = character().layers;
         layers.retain(|layer| layer.tag != "front hair");
         layers.insert(0, solid("ears-r", [94.0, 90.0, 10.0, 20.0]));
         let fringe = Rgba8::from_fn(65, 120, |y, x| {
             let edge = [40, 80].iter().any(|&gap| x.abs_diff(gap) < 1 + y / 16);
+            // The gloss comes to a point on each strand.
+            let aside = (x % 8).abs_diff(4);
+            let glossy = (22 + aside..38 - 2 * aside).contains(&y);
             match y {
                 46.. if edge => [0; 4],
-                _ if edge || x % 8 == 0 => [70, 45, 35, 255],
+                _ if edge || aside == 4 => [70, 45, 35, 255],
+                _ if glossy => [215, 180, 160, 255],
                 _ => [120, 80, 60, 255],
             }
         });
@@ -228,7 +342,7 @@ mod tests {
 
     fn sheets(rig: &Rig) -> Vec<&str> {
         let sheets = rig.pieces().iter();
-        let sheets = sheets.filter(|piece| piece.tag == "hair-shadow");
+        let sheets = sheets.filter(|piece| piece.tag == "hair-shadow" || hair_gloss::is(piece));
         sheets.map(|piece| piece.name.as_str()).collect()
     }
 
@@ -262,10 +376,15 @@ mod tests {
     }
 
     #[test]
-    fn a_sheet_puts_back_the_shade_of_the_hair_and_nothing_else() {
-        let stack = fringed();
+    fn sheets_put_back_the_shade_and_the_gloss_and_nothing_else() {
+        let stack = glossy();
         let rig = rigged(&stack, &[]);
-        assert_eq!(sheets(&rig), ["hair-shadow-face"]);
+        let names = [
+            "hair-shadow-face",
+            "front-hair-gloss-l",
+            "front-hair-gloss-r",
+        ];
+        assert_eq!(sheets(&rig), names);
         let at_rest = drawn(&rig.stack, |_, _| 1.0);
         let [plain, shaded] = [drawn(&stack, |_, _| 1.0), drawn(&stack, shades)];
         let off = |of: &Rgb8, [y0, y1, x0, x1]: [usize; 4]| {
@@ -278,16 +397,25 @@ mod tests {
         };
         let shade = off(&shaded, [86, 90, 140, 160]);
         let [line, nose] = [[94, 124, 178, 184], [99, 119, 138, 149]].map(|at| off(&plain, at));
+        let gloss = off(&plain, [30, 60, 95, 205]);
         assert!(
-            shade <= 3 && line <= 1 && nose <= 1,
-            "{shade} {line} {nose}"
+            shade <= 3 && line <= 1 && nose <= 1 && gloss <= 2,
+            "{shade} {line} {nose} {gloss}"
         );
-        assert!(sheets(&rigged(&fringed(), &[Step::HairShadow])).is_empty());
+        // Without its sheets the hair has less gloss.
+        let mut stack = rig.stack;
+        stack.layers.retain(|layer| !hair_gloss::is(layer));
+        let dull = drawn(&stack, |_, _| 1.0)[(49, 150)][0];
+        assert!(dull < plain[(49, 150)][0] - 60, "{dull}");
+
+        let rig = rigged(&glossy(), &[Step::HairShadow, Step::HairGloss]);
+        assert!(sheets(&rig).is_empty());
+        assert_eq!(drawn(&rig.stack, |_, _| 1.0)[(49, 150)], plain[(49, 150)]);
     }
 
     #[test]
     fn shade_goes_with_the_lock_that_casts_it() {
-        let rig = rigged(&fringed(), &[]);
+        let rig = rigged(&glossy(), &[]);
         let lock = lock(&rig, 83.5);
         let swing = rig.strand_of(lock).unwrap().swing.as_ref();
         let bend = swing.unwrap().bend_param(0);
@@ -311,17 +439,52 @@ mod tests {
     }
 
     #[test]
-    fn a_given_sheet_stands_in_for_what_would_be_found() {
-        let mut stack = fringed();
+    fn gloss_slides_against_a_nod_and_shines_on_the_near_side() {
+        let rig = rigged(&glossy(), &[]);
+        for (nod, up) in [(-30.0, 1.0), (30.0, -1.0)] {
+            let spots = [("front-hair-gloss-l", 49.0), (&lock(&rig, 49.0).name, 49.0)];
+            let [gloss, hair] = moved(&rig, spots, "head_pitch", nod);
+            let slid = up * (gloss - hair).y;
+            assert!((3.0..9.0).contains(&slid), "{nod} {slid}");
+        }
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let mut puppet = Puppet::new(&model);
+        let mut shines = |turn: f32| {
+            puppet.set_param_value(&ParamId::new("head_yaw").unwrap(), turn);
+            puppet.tick(&model, 1.0 / 60.0);
+            ["r", "l"].map(|side| {
+                let gloss = NodeId::new(format!("front-hair-gloss-{side}")).unwrap();
+                puppet.opacity(puppet.node_idx(&gloss).unwrap()).unwrap()
+            })
+        };
+        let (left, front, right) = (shines(-30.0), shines(0.0), shines(30.0));
+        assert!(
+            left[0] < front[0] && front[0] < right[0],
+            "{left:?} {right:?}"
+        );
+        assert!(
+            left[1] > front[1] && front[1] > right[1],
+            "{left:?} {right:?}"
+        );
+    }
+
+    #[test]
+    fn given_sheets_stand_in_for_what_would_be_found() {
+        let mut stack = glossy();
         let at = stack.position("nose").unwrap();
         let mut shade = solid("hair-shadow", [95.0, 60.0, 110.0, 32.0]);
         (shade.blend, shade.masks) = (Blend::Multiply, vec!["face".to_owned()]);
         stack.layers.insert(at, shade);
+        let gloss = [110.0, 46.0, 80.0, 6.0];
+        stack.layers.push(solid("front-hair-gloss", gloss));
         let stack = Stack::new(stack.world, stack.layers);
         let rig = rigged(&stack, &[]);
-        assert_eq!(sheets(&rig), ["hair-shadow"]);
+        assert_eq!(sheets(&rig), ["hair-shadow", "front-hair-gloss"]);
         let spots = [("hair-shadow", 87.5), (&lock(&rig, 83.5).name, 83.5)];
         let [shade, hair] = moved(&rig, spots, "head_yaw", 30.0);
         assert!(shade.distance(hair) < 1.0, "{shade} {hair}");
+        let spots = [("front-hair-gloss", 49.0), (&lock(&rig, 49.0).name, 49.0)];
+        let [gloss, hair] = moved(&rig, spots, "head_pitch", -30.0);
+        assert!((gloss - hair).y > 3.0, "{gloss} {hair}");
     }
 }

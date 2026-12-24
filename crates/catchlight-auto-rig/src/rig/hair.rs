@@ -28,7 +28,7 @@ use glam::{DVec2, dvec2};
 
 pub use fill::FILL;
 pub use ribbon::Line;
-pub(super) use sheet::opacity;
+pub(super) use sheet::{FACE, Sheet, Strokes, opacity};
 pub use sway::{Feel, Followed, Share, Swing, Tilt};
 pub use touch::Touch;
 
@@ -36,7 +36,7 @@ use self::draft::{BOTTOM, Draft, REAR, TOP};
 use self::given::Given;
 use self::paint::{Painter, Patch};
 use self::shade::Shade;
-use self::sheet::{Cover, Head, Sheet, Strokes, Under};
+use self::sheet::{Cover, Head, Under};
 use self::split::Split;
 use self::stacking::Hang;
 use self::sway::Hold;
