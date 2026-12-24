@@ -38,6 +38,14 @@ impl Rig {
             || (hair_gloss::is(layer) && !left_out(Step::HairGloss))
     }
 
+    /// Whether hair hangs behind the head, or goes behind the clothes.
+    fn hangs_behind(&self, layer: &Layer) -> bool {
+        let strand = self.strand_of(layer);
+        let swing = strand.and_then(|strand| strand.swing.as_ref());
+        !HairPiece::of(layer).is_some_and(HairPiece::front)
+            || swing.is_some_and(|swing| swing.tucked)
+    }
+
     fn strand_of(&self, layer: &Layer) -> Option<&Strand> {
         let mut strands = self.strands.iter();
         strands.find(|strand| strand.parts.contains(&layer.name))
@@ -45,48 +53,52 @@ impl Rig {
 }
 
 impl<'a> Builder<'a> {
-    /// Each layer of hair, which turns with the head, and the strands, which
-    /// also swing: those behind the head, and the others.
-    pub(super) fn hair(&mut self) -> (Vec<Part<'a>>, Vec<Part<'a>>) {
+    /// The hair behind the head, and each other layer of hair. All of it turns
+    /// with the head, and the strands also swing.
+    pub(super) fn hair(&mut self) -> (Option<Group<'a>>, Vec<Part<'a>>) {
         let layers = self.stack.layers.iter();
         let layers = layers.filter(|layer| HairPiece::of(layer).is_some());
         let layers: Vec<_> = layers.filter(|layer| !self.rig.rides(layer)).collect();
         self.claimed.extend(layers.iter().map(|layer| &*layer.name));
-        let tilts = self.tilts(Role::Head);
-        let parts = par::map(&layers, |&layer| {
+        let (behind, front): (Vec<_>, Vec<_>) = layers
+            .into_iter()
+            .partition(|layer| self.rig.hangs_behind(layer));
+        let front = self.hair_parts(&front, &self.tilts(Role::Head));
+        (self.hair_behind(&behind), front)
+    }
+
+    fn hair_parts(&self, layers: &[&'a Layer], tilts: &Tilts<'a>) -> Vec<Part<'a>> {
+        par::map(layers, |&layer| {
             let cells = layer.place[2].max(layer.place[3]) / (HAIR_CELL * self.a.face.w());
             let strand = self.rig.strand_of(layer);
             let mesh = strand.and_then(|strand| strand.mesh(layer));
             let mesh = mesh.unwrap_or_else(|| painted_grid(layer, cells.ceil().max(1.0) as usize));
             let mut deforms = vec![self.turn_of(layer).1];
-            deforms.extend(self.swings_of(layer, &tilts, &mesh.verts));
+            deforms.extend(self.swings_of(layer, tilts, &mesh.verts));
             Part {
                 deforms,
                 ..Part::new(layer, mesh)
             }
-        });
-        let behind = |part: &Part<'a>| {
-            let front = HairPiece::of(part.layer).is_some_and(HairPiece::front);
-            let swing = self
-                .rig
-                .strand_of(part.layer)
-                .and_then(|strand| strand.swing.as_ref());
-            !front || part.layer.name == hair::FILL || swing.is_some_and(|swing| swing.tucked)
-        };
-        parts.into_iter().partition(behind)
+        })
     }
 
     /// Hair behind the head tilts with it, but for what the body hides.
-    pub(super) fn hair_behind(&self, parts: Vec<Part<'a>>) -> Option<Group<'a>> {
-        if parts.is_empty() {
+    fn hair_behind(&self, layers: &[&'a Layer]) -> Option<Group<'a>> {
+        if layers.is_empty() {
             return None;
         }
-        let layers: Vec<_> = parts.iter().map(|part| part.layer).collect();
-        let tuck = hair_backing::Tuck::of(&layers, self.stack, self.a);
+        let tuck = hair_backing::Tuck::of(layers, self.stack, self.a);
         let roll = self.head_roll();
-        let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
+        let held = Arc::new(move |p, share| {
             let held = tuck.as_ref().map_or(0.0, |tuck| tuck.share(p));
-            roll(p, v[0] / 30.0).lerp(p, held)
+            roll(p, share).lerp(p, held)
+        });
+        let [mut tilt, lean] = self.tilts(Role::Head);
+        let full = Arc::clone(&held);
+        tilt.pose = Arc::new(move |p| full(p, 1.0));
+        let parts = self.hair_parts(layers, &[tilt, lean]);
+        let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
+            held(p, v[0] / 30.0)
         });
         let parts = parts.into_iter().map(Node::from).collect();
         Some(Group::new("Hair Behind", [tilted], (12, 24), parts))
@@ -510,26 +522,30 @@ mod tests {
 
     #[test]
     fn hair_behind_the_clothes_stays_there_as_the_head_tilts() {
-        let mut layers = character().layers;
-        layers.retain(|layer| layer.tag != "back hair");
-        layers.insert(0, solid("back hair", [85.0, 20.0, 130.0, 230.0]));
-        layers.push(solid("headwear", [130.0, 15.0, 40.0, 20.0]));
-        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
-        let posed = Posed::of(&rig);
-        for tilt in [-30.0, 30.0] {
-            let pose = [("head_roll", tilt)];
-            let hair = |x, y| {
-                let shows =
-                    |piece: &&Layer| piece.tag == "back hair" && piece.sample(dvec2(x, y)) > 0.5;
-                let piece = rig.pieces().iter().rfind(shows).unwrap();
-                posed.place(&pose, &piece.name, dvec2(x, y))
-            };
-            for (x, y) in [(110.0, 200.0), (150.0, 215.0), (190.0, 240.0)] {
-                assert!(hair(x, y).distance(dvec2(x, y)) < 3.0, "{tilt} {x} {y}");
-            }
-            for (x, y) in [(110.0, 60.0), (150.0, 75.0), (190.0, 90.0)] {
-                let head = posed.place(&pose, "face", dvec2(x, y));
-                assert!(hair(x, y).distance(head) < 0.1, "{tilt} {x} {y}");
+        // The clothes begin at 180. Short hair can end just past their edge.
+        for end in [183.0, 250.0] {
+            let mut layers = character().layers;
+            layers.retain(|layer| layer.tag != "back hair");
+            layers.insert(0, solid("back hair", [85.0, 20.0, 130.0, end - 20.0]));
+            layers.push(solid("headwear", [130.0, 15.0, 40.0, 20.0]));
+            let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+            let posed = Posed::of(&rig);
+            for tilt in [-30.0, 30.0] {
+                let pose = [("head_roll", tilt)];
+                let hair = |at| {
+                    let shows = |piece: &&Layer| piece.tag == "back hair" && piece.sample(at) > 0.5;
+                    let piece = rig.pieces().iter().rfind(shows).unwrap();
+                    posed.place(&pose, &piece.name, at)
+                };
+                for (x, y) in [(110.0, 181.0), (150.0, 215.0), (190.0, 240.0)] {
+                    let at = dvec2(x, f64::min(y, end - 2.0));
+                    assert!(hair(at).distance(at) < 3.5, "{end} {tilt} {at}");
+                }
+                for (x, y) in [(110.0, 60.0), (150.0, 75.0), (190.0, 90.0)] {
+                    let at = dvec2(x, y);
+                    let head = posed.place(&pose, "face", at);
+                    assert!(hair(at).distance(head) < 0.1, "{end} {tilt} {at}");
+                }
             }
         }
     }

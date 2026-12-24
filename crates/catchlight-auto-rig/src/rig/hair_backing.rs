@@ -191,10 +191,16 @@ impl Tuck {
         let cell = dvec2(step / ASIDE, step);
         let origin = dvec2(place.x0, place.y0) - give;
         let size = (dvec2(place.w(), place.h()) + 2.0 * give) / cell;
+        // Hair is often painted only just past the edge of a collar.
+        let around = [DVec2::ZERO, DVec2::X, -DVec2::X, DVec2::Y, -DVec2::Y];
         let hidden = Mask::from_fn(size.y.ceil() as usize, size.x.ceil() as usize, |y, x| {
             let p = origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * cell;
-            let over = |rank| body.iter().any(|l| l.rank > rank && l.sample(p) > 0.5);
-            hair.iter().any(|l| l.sample(p) > 0.5 && over(l.rank))
+            let over = body.iter().filter(|layer| layer.sample(p) > 0.5);
+            over.map(|layer| layer.rank).max().is_some_and(|rank| {
+                let near =
+                    |layer: &Layer| around.iter().any(|by| layer.sample(p + by * cell) > 0.5);
+                hair.iter().any(|layer| layer.rank < rank && near(layer))
+            })
         });
         if !hidden.any() {
             return None;

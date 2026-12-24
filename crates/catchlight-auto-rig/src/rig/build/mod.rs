@@ -326,7 +326,6 @@ impl<'a> Builder<'a> {
             guide_rows: rows.to_vec(),
             ..Group::new("Head", [tilted], (6, 10), children)
         };
-        let behind = self.hair_behind(behind);
         Ok([Some(head), behind]
             .into_iter()
             .flatten()
