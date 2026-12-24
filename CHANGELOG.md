@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.15.0] - 2026-12-23
+
+### New
+
+- **Hair swings strand by strand.** In new rigs, strands move on their
+  own without leaving holes as they part. Add a `hair_strands` map in the
+  layer folder if a lock still breaks.
+- **Bodies bend and cloth swings.** Figures drawn in one piece bend along
+  the spine while sitting or leaning contact points stay still. Add
+  `body_parts` to the torso to bend elbows, or `cloth_sway` to a garment so
+  loose pieces swing.
+- **Smaller model files.** `.clm` files pack rig data smaller and support
+  WebP textures. The native Editor exports WebP by default, lossless for
+  characters; turn it off in the command palette. For the CLI, use
+  `catchlight-editor-cli export --webp`. 0.14 models still open, but players
+  at 0.14 or older cannot read files written by this version; update players
+  first.
+- **Faster rigging and posing.** Rigging uses every CPU core, and lighter
+  meshes cut posing time about in half on test characters.
+- **Rig off-front faces.** A face drawn turned, nodded or tilted now turns
+  from that angle.
+
+### Fixed
+
+- **Heads, mouths and eyes hold together.** Hair, ears and neck stay joined
+  in full turns, and jaw-cut hair no longer slides over the jaw. Mouths open
+  along their line, smiles can stay open, and closed eyes leave no scraps
+  on the face.
+- **Sleeves and collars keep their shape.** Sleeve tips stay in their mesh,
+  and overlapping garments do not fold the collar.
+
+### Removed
+
+- **The hair tuning option.** `--tune-hair` and “Tune hair motion” are gone.
+  Saved jobs that used the option still load.
+
 ## [0.14.0] - 2026-12-20
 
 ### New
@@ -689,6 +725,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.15.0]: https://github.com/hyperlogue/catchlight/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/hyperlogue/catchlight/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/hyperlogue/catchlight/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/hyperlogue/catchlight/compare/v0.11.0...v0.12.0
