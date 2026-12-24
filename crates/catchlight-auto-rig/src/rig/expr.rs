@@ -574,6 +574,7 @@ mod tests {
             lash: [dvec2(0.0, 4.0), dvec2(10.0, 6.0)],
             region: Rect::new(0.0, 0.0, 10.0, 10.0),
             iris: None,
+            room: [0.0; 2],
         };
         let closure = Closure::of(&eye);
         close(closure.y(5.0), 5.0 + 2.2);
@@ -597,6 +598,7 @@ mod tests {
             lash: [dvec2(0.0, 4.0), dvec2(20.0, 6.0)],
             region: Rect::new(0.0, 0.0, 20.0, 10.0),
             iris: None,
+            room: [0.0; 2],
         };
         let lid = Closure::of(&eye);
         let lift = |x, y, open| lid.smile_lift(dvec2(x, y), eye.opening.h(), open);

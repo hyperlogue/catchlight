@@ -17,7 +17,7 @@ use crate::rig::frame::Roll;
 use crate::rig::gaze_rotation::{self, Gaze, Travel};
 use crate::rig::layers::{FACE_OUT, Layer, Rect, SOLID, Stack};
 use crate::rig::parts::{Detail, band_mesh};
-use crate::rig::skull::On;
+use crate::rig::skull::{Look, On};
 use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
 
 const LIDS: [(&str, f64, f64, bool); 6] = [
@@ -347,13 +347,17 @@ impl<'a> Builder<'a> {
             let irises = self.irises(&lids, &mut members, skin);
             let region = iris.pad(0.14, 0.0);
             let rig = self.rig;
+            let middle = self.a.roll.to_canvas(dvec2(region.cx(), region.cy()));
+            let width = eye.lash[1].x - eye.lash[0].x;
             let turned = self.aligned(turn_axes(), move |p, v| {
-                let yaw = rig.turned(rig.look(v));
+                let look = rig.look(v);
+                // As far as the front evens the face, the turn counts from there.
+                let evened = rig.skull.evened(look.yaw);
+                let yaw = rig.turned(look) - evened * rig.turned(Look::default());
                 let far = (region.cx() - rig.anchors.cx) * yaw > 0.0;
-                let middle = rig.anchors.roll.to_canvas(dvec2(region.cx(), region.cy()));
-                let wider = rig.skull.iris(middle, rig.look(v));
-                let across = dvec2(p.x - region.cx(), 0.0) * (wider - 1.0);
-                p + fields::iris(&region, p, far, yaw, &rig.tuning) + across
+                let (wider, gaze) = rig.skull.iris(middle, look);
+                let across = (p.x - region.cx()) * (wider - 1.0) + gaze * width;
+                p + fields::iris(&region, p, far, yaw, &rig.tuning) + dvec2(across, 0.0)
             });
             let name = format!("Iris {}", side.to_uppercase());
             Group::new(name, [turned], (3, 3), nodes(irises))

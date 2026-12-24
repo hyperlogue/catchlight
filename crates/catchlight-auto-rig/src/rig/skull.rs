@@ -322,6 +322,11 @@ impl Skull {
         (share > 0.0).then_some((even, share))
     }
 
+    /// How alike the two sides are with the head turned by `yaw`, from 0 to 1.
+    pub fn evened(&self, yaw: f64) -> f64 {
+        self.even(yaw).map_or(0.0, |(_, share)| share)
+    }
+
     /// How much wider one of a pair gets, by which side of the viewer it is on.
     fn wider(&self, pair: fn(&Even) -> [f64; 2], right: bool, yaw: f64) -> f64 {
         let even = self.even(yaw);
@@ -432,9 +437,12 @@ impl Skull {
         p + along * (p - at).dot(along) * (wider - 1.0)
     }
 
-    /// How much wider the iris at `middle` gets within its eye.
-    pub fn iris(&self, middle: DVec2, look: Look) -> f64 {
-        self.wider(|even| even.irises, self.on_right(middle), look.yaw)
+    /// How much wider the iris at `middle` gets within its eye, and how far it
+    /// goes to the right in widths of that.
+    pub fn iris(&self, middle: DVec2, look: Look) -> (f64, f64) {
+        let wider = self.wider(|even| even.irises, self.on_right(middle), look.yaw);
+        let gaze = |(even, share): (&Even, f64)| even.gaze * share;
+        (wider, self.even(look.yaw).map_or(0.0, gaze))
     }
 
     /// Whether an eye belongs to the half of the face on the viewer's right.

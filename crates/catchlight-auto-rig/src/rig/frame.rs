@@ -6,7 +6,7 @@ use super::layers::{Layer, Rect, SOLID, Stack};
 use super::skull::{Facing, Mark};
 use crate::error::{Result, RigError};
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::interp;
+use crate::ops::math::{interp, linspace};
 use crate::ops::par;
 
 pub const SIDES: [&str; 2] = ["l", "r"];
@@ -59,6 +59,9 @@ pub struct Eye {
     pub lash: [DVec2; 2],
     pub region: Rect,
     pub iris: Option<Rect>,
+    /// How far the iris can go to the left and to the right before the opening
+    /// shows less of it.
+    pub room: [f64; 2],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +172,25 @@ fn corners(layer: &Layer, roll: &Roll) -> [DVec2; 2] {
         mean(points().filter(|p| p.x <= bounds.x0 + band)),
         mean(points().filter(|p| p.x >= bounds.x1 - band)),
     ]
+}
+
+/// How far `iris` can go to the left and to the right within `opening`.
+fn room(iris: &Layer, opening: &Layer, roll: &Roll) -> [f64; 2] {
+    let points = iris.solid_points(SOLID);
+    let wide = Rect::of(&points).w();
+    [-1.0, 1.0].map(|side| {
+        let way = side * DVec2::from_angle(roll.angle);
+        let shows = |by: f64| {
+            let inside = |p: &&DVec2| opening.sample(**p + way * by) >= SOLID;
+            points.iter().filter(inside).count() as f64
+        };
+        let least = 0.95 * shows(0.0);
+        let steps = linspace(0.0, 0.4 * wide, 17).into_iter();
+        steps
+            .take_while(|&by| shows(by) >= least)
+            .last()
+            .unwrap_or(0.0)
+    })
 }
 
 /// The highest row of paint near the middle line at `cx`.
@@ -341,6 +363,8 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         let layer = opening(stack, side)?;
         let lash = stack.get(&format!("eyelash-{side}"));
         let lash = lash.filter(|layer| layer.bbox(SOLID).is_some());
+        let iris = stack.get(&format!("irides-{side}"));
+        let iris = iris.filter(|layer| layer.bbox(SOLID).is_some());
         let parts = [
             "eyewhite",
             "eyelash",
@@ -353,7 +377,8 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
             corners: corners(layer, &roll),
             lash: corners(lash.unwrap_or(layer), &roll),
             region: Rect::union_all(parts.map(|tag| aligned(&format!("{tag}-{side}"))))?,
-            iris: aligned(&format!("irides-{side}")),
+            iris: aligned_box(iris, &roll),
+            room: iris.map_or([0.0; 2], |iris| room(iris, layer, &roll)),
         })
     };
     let eyes: BTreeMap<_, _> = SIDES

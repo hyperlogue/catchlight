@@ -8,7 +8,7 @@ use glam::{DVec2, dvec2};
 
 use super::{DIRECTIONS, On, Skull, reach, smooth_around, way};
 use crate::ops::math::{interp, linspace, ramp, smoothstep};
-use crate::rig::frame::{Anchors, mean};
+use crate::rig::frame::{Anchors, Eye, mean};
 
 /// The most by which a drawing makes one eye, iris or ear too wide or narrow.
 const UNEVEN: f64 = 1.35;
@@ -35,6 +35,10 @@ pub(super) struct Even {
     pub eyes: [f64; 2],
     pub irises: [f64; 2],
     pub ears: [f64; 2],
+    /// How far the irises go to the right, in widths of an eye, to look ahead.
+    /// A head drawn turned often looks at the viewer, and still does from the
+    /// front.
+    pub gaze: f64,
 }
 
 /// The line down the middle of a drawn face.
@@ -104,22 +108,33 @@ fn polar(line: impl Iterator<Item = DVec2>) -> Vec<f64> {
     ways.map(|angle| interp(angle, &angles, &out)).collect()
 }
 
-/// How much wider the eyes and the irises get.
-fn eyes(head: &Skull, a: &Anchors) -> [[f64; 2]; 2] {
+/// How much wider the eyes and the irises get, and how far these go to the
+/// right.
+fn eyes(head: &Skull, a: &Anchors) -> ([f64; 2], [f64; 2], f64) {
     let [Some(left), Some(right)] = ["r", "l"].map(|side| a.eyes.get(side)) else {
-        return [[1.0; 2]; 2];
+        return ([1.0; 2], [1.0; 2], 0.0);
     };
-    let width = |ends: [DVec2; 2]| {
+    // The middle and the width.
+    let across = |ends: [DVec2; 2]| {
         let [from, to] = ends.map(|p| straight(head, a, p, On::Feature).x);
-        (to - from).max(0.01)
+        (f64::midpoint(from, to), (to - from).max(0.01))
     };
-    let eyes = alike([left, right].map(|eye| width(eye.lash)));
-    let irises = left.iris.zip(right.iris).map(|(left, right)| {
-        let ends = [left, right].map(|iris| [iris.x0, iris.x1].map(|x| dvec2(x, iris.cy())));
-        let [left, right] = ends.map(width);
-        alike([left * eyes[0], right * eyes[1]])
-    });
-    [eyes, irises.unwrap_or([1.0; 2])]
+    let lashes = [left, right].map(|eye| across(eye.lash));
+    let eyes = alike(lashes.map(|lash| lash.1));
+    let (Some(iris), Some(other)) = (left.iris, right.iris) else {
+        return (eyes, [1.0; 2], 0.0);
+    };
+    let irises = [iris, other].map(|iris| across([iris.x0, iris.x1].map(|x| dvec2(x, iris.cy()))));
+    let beside = |i: usize| (irises[i].0 - lashes[i].0) / lashes[i].1;
+    let glance = f64::midpoint(beside(0), beside(1));
+    // Both go as far as the one with less room can.
+    let room = |eye: &Eye| {
+        let room = eye.room[usize::from(glance < 0.0)];
+        room / (eye.lash[1].x - eye.lash[0].x)
+    };
+    let back = glance.abs().min(room(left)).min(room(right));
+    let irises = alike([0, 1].map(|i| irises[i].1 * eyes[i]));
+    (eyes, irises, back.copysign(-glance))
 }
 
 /// How much wider the ears get. The far one can be cut off where the head hides
@@ -162,7 +177,7 @@ impl Even {
             let wider = share + (1.0 - share) * own[DIRECTIONS - i] / own[i];
             wider.clamp(1.0 - OFF, 1.0 + OFF)
         });
-        let [eyes, irises] = eyes(head, a);
+        let (eyes, irises, gaze) = eyes(head, a);
         let mut even = Self {
             aside,
             line,
@@ -171,6 +186,7 @@ impl Even {
             eyes,
             irises,
             ears: ears(head, a),
+            gaze,
         };
         let outline = edge.iter().map(|&p| even.place(head, p, On::Skin));
         even.outline = polar(outline.map(|p| p - head.middle()));
@@ -203,7 +219,8 @@ mod tests {
     use crate::rig::layers::{Layer, Rect};
 
     /// The fixture as if drawn turned by `yaw` degrees by a hand that errs. The
-    /// far side is too wide, and what lies below the eyes leans toward it.
+    /// far side is too wide, and what lies below the eyes leans toward it. The
+    /// eyes glance that way.
     struct Drawing {
         head: Skull,
         far: f64,
@@ -228,9 +245,11 @@ mod tests {
                     ends.sort_by(|a, b| a.x.total_cmp(&b.x));
                     ends
                 };
-                let [lash, iris] = [ends([0.3, 0.75]), ends([0.4, 0.65])];
+                let glance = 0.04 * side * drawing.far;
+                let [lash, iris] = [ends([0.3, 0.75]), ends([0.4, 0.65].map(|x| x + glance))];
                 let eye = drawing.anchors.eyes.get_mut(tag).unwrap();
                 eye.lash = lash;
+                eye.room = [0.2 * (lash[1].x - lash[0].x); 2];
                 eye.iris = Some(Rect::new(
                     iris[0].x,
                     iris[0].y - 5.0,
@@ -320,6 +339,35 @@ mod tests {
             for look in [even.rest, look(1.5 * yaw, 0.0)] {
                 assert_eq!(beside(&even, look), beside(&own, look));
             }
+        }
+    }
+
+    #[test]
+    fn from_the_front_a_face_drawn_with_a_glance_aside_looks_ahead() {
+        for (yaw, room) in [(-22.0, 1.0), (22.0, 1.0), (22.0, 0.0)] {
+            let mut drawing = Drawing::of(yaw);
+            let near = if yaw > 0.0 { "r" } else { "l" };
+            drawing.anchors.eyes.get_mut(near).unwrap().room =
+                drawing.anchors.eyes[near].room.map(|by| by * room);
+            let skull = drawing.read();
+            let glance = |look| {
+                let beside = ["r", "l"].map(|side| {
+                    let eye = &drawing.anchors.eyes[side];
+                    let (iris, middle) = (eye.iris.unwrap(), eye.lash[0].midpoint(eye.lash[1]));
+                    let width = eye.lash[1].x - eye.lash[0].x;
+                    let to = dvec2(iris.cx() + skull.iris(middle, look).1 * width, iris.cy());
+                    let [to, middle] = [to, middle]
+                        .map(|p| skull.seen(skull.turned_eye(p, middle, look, On::Feature)).x);
+                    to - middle
+                });
+                yaw.signum() * f64::midpoint(beside[0], beside[1])
+            };
+            let [drawn, front] = [skull.rest, Look::default()].map(glance);
+            let left = if room > 0.0 { 0.0 } else { drawn };
+            assert!(
+                drawn > 0.03 && (front - left).abs() < 0.005,
+                "{yaw} {room} {drawn} {front}"
+            );
         }
     }
 
