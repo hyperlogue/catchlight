@@ -358,21 +358,19 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
                 if group.cells == Group::TRIANGLE || HairPiece::of(part.layer).is_some() =>
             {
                 // A row can slide under several controls at once, and several
-                // springs swing a strand. Sum their ranges so that no vertex
-                // can ever leave the grid.
+                // springs swing a strand. Sum the ranges of each vertex so that
+                // it can never leave the grid.
                 let points = &part.mesh.verts;
-                let mut bounds = Rect::of(points);
+                let mut ends: Vec<_> = points.iter().map(|&p| [p; 2]).collect();
                 for deform in &part.deforms {
-                    let offsets = deform.offsets(points);
-                    let offsets = offsets.iter().map(|offset| Some(Rect::of(offset)));
-                    if let Some(range) = Rect::union_all(offsets) {
-                        bounds.x0 += range.x0;
-                        bounds.y0 += range.y0;
-                        bounds.x1 += range.x1;
-                        bounds.y1 += range.y1;
+                    let poses = deform.offsets(points);
+                    for (at, [low, high]) in ends.iter_mut().enumerate() {
+                        let offsets = poses.iter().map(|offsets| offsets[at]);
+                        *low += offsets.clone().fold(DVec2::INFINITY, DVec2::min);
+                        *high += offsets.fold(DVec2::NEG_INFINITY, DVec2::max);
                     }
                 }
-                bounds
+                Rect::of(ends.as_flattened())
             }
             Node::Part(part) => envelope(&part.mesh.verts, &part.deforms),
         }));
