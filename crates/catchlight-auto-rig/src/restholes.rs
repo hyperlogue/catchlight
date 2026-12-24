@@ -5,8 +5,8 @@ use crate::ops::pil::{self, Filter};
 use crate::paint::page_colour;
 
 const PAGE_LEVELS: f32 = 12.0;
-const INSET_PX: f64 = 5.0;
-const OPEN_PX: f64 = 2.0;
+const INSET: usize = 5;
+const OPEN: usize = 2;
 const CLEAR: f32 = 0.25;
 /// Farther than filling a hole reaches past it, in texels.
 const MARGIN: usize = 12;
@@ -16,8 +16,6 @@ pub struct Hole {
     pub window: Window,
     /// Only the part of the canvas in `window`.
     pub mask: Mask,
-    pub area: f64,
-    pub centre: (f64, f64),
 }
 
 #[must_use]
@@ -31,32 +29,20 @@ pub fn drawn(source: &Rgb8, shape: (usize, usize)) -> Mask {
 }
 
 #[must_use]
-pub fn find(drawn: &Mask, alpha: &Gray, px_per_canvas: f64) -> Vec<Hole> {
-    let texels = |px: f64| (px * px_per_canvas).round_ties_even() as usize;
+pub fn find(drawn: &Mask, alpha: &Gray) -> Vec<Hole> {
     let open_ = drawn.zip(alpha, |&drawn, &alpha| drawn && alpha < CLEAR);
-    let inner = erode(drawn, &disk(texels(INSET_PX)), 1);
-    let seed = open(&open_.and(&inner), &disk(texels(OPEN_PX).max(1)), 1);
+    let inner = erode(drawn, &disk(INSET), 1);
+    let seed = open(&open_.and(&inner), &disk(OPEN), 1);
     let labels = label(&propagate(&seed, &open_, &cross()), false);
     let mut holes: Vec<Hole> = (1..)
         .zip(labels.windows())
         .map(|(found, bounds)| {
             let window = bounds.grown(MARGIN, drawn.shape());
-            let mask: Mask = labels.map.crop(window).map(|&label| label == found);
-            let points = mask.points();
-            let count = points.len() as f64;
-            let mean = |total: usize| (total as f64 / count + 0.5) / px_per_canvas;
-            Hole {
-                area: count / px_per_canvas.powi(2),
-                centre: (
-                    mean(points.iter().map(|at| window.x0 + at.1).sum()),
-                    mean(points.iter().map(|at| window.y0 + at.0).sum()),
-                ),
-                window,
-                mask,
-            }
+            let mask = labels.map.crop(window).map(|&label| label == found);
+            Hole { window, mask }
         })
         .collect();
-    holes.sort_by(|a, b| b.area.total_cmp(&a.area));
+    holes.sort_by_key(|hole| std::cmp::Reverse(hole.mask.count()));
     holes
 }
 
@@ -82,9 +68,9 @@ mod tests {
         });
         let drawn = drawn(&source, source.shape());
         assert_eq!(drawn.count(), 52 * 72);
-        let holes = find(&drawn, &alpha, 1.0);
-        let seen: Vec<_> = holes.iter().map(|hole| (hole.area, hole.centre)).collect();
-        assert_eq!(seen, [(120.0, (55.0, 36.0)), (64.0, (24.0, 24.0))]);
+        let holes = find(&drawn, &alpha);
+        let seen: Vec<_> = holes.iter().map(|hole| hole.mask.count()).collect();
+        assert_eq!(seen, [120, 64]);
         assert_eq!(ring(&holes[1].mask, 1).count(), 32);
     }
 }

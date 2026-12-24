@@ -80,18 +80,9 @@ pub fn fringe_shadow(layers: &mut Layers) {
         let alpha = f64::from(coverage) * strength * opacity;
         [r, g, b, alpha.round_ties_even() as u8]
     });
-    let index = layers.position("hair-shadow").unwrap_or_else(|| {
-        let takes_shadow = |part: &Part| {
-            part.name == "face"
-                || (part.blend == Blend::Normal && part.masks.iter().any(|mask| mask == "face"))
-        };
-        let below = layers.parts.iter().rposition(takes_shadow);
-        let index = below.map_or(layers.parts.len(), |below| below + 1);
-        let shadow = Part::new("hair-shadow", window, Grid::new(0, 0, [0; 4]));
-        layers.parts.insert(index, shadow);
-        index
-    });
-    let shadow = &mut layers.parts[index];
+    let Some(shadow) = layers.get_mut("hair-shadow") else {
+        return;
+    };
     shadow.place = window;
     shadow.image = texture;
     shadow.blend = Blend::Multiply;

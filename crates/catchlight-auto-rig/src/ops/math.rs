@@ -451,20 +451,6 @@ impl Polynomial {
         let x = self.offset + self.scale * x;
         self.coefficients.iter().rev().fold(0.0, |v, c| c + v * x)
     }
-
-    #[must_use]
-    pub fn derivative(&self) -> Self {
-        Self {
-            coefficients: (1..self.coefficients.len().max(2))
-                .map(|i| {
-                    self.coefficients
-                        .get(i)
-                        .map_or(0.0, |c| c * i as f64 * self.scale)
-                })
-                .collect(),
-            ..*self
-        }
-    }
 }
 
 #[must_use]
@@ -816,15 +802,9 @@ mod tests {
     fn polynomials() {
         let x = [100., 110., 125., 140., 160.];
         let p = Polynomial::fit(&x, &[3., 5., 4., 8., 6.], 2);
-        let slope = p.derivative();
         close(
-            &[p.at(90.), p.at(130.), slope.at(0.), slope.at(130.)],
-            &[
-                1.3962723416092944,
-                6.076987273106614,
-                0.45239585506641566,
-                0.05604005841852708,
-            ],
+            &[p.at(90.), p.at(130.)],
+            &[1.3962723416092944, 6.076987273106614],
         );
         let p = Polynomial::fit_in(&[0., 0.2, 0.5, 1.], &[1., 3., 2., 4.], 1, (0., 1.));
         close(
@@ -833,7 +813,6 @@ mod tests {
         );
         let p = Polynomial::fit(&[5., 5.], &[1., 3.], 1);
         close(&[p.at(5.), p.at(6.)], &[2., 2.]);
-        close(&[Polynomial::new(vec![3.]).derivative().at(7.)], &[0.]);
         let found = polyfit(&[0., 1., 2., 3.], &[1., 2., 0., 5.], 2);
         close(&found, &[1., -2., 1.5]);
         close(&[polyval(&found, 3.)], &[4.5]);

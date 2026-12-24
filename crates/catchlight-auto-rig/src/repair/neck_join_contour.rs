@@ -2,7 +2,7 @@ use crate::grid::{Grid, Mask, Rgb, Rgba8};
 use crate::layers::{Blend, Layers, Part};
 use crate::ops::color::srgb_to_lab;
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{gradient, interp, linspace, median, median_rgb, smoothstep};
+use crate::ops::math::{gradient, interp, linspace, median, median_rgb};
 use crate::ops::sample::{at_rgb, distance_scaled};
 use crate::paint::premultiplied;
 
@@ -267,7 +267,7 @@ pub fn bridge_join_ink(neck: &Part, chest: &Part, drawing: Option<&Rgb>) -> Opti
 
 pub fn clean_join(neck: &Part, chest: &Part) -> Option<(Rgba8, Rgba8)> {
     let [nx, _, nw, nh] = neck.place;
-    let [cx, cy, cw, ch] = chest.place;
+    let [cx, _, cw, ch] = chest.place;
     let (h, w) = chest.image.shape();
     let (neck_h, neck_w) = neck.image.shape();
     let rows = ((0.08 * nh * h as f64 / ch).ceil() as usize).min(h);
@@ -281,8 +281,7 @@ pub fn clean_join(neck: &Part, chest: &Part) -> Option<(Rgba8, Rgba8)> {
         .into_iter()
         .map(|set| f64::from(u8::from(set)))
         .collect();
-    let mut shift = Grid::new(rows, w, 0.0_f64);
-    let mut ceiling = Grid::new(rows, w, 1.0_f64);
+    let mut revised = chest.image.clone();
     let mut touched = false;
     for direction in [1.0, -1.0] {
         let backing: Vec<f64> = (0..neck_h)
@@ -294,64 +293,26 @@ pub fn clean_join(neck: &Part, chest: &Part) -> Option<(Rgba8, Rgba8)> {
         let edge = |y: usize| cx + (outermost(solid.row(y), direction > 0.0) as f64 + 0.5) * texel;
         let bound = |y: usize| interp(chest.texel_y(y), &neck_y, &backing);
         let outside = |y: usize| (bound(y) - edge(y)) * direction;
-        let nearby: Vec<usize> = (0..rows)
-            .filter(|&y| {
-                interp(chest.texel_y(y), &neck_y, &neck_rows) > 0.99
-                    && solid.row(y).contains(&true)
-                    && outside(y).abs() < 0.15 * nw
-            })
-            .collect();
-        let Some(&first) = nearby.first() else {
+        let first = (0..rows).find(|&y| {
+            interp(chest.texel_y(y), &neck_y, &neck_rows) > 0.99
+                && solid.row(y).contains(&true)
+                && outside(y).abs() < 0.15 * nw
+        });
+        let Some(first) = first.filter(|&y| outside(y) <= 0.5 * texel) else {
             continue;
         };
-        if outside(first) <= 0.5 * texel {
-            for y in 0..=first {
-                for x in 0..w {
-                    let alpha = top[(y, x)][3];
-                    if (1..128).contains(&alpha)
-                        && (chest.texel_x(x) - bound(y)) * direction < -texel
-                    {
-                        ceiling[(y, x)] = 0.0;
-                        touched = true;
-                    }
-                }
-            }
-            continue;
-        }
-        for y in nearby {
-            let gap = outside(y);
-            let t = (chest.texel_y(y) - cy) / (0.08 * nh);
-            let moved = if gap > 0.0 {
-                touched = true;
-                gap * direction * (1.0 - smoothstep(t))
-            } else {
-                0.0
-            };
-            let target = edge(y) + moved;
+        for y in 0..=first {
             for x in 0..w {
-                let away = (chest.texel_x(x) - target) * direction;
-                shift[(y, x)] += moved * smoothstep(1.0 - away / (0.20 * nw));
-                ceiling[(y, x)] *= (0.5 + away / texel).clamp(0.0, 1.0);
+                let alpha = top[(y, x)][3];
+                if (1..128).contains(&alpha) && (chest.texel_x(x) - bound(y)) * direction < -texel {
+                    revised[(y, x)][3] = 0;
+                    touched = true;
+                }
             }
         }
     }
     if !touched {
         return None;
-    }
-
-    let source = premultiplied(&top);
-    let mut revised = chest.image.clone();
-    for y in 0..rows {
-        for x in 0..w {
-            let (shift, ceiling) = (shift[(y, x)], ceiling[(y, x)]);
-            if shift.abs() <= 1e-8 && ceiling >= 1.0 {
-                continue;
-            }
-            let from = x as f64 - shift / texel;
-            let mut pixel = divided(at_rgb(&source, y as f64, from, Edge::Constant));
-            pixel[3] = pixel[3].min(ceiling);
-            revised[(y, x)] = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8);
-        }
     }
 
     let step = (nh / neck_h as f64, nw / neck_w as f64);

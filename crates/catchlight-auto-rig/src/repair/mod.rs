@@ -25,7 +25,6 @@ mod iris_gloss;
 mod iris_shape;
 mod legwear_deshadow;
 mod lid_crease;
-mod mouth_shadow;
 mod mouth_split;
 mod mouth_underpaint;
 mod neck_join_clean;
@@ -70,7 +69,6 @@ const AFTER_BLUSH: &[Repair] = &[
     skin_tone::skin_tone,
     nose_matte::refine,
     mouth_split::mouth_split,
-    mouth_shadow::mouth_shadow,
     legwear_deshadow::legwear_deshadow,
     collar_cut::collar_cut,
     neck_shadow_split,
