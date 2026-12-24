@@ -588,13 +588,12 @@ impl Mouth {
 
     fn rig_lip<'a>(&'a self, part: &mut Part<'a>, columns: &[f64]) {
         let (hole, layer) = (&self.hole, part.layer);
-        let painted_closed = self.guide.is_some() || hole.seam_curve.is_some();
         let lip = match &*layer.tag {
             "mouth-upper" => Some(Lip::Upper),
             "mouth-lower" => Some(Lip::Lower),
             _ => None,
         }
-        .filter(|_| painted_closed);
+        .filter(|_| self.guide.is_some());
         let meets = layer.tag == CONTACT;
         let field = move |p: DVec2, form: f64, opening: f64| match lip {
             Some(lip) => posed_lip(p, hole, form, opening, lip),
@@ -889,7 +888,7 @@ mod tests {
         let lip = Layer::new("mouth-lower", [-10., 40., 40., 20.], image);
         let stack = Stack::new(dvec2(20., 100.), vec![lip]);
         let lip = &stack.layers[0];
-        let part = Part::new(lip, mesh(lip, Detail::Feature, None));
+        let part = Part::new(lip, mesh(lip, Detail::Feature));
         let rig = flatten(&mouth.rig(vec![part]), &stack).unwrap();
         let textures = vec![compact::png(&lip.image).unwrap()];
         let file = crate::clm::file(rig.structure().unwrap(), textures).unwrap();
@@ -951,7 +950,7 @@ mod tests {
             let mouth = Mouth::new(roll, hole, guide);
             let parts = layers
                 .iter()
-                .map(|l| Part::new(l, mesh(l, Detail::Feature, None)));
+                .map(|l| Part::new(l, mesh(l, Detail::Feature)));
             let group = mouth.rig(parts.collect());
             let mut pending = vec![&group];
             let mut checked = 0;

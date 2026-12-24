@@ -393,7 +393,7 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
             let (verts, _, tris) = lattice(&frame, cols, rows, &group.guide_rows);
             (verts, tris)
         }
-        Some(points) => guided_lattice(&frame, cols, rows, points, &group.guide_rows),
+        Some(points) => guided_lattice(&frame, cols, rows, points),
     };
     let reach = if let (Some(out), Some(index)) = (samples, slot) {
         let mut reach = Rect::of(&verts);

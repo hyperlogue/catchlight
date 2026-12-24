@@ -2,11 +2,10 @@ use std::f64::consts::FRAC_PI_2;
 
 use glam::{DVec2, dvec2};
 
-use super::expr::{self, Hole, Lip};
+use super::expr::{self, Hole};
 use super::expression_guides::{MouthGuide, MouthName, MouthShape};
 use super::frame::{Anchors, Roll};
 use super::layers::{Layer, Rect, SOLID, Stack};
-use super::mouth_contact::Contact;
 use crate::error::{Result, RigError};
 use crate::grid::{Grid, Rgba8};
 use crate::layers::Place;
@@ -19,7 +18,7 @@ pub const TONGUE_FRONT: &str = "mouth-tongue-front";
 pub const DENSITY: f64 = 5.0;
 const OPEN_REACH: f64 = 0.33;
 const FAINT: f32 = 0.02;
-pub(super) const MOST_TEXELS: f64 = 67_108_864.0;
+const MOST_TEXELS: f64 = 67_108_864.0;
 
 pub fn texels(roll: &Roll, bounds: &Rect, density: f64) -> Result<(Place, Grid<DVec2>)> {
     let canvas = roll.box_to_canvas(bounds);
@@ -332,48 +331,6 @@ impl Opening {
     }
 }
 
-/// Closed lips drawn in one piece, which part along the line where they meet.
-struct Lips {
-    contact: Contact,
-    drawn: Layer,
-    cavity: [f64; 3],
-}
-
-impl Lips {
-    fn read(drawn: &Layer, roll: Roll) -> Option<Self> {
-        let contact = Contact::measure(drawn, roll)?;
-        let drawn = super::mouth_contact::for_split(drawn);
-        Some(Self {
-            contact,
-            cavity: super::mouth_contact::cavity_tone(&drawn),
-            drawn,
-        })
-    }
-
-    /// What a layer of the mouth becomes, where that comes from these lips.
-    fn paint(&self, layer: &Layer, sheet: &Sheet) -> Option<Layer> {
-        let half = |lip| self.contact.half(&self.drawn, layer, sheet.roll, lip);
-        match layer.tag.as_str() {
-            "mouth-upper" => Some(half(Lip::Upper)),
-            "mouth-lower" => Some(half(Lip::Lower)),
-            "mouth-teeth" | "mouth-tongue" | "mouth-rim" => Some(Layer {
-                opacity: 0.0,
-                ..layer.clone()
-            }),
-            "mouth-cavity" => {
-                let image = bytes(&sheet.texels.map(|t| {
-                    let deep = 0.22 * smoothstep(t.v / 0.7);
-                    let shade = 0.72 + deep + 0.06 * (1.0 - t.u * t.u).max(0.0);
-                    let [r, g, b] = self.cavity.map(|v| v * shade);
-                    [r, g, b, t.cavity]
-                }));
-                Some(layer.showing(sheet.place, image))
-            }
-            _ => None,
-        }
-    }
-}
-
 pub fn prepare(
     stack: &Stack,
     anchors: &Anchors,
@@ -391,22 +348,11 @@ pub fn prepare(
     } = opening;
     let (mouth, cavity) = (stack.get("mouth"), stack.get("mouth-cavity"));
     let split = stack.get("mouth-upper").is_some() && stack.get("mouth-lower").is_some();
-    let reach = reach(anchors);
-    let lips = mouth
-        .filter(|_| split && open_shape.is_none() && reach > 0.0)
-        .and_then(|mouth| Lips::read(mouth, roll));
-    let (mut hole, height, scale) = if let Some(lips) = &lips {
-        let hole = lips.contact.opening(reach);
-        let (height, scale) = (hole.height(), hole.span() / measured.span());
-        (hole, height, scale)
+    let (reach, height) = (reach(anchors), full.height());
+    let mut hole = if open_shape.is_none() {
+        within_reach(full, reach)
     } else {
-        let height = full.height();
-        let hole = if open_shape.is_none() {
-            within_reach(full, reach)
-        } else {
-            full
-        };
-        (hole, height, scale)
+        full
     };
     hole.reach = Some(reach);
     let sheet = Sheet::new(roll, &hole, &measured, scale, height)?;
@@ -414,9 +360,6 @@ pub fn prepare(
     let paint = |layer: &Layer| {
         if !is_mouth(layer) {
             return layer.clone();
-        }
-        if let Some(painted) = lips.as_ref().and_then(|lips| lips.paint(layer, &sheet)) {
-            return painted;
         }
         let mut painted = layer.showing(sheet.place, sheet.paint(layer));
         if layer.tag == "mouth" && split {
@@ -431,9 +374,7 @@ pub fn prepare(
         painted
     };
     let mut out: Vec<Layer> = stack.layers.iter().map(paint).collect();
-    if lips.is_none()
-        && let Some(ring) = stack.get("mouth-upper").or(mouth)
-    {
+    if let Some(ring) = stack.get("mouth-upper").or(mouth) {
         let [r, g, b] = ink(ring);
         let stroke = sheet.texels.map(|t| [r, g, b, t.contact]);
         let stroke = Layer::new(CONTACT, sheet.place, bytes(&stroke));

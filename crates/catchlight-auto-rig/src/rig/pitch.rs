@@ -297,7 +297,7 @@ impl Fit {
                 let named = |name: &str| model.nodes.iter().position(|node| node.name == name);
                 let on = pieces.into_iter().filter_map(named);
                 let on: Vec<usize> = std::iter::once(*host).chain(on).collect();
-                let mut mesh = mesh(whole, Detail::Body, None);
+                let mut mesh = mesh(whole, Detail::Body);
                 for p in &mut mesh.verts {
                     *p = to_world(*p, stack.world);
                 }

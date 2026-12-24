@@ -260,7 +260,7 @@ impl<'a> Builder<'a> {
             let cells = (24.0 * w.max(h) / face_height).ceil().clamp(8.0, 24.0);
             return painted_grid(layer, cells as usize);
         }
-        mesh(layer, detail, None)
+        mesh(layer, detail)
     }
 
     fn take_where(&mut self, detail: Detail, wanted: impl Fn(&Layer) -> bool) -> Vec<Part<'a>> {

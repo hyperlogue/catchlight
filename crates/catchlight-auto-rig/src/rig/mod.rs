@@ -30,7 +30,6 @@ pub mod material;
 mod meshing;
 mod mouth;
 mod mouth_art;
-mod mouth_contact;
 mod mouth_draw;
 pub mod mouth_follow;
 mod mouth_ribbon;

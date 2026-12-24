@@ -302,7 +302,7 @@ mod tests {
         let anchors = measure(&stack).unwrap();
         let aperture = stack.get("eyewhite-r").unwrap();
         let iris = stack.get("irides-r").unwrap();
-        let mut part = Part::new(iris, mesh(iris, Detail::Feature, None));
+        let mut part = Part::new(iris, mesh(iris, Detail::Feature));
         let travel = even(dvec2(3.6, 1.2));
         let parts = std::slice::from_ref(&part);
         let gaze = Gaze::fit(aperture, parts, &anchors.roll, travel).unwrap();

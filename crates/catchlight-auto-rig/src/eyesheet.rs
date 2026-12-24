@@ -221,40 +221,6 @@ fn strands(alpha: &Gray, reach: f64, width: f64) -> Mask {
     out
 }
 
-fn end_tails(alpha: &mut Grid<f64>, part: &Mask, starts: [f64; 2], limit: f64) {
-    let w = alpha.w();
-    let mut tall = vec![0; w];
-    for (y, x, &alpha) in alpha.cells() {
-        tall[x] += usize::from(part[(y, x)] && alpha > 0.3);
-    }
-    let [left, right] = starts.map(|start| start as usize);
-    let left = (0..=left).rev().filter(|_| starts[0] > -1.0);
-    for columns in [left.collect::<Vec<_>>(), (right..w).collect()] {
-        let is_tall = |x: &&usize| tall.get(**x).is_some_and(|&t| t as f64 > limit);
-        let Some(&edge) = columns.iter().find(is_tall) else {
-            continue;
-        };
-        let (edge, first) = (edge as f64, columns[0] as f64);
-        let inward = (first - edge - 0.5).signum();
-        let outward = (edge - first + 0.5).signum();
-        let fade = |x: usize| {
-            let x = x as f64;
-            if (x - first) * outward <= 0.0 {
-                1.0
-            } else if (x - edge) * inward > 0.0 {
-                ((x - edge).abs() / 3.0).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        };
-        for y in 0..alpha.h() {
-            for (x, alpha) in alpha.row_mut(y).iter_mut().enumerate() {
-                *alpha *= fade(x);
-            }
-        }
-    }
-}
-
 /// Where one eye lies on the page.
 struct Spot {
     /// Its corners from left to right.
@@ -450,7 +416,7 @@ impl Stroke {
 }
 
 /// The lash that lies in `below`, with its tails cut short.
-fn lash_image(page: &mut Page, below: &Mask, clear: &Mask, spot: &Spot) -> Option<Rgba8> {
+fn lash_image(page: &Page, below: &Mask, clear: &Mask, spot: &Spot) -> Option<Rgba8> {
     let shown = page.alpha.map(|&a| a > FLOOR);
     let labels = label(&shown.and(below).and(clear), false);
     if labels.count == 0 {
@@ -465,7 +431,6 @@ fn lash_image(page: &mut Page, below: &Mask, clear: &Mask, spot: &Spot) -> Optio
         let core = morph::dilate(&heaviest(&firm, &within), &morph::cross(), 3);
         part = part.and(&span.or(&core));
     }
-    end_tails(&mut page.alpha, &part, spot.ends(), 0.75 * spot.reach);
     Some(page.lift(&part, 1))
 }
 
@@ -598,7 +563,7 @@ fn read_eye(
     doubts.extend(still_open);
 
     let stroke = Stroke::of(&fit, &lash, &ink, &spot);
-    let mut page = Page {
+    let page = Page {
         alpha: Grid::from_fn(h, w, |y, x| {
             let border = x.min(y).min(w - 1 - x).min(h - 1 - y);
             f64::from(ink.alpha[(y, x)]) * (border as f64 / 4.0).clamp(0.0, 1.0)
@@ -607,7 +572,7 @@ fn read_eye(
         ground: ink.skin,
     };
     let below = Mask::from_fn(h, w, |y, x| y as f64 >= stroke.cut[x]);
-    let lash_image = lash_image(&mut page, &below, &ink.clear, &spot);
+    let lash_image = lash_image(&page, &below, &ink.clear, &spot);
     let fold_image = fold_image(&page, &below, &ink.clear, &stroke, &spot);
     if lash_image.is_none() {
         doubts.push(no_lash());

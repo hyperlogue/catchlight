@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::f64::consts::{PI, TAU};
 
 use glam::{DVec2, dvec2};
 
@@ -7,7 +6,7 @@ use super::frame::Roll;
 use super::layers::{Layer, Rect};
 use crate::grid::{Mask, Rgba8, Window};
 use crate::ops::color::luma;
-use crate::ops::math::{arange, argmin, linspace};
+use crate::ops::math::{arange, linspace};
 use crate::ops::mesh::{FIND_SIMPLEX_TOLERANCE, KdTree, Locator, Triangle, delaunay};
 use crate::ops::{cv, morph, par};
 
@@ -15,7 +14,6 @@ use crate::ops::{cv, morph, par};
 const SHARPEST: usize = 1024;
 pub const COVER: f64 = 0.02;
 const MARGIN: usize = 3;
-const SPOKES: usize = 16;
 const HAIR_FILL: usize = 48;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -283,11 +281,11 @@ fn shrunk(layer: &Layer, by: usize) -> Layer {
 }
 
 #[must_use]
-pub fn contour_mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMesh {
+pub fn contour_mesh(layer: &Layer, detail: Detail) -> PartMesh {
     let (rows, cols) = layer.alpha.shape();
     let shrink = rows.max(cols) / SHARPEST;
     if shrink > 1 {
-        let mesh = contour_mesh(&shrunk(layer, shrink), detail, hub);
+        let mesh = contour_mesh(&shrunk(layer, shrink), detail);
         return mapped_onto(&mesh, layer);
     }
     let size = layer.size();
@@ -326,16 +324,12 @@ pub fn contour_mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMe
         farther_than(&mut line, &points, step / 3.0);
         points.extend(line);
     }
-    let (mut fill, fill_step) = if let Some(hub) = hub {
-        (spokes(&points, layer.to_texel(hub)), step * 2.0)
-    } else {
-        let step = (side * fill_step).max(6.0);
-        let lo = dvec2(window.x0 as f64, window.y0 as f64);
-        let hi = dvec2(window.x1 as f64, window.y1 as f64);
-        (staggered(lo, lo.x, hi, dvec2(step, step * 0.87)), step)
-    };
+    let step = (side * fill_step).max(6.0);
+    let lo = dvec2(window.x0 as f64, window.y0 as f64);
+    let hi = dvec2(window.x1 as f64, window.y1 as f64);
+    let mut fill = staggered(lo, lo.x, hi, dvec2(step, step * 0.87));
     fill.retain(|&p| at(&cover, p));
-    farther_than(&mut fill, &points, fill_step * 0.5);
+    farther_than(&mut fill, &points, step * 0.5);
     points.extend(fill);
     for p in &mut points {
         *p = (*p + 0.5).clamp(DVec2::ZERO, size);
@@ -375,23 +369,6 @@ fn covering(
     tris
 }
 
-fn spokes(rim: &[DVec2], hub: DVec2) -> Vec<DVec2> {
-    let angles: Vec<f64> = rim
-        .iter()
-        .map(|p| (p.y - hub.y).atan2(p.x - hub.x))
-        .collect();
-    let mut out = vec![hub];
-    for spoke in 0..SPOKES {
-        let angle = spoke as f64 * (TAU / SPOKES as f64) - PI;
-        let gaps: Vec<f64> = angles
-            .iter()
-            .map(|a| ((a - angle + PI).rem_euclid(TAU) - PI).abs())
-            .collect();
-        out.push(hub + (rim[argmin(&gaps)] - hub) * 0.5);
-    }
-    out
-}
-
 fn staggered(start: DVec2, left: f64, end: DVec2, step: DVec2) -> Vec<DVec2> {
     let mut out = Vec::new();
     for (row, y) in arange(start.y, end.y, step.y).into_iter().enumerate() {
@@ -403,8 +380,8 @@ fn staggered(start: DVec2, left: f64, end: DVec2, step: DVec2) -> Vec<DVec2> {
 }
 
 #[must_use]
-pub fn mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMesh {
-    let mesh = contour_mesh(layer, detail, hub);
+pub fn mesh(layer: &Layer, detail: Detail) -> PartMesh {
+    let mesh = contour_mesh(layer, detail);
     match detail.fill(&layer.tag) {
         Some(fill) if !mesh.tris.is_empty() => refill(layer, &mesh, fill),
         _ => mesh,
@@ -638,15 +615,8 @@ pub fn guided_lattice(
     cols: usize,
     rows: usize,
     guides: &[DVec2],
-    guide_rows: &[f64],
 ) -> (Vec<DVec2>, Vec<Triangle>) {
-    let (mut verts, _, _) = lattice(bounds, cols, rows, guide_rows);
-    let mut cuts: Vec<f64> = guide_rows
-        .iter()
-        .copied()
-        .filter(|&y| bounds.y0 < y && y < bounds.y1)
-        .collect();
-    sort_distinct(&mut cuts);
+    let (mut verts, _, _) = lattice(bounds, cols, rows, &[]);
     let mut points: Vec<DVec2> = guides
         .iter()
         .copied()
@@ -662,26 +632,11 @@ pub fn guided_lattice(
                 || p.x == bounds.x1
                 || p.y == bounds.y0
                 || p.y == bounds.y1
-                || cuts.iter().any(|y| (p.y - y).abs() <= 1e-8)
                 || tree.nearest(p).0 > gap
         });
         verts.extend(points);
     }
-    if cuts.is_empty() {
-        let tris = delaunay(&verts);
-        return (verts, tris);
-    }
-    let mut limits = vec![bounds.y0];
-    limits.append(&mut cuts);
-    limits.push(bounds.y1);
-    let mut tris = Vec::new();
-    for limit in limits.windows(2) {
-        let band: Vec<usize> = (0..verts.len())
-            .filter(|&i| verts[i].y >= limit[0] - 1e-8 && verts[i].y <= limit[1] + 1e-8)
-            .collect();
-        let points: Vec<DVec2> = band.iter().map(|&i| verts[i]).collect();
-        tris.extend(delaunay(&points).into_iter().map(|t| t.map(|i| band[i])));
-    }
+    let tris = delaunay(&verts);
     (verts, tris)
 }
 
@@ -783,13 +738,8 @@ mod tests {
     #[test]
     fn a_mesh_covers_its_paint() {
         let disc = disc();
-        for (detail, hub) in [
-            (Detail::Feature, None),
-            (Detail::Skin, Some(dvec2(30.0, 35.0))),
-            (Detail::Hair, None),
-            (Detail::Body, None),
-        ] {
-            let mesh = mesh(&disc, detail, hub);
+        for detail in [Detail::Feature, Detail::Skin, Detail::Hair, Detail::Body] {
+            let mesh = mesh(&disc, detail);
             assert!(covers(&disc, &mesh), "{detail:?}");
             for (vert, uv) in mesh.verts.iter().zip(&mesh.uvs) {
                 assert!((disc.uv(*vert) - *uv).length() < 1e-9);
@@ -812,7 +762,7 @@ mod tests {
             });
             let mut sleeve = Layer::new("arm-r", [0.0, 0.0, 200.0, 300.0], image);
             sleeve.tag = "topwear".into();
-            let mesh = mesh(&sleeve, Detail::Body, None);
+            let mesh = mesh(&sleeve, Detail::Body);
             assert!(covers(&sleeve, &mesh), "{lean} {power}");
         }
     }
@@ -824,9 +774,9 @@ mod tests {
         let (h, w) = coarse.image.shape();
         let image = Rgba8::from_fn(h * by, w * by, |y, x| coarse.image[(y / by, x / by)]);
         let dense = Layer::new("disc", coarse.place, image);
-        let mesh = contour_mesh(&dense, Detail::Hair, None);
+        let mesh = contour_mesh(&dense, Detail::Hair);
         assert!(covers(&dense, &mesh));
-        assert!(area(&mesh) < 1.3 * area(&contour_mesh(&coarse, Detail::Hair, None)));
+        assert!(area(&mesh) < 1.3 * area(&contour_mesh(&coarse, Detail::Hair)));
         for (vertex, uv) in mesh.verts.iter().zip(&mesh.uvs) {
             assert!((dense.uv(*vertex) - *uv).length() < 1e-9);
         }
@@ -835,7 +785,7 @@ mod tests {
     #[test]
     fn an_inserted_vertex_keeps_the_paint_where_it_was() {
         let disc = disc();
-        let mut mesh = mesh(&disc, Detail::Body, None);
+        let mut mesh = mesh(&disc, Detail::Body);
         let (before, at) = (area(&mesh), dvec2(31.3, 36.7));
         let new = mesh.insert(at).unwrap();
         assert_eq!((new, mesh.verts[new]), (mesh.verts.len() - 1, at));
@@ -903,7 +853,7 @@ mod tests {
     #[test]
     fn an_unpainted_layer_gets_a_rectangle() {
         let layer = Layer::new("nose", [1.0, 2.0, 4.0, 6.0], Rgba8::new(3, 2, [0; 4]));
-        let mesh = mesh(&layer, Detail::Feature, None);
+        let mesh = mesh(&layer, Detail::Feature);
         assert_eq!(mesh.verts[2], dvec2(5.0, 8.0));
         assert_eq!(mesh.tris.len(), 2);
     }
@@ -911,7 +861,7 @@ mod tests {
     #[test]
     fn splitting_at_a_row_keeps_the_area_and_shares_the_cuts() {
         let disc = disc();
-        let mesh = contour_mesh(&disc, Detail::Body, None);
+        let mesh = contour_mesh(&disc, Detail::Body);
         let split = split_at_row(&mesh, 33.3);
         assert!((area(&mesh) - area(&split)).abs() < 1e-9);
         assert!(split.tris.iter().all(|t| {
@@ -941,18 +891,14 @@ mod tests {
     }
 
     #[test]
-    fn a_guided_lattice_has_an_edge_along_each_cut() {
+    fn a_guided_lattice_has_a_vertex_at_each_guide() {
         let bounds = Rect::new(0.0, 0.0, 10.0, 10.0);
         let guides = [dvec2(5.1, 5.0), dvec2(3.0, 3.3), dvec2(20.0, 3.0)];
-        let (verts, tris) = guided_lattice(&bounds, 4, 4, &guides, &[]);
+        let (verts, tris) = guided_lattice(&bounds, 4, 4, &guides);
         assert_eq!(verts.len(), 26);
         assert!(!verts.contains(&dvec2(5.0, 5.0)));
+        assert!(guides[..2].iter().all(|guide| verts.contains(guide)));
         assert!(!tris.is_empty());
-        let (verts, tris) = guided_lattice(&bounds, 4, 4, &guides, &[4.0]);
-        assert!(tris.iter().all(|t| {
-            let sides = t.map(|i| verts[i].y - 4.0);
-            sides.iter().all(|&side| side >= 0.0) || sides.iter().all(|&side| side <= 0.0)
-        }));
     }
 
     #[test]

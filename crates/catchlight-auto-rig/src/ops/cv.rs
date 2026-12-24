@@ -791,16 +791,6 @@ pub fn resize_linear<T: Texel>(image: &Grid<T>, (h, w): (usize, usize)) -> Grid<
     if image.is_empty() || image.shape() == (h, w) {
         return image.clone();
     }
-    if image.shape() == (2 * h, 2 * w) {
-        return Grid::from_fn(h, w, |y, x| {
-            let (y, x) = (2 * y, 2 * x);
-            image[(y, x)]
-                .add(image[(y, x + 1)])
-                .add(image[(y + 1, x)])
-                .add(image[(y + 1, x + 1)])
-                .scale(0.25)
-        });
-    }
     let weights = |t: f64| [1.0 - t, t];
     let x = Taps::new(image.w(), w, weights);
     resample(image, &x, &Taps::new(image.h(), h, weights))
