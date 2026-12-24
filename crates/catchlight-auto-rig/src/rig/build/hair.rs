@@ -260,10 +260,7 @@ impl<'a> Builder<'a> {
     /// and the hair that hangs from it.
     pub(super) fn head_roll(&self) -> impl Fn(DVec2, f64) -> DVec2 + Send + Sync + 'a + use<'a> {
         let (tuning, chin) = (self.tuning, self.rig.chin());
-        let pivot = self
-            .rig
-            .neck_bend()
-            .map_or(chin, |(top, root)| dvec2(chin.x, f64::midpoint(top, root)));
+        let (pivot, _) = self.rig.neck_bend();
         let reach = self.roll_reach();
         let hold = tuning.hair_roll_hold / 100.0;
         move |p, share| {

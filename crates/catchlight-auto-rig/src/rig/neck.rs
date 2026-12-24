@@ -67,20 +67,23 @@ impl Rig {
         f64::midpoint(meets[0], meets[1]).min(chin_y)
     }
 
-    /// The rows between which the neck bends as the head tilts. The collar
-    /// stays vertical while the upper vertebrae carry the skull, so the head
-    /// turns about the middle of that bend.
-    pub(super) fn neck_bend(&self) -> Option<(f64, f64)> {
-        self.stack.get("neck")?;
-        let chin = self.chin().y;
+    /// What the head tilts about, and the row from which the neck bends up to
+    /// there. That is where the neck goes under the jaw: tilted about anything
+    /// lower, the head would slide off the neck and bare its upper corner.
+    pub(super) fn neck_bend(&self) -> (DVec2, f64) {
+        let chin = self.chin();
+        if self.stack.get("neck").is_none() {
+            return (chin, chin.y);
+        }
         let reach = 0.12 * self.anchors.face.h();
-        let top = self.neck_jaw(chin) - reach;
-        Some((top, self.neck_join(chin).clamp(top + 1.0, chin + reach)))
+        let top = self.neck_jaw(chin.y) - reach;
+        let root = self.neck_join(chin.y).clamp(top + 1.0, chin.y + reach);
+        (dvec2(chin.x, top), root)
     }
 
     /// What a tilt of the head does to the neck, and what a turn and nod do.
     pub(super) fn neck_motion(&self) -> Option<[Deform<'_>; 2]> {
-        let bend = self.neck_bend()?;
+        self.stack.get("neck")?;
         let chin = self.chin().y;
         let (jaw, collar) = (self.neck_jaw(chin), self.neck_join(chin));
         let throat = self.neck_span(jaw, collar);
@@ -89,42 +92,18 @@ impl Rig {
             (Some(neck), None) => neck.y1.min(collar + 0.06 * self.anchors.face.h()),
             _ => collar,
         };
-        Some([
-            self.neck_roll(bend, throat),
-            self.neck_follow(throat, jaw, root),
-        ])
+        Some([self.neck_roll(), self.neck_follow(throat, jaw, root)])
     }
 
-    fn neck_roll<'a>(
-        &self,
-        (top, root): (f64, f64),
-        Throat { radius, middle }: Throat,
-    ) -> Deform<'a> {
-        let pivot = self.chin();
-        let height = self.anchors.face.h();
+    fn neck_roll<'a>(&self) -> Deform<'a> {
+        let (pivot, root) = self.neck_bend();
         let degrees = self.tuning.roll_degrees;
         Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
-            let angle = v[0] / 30.0 * degrees.to_radians();
-            let share = ((root - p.y) / (root - top)).clamp(0.0, 1.0);
-            // Integrate a linearly growing tilt along the centre line.
-            // Above the bend this agrees with the rigid head rotation.
-            let arm = if p.y < top {
-                f64::midpoint(root, top) - p.y
-            } else {
-                0.5 * share * (root - p.y)
-            };
-            let axis = dvec2(pivot.x, p.y) + arm * dvec2(-angle.sin(), 1.0 - angle.cos());
-            let rise = (pivot.y - p.y) / height;
-            // Keep the outside of the bend from following the axis
-            // inwards under the ear. The inside is already opening.
-            let lateral = p.x - pivot.x;
-            let outer = ((p.x - middle) * angle.signum()).clamp(0.0, radius);
-            let flare = 0.19
-                * smoothstep((rise + 0.04) / 0.38)
-                * smoothstep((0.46 - rise) / 0.20)
-                * (v[0] / 30.0).abs();
-            let width = lateral + outer * flare * angle.signum();
-            axis + DVec2::from_angle(-angle * share) * width
+            let share = ((root - p.y) / (root - pivot.y)).clamp(0.0, 1.0);
+            let angle = share * v[0] / 30.0 * degrees.to_radians();
+            // Each row turns about its own middle and stays over the collar.
+            let middle = dvec2(pivot.x, p.y.max(pivot.y));
+            middle + DVec2::from_angle(-angle).rotate(p - middle)
         })
     }
 
@@ -489,7 +468,7 @@ mod tests {
     use super::*;
     use crate::grid::Rgba8;
     use crate::rig::build::document;
-    use crate::rig::build::tests::{character, solid};
+    use crate::rig::build::tests::{Posed, character, solid};
     use crate::rig::fields;
     use crate::rig::frame::tests::portrait;
     use crate::rig::layers::Stack;
@@ -587,7 +566,7 @@ mod tests {
                 }
                 if axis == &roll {
                     assert!(d[0].y * d[2].y < 0.0);
-                    assert!(d[1].x * degrees.signum() < -0.1);
+                    assert!(d[1].length() < 0.2, "{degrees} {d:?}");
                 } else {
                     assert!(
                         d[0].length() < 2.0 && d[2].length() < 2.0,
@@ -719,24 +698,44 @@ mod tests {
     }
 
     #[test]
+    fn a_tilt_keeps_the_top_of_a_wide_neck_where_the_face_hides_it() {
+        let mut stack = character();
+        let index = stack.position("neck").unwrap();
+        stack.layers[index] = solid("neck", [115.0, 110.0, 70.0, 80.0]);
+        let posed = Posed::of(&Rig::new(&stack, None).unwrap());
+        for tilt in [-30.0, 30.0] {
+            let pose = [("head_roll", tilt)];
+            for x in [116.0, 184.0] {
+                for y in [112.0, 121.0, 130.0, 139.0] {
+                    let at = dvec2(x, y);
+                    let to = posed.place(&pose, "neck", at);
+                    let behind = posed.under(&pose, "face", to).unwrap();
+                    assert!(behind.distance(at) < 1.0, "{tilt} {at} {behind}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn above_its_bend_the_neck_tilts_with_the_head() {
         let rig = Rig::new(&character(), None).unwrap();
         let [tilt, _] = rig.neck_motion().unwrap();
-        let (top, root) = rig.neck_bend().unwrap();
+        let (pivot, root) = rig.neck_bend();
         let chin = rig.chin();
+        assert!(pivot.y < rig.neck_jaw(chin.y) && chin.y < root);
         let at = [
-            dvec2(chin.x - 5.0, top - 2.0),
-            dvec2(chin.x, top - 9.0),
+            pivot + dvec2(-5.0, -2.0),
+            pivot - dvec2(0.0, 9.0),
             dvec2(chin.x + 5.0, root),
         ];
-        let pivot = dvec2(chin.x, f64::midpoint(top, root));
         assert_eq!((tilt.field)(&at, &[0.0]), at);
         for roll in [-30.0, 30.0] {
             let degrees = rig.tuning.roll_degrees * roll / 30.0;
             let head = |p| fields::head_roll(p, pivot, chin.y, 30.0, degrees, 0.0);
             let posed = (tilt.field)(&at, &[roll]);
-            assert!(posed[1].distance(head(at[1])) < 0.2, "{posed:?}");
-            assert!(posed[0].distance(head(at[0])) < 1.2, "{posed:?}");
+            for i in 0..2 {
+                assert!(posed[i].distance(head(at[i])) < 1e-9, "{posed:?}");
+            }
             assert!(posed[2].distance(at[2]) < 1e-9, "{posed:?}");
         }
     }

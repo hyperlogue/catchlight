@@ -489,6 +489,12 @@ pub mod tests {
             let (tris, rest) = self.shape(part, &[]);
             bind(&rest, &tris, &[at]).evaluate(&self.shape(part, pose).1)[0].unwrap()
         }
+
+        /// Which place of a part `pose` takes `to`, if it covers that.
+        pub fn under(&self, pose: &[(&str, f64)], part: &str, to: DVec2) -> Option<DVec2> {
+            let (tris, posed) = self.shape(part, pose);
+            bind(&posed, &tris, &[to]).evaluate(&self.shape(part, &[]).1)[0]
+        }
     }
 
     impl Rig {
