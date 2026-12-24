@@ -471,24 +471,68 @@ pub(super) fn painted_grid(layer: &Layer, cells: usize) -> PartMesh {
     PartMesh::used(&verts, &uvs, tris)
 }
 
+/// Cuts triangles off at the edge of a frame. Where one leaves it, the next
+/// gets the same new vertex.
+struct Trim {
+    frame: Rect,
+    verts: Vec<DVec2>,
+    made: BTreeMap<(usize, usize, usize), usize>,
+}
+
+impl Trim {
+    /// The corners of what lies within the frame.
+    fn within(&mut self, tri: Triangle) -> Vec<usize> {
+        let Rect { x0, y0, x1, y1 } = self.frame;
+        let mut around = tri.to_vec();
+        for (side, (axis, edge, inward)) in
+            [(0, x0, 1.0), (0, x1, -1.0), (1, y0, 1.0), (1, y1, -1.0)]
+                .into_iter()
+                .enumerate()
+        {
+            let old = std::mem::take(&mut around);
+            for (at, &i) in old.iter().enumerate() {
+                let j = old[(at + 1) % old.len()];
+                let [a, b] = [i, j].map(|i| self.verts[i]);
+                let [here, there] = [a, b].map(|p| inward * (p[axis] - edge));
+                if here >= 0.0 {
+                    around.push(i);
+                }
+                if here * there < 0.0 {
+                    let new = self.made.entry((i.min(j), i.max(j), side));
+                    around.push(*new.or_insert_with(|| {
+                        let mut p = a.lerp(b, here / (here - there));
+                        p[axis] = edge;
+                        self.verts.push(p);
+                        self.verts.len() - 1
+                    }));
+                }
+            }
+        }
+        around
+    }
+}
+
 /// `layer` on a mesh that reaches past it, as far as it is painted.
 pub(super) fn draped(layer: &Layer, verts: &[DVec2], tris: &[Triangle]) -> PartMesh {
     let [x, y, w, h] = layer.place;
-    let (corner, size) = (dvec2(x, y), dvec2(w, h));
-    let uvs: Vec<_> = verts
-        .iter()
-        .map(|&p| ((p - corner) / size).clamp(DVec2::ZERO, DVec2::ONE))
-        .collect();
-    let held: Vec<_> = uvs.iter().map(|&uv| corner + uv * size).collect();
-    let texels = layer.size();
-    let area = |t: &Triangle, of: &[DVec2]| (of[t[1]] - of[t[0]]).perp_dot(of[t[2]] - of[t[0]]);
-    let painted = |t: &&Triangle| {
-        // Drawn in to the edge of the layer, a triangle can collapse and a
-        // thin one turn over.
-        if area(t, &held) * area(t, verts).signum() < 1e-6 {
+    let mut trim = Trim {
+        frame: Rect::new(x, y, x + w, y + h),
+        verts: verts.to_vec(),
+        made: BTreeMap::new(),
+    };
+    let mut held: Vec<Triangle> = Vec::new();
+    for &tri in tris {
+        let around = trim.within(tri);
+        held.extend(around.windows(2).skip(1).map(|w| [around[0], w[0], w[1]]));
+    }
+    let verts = trim.verts;
+    let uvs: Vec<_> = verts.iter().map(|&p| layer.uv(p)).collect();
+    let painted = |t: &Triangle| {
+        let [a, b, c] = t.map(|i| verts[i]);
+        if (b - a).perp_dot(c - a).abs() < 1e-6 {
             return false;
         }
-        let at = Rect::of(&t.map(|i| uvs[i] * texels));
+        let at = Rect::of(&t.map(|i| uvs[i] * layer.size()));
         let cells = |low: f64, high: f64, n: usize| {
             (low.floor() as usize).saturating_sub(1)..(high.ceil() as usize + 1).min(n)
         };
@@ -496,11 +540,11 @@ pub(super) fn draped(layer: &Layer, verts: &[DVec2], tris: &[Triangle]) -> PartM
         cells(at.y0, at.y1, layer.alpha.h())
             .any(|y| layer.alpha.row(y)[across.clone()].iter().any(|&a| a != 0.0))
     };
-    let tris: Vec<_> = tris.iter().filter(painted).copied().collect();
-    if tris.is_empty() {
+    held.retain(painted);
+    if held.is_empty() {
         return rectangle(layer);
     }
-    PartMesh::used(&held, &uvs, tris)
+    PartMesh::used(&verts, &uvs, held)
 }
 
 #[must_use]
@@ -847,6 +891,30 @@ mod tests {
                 p + dvec2(0.0, 0.04 * (p.x - 20.0).powi(2))
             });
             assert!((b - a).perp_dot(c - a) > 0.0);
+        }
+    }
+
+    #[test]
+    fn a_mesh_that_reaches_past_its_layer_is_cut_off_at_the_edge() {
+        let layer = Layer::new(
+            "face",
+            [10.0, 20.0, 40.0, 30.0],
+            Rgba8::new(30, 40, [200; 4]),
+        );
+        // Its lines run aslant to all four edges.
+        let vert = |i: usize| {
+            let at = dvec2((i % 9) as f64, (i / 9) as f64);
+            dvec2(-4.0, 6.0) + dvec2(7.3 * at.x + 0.9 * at.y, 7.1 * at.y - 0.8 * at.x)
+        };
+        let verts: Vec<_> = (0..81).map(vert).collect();
+        let cells = (0..8).flat_map(|y| (0..8).map(move |x| 9 * y + x));
+        let tris = cells.flat_map(|i| [[i, i + 1, i + 10], [i, i + 10, i + 9]]);
+        let mesh = draped(&layer, &verts, &tris.collect::<Vec<_>>());
+        assert!(covers(&layer, &mesh));
+        // Nothing of it lies double.
+        assert!((area(&mesh) - 1200.0).abs() < 1e-6, "{}", area(&mesh));
+        for (vert, uv) in mesh.verts.iter().zip(&mesh.uvs) {
+            assert!((layer.uv(*vert) - *uv).length() < 1e-9);
         }
     }
 
