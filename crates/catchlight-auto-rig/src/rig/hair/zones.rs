@@ -52,11 +52,9 @@ pub struct Zones {
     pub votes: Grid<f64>,
     /// Hair of a lock over the head that clothes still cover.
     pub under: Mask,
-    /// Hair cut along the skin, that where no ear is drawn, and that along a
-    /// cheek or the jaw.
+    /// Hair cut along the skin, and that where no ear is drawn.
     along: Mask,
     cut: Mask,
-    pub cheek: Mask,
     /// Hair that lies on skin, and how far down it does on each side.
     on_skin: Mask,
     low: [f64; 2],
@@ -73,7 +71,6 @@ impl Zones {
             under: Mask::new(h, w, false),
             along: Mask::new(h, w, false),
             cut: Mask::new(h, w, false),
-            cheek: Mask::new(h, w, false),
             on_skin: Mask::new(h, w, false),
             low: [f64::NEG_INFINITY; 2],
             tapered: Mask::new(h, w, false),
@@ -171,10 +168,8 @@ impl Zones {
         let around = Around::read(sheet, strokes, places, cover);
         let beside = around.beside();
         let along = beside.zip(&around.to_skin, |&on, &far| on && far <= NEAR);
-        let cheek = far_from(&around.skin.and_not(&around.ears).and_not(&around.hair));
         let unread = Self {
             cut: around.mask(|at| along[at] && around.no_ear[around.side(at)]),
-            cheek: along.zip(&cheek, |&on, &far| on && far <= NEAR),
             along,
             ..Self::all_over(&around.solid)
         };

@@ -16,18 +16,18 @@ use glam::{DVec2, dvec2};
 pub(super) use turn::turn_axes;
 
 use self::masks::masks;
-use self::turn::played;
+use self::turn::Travel;
 use super::body::{Body, Lean, Role};
 use super::cloth::{self, Cloth};
 use super::expression_guides::{Contour, ExpressionGuides};
-use super::fields::{self, Override, Tuning};
+use super::fields::{Override, Tuning};
 use super::frame::Anchors;
 use super::hair::{Cutting, Hair, Strand};
-use super::head_track::Track;
-use super::layers::{Layer, Stack};
+use super::layers::{HairPiece, Layer, Stack};
 use super::mouth::Mouth;
 use super::parts::{Detail, PartMesh, mesh, painted_grid};
 use super::posture::{self, Posture};
+use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Model, Node, Param, Part, flatten};
 use super::{arm_front, compact, expression_art, limbs, mouth_draw};
 use crate::clm::{self, NodeKind};
@@ -54,18 +54,12 @@ pub struct Rig {
     pub(crate) mouth: Option<Mouth>,
     closed_eyes: BTreeMap<&'static str, Contour>,
     pub(super) tuning: Tuning,
-    pub(super) track: Option<Track>,
-    travel: DVec2,
-    pub(super) neck_lean_override: bool,
-    pub(crate) cast: crate::headgraph::shadow::Cast,
+    pub(super) skull: Skull,
+    travel: Travel,
     pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
     pub(crate) hair_sway: BTreeMap<String, super::hair_sway::Map>,
     pub(crate) strands: Vec<Strand>,
     touch: Option<Arc<super::hair::Touch>>,
-    contact: super::hair::Contact,
-    /// The row below which the back hair lies against the body, in the
-    /// head's frame.
-    pub(crate) hair_rest: Option<f64>,
     arms: arm_front::Split,
     posture: Option<Posture>,
     pub(crate) cloth: Cloth,
@@ -142,7 +136,10 @@ impl Rig {
         let stack = super::collar::with_facing(stack, chin.x);
         tuning.apply(given.tuning);
         let roll = anchors.roll;
-        let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
+        let face = stack.get("face").or_else(|| stack.get("head"));
+        let face = face.ok_or_else(|| RigError::Rig("the rig needs a face layer".to_owned()))?;
+        let skull = Skull::of(face, &anchors);
+        let travel = Travel::of(anchors.facing, &tuning);
         let stack = super::legs::underpaint(super::legs::parted(stack));
         let posture = given
             .body_parts
@@ -162,14 +159,11 @@ impl Rig {
                 body.arms.get(side).and_then(|arm| arm.seam.as_ref())
             })
         };
-        let hair_rest = super::hair_backing::lies_below(&stack, &anchors);
         let mut stack = stack;
-        let hair = Hair::read(&stack, &anchors, given.hair_strands);
-        let contact = hair.contact();
         let Cutting { strands, touch } = if given.left_out.has(Step::HairStrands) {
             Cutting::default()
         } else {
-            hair.cut(&mut stack, &anchors)
+            Hair::read(&stack, &anchors, given.hair_strands).cut(&mut stack, &anchors)
         };
         if let Some(posture) = &posture {
             posture.cut(&mut stack);
@@ -194,20 +188,13 @@ impl Rig {
                 .flatten()
                 .map(|(&side, eye)| (side, eye.samples))
                 .collect(),
-            hair_rest,
             strands,
             touch,
-            contact,
             stack,
             anchors,
             tuning,
-            track: None,
+            skull,
             travel,
-            neck_lean_override: given
-                .tuning
-                .iter()
-                .any(|v| v.key() == "neck_follow_degrees"),
-            cast: crate::headgraph::shadow::Cast::default(),
             hair_depth: BTreeMap::new(),
             hair_sway: BTreeMap::new(),
             arms,
@@ -215,14 +202,6 @@ impl Rig {
             cloth,
             clothing: Clothing::new(),
         })
-    }
-
-    /// The rig with the face's parts following `track` as the head turns
-    /// and nods.
-    #[must_use]
-    pub(crate) fn with_track(mut self, track: Option<Track>) -> Self {
-        self.track = track;
-        self
     }
 
     pub(super) fn chin(&self) -> DVec2 {
@@ -305,16 +284,10 @@ impl<'a> Builder<'a> {
         children.extend(features.into_iter().map(Node::from));
         let headwear = self.take(Detail::Hair, &["headwear"]);
         if !headwear.is_empty() {
-            let turned = self.turned(|rig, p, yaw, pitch| {
-                let (a, t) = (&rig.anchors, &rig.tuning);
-                let hair = fields::hair(a, p, yaw, pitch, true, t);
-                hair + (fields::face(a, p, yaw, pitch, t) - hair) * t.headwear_follow
-            });
             let turn = |mut part: Part<'a>| {
-                let map = self.rig.hair_depth.get(&part.layer.name);
-                part.deforms.push(
-                    map.map_or_else(|| turned.clone(), |map| self.at_depth(map, turned.clone())),
-                );
+                let depth = self.rig.hair_depth.get(&part.layer.name);
+                part.deforms
+                    .push(self.hair_turn(HairPiece::Front, |_| 0.0, depth, None));
                 part.into()
             };
             let group = Group::new(
@@ -325,15 +298,6 @@ impl<'a> Builder<'a> {
             );
             children.push(group.into());
         }
-        let placed = self.turned(|rig, p, yaw, pitch| {
-            fields::head_placement(&rig.anchors, p, yaw, pitch, &rig.tuning)
-                + rig.seat(p, yaw, pitch)
-        });
-        let chin = self.rig.chin();
-        let mut head = Group::new("Head", [placed], (4, 5), children);
-        if self.rig.track.is_none() {
-            head.guide_rows.push(chin.y);
-        }
         let roll = self.head_roll();
         let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
             roll(p, v[0] / 30.0)
@@ -341,8 +305,8 @@ impl<'a> Builder<'a> {
         // No mesh cell above the jaw should interpolate the hanging
         // hair's resistance to rotation into the face.
         Ok(Group {
-            guide_rows: vec![chin.y],
-            ..Group::new("Head Roll", [tilted], (6, 10), vec![head.into()])
+            guide_rows: vec![self.rig.chin().y],
+            ..Group::new("Head", [tilted], (6, 10), children)
         })
     }
 }
@@ -490,8 +454,7 @@ pub mod tests {
                 tuning,
                 ..Given::default()
             };
-            let measured = fields::single_image_tuning(&anchors);
-            Self::measured(stack, anchors, measured, &given)
+            Self::measured(stack, anchors, Tuning::default(), &given)
         }
     }
 

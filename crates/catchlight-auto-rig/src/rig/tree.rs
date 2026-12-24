@@ -226,6 +226,9 @@ pub struct Group<'a> {
     pub name: String,
     pub deforms: Vec<Deform<'a>>,
     pub cells: (usize, usize),
+    /// Vertices and triangles to use instead of cells. They reach past
+    /// everything the group holds.
+    pub mesh: Option<(Vec<DVec2>, Vec<Triangle>)>,
     pub children: Vec<Node<'a>>,
     pub guide_points: Option<Vec<DVec2>>,
     pub guide_rows: Vec<f64>,
@@ -247,6 +250,7 @@ impl<'a> Group<'a> {
             name: name.into(),
             deforms: deforms.into(),
             cells,
+            mesh: None,
             children,
             guide_points: None,
             guide_rows: Vec::new(),
@@ -378,6 +382,7 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
         .pad(PAD, PAD_LEAST);
     let (cols, rows) = group.cells;
     let (verts, tris) = match &group.guide_points {
+        _ if group.mesh.is_some() => group.mesh.clone().unwrap_or_default(),
         None if group.cells == Group::TRIANGLE => {
             let top = dvec2(frame.cx(), frame.y0 - frame.h());
             let right = dvec2(frame.cx() + frame.w(), frame.y1);

@@ -28,7 +28,6 @@ tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.12.0"
-multiversion = "0.8.1"
 base64 = { workspace = true, optional = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
 

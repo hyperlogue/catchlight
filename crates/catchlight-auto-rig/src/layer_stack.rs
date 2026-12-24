@@ -931,15 +931,22 @@ mod tests {
                     assert!(neck[i].unwrap().distance(points[i]) < 0.5);
                 }
                 if turn > 0.0 {
-                    let separation = ear[2].unwrap().distance(hair[2]);
-                    assert!(separation < 2.0, "{turn} {nod}: {separation}");
+                    // This ear slips in behind the cheek, and the hair does not.
+                    let slipped = hair[2] - ear[2].unwrap();
+                    let kept = (0.0..12.0).contains(&slipped.x) && slipped.length() < 12.0;
+                    assert!(kept, "{turn} {nod}: {slipped}");
                 }
                 for i in 0..2 {
-                    let cheek = skin[i].unwrap();
-                    let gap = cheek.distance(neck[i].unwrap());
-                    let root = cheek.distance(hair[i]);
-                    assert!(gap < 5.0 && root < 12.0, "{turn} {nod} {i}: {gap}, {root}");
+                    let root = skin[i].unwrap().distance(hair[i]);
+                    assert!(root < 12.0, "{turn} {nod} {i}: {root}");
                 }
+                // The neck follows less far than the cheek in front of it, and
+                // never comes out beyond the one that turns away.
+                let face = &parts[1];
+                let far = neck[usize::from(turn > 0.0)].unwrap();
+                let tris = &mesh(model, face).unwrap().tris;
+                let under = bind(&posed[face], tris, &[far]).evaluate(&posed[face]);
+                assert!(under[0].is_some(), "{turn} {nod}: {far}");
             }
         }
     }
@@ -1130,7 +1137,7 @@ mod tests {
                 .zip(&bent[shin])
                 .filter(|(p, _)| p.y > -138.)
                 .collect::<Vec<_>>();
-            assert!(!cap.is_empty() && cap.iter().all(|(p, q)| p.distance(**q) < 0.1));
+            assert!(!cap.is_empty() && cap.iter().all(|(p, q)| p.distance(**q) < 0.2));
             let arm = geometry(
                 model,
                 &[

@@ -145,7 +145,7 @@ impl<'a> Builder<'a> {
                 sorted.arms.insert(side, arm);
             }
         }
-        let necks = [rig.neck_roll(), rig.neck_follow()];
+        let neck = rig.neck_motion();
         let [_, lean] = self.tilts(Role::Torso);
         for mut part in parts {
             let mut name = part.layer.name.as_str();
@@ -159,14 +159,13 @@ impl<'a> Builder<'a> {
                     .extend(piece.swing.deforms(tilts, Some(&share)));
                 name = source;
             }
-            if part.layer.tag == "neck" {
+            if let Some(motion) = neck.as_ref().filter(|_| part.layer.tag == "neck") {
                 neck::apply_head_motion(
                     &mut part,
                     self.stack.get("face"),
                     rig.chin(),
                     self.a.face.h(),
-                    rig.track.is_some(),
-                    necks.clone(),
+                    motion.clone(),
                 );
             }
             let painted_apart = !sorted.limbs.is_empty();

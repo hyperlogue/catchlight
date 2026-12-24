@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use crate::error::{Result, RigError};
 use crate::eyesheet::{self, Frame, Marks};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Window};
-use crate::headgraph;
 use crate::image_edit::{ImageEditor, Reply};
 use crate::images;
 use crate::layers::MAX_SIDE;
@@ -99,7 +98,6 @@ pub fn decode<T>(
 pub enum Drawing {
     MouthSheet,
     ClosedEyes,
-    HeadGraph,
 }
 
 impl Drawing {
@@ -109,7 +107,6 @@ impl Drawing {
         match self {
             Self::MouthSheet => mouthsheet::PROMPT,
             Self::ClosedEyes => eyesheet::PROMPT,
-            Self::HeadGraph => headgraph::PROMPT,
         }
     }
 }
@@ -160,11 +157,6 @@ pub fn request(
                 size: sent.size,
             })
         }
-        Drawing::HeadGraph => Some(ArtRequest {
-            picture: headgraph::frame(reference, anchors)?.picture,
-            prompt: headgraph::PROMPT,
-            size: headgraph::SIZE,
-        }),
         _ => None,
     })
 }

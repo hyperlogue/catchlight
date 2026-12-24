@@ -1,26 +1,22 @@
 //! The skin of the face and what lies on it, the ears, and the shadow of the
 //! jaw.
 
-use std::sync::Arc;
-
 use glam::{DVec2, dvec2};
 
 use super::eyes::cheek_raise;
-use super::turn::{PITCH_KEYS, YAW_KEYS, turn_axes};
+use super::turn::PITCH_KEYS;
 use super::{Builder, ENDS, HEAD_PITCH, HEAD_YAW, Rig, UNIT, nodes};
 use crate::error::Result;
 use crate::ops::math::smoothstep;
 use crate::rig::expr::mouth_expression_strength;
-use crate::rig::fields::{self, Feature};
-use crate::rig::head_track::Follow;
-use crate::rig::jaw_shadow::{self, Jaw};
+use crate::rig::jaw_shadow::{self, light};
 use crate::rig::layers::{
     FACE_COVER, FACE_LINE, FACE_OUT, HEADBACK, Layer, REST_BLUSH, Rect, rest_blush,
 };
 use crate::rig::mouth;
 use crate::rig::mouth_art::is_mouth;
-use crate::rig::neck::NECK_RESPONSE;
 use crate::rig::parts::{Detail, PartMesh, lattice};
+use crate::rig::skull::On;
 use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
 
 const FACE_BLUSH: Param = Param::new("blush", 0.0, 1.0, REST_BLUSH);
@@ -36,7 +32,7 @@ const FEATURE_TAGS: [&str; 8] = [
 fn cheek_fade(right: bool, degrees: f64) -> Fade<'static> {
     let direction = if right { 1.0 } else { -1.0 };
     let width = 3.0;
-    let key = (HEAD_YAW.max * width / degrees.abs()).clamp(1.0, 15.0);
+    let key = (HEAD_YAW.max * width / degrees).clamp(1.0, 15.0);
     let axis = [Axis::new(&HEAD_YAW, [-30.0, -key, 0.0, key, 30.0])];
     Fade::new(axis, move |v| {
         let angle = direction * degrees * v[0] / HEAD_YAW.max;
@@ -82,7 +78,7 @@ impl<'a> Builder<'a> {
             Some(mouth) => vec![mouth.rig(members).into()],
             None => nodes(members),
         };
-        Some(self.feature_group(Feature::Mouth, "Mouth", (4, 3), children))
+        Some(self.feature_group(On::Feature, "Mouth", (4, 3), children))
     }
 
     pub(super) fn features(&mut self, skin: &mut [Node<'a>]) -> Result<Vec<Group<'a>>> {
@@ -96,25 +92,23 @@ impl<'a> Builder<'a> {
         out.extend(self.mouth());
         if self.a.nose.is_some() {
             let nose = nodes(self.take(Detail::Skin, &["nose"]));
-            out.push(self.feature_group(Feature::Nose, "Nose", (3, 4), nose));
+            out.push(self.feature_group(On::Nose, "Nose", (3, 4), nose));
         }
         let glasses = nodes(self.take(Detail::Feature, &["eyewear"]));
         if !glasses.is_empty() {
-            out.push(self.feature_group(Feature::Eye, "Eyewear", (6, 3), glasses));
+            out.push(self.feature_group(On::Glasses, "Eyewear", (6, 3), glasses));
         }
         let faint = self.take_where(Detail::Feature, |layer| {
             FEATURE_TAGS.iter().any(|tag| layer.tag.starts_with(tag))
         });
         for part in faint {
-            let kinds = [
-                ("eyebrow", Feature::Brow),
-                ("mouth", Feature::Mouth),
-                ("nose", Feature::Nose),
-            ];
-            let kind = kinds.iter().find(|k| part.layer.tag.starts_with(k.0));
-            let kind = kind.map_or(Feature::Eye, |k| k.1);
+            let on = match &*part.layer.tag {
+                tag if tag.starts_with("eyebrow") => On::Brow,
+                "nose" => On::Nose,
+                _ => On::Feature,
+            };
             let name = format!("Faint {}", part.layer.name);
-            out.push(self.feature_group(kind, name, (3, 3), vec![part.into()]));
+            out.push(self.feature_group(on, name, (3, 3), vec![part.into()]));
         }
         Ok(out)
     }
@@ -124,13 +118,8 @@ impl<'a> Builder<'a> {
         for (side, ear) in &self.a.ears {
             let members = self.take_side(Detail::Skin, &["ears", "earwear"], side);
             let name = format!("Ear {}", side.to_uppercase());
-            let rig = self.rig;
-            let turned = Deform::aligned(self.a.roll, turn_axes(), move |points, v| {
-                let (yaw, pitch) = rig.angles(v);
-                let frame = rig.turned_ear(ear, yaw, pitch);
-                points.iter().map(|&p| frame.transform_point2(p)).collect()
-            });
-            out.push(Group::new(name, [turned], (3, 3), nodes(members)));
+            let turned = self.turned(move |rig, look| rig.skull.ear(ear, look));
+            out.push(Group::new(name, [turned], Group::TRIANGLE, nodes(members)));
         }
         out
     }
@@ -140,27 +129,17 @@ impl<'a> Builder<'a> {
         if !layer.masks.iter().any(|name| name == "neck") || self.stack.get("neck").is_none() {
             return None;
         }
-        let jaw = Jaw::measure(self.stack.get("face")?, self.a)?;
-        let jaw = Arc::new(jaw);
         let rig = self.rig;
-        let light = rig.cast;
-        let cast_at = move |pitch| light.at(NECK_RESPONSE * pitch);
+        let light_at = move |look| light(rig.nodded(look));
         let opening = rig.mouth.as_ref().map(|mouth| {
-            let jaw = Arc::clone(&jaw);
+            let (jaw, roll) = (rig.skull.jaw_over(), self.a.roll);
             let distance = JAW_DROP * mouth.hole.height();
-            self.aligned([Axis::new(&mouth::OPEN, UNIT)], move |p, v| {
-                let caster = dvec2(p.x, jaw.height(p.x));
-                dvec2(p.x, p.y + v[0] * rig.jaw_drop(caster, distance))
+            Deform::each([Axis::new(&mouth::OPEN, UNIT)], move |p, v| {
+                let drop = v[0] * rig.jaw_drop(roll.to_aligned(jaw(p)), distance);
+                roll.to_canvas(roll.to_aligned(p) + dvec2(0.0, drop))
             })
         });
-        let moved = Deform::aligned(self.a.roll, turn_axes(), move |points, v| {
-            let (yaw, pitch) = rig.angles(v);
-            if yaw == 0.0 && pitch == 0.0 {
-                return points.to_vec();
-            }
-            let follow = |p| p + rig.shell(p, yaw, pitch);
-            jaw.project(points, follow, cast_at(pitch).depth)
-        });
+        let moved = self.turned(move |rig, look| rig.skull.cast(look, light_at(look).length));
         // In a straight neck column the projection is affine in height.
         // Keep enough columns to carry the tip of a sharply inked jaw.
         let [x, y, w, h] = layer.place;
@@ -176,7 +155,7 @@ impl<'a> Builder<'a> {
                     (_, true) => down,
                     _ => 1.0,
                 };
-                shown * cast_at(rig.angles(&[0.0, v[0]]).1).opacity
+                shown * light_at(rig.look(&[0.0, v[0]])).opacity
             })
         };
         let chest = self.stack.get(jaw_shadow::CHEST).map(|copy| {
@@ -191,29 +170,13 @@ impl<'a> Builder<'a> {
         let yields = chest
             .as_ref()
             .is_some_and(|chest| chest.layer.masks.iter().any(|mask| mask == "neck"));
-        if yields || cast_at(1.0).opacity < 0.999 || cast_at(-1.0).opacity < 0.999 {
-            part.fades.push(fade(yields, false));
-        }
+        part.fades.push(fade(yields, false));
         Some(Group::new(
             "Jaw Shadow",
             [moved],
             (40, 6),
             nodes(std::iter::once(part).chain(chest).collect()),
         ))
-    }
-
-    // Fit both sides of the skull in their shared rest frame. Fade the
-    // compression to zero slope before reaching any of the facial features.
-    fn fit_forehead(&self, part: &mut Part<'_>) {
-        let Some(track) = &self.rig.track else { return };
-        let a = self.a;
-        for p in &mut part.mesh.verts {
-            let q = a.roll.to_aligned(*p);
-            let offset = track.forehead.offset(a, q) * self.tuning.head_track;
-            if offset != DVec2::ZERO {
-                *p = a.roll.to_canvas(q + offset);
-            }
-        }
     }
 
     pub(super) fn face(&mut self) -> Group<'a> {
@@ -227,34 +190,20 @@ impl<'a> Builder<'a> {
             if part.layer.tag.contains(FACE_COVER) {
                 let right = part.layer.tag.ends_with('r');
                 let end = if right { HEAD_YAW.max } else { HEAD_YAW.min };
-                let turned = self.rig.angles(&[end, 0.0]).0.abs();
+                let turned = self.rig.look(&[end, 0.0]).yaw - self.a.facing;
                 part.fades
-                    .push(cheek_fade(right, self.tuning.turn_degrees * turned));
+                    .push(cheek_fade(right, turned.to_degrees().abs()));
             }
         }
         let mut members = self.take(Detail::Skin, &FACE_TAGS);
         members.append(&mut lines);
         members.append(&mut blush);
-        for mut mask in self.take(Detail::Skin, &[FACE_OUT]) {
-            // Clip just inside the stroke so the sclera cannot erase its ink.
-            let rig = self.rig;
-            mask.deforms
-                .push(self.aligned([Axis::new(&HEAD_YAW, YAW_KEYS)], move |p, v| {
-                    let (yaw, _) = rig.angles(&[v[0], 0.0]);
-                    p + dvec2(rig.temple(p, yaw) / 3.0, 0.0)
-                }));
-            members.push(mask);
-        }
+        members.extend(self.take(Detail::Skin, &[FACE_OUT]));
         let carried = self.on_skin();
         for part in &mut members {
-            self.fit_forehead(part);
             part.deforms.extend(carried.iter().cloned());
         }
-        let scalp = self.rig.scalp();
-        let turned = self.turned(move |_, p, yaw, pitch| scalp(p, yaw, pitch));
-        // Fine enough that the jaw's line bends as smoothly as the field
-        // moving it.
-        Group::new("Face", [turned], (48, 48), nodes(members))
+        self.skin_group(On::Skin, "Face", members)
     }
 
     fn on_skin(&self) -> Vec<Deform<'a>> {
@@ -287,15 +236,8 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn headback(&mut self) -> Option<Group<'a>> {
-        let mut part = self.part(self.stack.get(HEADBACK)?, Detail::Skin);
-        self.fit_forehead(&mut part);
-        let turned = self.tracked(Follow::Ball, fields::ball);
-        Some(Group::new(
-            "Head Side",
-            [turned],
-            (24, 24),
-            vec![part.into()],
-        ))
+        let part = self.part(self.stack.get(HEADBACK)?, Detail::Skin);
+        Some(self.skin_group(On::HeadSide, "Head Side", vec![part]))
     }
 }
 
@@ -306,7 +248,6 @@ mod tests {
     use catchlight_core::{Model as Loaded, NodeId, ParamId};
 
     use super::*;
-    use crate::grid::Grid;
     use crate::rig::build::document;
     use crate::rig::build::tests::{character, solid};
     use crate::rig::expression_guides::ExpressionGuides;
@@ -384,61 +325,6 @@ mod tests {
                     }
                 }
             }
-        }
-    }
-
-    #[test]
-    fn the_middle_drawing_fits_both_skull_surfaces_without_scaling_the_hair_or_features() {
-        use crate::headgraph::Silhouette;
-        use crate::rig::head_fit::tests::{rest, views};
-        use crate::rig::layers::with_side_face;
-        use crate::rig::material::bind;
-        use crate::rigmeasure::{geometry, mesh};
-
-        let mut stack = character();
-        let fringe = stack.position("front hair").unwrap();
-        stack.layers[fringe].opacity = 0.95;
-        let stack = with_side_face(stack);
-        let fitted = |crop: usize| {
-            let rig = Rig::new(&stack, None).unwrap();
-            let marks = rest(&rig.anchors);
-            let poses = views(&rig.anchors, &marks, &rig.tuning);
-            let mask = Grid::from_fn(200, 300, |y, x| {
-                let u = (x as f64 + 0.5 - 150.) / 45.;
-                let v = ((y + crop) as f64 + 0.5 - 105.) / 55.;
-                u * u + v * v < 1.
-            });
-            let front = Silhouette::new(&mask, DVec2::X, dvec2(0., -(crop as f64)));
-            let mut track = crate::rig::head_track::track(
-                &rig.anchors,
-                &marks,
-                &poses,
-                Some(&front),
-                &rig.tuning,
-            )
-            .unwrap();
-            track.fit_forehead(&rig.anchors, stack.get("face").unwrap(), &front);
-            Loaded::from_clm_file(&document(&rig.with_track(Some(track))).unwrap()).unwrap()
-        };
-        let (whole, clipped) = (fitted(0), fitted(50));
-        let parts = ["face", "headback", "eyebrow-r", "irides-l", "front-hair"]
-            .map(|s| NodeId::new(s).unwrap());
-        let before = geometry(&clipped, &[], &parts).unwrap();
-        let after = geometry(&whole, &[], &parts).unwrap();
-        for part in &parts[..2] {
-            let tip = dvec2(0., 159.);
-            let temple = dvec2(29., 148.);
-            let probe = bind(
-                &before[part],
-                &mesh(&clipped, part).unwrap().tris,
-                &[tip, temple],
-            );
-            let p = probe.evaluate(&after[part]);
-            assert!((p[0].unwrap().y - 150.).abs() < 1.5, "{part} {p:?}");
-            assert!((22.0..27.5).contains(&p[1].unwrap().x), "{part} {p:?}");
-        }
-        for part in &parts[2..] {
-            assert_eq!(before[part], after[part]);
         }
     }
 

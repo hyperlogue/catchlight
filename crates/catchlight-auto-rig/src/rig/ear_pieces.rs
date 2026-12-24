@@ -14,7 +14,7 @@ use crate::ops::filter::grey_closing;
 use crate::ops::label::{Labels, claim, label, runs};
 use crate::ops::math::{median_rgb, smoothstep_f32};
 use crate::ops::mesh::convex_hull;
-use crate::ops::morph::{close, dilate, ellipse, erode, open, square};
+use crate::ops::morph::{close, dilate, ellipse, erode, fill_holes, open, square};
 use crate::ops::pil::fill_convex_polygon;
 use crate::ops::{par, sample};
 
@@ -420,7 +420,8 @@ fn raise(neck: &mut Skin, veil: &Gray, copy: &Mask, ear: &Window, line: usize) {
     neck.set(&beside, |_| [0.0; 4]);
 }
 
-/// Takes stray lines and loose bits off the neck that all but lie hidden.
+/// Takes stray lines and loose bits off the neck that all but lie hidden, and
+/// closes the pinholes an ear left there.
 fn tidy(neck: &mut Skin, hidden: &Gray, line: usize) {
     let on = solid(&neck.paint, 0.02);
     let body = dilate(&open(&on, &ellipse(line), 1), &ellipse(line + 1), 1);
@@ -436,6 +437,15 @@ fn tidy(neck: &mut Skin, hidden: &Gray, line: usize) {
     let lines = stray(&lines, &|bit| areas[bit - 1] < 12 * line * line);
     let bits = stray(&bits, &|bit| bit != main);
     neck.set(&lines.or(&bits), |_| [0.0; 4]);
+
+    let body = solid(&neck.paint, 0.98);
+    let holes = label(&fill_holes(&body).and_not(&body), true);
+    let areas = holes.areas();
+    let holes = holes.mask_where(|hole| areas[hole - 1] < 12 * line * line);
+    let holes = holes.zip(hidden, |&hole, &a| hole && a >= VEILED);
+    let (_, nearest) = sample::nearest(&body.not());
+    let paint = neck.paint.clone();
+    neck.set(&holes, |at| paint[nearest[at]]);
 }
 
 /// Puts the changed cells back, on more texels if need be.

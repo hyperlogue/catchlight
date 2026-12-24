@@ -29,6 +29,9 @@ const ON_EYE: f64 = 0.35;
 /// opening's widths.
 const RIM: f64 = 0.2;
 
+/// How far the colour of drawn lines is from the skin's around them.
+const INK: f32 = 40.0;
+
 pub fn separate(layers: &mut Vec<Layer>) {
     for side in SIDES {
         open(layers, side);
@@ -170,11 +173,16 @@ fn rim(layers: &mut Vec<Layer>, side: &str) {
     });
     let reach = RIM * eye.w() * face.texels_per_unit().x;
     let away = distance(&open.not());
-    let plain_skin = patch.like(|at| away[at] > reach && patch[at][3] == 255);
-    if !plain_skin.any() {
+    let rgb = patch.rgb();
+    let beside = patch.like(|at| away[at] > reach && patch[at][3] == 255);
+    if !beside.any() {
         return;
     }
-    let rgb = patch.rgb();
+    // The outline of the cheek can run right beside the eye.
+    let tone = median_rgb(&rgb.select(&beside));
+    let plain_skin = rgb.zip(&beside, |colour, &beside| {
+        beside && (0..3).all(|c| (colour[c] - tone[c]).abs() < INK)
+    });
     let skin = nc_fill(&rgb, &plain_skin, 0.5 * reach);
     // Above this the upper lid is, which is shaded and never this white.
     let lid = face.to_texel(dvec2(eye.x0, eye.y0 + 0.3 * eye.h())).y - start.y.floor();

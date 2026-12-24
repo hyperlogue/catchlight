@@ -27,6 +27,18 @@ pub fn smoothstep(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// 0 to 1, level at both ends and straight between them.
+#[must_use]
+pub fn ramp(t: f64) -> f64 {
+    const EASE: f64 = 0.2;
+    let end = |t: f64| t * t / (2.0 * EASE * (1.0 - EASE));
+    match t.clamp(0.0, 1.0) {
+        t if t < EASE => end(t),
+        t if t > 1.0 - EASE => 1.0 - end(1.0 - t),
+        t => (t - 0.5 * EASE) / (1.0 - EASE),
+    }
+}
+
 #[must_use]
 pub fn smoothstep_f32(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -303,14 +315,6 @@ pub fn percentiles_f32<const N: usize>(values: &[f32], percents: [f64; N]) -> [f
                 f64::from(a) + step * t
             }
         })
-    })
-}
-
-#[must_use]
-pub fn percentile_inverted_cdf(values: &[f64], percent: f64) -> f64 {
-    sorted(values).map_or(f64::NAN, |sorted| {
-        let at = sorted.len() as f64 * (percent / 100.0) - 1.0;
-        sorted[(at.ceil().max(0.0) as usize).min(sorted.len() - 1)]
     })
 }
 
@@ -779,11 +783,9 @@ mod tests {
             &[
                 percentile(&values, 75.),
                 quantile(&values, 0.1),
-                percentile_inverted_cdf(&values, 75.),
-                percentile_inverted_cdf(&values, 50.),
                 median(&values),
             ],
-            &[6.25, 0.75, 7., 2.5, 3.25],
+            &[6.25, 0.75, 3.25],
         );
         assert!(median(&[]).is_nan() && percentile(&[1., f64::NAN], 5.).is_nan());
         let narrow = values.map(|v| v as f32 * 0.1);

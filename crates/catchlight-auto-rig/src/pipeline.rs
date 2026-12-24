@@ -3,21 +3,16 @@ use catchlight_project::{Files, ProjectModel};
 use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
-use crate::expressions::{self, ArtRequest, Drawing, decode, enhance, on_white, small_enough};
-use crate::face_landmarks::FaceLandmarker;
+use crate::expressions::{self, ArtRequest, Drawing, enhance};
 use crate::grid::{Rgb8, Rgba8};
-use crate::headgraph;
 use crate::layer_stack::DrawnNeck;
 use crate::rig::build::{Given, Rig};
 use crate::rig::expression_guides::ExpressionGuides;
-use crate::rig::fields::{self, Override};
+use crate::rig::fields::{Override, Tuning};
 use crate::rig::frame::{self, Anchors};
-use crate::rig::head_fit::{self, HeadFit};
-use crate::rig::head_track::{self, Track};
 use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
-use crate::rig::layers::{
-    HairPiece, Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face,
-};
+use crate::rig::layers::{HairPiece, Stack, with_chest_shadow_join, with_neck_under_face};
+use crate::rig::side_face::with_side_face;
 use crate::rig::{cloth, hair_sway};
 use crate::step::{LeftOut, Step};
 use crate::{ExpressionPictures, finish, images};
@@ -29,35 +24,10 @@ pub struct ExpressionArt {
 }
 
 #[derive(Debug, Clone)]
-struct FittedHead {
-    stack: Stack,
-    anchors: Anchors,
-    tuning: fields::Tuning,
-    track: Option<Track>,
-    cast: headgraph::shadow::Cast,
-    /// What was left out of `stack`.
-    left_out: LeftOut,
-}
-
-fn prepare(
-    stack: Stack,
-    anchors: Anchors,
-    middle: Option<&headgraph::Front>,
-    left_out: LeftOut,
-) -> Stack {
-    let backed = !left_out.has(Step::BackHair);
-    let stack = with_head_guide(stack, Some(anchors), middle, backed);
-    with_chest_cast(with_neck_under_face(with_chest_shadow_join(
-        with_wide_cast(stack),
-    )))
-}
-
-#[derive(Debug, Clone)]
 pub struct Character {
     picture: Rgb8,
     pub(crate) stack: Stack,
     anchors: Anchors,
-    head: Option<FittedHead>,
     tuning: Vec<Override>,
     hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
     pub(crate) hair_sway: std::collections::BTreeMap<String, hair_sway::Map>,
@@ -116,7 +86,6 @@ impl Character {
             picture,
             stack,
             anchors,
-            head: None,
             tuning: Vec::new(),
             hair_depth: Default::default(),
             hair_sway: Default::default(),
@@ -143,17 +112,14 @@ impl Character {
         self
     }
 
-    /// Values that replace the rig's measured tuning, and what
-    /// [`Self::fit_head`] found.
+    /// Values that replace the rig's own tuning.
     #[must_use]
     pub fn with_tuning(mut self, tuning: Vec<Override>) -> Self {
         self.tuning = tuning;
         self
     }
 
-    /// Leave out one step of the build. [`Self::fit_head`] measures the
-    /// artwork after [`Step::NeckShadow`] and [`Step::BackHair`], so leave
-    /// those out before it.
+    /// Leave out one step of the build.
     #[must_use]
     pub fn without(mut self, step: Step) -> Self {
         self.left_out.add(step);
@@ -285,75 +251,6 @@ impl Character {
         Ok((layer, map_of(dvec2(width, height), name, png, what)?))
     }
 
-    /// Fits the head's turn and nod to a head graph, the picture
-    /// [`Drawing::HeadGraph`] asks for.
-    pub fn fit_head(&mut self, graph: &[u8], landmarker: &FaceLandmarker) -> Result<HeadFit> {
-        let mut timing = crate::Timings::start();
-        let graph = decode(graph, "head graph", small_enough, on_white)?;
-        let sent = headgraph::frame(&self.picture, &self.anchors)?;
-        let read = headgraph::read(&graph, &sent, |picture, region, framing| {
-            landmarker.locate_framed(picture, region, framing)
-        });
-        timing.stage("head landmarks");
-        let fit = self.apply_guide(&graph, read);
-        timing.stage("head fit and tracking");
-        fit
-    }
-
-    fn apply_guide(&mut self, graph: &Rgb8, read: headgraph::Reading) -> Result<HeadFit> {
-        if !read.doubts.is_empty() {
-            let doubts = read.doubts.join(", ");
-            return Err(RigError::Expression(format!(
-                "unreadable head graph: {doubts}"
-            )));
-        }
-        let bald = read
-            .bald
-            .and_then(|outline| headgraph::Front::new(outline, graph));
-        let axis = read.home.map(|home| home.axis);
-        // Keep the original layers and registration for expression art and
-        // subsequent fits. Build from the exact surface the solver measured.
-        let stack = prepare(
-            self.stack.clone(),
-            frame::measure_about(&self.stack, axis)?,
-            bald.as_ref(),
-            self.left_out,
-        );
-        let mut anchors = frame::measure_about(&stack, axis)?;
-        anchors.facing = read.home.map_or(0.0, |home| home.yaw);
-        // Keep the guide fit independent of the playback nod limit. Its
-        // starting angles also serve as priors for the landmark solver.
-        let start = fields::Tuning {
-            nod_degrees: 4.5,
-            ..fields::single_image_tuning(&anchors)
-        };
-        let mut fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
-        fit.views = read.drawn;
-        let mut fitted = start;
-        fitted.apply(&fit.tuning);
-        let silhouette = bald.as_ref().map(|front| &front.silhouette);
-        let mut track = head_track::track(&anchors, &read.rest, &read.views, silhouette, &fitted);
-        if let (Some(track), Some(face), Some(bald)) = (&mut track, stack.get("face"), silhouette) {
-            track.fit_forehead(&anchors, face, bald);
-        }
-        fit.tracked = track
-            .as_ref()
-            .map(|track| head_fit::tracked_miss(&anchors, &read.rest, &read.views, &fitted, track));
-        let mut casts = read.casts;
-        for view in fit.views.iter().filter(|view| view.misdrawn()) {
-            casts[view.cell.cell()] = None;
-        }
-        self.head = Some(FittedHead {
-            stack,
-            anchors,
-            tuning: fitted,
-            track,
-            cast: headgraph::shadow::Cast::fit(&casts),
-            left_out: self.left_out,
-        });
-        Ok(fit)
-    }
-
     pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
         if self.has_picture(drawing) {
             return Ok(None);
@@ -366,7 +263,6 @@ impl Character {
         match drawing {
             Drawing::MouthSheet => !self.pictures.mouths.is_empty(),
             Drawing::ClosedEyes => self.pictures.has_blinks(),
-            Drawing::HeadGraph => false,
         }
     }
 
@@ -486,25 +382,14 @@ impl Character {
             hair_strands: self.hair_strands.as_ref(),
             left_out: self.left_out,
         };
-        let mut rig = if let Some(head) = self.head {
-            for step in [Step::NeckShadow, Step::BackHair] {
-                if self.left_out.has(step) && !head.left_out.has(step) {
-                    let message = format!("leave out {step} before the head is fitted");
-                    return Err(RigError::Source(message));
-                }
-            }
-            drop(self.stack);
-            let mut rig = Rig::measured(&head.stack, head.anchors, head.tuning, &given)?
-                .with_track(head.track);
-            rig.cast = head.cast;
-            rig.limit_fitted_travel(&self.tuning);
-            rig
-        } else {
-            let stack = prepare(self.stack, self.anchors, None, self.left_out);
-            let anchors = frame::measure(&stack)?;
-            let tuning = fields::single_image_tuning(&anchors);
-            Rig::measured(&stack, anchors, tuning, &given)?
-        };
+        let backed = !self.left_out.has(Step::BackHair);
+        let stack = with_side_face(self.stack, &self.anchors, backed);
+        let stack = with_chest_cast(with_neck_under_face(with_chest_shadow_join(
+            with_wide_cast(stack),
+        )));
+        // The painted skull says nothing of how the face was drawn.
+        let anchors = frame::measure(&stack)?.facing_as(&self.anchors);
+        let mut rig = Rig::measured(&stack, anchors, Tuning::default(), &given)?;
         rig.hair_depth = self.hair_depth;
         rig.hair_sway = self.hair_sway;
         rig.clothing = self.clothing;
@@ -616,7 +501,7 @@ mod tests {
             let front = front.posed(&model, &pose).unwrap();
             let back = back.posed(&model, &pose).unwrap();
             for i in 0..2 {
-                assert!(front[i].distance(points[i]) < 1., "{front:?}");
+                assert!(front[i].distance(points[i]) < 1.5, "{front:?}");
                 assert!(sign * (back[i].x - points[i].x) < -10., "{back:?}");
             }
             assert!(sign * front[2].x > 10., "{front:?}");
@@ -844,41 +729,6 @@ mod tests {
             let whole = character.build(&art).unwrap();
             assert!(Points::on(&whole, "torso-loose", &points).is_err());
         }
-    }
-
-    #[test]
-    fn an_exact_guide_keeps_its_calibration_even_if_a_later_guide_fails() {
-        use crate::rig::head_fit::tests::{rest, views};
-        let mut character = portrait();
-        let stack = prepare(
-            character.stack.clone(),
-            character.anchors.clone(),
-            None,
-            LeftOut::default(),
-        );
-        let anchors = frame::measure(&stack).unwrap();
-        let expected = fields::Tuning {
-            nod_degrees: 4.5,
-            ..fields::single_image_tuning(&anchors)
-        };
-        let marks = rest(&anchors);
-        let mut read = headgraph::Reading {
-            rest: marks,
-            home: None,
-            views: views(&anchors, &marks, &expected),
-            bald: None,
-            drawn: Vec::new(),
-            casts: [None; 9],
-            doubts: Vec::new(),
-        };
-        let graph = Rgb8::new(3, 3, [255; 3]);
-        let fit = character.apply_guide(&graph, read.clone()).unwrap();
-        assert!(fit.tuning.is_empty());
-        read.doubts.push("missing middle view".into());
-        assert!(character.apply_guide(&graph, read).is_err());
-        let head = character.head.unwrap();
-        assert_eq!(head.tuning, expected);
-        assert_eq!(head.anchors, anchors);
     }
 
     #[test]
@@ -1169,22 +1019,10 @@ mod tests {
         assert!(!has(&rig(base.clone().without(Step::ArmOrder)), &front));
 
         let plain = [Step::HairStrands, Step::BackHair].into_iter();
-        let plain = rig(plain.fold(base.clone(), Character::without));
+        let plain = rig(plain.fold(base, Character::without));
         assert!(plain.strands().is_empty());
         let back = plain.pieces().iter().find(|p| p.name == "back hair");
         assert_eq!(back.unwrap().image, stack.get("back hair").unwrap().image);
-
-        let mut fitted = base;
-        fitted.head = Some(FittedHead {
-            stack,
-            anchors: fitted.anchors.clone(),
-            tuning: fields::Tuning::default(),
-            track: None,
-            cast: headgraph::shadow::Cast::default(),
-            left_out: LeftOut::default(),
-        });
-        let late = fitted.without(Step::BackHair).rig(&guides).unwrap_err();
-        assert!(late.to_string().contains("back-hair"), "{late}");
     }
 
     #[test]

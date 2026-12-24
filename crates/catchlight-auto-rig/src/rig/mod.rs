@@ -13,22 +13,13 @@ mod eyelid;
 pub mod fields;
 #[cfg(test)]
 pub mod fixture;
-#[expect(clippy::redundant_pub_crate, reason = "until the new head turn")]
 pub mod frame;
 mod gaze_rotation;
 pub mod hair;
 mod hair_backing;
 pub mod hair_depth;
 pub mod hair_sway;
-#[cfg_attr(
-    test,
-    expect(clippy::redundant_pub_crate, reason = "until the new head turn")
-)]
-pub mod head_fit;
-#[cfg_attr(not(test), expect(dead_code, reason = "until the new head turn"))]
-pub mod head_track;
 pub mod jaw_shadow;
-#[expect(clippy::redundant_pub_crate, reason = "until the new head turn")]
 pub mod layers;
 mod legs;
 pub mod limbs;
@@ -47,6 +38,8 @@ pub mod posture;
 mod sampling;
 mod scalp;
 mod seam;
+pub mod side_face;
+mod skull;
 pub mod speech;
 pub mod thin;
 pub mod tree;

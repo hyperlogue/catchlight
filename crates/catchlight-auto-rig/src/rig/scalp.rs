@@ -3,9 +3,10 @@ use std::f64::consts::PI;
 use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
+use super::layers::HairPiece;
 use super::layers::{Layer, Stack};
+use super::skull::Skull;
 use crate::grid::Rgba8;
-use crate::headgraph::{Front, Silhouette};
 use crate::layers::Blend;
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
@@ -13,9 +14,12 @@ use crate::ops::math::{interp, linspace, median, median_rgb, smoothstep};
 use crate::ops::morph::close_1d;
 use crate::ops::sample;
 
-/// The ear is a separate drawing. Bridge from the crown across the ear root,
-/// where tracing the visible reference silhouette would include it, to the
-/// outline drawn up from the jaw.
+/// How far the painted skull keeps inside the outline of the hair over it.
+const UNDER: f64 = 0.05;
+
+/// The skull above the face as the drawing shows it. The ear is a separate
+/// drawing: bridge from the skull across the ear's root to the outline drawn up
+/// from the jaw.
 struct Dome {
     centre: DVec2,
     angles: Vec<f64>,
@@ -25,7 +29,7 @@ struct Dome {
 }
 
 impl Dome {
-    fn measure(a: &Anchors, face: &Layer, guide: Option<&Silhouette>) -> Option<Self> {
+    fn measure(a: &Anchors, skull: &Skull, face: &Layer, hair: &[&Layer]) -> Option<Self> {
         let centre = dvec2(a.axis, a.eye_y - 0.32 * a.rx);
         if a.rx < 4.0 || face.sample(a.roll.to_canvas(centre)) < 0.8 {
             return None;
@@ -62,21 +66,19 @@ impl Dome {
             let dark = rim.iter().copied().fold(f64::INFINITY, f64::min);
             !skin.is_empty() && dark < 0.75 * median(&skin)
         };
-        let tall = (1.16 * a.rx).min(centre.y - a.crown_y);
+        let haired = |p| hair.iter().any(|layer| layer.sample(p) > 0.5);
         let mut extra: f64 = 0.0;
         let mut trace = |left| -> Option<(Vec<f64>, f64)> {
             let sign = if left { -1.0 } else { 1.0 };
-            let wide = a.head_outline.half(left, centre.y);
             let mut radii = Vec::with_capacity(angles.len());
             for &angle in &angles {
                 let (down, side) = angle.sin_cos();
                 let ray = dvec2(sign * side, down);
                 let source = reach(ray, &|p| face.sample(p) >= 0.5).unwrap_or(0.0);
                 let r = if angle < -0.45 {
-                    let r = match guide {
-                        Some(g) => reach(ray, &|p| g.covers(p))?,
-                        None => 1.0 / (side / wide).hypot(down / tall.max(1.0)),
-                    };
+                    let whole = reach(ray, &|p| skull.covers(p))?;
+                    let under = reach(ray, &haired).map_or(whole, |r| r - UNDER * a.rx);
+                    let r = whole.min(under).max(source);
                     if !(0.44 * a.rx..1.9 * a.rx).contains(&r) {
                         return None;
                     }
@@ -162,55 +164,16 @@ impl Dome {
         let ray = point - self.centre;
         self.radius(ray) - ray.length()
     }
-
-    /// Integrate the edge's loss of light across each ray. This measures
-    /// a soft pencil stroke and a solid ink stroke at their drawn weights.
-    fn guide_stroke(&self, a: &Anchors, guide: &Front, skin: [f32; 3]) -> Option<(f64, [f32; 3])> {
-        let mut widths = Vec::new();
-        let mut inks = Vec::new();
-        let step = 0.002 * a.rx;
-        for angle in linspace(-1.04, 1.04, 33) {
-            let ray = dvec2(angle.sin(), -angle.cos());
-            let radius = self.radius(ray);
-            let sample =
-                |inset| guide.colour(a.roll.to_canvas(self.centre + ray * (radius - inset)));
-            let inside: Vec<_> = (39..=55)
-                .filter_map(|i| sample(f64::from(i) * step))
-                .collect();
-            if inside.len() < 12 {
-                continue;
-            }
-            let tone = median_rgb(&inside);
-            let band: Vec<_> = (-12..=30)
-                .filter_map(|i| sample(f64::from(i) * step))
-                .collect();
-            let Some(&dark) = band.iter().min_by(|a, b| luma(**a).total_cmp(&luma(**b))) else {
-                continue;
-            };
-            let contrast = luma(tone) - luma(dark);
-            if contrast < 20.0 {
-                continue;
-            }
-            let weight: f64 = band
-                .iter()
-                .map(|&rgb| f64::from(((luma(tone) - luma(rgb)) / contrast).clamp(0.0, 1.0)))
-                .sum();
-            let width = weight * step;
-            if (0.002 * a.rx..0.052 * a.rx).contains(&width) {
-                widths.push(width);
-                inks.push(std::array::from_fn(|i| {
-                    (skin[i] * dark[i] / tone[i].max(1.0)).clamp(0.0, 255.0)
-                }));
-            }
-        }
-        (widths.len() >= 20).then(|| (median(&widths), median_rgb(&inks)))
-    }
 }
 
 /// Complete only paint hidden by opaque foreground hair. The original
 /// face still supplies the eyebrows, temples and facial landmarks.
-pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option<Layer> {
+pub(super) fn paint(stack: &Stack, a: &Anchors, skull: &Skull) -> Option<Layer> {
     let face = stack.get("face")?;
+    let worn = stack.layers.iter().filter(|layer| {
+        (HairPiece::of(layer).is_some() && !layer.tag.contains("shadow")) || layer.tag == "headwear"
+    });
+    let worn: Vec<_> = worn.collect();
     let hair: Vec<_> = stack
         .layers
         .iter()
@@ -228,7 +191,7 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option
     if hair.is_empty() {
         return None;
     }
-    let dome = Dome::measure(a, face, guide.map(|g| &g.silhouette))?;
+    let dome = Dome::measure(a, skull, face, &worn)?;
     let scale = face.texels_per_unit();
     let texel = scale.recip().max_element();
     let inside = sample::inset(&face.image.map(|p| p[3] >= 128));
@@ -255,22 +218,6 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option
         return None;
     }
     let tone = median_rgb(&colours);
-    // Match the guide's lighting to the painted skin. Sampling above the
-    // brows and inside the rim excludes both facial features and line art.
-    let guide_tone = guide.and_then(|g| {
-        let mut samples = Vec::new();
-        for y in linspace(-0.65, -0.12, 9) {
-            for x in linspace(-0.48, 0.48, 13) {
-                let p = dome.centre + dvec2(x, y) * a.rx;
-                if dome.depth(p) > 0.10 * a.rx
-                    && let Some(c) = g.colour(a.roll.to_canvas(p))
-                {
-                    samples.push(c);
-                }
-            }
-        }
-        (samples.len() >= 30).then(|| median_rgb(&samples))
-    });
     let dark = luma(tone) * 0.75;
     for &(_, rgb) in &edge {
         if luma(rgb) < dark {
@@ -292,7 +239,6 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option
     } else {
         texel
     };
-    let guided = guide.and_then(|g| dome.guide_stroke(a, g, tone));
     // Keep the source texel centres. Padding by one texel retains the
     // antialiased rim even after undoing the drawing's rest roll.
     let (mut low, mut high) = (DVec2::ZERO, face.size());
@@ -337,35 +283,9 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option
         }
         let old_depth = original.map_or(0.0, |i| inside[i] / scale.x);
         let repair = smoothstep((0.083 * a.rx - old_depth) / (0.06 * a.rx));
-        let high = smoothstep((dome.centre.y - p.y) / (0.36 * a.rx));
-        let (width, ink) = guided.map_or((width, ink), |(w, colour)| {
-            (
-                width + high * (w - width),
-                std::array::from_fn(|i| ink[i] + high as f32 * (colour[i] - ink[i])),
-            )
-        });
         let rim = ((width - d) / texel + 0.5).clamp(0.0, 1.0) as f32;
-        let lit = guide
-            .zip(guide_tone)
-            .and_then(|(g, base)| {
-                if high == 0.0 || d < -texel {
-                    return None;
-                }
-                let ray = p - dome.centre;
-                let inset = (0.045 * a.rx - d).max(0.0);
-                let sample = p - ray.normalize_or_zero() * inset;
-                let rgb = g.colour(a.roll.to_canvas(sample))?;
-                let gain = luma(rgb) / luma(base).max(1.0);
-                (0.75..=1.33).contains(&gain).then(|| {
-                    std::array::from_fn(|i| {
-                        (tone[i] + (rgb[i] - base[i]).clamp(-36.0, 48.0) * high as f32)
-                            .clamp(0.0, 255.0)
-                    })
-                })
-            })
-            .unwrap_or(tone);
         let rgb: [u8; 3] = std::array::from_fn(|i| {
-            let donor = f32::from(old[i]) + repair as f32 * (lit[i] - f32::from(old[i]));
+            let donor = f32::from(old[i]) + repair as f32 * (tone[i] - f32::from(old[i]));
             let paint = donor + rim * (ink[i] - donor);
             let value = if old[3] == 0 {
                 paint
@@ -391,7 +311,6 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::{Mask, Rgb8};
     use crate::rig::frame::{measure, tests::portrait};
 
     fn cut() -> Stack {
@@ -413,52 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn the_registered_stroke_distinguishes_ink_weights_and_an_unlined_crown() {
-        let a = measure(&cut()).unwrap();
-        let radius = a.rx;
-        let dome = Dome {
-            centre: dvec2(a.axis, a.eye_y),
-            angles: vec![-PI / 2.0, PI / 2.0],
-            radii: [vec![radius; 2], vec![radius; 2]],
-            drawn: [PI; 2],
-        };
-        let offset = dvec2(80.0, 80.0);
-        let scale = 65.0 / radius;
-        let depth =
-            |x: usize, y: usize| 65.0 - (dvec2(x as f64 + 0.5, y as f64 + 0.5) - offset).length();
-        let mask = Mask::from_fn(160, 160, |y, x| depth(x, y) >= 0.0);
-        let guide = |width: f64| {
-            let ink = [42_u8, 30, 26];
-            let skin = [234_u8, 199, 171];
-            let graph = Rgb8::from_fn(480, 480, |y, x| {
-                let d = depth(x % 160, y % 160);
-                let coverage = (width - d + 0.5).clamp(0.0, 1.0);
-                if d < 0.0 {
-                    [255; 3]
-                } else {
-                    std::array::from_fn(|i| {
-                        (f64::from(skin[i]) * (1.0 - coverage) + f64::from(ink[i]) * coverage)
-                            .round() as u8
-                    })
-                }
-            });
-            let centre = a.roll.to_canvas(dome.centre);
-            Front::new(
-                Silhouette::new(&mask, dvec2(scale, 0.0), offset - centre * scale),
-                &graph,
-            )
-            .unwrap()
-        };
-        let stroke = |width| dome.guide_stroke(&a, &guide(width), [234.0, 199.0, 171.0]);
-        let (pencil, _) = stroke(1.0).unwrap();
-        let (pen, ink) = stroke(2.9).unwrap();
-        assert!(pen > 1.6 * pencil);
-        assert!((pen * scale - 2.9).abs() < 0.6);
-        assert!(ink[0] < 64.0 && ink[2] < 46.0);
-        assert!(stroke(-1.0).is_none());
-    }
-
-    #[test]
     fn the_skull_follows_a_hollow_cheek_only_where_its_outline_is_inked() {
         let completed = |ink: [u8; 4]| {
             let mut stack = cut();
@@ -470,7 +343,9 @@ mod tests {
             }
             layer.alpha = layer.image.alpha_unit();
             let a = measure(&stack).unwrap();
-            (paint(&stack, &a, None).unwrap(), stack.layers.remove(at))
+            let skull = Skull::of(&stack.layers[at], &a);
+            let painted = paint(&stack, &a, &skull).unwrap();
+            (painted, stack.layers.remove(at))
         };
         let (skull, face) = completed([60, 40, 35, 255]);
         for y in 97..130 {
@@ -491,30 +366,24 @@ mod tests {
     }
 
     #[test]
-    fn the_registered_crown_completes_the_crop_and_keeps_the_mouth_and_chin() {
+    fn the_crown_goes_on_under_the_hair_and_keeps_the_mouth_and_chin() {
         let stack = cut();
         let a = measure(&stack).unwrap();
-        let mask = Mask::from_fn(200, 300, |y, x| {
-            let dx = (x as f64 + 0.5 - 150.0) / 49.0;
-            let dy = (y as f64 + 0.5 - 90.0) / 63.0;
-            dx * dx + dy * dy <= 1.0
-        });
-        let guide = Front::new(
-            Silhouette::new(&mask, dvec2(1.0, 0.0), DVec2::ZERO),
-            &Rgb8::new(600, 900, [230, 190, 170]),
-        )
-        .unwrap();
-        let result = paint(&stack, &a, Some(&guide)).unwrap();
         let original = stack.get("face").unwrap();
+        let skull = Skull::of(original, &a);
+        let result = paint(&stack, &a, &skull).unwrap();
         assert!(original.sample(dvec2(150.0, 43.0)) < 0.01);
         assert!(result.sample(dvec2(150.0, 43.0)) > 0.99);
-        assert!(result.sample(dvec2(150.0, 20.0)) < 0.01);
+        // Nowhere past the hair that hides it.
+        for p in result.solid_points(0.5).into_iter().filter(|p| p.y < 70.0) {
+            assert!((86.0..216.0).contains(&p.x) && p.y > 15.0, "{p}");
+        }
         for (y, x, &pixel) in original.image.cells().filter(|(y, _, _)| *y >= 82) {
             let p = result.to_texel(original.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)));
             assert_eq!(result.image[(p.y as usize, p.x as usize)], pixel);
         }
         let mut bare = stack;
         bare.layers.retain(|p| p.tag != "front hair");
-        assert!(paint(&bare, &a, Some(&guide)).is_none());
+        assert!(paint(&bare, &a, &skull).is_none());
     }
 }

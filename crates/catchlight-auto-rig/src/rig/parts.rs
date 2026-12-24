@@ -494,6 +494,38 @@ pub(super) fn painted_grid(layer: &Layer, cells: usize) -> PartMesh {
     PartMesh::used(&verts, &uvs, tris)
 }
 
+/// `layer` on a mesh that reaches past it, as far as it is painted.
+pub(super) fn draped(layer: &Layer, verts: &[DVec2], tris: &[Triangle]) -> PartMesh {
+    let [x, y, w, h] = layer.place;
+    let (corner, size) = (dvec2(x, y), dvec2(w, h));
+    let uvs: Vec<_> = verts
+        .iter()
+        .map(|&p| ((p - corner) / size).clamp(DVec2::ZERO, DVec2::ONE))
+        .collect();
+    let held: Vec<_> = uvs.iter().map(|&uv| corner + uv * size).collect();
+    let texels = layer.size();
+    let area = |t: &Triangle, of: &[DVec2]| (of[t[1]] - of[t[0]]).perp_dot(of[t[2]] - of[t[0]]);
+    let painted = |t: &&Triangle| {
+        // Drawn in to the edge of the layer, a triangle can collapse and a
+        // thin one turn over.
+        if area(t, &held) * area(t, verts).signum() < 1e-6 {
+            return false;
+        }
+        let at = Rect::of(&t.map(|i| uvs[i] * texels));
+        let cells = |low: f64, high: f64, n: usize| {
+            (low.floor() as usize).saturating_sub(1)..(high.ceil() as usize + 1).min(n)
+        };
+        let across = cells(at.x0, at.x1, layer.alpha.w());
+        cells(at.y0, at.y1, layer.alpha.h())
+            .any(|y| layer.alpha.row(y)[across.clone()].iter().any(|&a| a != 0.0))
+    };
+    let tris: Vec<_> = tris.iter().filter(painted).copied().collect();
+    if tris.is_empty() {
+        return rectangle(layer);
+    }
+    PartMesh::used(&held, &uvs, tris)
+}
+
 #[must_use]
 pub fn refill(layer: &Layer, mesh: &PartMesh, fill: usize) -> PartMesh {
     let bounds = Rect::of(&mesh.verts);

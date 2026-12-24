@@ -73,16 +73,18 @@ mod tests {
     use super::*;
     use crate::rig::build::nodes;
     use crate::rig::build::tests::{character, solid};
-    use crate::rig::frame::tests::portrait;
-    use crate::rig::layers::with_side_face;
+    use crate::rig::frame::{measure, tests::portrait};
     use crate::rig::parts::painted_grid;
+    use crate::rig::side_face::with_side_face;
     use crate::rig::tree::{Group, Part, flatten};
 
     #[test]
     fn the_face_clips_the_eye_and_the_ear_in_front_on_opposite_sides() {
         let mut layers = character().layers;
         layers.insert(0, solid("ears-r", [94.0, 90.0, 10.0, 20.0]));
-        let stack = with_side_face(Stack::new(portrait().world, layers));
+        let stack = Stack::new(portrait().world, layers);
+        let drawn = measure(&stack).unwrap();
+        let stack = with_side_face(stack, &drawn, true);
         let parts = stack
             .layers
             .iter()

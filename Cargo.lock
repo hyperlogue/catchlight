@@ -1860,7 +1860,6 @@ dependencies = [
  "catchlight-project-file",
  "glam",
  "image",
- "multiversion",
  "rayon",
  "serde",
  "serde_json",

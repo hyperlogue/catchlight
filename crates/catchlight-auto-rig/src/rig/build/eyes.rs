@@ -6,17 +6,18 @@ use std::sync::Arc;
 use glam::{DVec2, dvec2};
 
 use super::face::FACE_TAGS;
-use super::turn::aligned;
+use super::turn::{aligned, turn_axes};
 use super::{Builder, ENDS, UNIT, nodes};
 use crate::error::{Result, RigError};
 use crate::ops::math::{interp, linspace, median, smoothstep};
 use crate::rig::expr::{self, Closure, Profile};
 use crate::rig::eyelid;
-use crate::rig::fields::{self, Feature};
+use crate::rig::fields;
 use crate::rig::frame::Roll;
 use crate::rig::gaze_rotation::{self, Gaze, Travel};
 use crate::rig::layers::{FACE_OUT, Layer, Rect, SOLID, Stack};
 use crate::rig::parts::{Detail, band_mesh};
+use crate::rig::skull::On;
 use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
 
 const LIDS: [(&str, f64, f64, bool); 6] = [
@@ -345,9 +346,11 @@ impl<'a> Builder<'a> {
         let iris = eye.iris.map(|iris| {
             let irises = self.irises(&lids, &mut members, skin);
             let region = iris.pad(0.14, 0.0);
-            let turned = self.turned(move |rig, p, yaw, _| {
+            let rig = self.rig;
+            let turned = self.aligned(turn_axes(), move |p, v| {
+                let yaw = rig.turned(rig.look(v));
                 let far = (region.cx() - rig.anchors.cx) * yaw > 0.0;
-                fields::iris(&region, p, far, yaw, &rig.tuning)
+                p + fields::iris(&region, p, far, yaw, &rig.tuning)
             });
             let name = format!("Iris {}", side.to_uppercase());
             Group::new(name, [turned], (3, 3), nodes(irises))
@@ -356,8 +359,9 @@ impl<'a> Builder<'a> {
         let mut children = nodes(members);
         children.extend(iris.map(Node::from));
         let name = format!("Eye {}", side.to_uppercase());
-        Ok(Some(self.feature_group(
-            Feature::Eye,
+        Ok(Some(self.eye_group(
+            On::Feature,
+            eye.opening,
             name,
             (4, 3),
             children,
@@ -546,7 +550,7 @@ impl<'a> Builder<'a> {
         }
         tracing::warn!("eye {side} has no eyewhite: it follows the head but cannot blink or look");
         let name = format!("Eye {}", side.to_uppercase());
-        Some(self.feature_group(Feature::Eye, name, (4, 3), nodes(members)))
+        Some(self.feature_group(On::Feature, name, (4, 3), nodes(members)))
     }
 
     pub(super) fn brow(&mut self, side: &str) -> Option<Group<'a>> {
@@ -584,7 +588,7 @@ impl<'a> Builder<'a> {
             }));
         }
         let name = format!("Brow {}", side.to_uppercase());
-        Some(self.feature_group(Feature::Brow, name, (3, 3), nodes(members)))
+        Some(self.eye_group(On::Brow, bounds, name, (3, 3), nodes(members)))
     }
 }
 
