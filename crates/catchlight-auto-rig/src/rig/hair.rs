@@ -205,7 +205,20 @@ impl Places {
     }
 }
 
-struct Cut {
+/// A layer of hair split into locks.
+struct Part {
+    rank: usize,
+    layer: Layer,
+    sheet: Sheet,
+    strokes: Strokes,
+    split: Split,
+    hangs: BTreeMap<u32, Hang>,
+    /// Its locks from back to front.
+    order: Vec<u32>,
+}
+
+/// What one layer of hair is painted as.
+struct Paints {
     pieces: Vec<paint::Piece>,
     laps: Option<Patch>,
     temples: Option<Patch>,
@@ -226,186 +239,253 @@ impl Contact {
 }
 
 /// The hair of a character, cut up.
+#[derive(Default)]
 pub struct Cutting {
     pub strands: Vec<Strand>,
     /// Missing without any.
     pub touch: Option<Arc<Touch>>,
-    pub contact: Contact,
 }
 
-/// Cuts the hair of `stack` into strands. Laid over each other the pieces
-/// still give the drawing. `whole` only finds where hair lies on the cheeks.
-pub fn cut(stack: &mut Stack, a: &Anchors, strands: Option<&Rgba8>, whole: bool) -> Cutting {
-    let given = strands.map(|picture| Given::read(picture, stack.world));
-    let face = a.face.w();
-    let places = Places::of(stack);
-    let found = stack.layers.iter().filter(|layer| is_strands(layer));
-    let found: Vec<_> = found.map(|layer| (layer.rank, layer)).collect();
-    let mut found = par::map(&found, |&(rank, layer)| (rank, thinned(layer)));
-    let sheets = par::map(&found, |(_, layer)| Sheet::read(layer, face));
-    let front = |layer: &Layer| HairPiece::of(layer).is_some_and(HairPiece::front);
-    let fronts = found.iter().zip(&sheets).filter(|((_, l), _)| front(l));
-    let head = Head::of(a, face, fronts.map(|(_, sheet)| sheet));
-    let layers: Vec<_> = found.iter().zip(&sheets).collect();
-    let mut splits = par::map(&layers, |((_, layer), sheet)| {
-        let (strokes, cover) = par::join(
-            || Strokes::of(sheet),
-            || front(layer).then(|| Cover::read(stack, sheet)),
-        );
-        let given = given.as_ref().map(|given| given.on(stack, layer, sheet));
-        let split = Split::of(
-            sheet,
-            &strokes,
-            &head,
-            front(layer),
-            cover.as_ref(),
-            given.as_ref(),
-        );
-        let (hangs, order) = stacking::read(&split, sheet, &strokes);
-        (strokes, split, hangs, order)
-    });
-    let touching = sheets
-        .iter()
-        .zip(&splits)
-        .flat_map(|(sheet, (_, split, ..))| {
-            let cells = split.zones.cheek.points().into_iter().step_by(4);
-            cells.map(|(y, x)| sheet.to_canvas(dvec2(x as f64, y as f64) + 0.5))
+fn is_front(layer: &Layer) -> bool {
+    HairPiece::of(layer).is_some_and(HairPiece::front)
+}
+
+/// The hair of a character, read but not cut yet.
+pub struct Hair {
+    parts: Vec<Part>,
+    head: Head,
+}
+
+impl Hair {
+    /// `strands` colours the locks that must not be cut apart.
+    pub fn read(stack: &Stack, a: &Anchors, strands: Option<&Rgba8>) -> Self {
+        let given = strands.map(|picture| Given::read(picture, stack.world));
+        let face = a.face.w();
+        let found: Vec<_> = stack.layers.iter().filter(|l| is_strands(l)).collect();
+        let found = par::map(&found, |layer| {
+            let thin = thinned(layer);
+            let sheet = Sheet::read(&thin, face);
+            (layer.rank, thin, sheet)
         });
-    let contact = Contact {
-        places: touching.collect(),
-    };
-    if whole {
-        return Cutting {
-            strands: Vec::new(),
-            touch: None,
-            contact,
-        };
-    }
-    let lined = found.iter().zip(&sheets).zip(&splits);
-    let lined: Vec<_> = lined
-        .map(|(((rank, layer), sheet), (_, split, ..))| {
-            outline::with_line(stack, layer, *rank, sheet, &split.zones.over_cut())
-        })
-        .collect();
-    for ((_, layer), lined) in found.iter_mut().zip(lined) {
-        if let Some(lined) = lined {
-            *layer = lined;
+        let fronts = found.iter().filter(|(_, layer, _)| is_front(layer));
+        let head = Head::of(a, face, fronts.map(|(.., sheet)| sheet));
+        let locks = par::map(&found, |(_, layer, sheet)| {
+            let front = is_front(layer);
+            let (strokes, cover) = par::join(
+                || Strokes::of(sheet),
+                || front.then(|| Cover::read(stack, sheet)),
+            );
+            let given = given.as_ref().map(|given| given.on(stack, layer, sheet));
+            let (cover, given) = (cover.as_ref(), given.as_ref());
+            let split = Split::of(sheet, &strokes, &head, front, cover, given);
+            let (hangs, order) = stacking::read(&split, sheet, &strokes);
+            (strokes, split, hangs, order)
+        });
+        let parts = found.into_iter().zip(locks).map(
+            |((rank, layer, sheet), (strokes, split, hangs, order))| Part {
+                rank,
+                layer,
+                sheet,
+                strokes,
+                split,
+                hangs,
+                order,
+            },
+        );
+        Self {
+            parts: parts.collect(),
+            head,
         }
     }
-    let layers: Vec<_> = found.iter().zip(&sheets).collect();
-    let mut drafts = Vec::with_capacity(layers.len());
-    for (((rank, layer), sheet), (strokes, split, hangs, order)) in layers.iter().zip(&mut splits) {
-        let over = [places.head, places.neck].map(|place| *rank >= place);
-        let draft = Draft::new(
-            stack, layer, split, sheet, strokes, &head, hangs, order, &drafts, over,
-        );
-        drafts.push(draft);
+
+    pub fn contact(&self) -> Contact {
+        let places = self.parts.iter().flat_map(|part| {
+            let cells = part.split.zones.cheek.points().into_iter().step_by(4);
+            cells.map(|(y, x)| part.sheet.to_canvas(dvec2(x as f64, y as f64) + 0.5))
+        });
+        Contact {
+            places: places.collect(),
+        }
     }
-    let shade = Shade::read(&drafts);
-    if let Some(shade) = &shade {
-        for ((_, layer), draft) in found.iter_mut().zip(&mut drafts) {
-            if !draft.front {
-                shade.dim(draft, &mut layer.image, &head);
+
+    /// Puts strands in the place of its layers in `stack`. Laid over each
+    /// other the pieces still give the drawing.
+    pub fn cut(mut self, stack: &mut Stack, a: &Anchors) -> Cutting {
+        let face = a.face.w();
+        let places = Places::of(stack);
+        for part in &mut self.parts {
+            let edge = part.split.zones.over_cut();
+            let lined = outline::with_line(stack, &part.layer, part.rank, &part.sheet, &edge);
+            if let Some(lined) = lined {
+                part.layer = lined;
             }
         }
-    }
-    let layers: Vec<_> = found.iter().zip(&splits).zip(&drafts).collect();
-    let cuts = par::map(&layers, |(((_, layer), (.., hangs, order)), draft)| {
-        let painter = Painter::new(draft, layer, shade.as_ref());
-        Cut {
-            pieces: painter.pieces(hangs, order),
-            laps: painter.laps(),
-            temples: front(layer)
-                .then(|| painter.temples(stack, &head))
-                .flatten(),
+        let (drafts, shade) = self.drafts(stack, &places);
+        let paints = self.painted(stack, &drafts, shade.as_ref());
+        for (part, paints) in self.parts.iter().zip(&paints) {
+            paint_skin(stack, part.rank, paints);
         }
-    });
 
-    for ((rank, _), cut) in found.iter().zip(&cuts) {
-        if let Some(laps) = &cut.laps {
-            lay_on(stack, *rank, laps);
+        let clothes = stack.layers.iter();
+        let clothes: Vec<_> = clothes
+            .filter(|l| Under::of(l) == Some(Under::Body))
+            .collect();
+        let hangs: Vec<_> = self.parts.iter().map(|part| &part.hangs).collect();
+        let ties = Ties::read(&hangs, &drafts, face);
+        let (mut strands, names) = named(&self.parts, &ties, &clothes, a);
+        let hair = self.parts.iter().zip(&drafts).zip(&names);
+        let hair: Vec<_> = hair
+            .map(|((part, draft), names)| (&part.layer, draft, names))
+            .collect();
+        let view = View::of(stack, &hair, &strands, face);
+        let (touch, sheet) = view.map_or((None, None), |view| {
+            let (touch, sheet) = par::join(
+                || Touch::of(&view, &strands, face),
+                || fill::sheet(&view, &strands),
+            );
+            (Some(Arc::new(touch)), sheet)
+        });
+
+        let mut pieces = Pieces::default();
+        for ((part, paints), names) in self.parts.iter().zip(paints).zip(&names) {
+            pieces.add(part, paints.pieces, names, &mut strands);
         }
-        let skin = |layer: &&mut Layer| {
+        strands.retain(|strand| !strand.parts.is_empty());
+        pieces.arrange(stack, &places, sheet);
+        Cutting { strands, touch }
+    }
+
+    /// Each layer laid out in cells over the ones below it, and the shade that
+    /// was drawn on the hair behind the head. That hair is brought to one
+    /// shade.
+    fn drafts(&mut self, stack: &Stack, places: &Places) -> (Vec<Draft>, Option<Shade>) {
+        let mut drafts = Vec::with_capacity(self.parts.len());
+        for part in &mut self.parts {
+            let over = [places.head, places.neck].map(|place| part.rank >= place);
+            let draft = Draft::new(stack, part, &self.head, &drafts, over);
+            drafts.push(draft);
+        }
+        let shade = Shade::read(&drafts);
+        if let Some(shade) = &shade {
+            for (part, draft) in self.parts.iter_mut().zip(&mut drafts) {
+                if !draft.front {
+                    shade.dim(draft, &mut part.layer.image, &self.head);
+                }
+            }
+        }
+        (drafts, shade)
+    }
+
+    fn painted(&self, stack: &Stack, drafts: &[Draft], shade: Option<&Shade>) -> Vec<Paints> {
+        let parts: Vec<_> = self.parts.iter().zip(drafts).collect();
+        par::map(&parts, |(part, draft)| {
+            let painter = Painter::new(draft, &part.layer, shade);
+            let temples = is_front(&part.layer).then(|| painter.temples(stack, &self.head));
+            Paints {
+                pieces: painter.pieces(&part.hangs, &part.order),
+                laps: painter.laps(),
+                temples: temples.flatten(),
+            }
+        })
+    }
+}
+
+/// Paints on the skin under a layer of hair what stays there as it moves.
+fn paint_skin(stack: &mut Stack, rank: usize, paints: &Paints) {
+    if let Some(laps) = &paints.laps {
+        lay_on(stack, rank, laps);
+    }
+    if let Some(temples) = &paints.temples {
+        let skin = stack.layers.iter_mut().filter(|layer| {
             let tag = layer.tag.as_str();
             tag == "face" || tag == HEADBACK || tag.starts_with(FACE_LINE)
-        };
-        if let Some(temples) = &cut.temples {
-            let skin = stack.layers.iter_mut().filter(skin);
-            skin.for_each(|layer| paint_on(layer, temples.place, &temples.image));
-        }
+        });
+        skin.for_each(|layer| paint_on(layer, temples.place, &temples.image));
     }
+}
 
-    let clothes = stack.layers.iter();
-    let clothes: Vec<_> = clothes
-        .filter(|l| Under::of(l) == Some(Under::Body))
-        .collect();
-    let hangs: Vec<_> = splits.iter().map(|(.., hangs, _)| hangs).collect();
-    let ties = Ties::read(&hangs, &drafts, face);
-    let sources: Vec<_> = found.iter().map(|(_, layer)| layer).collect();
-    let (mut strands, names) = named(&sources, &hangs, &ties, &clothes, a);
-    let hair = sources.iter().zip(&drafts).zip(&names);
-    let hair: Vec<_> = hair
-        .map(|((layer, draft), names)| (*layer, draft, names))
-        .collect();
-    let view = View::of(stack, &hair, &strands, face);
-    let (touch, sheet) = view.map_or((None, None), |view| {
-        let (touch, sheet) = par::join(
-            || Touch::of(&view, &strands, face),
-            || fill::sheet(&view, &strands),
-        );
-        (Some(Arc::new(touch)), sheet)
-    });
+/// The pieces of all layers of hair.
+#[derive(Default)]
+struct Pieces {
+    /// Those that go under the head or the neck, by their level.
+    under: BTreeMap<u8, Vec<Layer>>,
+    /// Those that stay in the place of their layer, by its rank.
+    tops: BTreeMap<usize, Vec<Layer>>,
+    /// The names of the ones that each layer was cut into.
+    names: BTreeMap<String, Vec<String>>,
+}
 
-    let mut levels: BTreeMap<u8, Vec<Layer>> = BTreeMap::new();
-    let mut tops: BTreeMap<usize, Vec<Layer>> = BTreeMap::new();
-    let mut pieces: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for ((cut, names), (rank, source)) in cuts.into_iter().zip(&names).zip(&found) {
-        for piece in cut.pieces {
+impl Pieces {
+    /// Names each piece after its strand, which gets to know it.
+    fn add(
+        &mut self,
+        part: &Part,
+        pieces: Vec<paint::Piece>,
+        places: &BTreeMap<u32, usize>,
+        strands: &mut [Strand],
+    ) {
+        let source = &part.layer;
+        let mut tops = Vec::new();
+        for piece in pieces {
             let name = match piece.lock {
                 None => source.name.clone(),
                 Some(lock) => {
-                    let strand = &mut strands[names[&lock]];
+                    let strand = &mut strands[places[&lock]];
                     let place = ["", " behind", " under"][usize::from(piece.level)];
                     let name = format!("{}{place}", strand.name);
                     strand.parts.insert(0, name.clone());
                     name
                 }
             };
-            let of_source = pieces.entry(source.name.clone()).or_default();
-            of_source.push(name.clone());
+            let names = self.names.entry(source.name.clone()).or_default();
+            names.push(name.clone());
             let Patch { place, image } = piece.patch;
             let layer = Layer {
                 tag: source.tag.clone(),
                 ..Layer::new(name, place, image)
             };
             if piece.level == TOP {
-                tops.entry(*rank).or_default().push(layer);
+                tops.push(layer);
             } else {
-                levels.entry(piece.level).or_default().push(layer);
+                self.under.entry(piece.level).or_default().push(layer);
             }
         }
-        tops.entry(*rank).or_default();
+        self.tops.insert(part.rank, tops);
     }
-    strands.retain(|strand| !strand.parts.is_empty());
-    arrange(stack, &places, levels, tops, sheet);
-    // What was drawn within a layer of hair now lies within all its pieces.
-    for layer in &mut stack.layers {
-        let masks = std::mem::take(&mut layer.masks).into_iter();
-        let onto = masks.flat_map(|mask| pieces.get(&mask).cloned().unwrap_or_else(|| vec![mask]));
-        layer.masks = onto.collect();
-    }
-    Cutting {
-        strands,
-        touch,
-        contact,
+
+    /// Puts the pieces in the place of their layers, those behind the head or
+    /// the neck right under them, and `sheet` under all of it.
+    fn arrange(mut self, stack: &mut Stack, places: &Places, mut sheet: Option<Layer>) {
+        let lowest = self.tops.keys().copied().fold(places.neck, usize::min);
+        let mut layers = Vec::new();
+        for (at, layer) in std::mem::take(&mut stack.layers).into_iter().enumerate() {
+            if at == lowest {
+                layers.extend(sheet.take());
+            }
+            for (level, place) in [(BOTTOM, places.neck), (REAR, places.head)] {
+                if at == place {
+                    layers.extend(self.under.remove(&level).into_iter().flatten());
+                }
+            }
+            match self.tops.remove(&at) {
+                Some(pieces) => layers.extend(pieces),
+                None => layers.push(layer),
+            }
+        }
+        *stack = Stack::new(stack.world, layers);
+        // What was drawn within a layer of hair now lies within all its pieces.
+        for layer in &mut stack.layers {
+            let masks = std::mem::take(&mut layer.masks).into_iter();
+            let names = |mask| self.names.get(&mask).cloned().unwrap_or_else(|| vec![mask]);
+            layer.masks = masks.flat_map(names).collect();
+        }
     }
 }
 
 /// The strands of all layers, numbered from left to right on each, and the
 /// place of each lock among them. What holds a strand comes before it.
 fn named(
-    layers: &[&Layer],
-    hangs: &[&BTreeMap<u32, Hang>],
+    parts: &[Part],
     ties: &Ties,
     clothes: &[&Layer],
     a: &Anchors,
@@ -426,11 +506,11 @@ fn named(
     };
     let mut counts = BTreeMap::new();
     let mut open = Vec::new();
-    for (at, (layer, hangs)) in layers.iter().zip(hangs).enumerate() {
-        let Some(piece) = HairPiece::of(layer) else {
+    for (at, part) in parts.iter().enumerate() {
+        let Some(piece) = HairPiece::of(&part.layer) else {
             continue;
         };
-        let mut order: Vec<_> = hangs.iter().collect();
+        let mut order: Vec<_> = part.hangs.iter().collect();
         let middle = |hang: &Hang| hang.guide[hang.guide.len() / 2].x;
         order.sort_by(|a, b| middle(a.1).total_cmp(&middle(b.1)));
         let count = counts.entry(piece).or_insert(0);
@@ -440,7 +520,7 @@ fn named(
         }
     }
     let mut strands: Vec<Strand> = Vec::with_capacity(open.len());
-    let mut names = vec![BTreeMap::new(); layers.len()];
+    let mut names = vec![BTreeMap::new(); parts.len()];
     while !open.is_empty() {
         let waits = |lock: &ties::Lock| open.iter().any(|(other, ..)| other == lock);
         let (later, now): (Vec<_>, Vec<_>) = open.iter().partition(|(lock, ..)| {
@@ -465,7 +545,7 @@ fn named(
             // where it goes on from there.
             let above = trunk.filter(|(layer, _)| *layer != lock.0);
             let above = strand(above).map(|trunk| trunk.rear(first)).or_else(|| {
-                let top = HairPiece::of(layers[*ties.tops.get(&lock)?])?;
+                let top = HairPiece::of(&parts[*ties.tops.get(&lock)?].layer)?;
                 Some(share(!top.front()))
             });
             // An end that lies on another strand stays with it.
@@ -487,7 +567,7 @@ fn named(
                 sheet: false,
             };
             let strand = Strand {
-                name: format!("{}{STRAND}{number}", layers[lock.0].name),
+                name: format!("{}{STRAND}{number}", parts[lock.0].layer.name),
                 parts: Vec::new(),
                 line: Line::new(&hang.guide),
                 ends: [
@@ -518,35 +598,6 @@ fn leaves(guide: &[DVec2], a: &Anchors) -> usize {
     }
     let above = guide.iter().rposition(|&p| height(p) < start);
     above.map_or(0, |at| at.min(guide.len() - 2))
-}
-
-/// Puts the pieces in the place of their layers, those behind the head or the
-/// neck right under them, and `sheet` under all of it.
-fn arrange(
-    stack: &mut Stack,
-    places: &Places,
-    mut levels: BTreeMap<u8, Vec<Layer>>,
-    mut tops: BTreeMap<usize, Vec<Layer>>,
-    sheet: Option<Layer>,
-) {
-    let lowest = tops.keys().copied().fold(places.neck, usize::min);
-    let mut sheet = sheet;
-    let mut layers = Vec::new();
-    for (at, layer) in std::mem::take(&mut stack.layers).into_iter().enumerate() {
-        if at == lowest {
-            layers.extend(sheet.take());
-        }
-        for (level, place) in [(BOTTOM, places.neck), (REAR, places.head)] {
-            if at == place {
-                layers.extend(levels.remove(&level).into_iter().flatten());
-            }
-        }
-        match tops.remove(&at) {
-            Some(pieces) => layers.extend(pieces),
-            None => layers.push(layer),
-        }
-    }
-    *stack = Stack::new(stack.world, layers);
 }
 
 /// Paints `patch` on what shows under it below `rank`, down to the first
@@ -714,7 +765,8 @@ mod tests {
     fn cutting(before: Stack, picture: Option<&Rgba8>) -> Sample {
         let mut after = before.clone();
         let anchors = frame::measure(&before).unwrap();
-        let Cutting { strands, touch, .. } = cut(&mut after, &anchors, picture, false);
+        let Cutting { strands, touch } =
+            Hair::read(&before, &anchors, picture).cut(&mut after, &anchors);
         Sample {
             before,
             after,
@@ -796,13 +848,11 @@ mod tests {
     }
 
     #[test]
-    fn hair_left_whole_is_untouched_and_known_to_lie_on_the_cheek() {
-        let before = cut_along_the_cheek();
-        let anchors = frame::measure(&before).unwrap();
-        let mut after = before.clone();
-        let whole = cut(&mut after, &anchors, None, true);
-        assert!(after == before && whole.strands.is_empty() && whole.touch.is_none());
-        assert!(whole.contact.away(dvec2(100.0, 100.0)) < 5.0);
+    fn hair_is_known_to_lie_on_the_cheek_before_it_is_cut() {
+        let stack = cut_along_the_cheek();
+        let anchors = frame::measure(&stack).unwrap();
+        let hair = Hair::read(&stack, &anchors, None);
+        assert!(hair.contact().away(dvec2(100.0, 100.0)) < 5.0);
     }
 
     #[test]

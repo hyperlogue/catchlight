@@ -22,7 +22,7 @@ use super::cloth::{self, Cloth};
 use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{self, Override, Tuning};
 use super::frame::Anchors;
-use super::hair::Strand;
+use super::hair::{Cutting, Hair, Strand};
 use super::head_track::Track;
 use super::layers::{Layer, Stack};
 use super::mouth::Mouth;
@@ -164,16 +164,13 @@ impl Rig {
         };
         let hair_rest = super::hair_backing::lies_below(&stack, &anchors);
         let mut stack = stack;
-        let super::hair::Cutting {
-            strands,
-            touch,
-            contact,
-        } = super::hair::cut(
-            &mut stack,
-            &anchors,
-            given.hair_strands,
-            given.left_out.has(Step::HairStrands),
-        );
+        let hair = Hair::read(&stack, &anchors, given.hair_strands);
+        let contact = hair.contact();
+        let Cutting { strands, touch } = if given.left_out.has(Step::HairStrands) {
+            Cutting::default()
+        } else {
+            hair.cut(&mut stack, &anchors)
+        };
         if let Some(posture) = &posture {
             posture.cut(&mut stack);
         }

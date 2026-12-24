@@ -1,6 +1,7 @@
 //! Paints each lock on under what covers it, so that nothing opens up where
 //! they part. Laid over each other at rest, the pieces give the drawing.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -190,7 +191,7 @@ impl<'a> Painter<'a> {
             pieces.collect()
         });
         let mut pieces: Vec<_> = found.into_iter().flatten().collect();
-        pieces.sort_by_key(|piece| std::cmp::Reverse(piece.level));
+        pieces.sort_by_key(|piece| Reverse(piece.level));
         pieces.extend(self.cap());
         pieces
     }
@@ -355,13 +356,13 @@ impl<'a> Painter<'a> {
 }
 
 /// One lock and what lies around it.
-struct Lock<'a> {
+struct Cells<'a> {
     painter: &'a Painter<'a>,
     window: Window,
-    /// Its softened share of the cells, for a cut without steps.
-    share: Option<Gray>,
     rank: usize,
     own: Mask,
+    /// Its loose bits, beside which nothing goes on out of sight.
+    scraps: Mask,
     /// The other locks and the cap.
     other: Mask,
     cap: Mask,
@@ -377,94 +378,113 @@ struct Lock<'a> {
     gap: Grid<f64>,
     near: Grid<(usize, usize)>,
     nearest: Grid<u8>,
-    /// Where it also hides beneath the neck and the clothes.
-    beneath: Mask,
-    apart: Mask,
-    /// The same distance without leaving what covers the lock, so that
-    /// nothing carries on across an opening.
-    reach: Grid<f64>,
-    /// How far it goes on sideways beneath skin and clothes.
-    hide: Grid<f64>,
-    border: Edging,
-    /// Where bare skin and clothes come close to the hair.
-    beside: Mask,
-    /// Where it goes on beneath them.
-    onward: Mask,
     /// The way its hair runs, either way along it.
     flow: Grid<DVec2>,
-    /// Its paint carried on over the window.
-    fill: Rgb,
-    ink: [f32; 3],
 }
 
-impl<'a> Lock<'a> {
+/// How far up a lock goes on under the hair it comes out from.
+const fn rise(hang: &Hang) -> f64 {
+    if hang.hidden > 0.05 || hang.still {
+        UP
+    } else {
+        ROOT
+    }
+}
+
+fn highest(of: &Grid<f64>) -> f64 {
+    of.data().iter().copied().fold(0.0, f64::max)
+}
+
+impl<'a> Cells<'a> {
     fn of(painter: &'a Painter<'a>, name: u32, hang: &Hang) -> Option<Self> {
         let draft = painter.draft;
         let face = draft.face;
         let id = name as i32;
-        let up = if hang.hidden > 0.05 || hang.still {
-            UP * face
-        } else {
-            ROOT * face
-        };
-        let mine = draft
+        let own = draft
             .locks
             .zip(&draft.alpha, |&held, &a| held == id && a > 0.0);
-        if mine.count() < 4 {
+        if own.count() < 4 {
             return None;
         }
-        let window = around(&mine, (HIDE * face).max(up) + 4.0)?;
-        let own = mine.crop(window);
-        let (h, w) = own.shape();
+        let window = around(&own, (HIDE * face).max(rise(hang) * face) + 4.0)?;
+        let own = own.crop(window);
         let locks = draft.locks.crop(window);
-        let ranks = painter.rank.crop(window);
-        let rank = draft.rank[name as usize];
-        let other = locks.map(|&held| held != id && held != 0);
-        let cap = locks.map(|&held| held <= 0);
-        let (alpha, firm) = (draft.alpha.crop(window), painter.firm.crop(window));
-        let (skin, cover) = (draft.skin.crop(window), painter.cover.crop(window));
-        let (level, roof) = (draft.level.crop(window), draft.roof.crop(window));
-        let (gap, near) = sample::nearest(&own.not());
-        let nearest = near.map(|&at| level[at]);
-        // Nothing goes on out of sight beside a loose scrap.
         let bits = label(&own, true);
         let areas = bits.areas();
         let most = areas.iter().copied().max().unwrap_or(0);
         let whole = |area: usize| area == most || area as f64 >= SCRAP * face * face;
-        let scraps = bits.mask_where(|bit| !whole(areas[bit - 1]));
-        let under = draft.under.crop(window);
-        let beneath = near.map(|&at| under[at]);
+        let (gap, near) = sample::nearest(&own.not());
+        let level = draft.level.crop(window);
+        Some(Self {
+            painter,
+            window,
+            rank: draft.rank[name as usize],
+            scraps: bits.mask_where(|bit| !whole(areas[bit - 1])),
+            other: locks.map(|&held| held != id && held != 0),
+            cap: locks.map(|&held| held <= 0),
+            ranks: painter.rank.crop(window),
+            nearest: near.map(|&at| level[at]),
+            level,
+            alpha: draft.alpha.crop(window),
+            firm: painter.firm.crop(window),
+            skin: draft.skin.crop(window),
+            cover: painter.cover.crop(window),
+            roof: draft.roof.crop(window),
+            gap,
+            near,
+            flow: grain(&own, &draft.flow.crop(window), face),
+            own,
+        })
+    }
 
-        let to_cell = |p: DVec2| {
-            let corner = dvec2(window.x0 as f64, window.y0 as f64);
-            (p - draft.origin) / draft.step - corner
-        };
-        let guide: Vec<_> = hang.guide.iter().map(|&p| to_cell(p)).collect();
-        let inset = sample::inset(&own);
-        let thick = inset.data().iter().copied().fold(0.0, f64::max);
-        let width = 2.0 * thick;
-        let side = (SIDE * face).min(width);
+    fn mask(&self, fits: impl Fn((usize, usize)) -> bool) -> Mask {
+        Mask::from_fn(self.own.h(), self.own.w(), |y, x| fits((y, x)))
+    }
 
-        let flow = grain(&own, &draft.flow.crop(window), face);
-        let free = own.not();
+    /// How much skin or clothes lie over what is at `level`.
+    fn veil(&self, level: u8, at: (usize, usize)) -> f32 {
+        match level {
+            TOP => 0.0,
+            REAR => self.skin[at],
+            _ => self.cover[at],
+        }
+    }
+
+    /// Whether another lock there lies over what this one has at `level`.
+    fn over(&self, level: u8, at: (usize, usize)) -> bool {
+        let height = (Reverse(self.level[at]), self.ranks[at]);
+        self.other[at] && height > (Reverse(level), self.rank)
+    }
+
+    /// Where it goes on beneath other hair, and how far.
+    fn border(&self, hang: &Hang) -> Edging {
+        let draft = self.painter.draft;
+        let (face, (h, w)) = (draft.face, self.own.shape());
+        let corner = dvec2(self.window.x0 as f64, self.window.y0 as f64);
+        let guide = hang.guide.iter();
+        let guide: Vec<_> = guide
+            .map(|&p| (p - draft.origin) / draft.step - corner)
+            .collect();
+        let above = above_start(&guide, hang, face);
+        let thick = highest(&sample::inset(&self.own));
+        let (up, side) = (rise(hang) * face, (SIDE * face).min(2.0 * thick));
+        let free = self.own.not();
         let inside = towards(&free, face);
         let crossing = Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
-            if own[at] {
-                inside(at).dot(flow[at]).abs()
+            if self.own[at] {
+                inside(at).dot(self.flow[at]).abs()
             } else {
                 0.0
             }
         });
-        let body = draft.body.crop(window);
+        let body = draft.body.crop(self.window);
         // Beside the tip it grows as slim as the lock.
-        let far = draft.far.crop(window);
-        let end = End::of(&own, &far);
-        let above = above_start(&guide, hang, face);
+        let far = draft.far.crop(self.window);
+        let end = End::of(&self.own, &far);
         let overhead = Mask::from_fn(h, w, |y, x| {
             let at = (y, x);
-            let apart = |at: (usize, usize)| !other[at] || firm[at] <= 0.5;
-            roof[at] && apart(at)
+            self.roof[at] && (!self.other[at] || self.firm[at] <= 0.5)
         });
         let overhead = grown(&overhead, 1);
         let most = Grid::from_fn(h, w, |y, x| {
@@ -492,150 +512,186 @@ impl<'a> Lock<'a> {
             };
             (aside + (far_up - aside) * through) * tip
         });
-        let border = Edging {
-            cells: own.and(&grown(&free, 1)).and_not(&scraps),
+        Edging {
+            cells: self.own.and(&grown(&free, 1)).and_not(&self.scraps),
             most,
             crossing,
             widens: WIDENS[0],
             least: LEAST * face,
-        };
-        let shore = draft.shore[usize::from(BOTTOM)].crop(window);
-        let bare = cover.map(|&a| a > 0.5);
-        let hide = spill((&own, &bare), (&gap, &near), &flow, face);
-        let highest = |of: &Grid<f64>| of.data().iter().copied().fold(0.0, f64::max);
-        let most = highest(&hide);
-        let passing = Mask::from_fn(h, w, |y, x| {
+        }
+    }
+
+    /// How far each cell is from the lock without leaving what covers it, so
+    /// that nothing carries on across an opening. Right up to `most`.
+    fn reach(&self, bare: &Mask, most: f64) -> Grid<f64> {
+        let front = self.painter.draft.front;
+        let passing = Mask::from_fn(bare.h(), bare.w(), |y, x| {
             let at = (y, x);
-            let lies_over = level[at] < nearest[at] || ranks[at] > rank;
-            own[at]
-                || other[at] && lies_over && firm[at] > 0.5
-                || roof[at]
-                || cap[at] && alpha[at] > 0.5
-                || painter.draft.front && bare[at]
+            let lies_over = self.level[at] < self.nearest[at] || self.ranks[at] > self.rank;
+            self.own[at]
+                || self.other[at] && lies_over && self.firm[at] > 0.5
+                || self.roof[at]
+                || self.cap[at] && self.alpha[at] > 0.5
+                || front && bare[at]
         });
-        let start = |at: usize| own.data()[at].then_some(0.0);
+        let start = |at: usize| self.own.data()[at].then_some(0.0);
         let (reach, _) = distance_up_to(most / 0.96 + 1.0, &passing, |_| 1.0, start);
-        let reach = reach.zip(&gap, |&through, &gap| gap.max(0.96 * through));
+        reach.zip(&self.gap, |&through, &gap| gap.max(0.96 * through))
+    }
 
-        let mut onward = Mask::new(h, w, false);
-        let beside = if painter.draft.front && bare.any() {
-            let hair = locks.zip(&alpha, |&held, &a| held > 0 && a > 0.5);
-            let hair = far_from(&hair);
-            let (_, edge) = sample::nearest(&bare);
+    /// Where `bare` skin and clothes come close to the hair, and where it goes
+    /// on beneath them.
+    fn beyond(&self, bare: &Mask) -> [Mask; 2] {
+        let draft = self.painter.draft;
+        let (face, (h, w)) = (draft.face, bare.shape());
+        if !draft.front || !bare.any() {
+            return [(); 2].map(|()| Mask::new(h, w, false));
+        }
+        let locks = draft.locks.crop(self.window);
+        let hair = locks.zip(&self.alpha, |&held, &a| held > 0 && a > 0.5);
+        let hair = far_from(&hair);
+        let (_, edge) = sample::nearest(bare);
+        let shore = draft.shore[usize::from(BOTTOM)].crop(self.window);
 
-            // Clear of the figure's outline, or farther from it than the
-            // hair is.
-            let inside = |at: (usize, usize)| {
-                shore[at] > SHORE * face || shore[at] > shore[near[at]] + 0.5 * gap[at] - 1.0
-            };
-            let close = Mask::from_fn(h, w, |y, x| {
-                let at = (y, x);
-                let goes_on = hair[edge[at]] <= 0.05 * face && !scraps[near[at]];
-                bare[at] && goes_on && inside(at)
-            });
-
-            let on = |fits: &dyn Fn((usize, usize)) -> bool, cover: &Mask| {
-                let ends = own.and_not(&scraps);
-                let ends = Mask::from_fn(h, w, |y, x| ends[(y, x)] && fits((y, x)));
-                // Not so far that it could come out beside the clothes.
-                let out = |at, gone: f64| shore[at] < (0.6 * gone).min(SHORE * face);
-                run_on(&ends, &cover.and_not(&own), &flow, (HIDE * face, face), out)
-            };
-            let lowest = |at| level[at] == BOTTOM || under[at];
-            onward = on(&lowest, &bare);
-            let skin = skin.map(|&a| a > 0.5);
-            onward = onward.or(&on(&|at| level[at] == REAR && !under[at], &skin));
-            close
-        } else {
-            Mask::new(h, w, false)
+        // Clear of the figure's outline, or farther from it than the hair is.
+        let inside = |at: (usize, usize)| {
+            let hair = shore[self.near[at]] + 0.5 * self.gap[at] - 1.0;
+            shore[at] > SHORE * face || shore[at] > hair
         };
-
-        // The lock's paint without its soft edge and the ink along a cut.
-        let solid = own.zip(&alpha, |&own, &a| own && a > 0.9);
-        let rim = Mask::from_fn(h, w, |y, x| {
+        let close = Mask::from_fn(h, w, |y, x| {
             let at = (y, x);
-            !own[at] && (other[at] || cap[at] || bare[at])
+            let goes_on = hair[edge[at]] <= 0.05 * face && !self.scraps[self.near[at]];
+            bare[at] && goes_on && inside(at)
+        });
+
+        let on = |fits: &dyn Fn((usize, usize)) -> bool, cover: &Mask| {
+            let ends = self.own.and_not(&self.scraps);
+            let ends = Mask::from_fn(h, w, |y, x| ends[(y, x)] && fits((y, x)));
+            // Not so far that it could come out beside the clothes.
+            let out = |at, gone: f64| shore[at] < (0.6 * gone).min(SHORE * face);
+            let cover = cover.and_not(&self.own);
+            run_on(&ends, &cover, &self.flow, (HIDE * face, face), out)
+        };
+        let under = draft.under.crop(self.window);
+        let lowest = on(&|at| self.level[at] == BOTTOM || under[at], bare);
+        let skin = self.skin.map(|&a| a > 0.5);
+        let rear = on(&|at| self.level[at] == REAR && !under[at], &skin);
+        [close, lowest.or(&rear)]
+    }
+
+    /// Its paint carried on that far over the window, and the ink of its
+    /// lines.
+    fn paint(&self, bare: &Mask, farthest: f64) -> (Rgb, [f32; 3]) {
+        let draft = self.painter.draft;
+        let face = draft.face;
+        let solid = self.own.zip(&self.alpha, |&own, &a| own && a > 0.9);
+        // Without its soft edge and the ink along a cut.
+        let rim = Mask::from_fn(solid.h(), solid.w(), |y, x| {
+            let at = (y, x);
+            !self.own[at] && (self.other[at] || self.cap[at] || bare[at])
         });
         let (rim, step) = (far_from(&rim), (0.008 * face).max(1.5));
-        let count = own.count() as f64;
+        let count = self.own.count() as f64;
         let clean = [2.5, 1.0, 0.4].into_iter().find_map(|steps| {
             let clean = solid.zip(&rim, |&on, &rim| on && rim > steps * step + 1.2);
             (clean.count() as f64 > (0.12 * count).max(12.0)).then_some(clean)
         });
         let clean = clean.unwrap_or_else(|| solid.clone());
-        let clean = if clean.any() { clean } else { own.clone() };
-        let rgb = draft.rgb.crop(window);
-        let farthest = if onward.any() {
-            HIDE * face
-        } else {
-            most.max(highest(&border.most))
-        };
-        let farthest = farthest + WEB * face;
-        let fill = carried_on(&rgb, &clean, &flow, &gap, [face, STROKES, farthest]);
-        let line = draft.line.crop(window);
+        let clean = if clean.any() { &clean } else { &self.own };
+        let rgb = draft.rgb.crop(self.window);
+        let line = draft.line.crop(self.window);
         let inked = solid.zip(&line, |&on, &line| on && line > 0.35);
         let ink = if inked.count() > 20 {
             median_rgb(&rgb.select(&inked))
         } else {
-            median_rgb(&rgb.select(&clean)).map(|v| 0.45 * v)
+            median_rgb(&rgb.select(clean)).map(|v| 0.45 * v)
         };
-        let share = draft.shares.get(&id).map(|(held, share)| {
-            Grid::from_fn(h, w, |y, x| {
-                let (y, x) = (window.y0 + y, window.x0 + x);
-                let within = (held.y0..held.y1).contains(&y) && (held.x0..held.x1).contains(&x);
-                if within {
-                    share[(y - held.y0, x - held.x0)]
-                } else {
-                    0.0
-                }
-            })
-        });
+        let far = [face, STROKES, farthest];
+        (carried_on(&rgb, clean, &self.flow, &self.gap, far), ink)
+    }
+
+    /// Its softened share of the cells.
+    fn share(&self, name: u32) -> Option<Gray> {
+        let (held, share) = self.painter.draft.shares.get(&(name as i32))?;
+        Some(Grid::from_fn(self.own.h(), self.own.w(), |y, x| {
+            let (y, x) = (self.window.y0 + y, self.window.x0 + x);
+            if (held.y0..held.y1).contains(&y) && (held.x0..held.x1).contains(&x) {
+                share[(y - held.y0, x - held.x0)]
+            } else {
+                0.0
+            }
+        }))
+    }
+}
+
+/// A lock and how it goes on out of sight.
+struct Lock<'a> {
+    cells: Cells<'a>,
+    /// Its softened share of the cells, for a cut without steps.
+    share: Option<Gray>,
+    /// Where it also hides beneath the neck and the clothes.
+    beneath: Mask,
+    apart: Mask,
+    reach: Grid<f64>,
+    /// How far it goes on sideways beneath skin and clothes.
+    hide: Grid<f64>,
+    border: Edging,
+    beside: Mask,
+    onward: Mask,
+    /// Its paint carried on over the window.
+    fill: Rgb,
+    ink: [f32; 3],
+}
+
+impl<'a> Lock<'a> {
+    fn of(painter: &'a Painter<'a>, name: u32, hang: &Hang) -> Option<Self> {
+        let cells = Cells::of(painter, name, hang)?;
+        let (draft, window) = (painter.draft, cells.window);
+        let bare = cells.cover.map(|&a| a > 0.5);
+        let border = cells.border(hang);
+        let edges = (&cells.gap, &cells.near);
+        let hide = spill((&cells.own, &bare), edges, &cells.flow, draft.face);
+        let [beside, onward] = cells.beyond(&bare);
+        let farthest = if onward.any() {
+            HIDE * draft.face
+        } else {
+            highest(&hide).max(highest(&border.most))
+        };
+        let (fill, ink) = cells.paint(&bare, farthest + WEB * draft.face);
+        let under = draft.under.crop(window);
         Some(Self {
-            painter,
-            window,
-            share,
-            rank,
-            own,
-            other,
-            cap,
-            ranks,
-            level,
-            alpha,
-            firm,
-            skin,
-            cover,
-            roof,
-            gap,
-            near,
-            nearest,
-            beneath,
+            share: cells.share(name),
+            beneath: cells.near.map(|&at| under[at]),
             apart: draft.apart.crop(window),
-            reach,
+            reach: cells.reach(&bare, highest(&hide)),
             hide,
             border,
             beside,
             onward,
-            flow,
             fill,
             ink,
+            cells,
         })
     }
 
     /// Where the lock goes on out of sight behind skin or clothes.
     fn hidden(&self, level: u8) -> Mask {
-        let (h, w) = self.own.shape();
-        let fine = self.painter.draft.fine;
-        Mask::from_fn(h, w, |y, x| {
-            let at = (y, x);
-            let gap = self.gap[at];
-            if self.own[at] || self.nearest[at] == TOP && !self.onward[at] {
+        let cells = &self.cells;
+        let fine = cells.painter.draft.fine;
+        cells.mask(|at| {
+            let gap = cells.gap[at];
+            if cells.own[at] || cells.nearest[at] == TOP && !self.onward[at] {
                 return false;
             }
             if level < BOTTOM {
-                return self.nearest[at] == level && self.skin[at] > 0.04 && gap <= SEAM * fine;
+                return cells.nearest[at] == level && cells.skin[at] > 0.04 && gap <= SEAM * fine;
             }
-            let below = self.nearest[at] == BOTTOM || self.beneath[at];
-            let veil = if below { self.cover[at] } else { self.skin[at] };
+            let below = cells.nearest[at] == BOTTOM || self.beneath[at];
+            let veil = if below {
+                cells.cover[at]
+            } else {
+                cells.skin[at]
+            };
             self.onward[at]
                 || self.beside[at]
                     && self.hide[at] >= 0.0
@@ -645,251 +701,71 @@ impl<'a> Lock<'a> {
         })
     }
 
-    /// The lock's picture at one level.
-    fn paint(&self, level: u8) -> Option<Paint> {
-        let (face, fine) = (self.painter.draft.face, self.painter.draft.fine);
-        let (h, w) = self.own.shape();
-        let mask = |fits: &(dyn Fn((usize, usize)) -> bool + Sync)| {
-            Mask::from_fn(h, w, |y, x| fits((y, x)))
-        };
-        let own = mask(&|at| self.own[at] && self.level[at] == level);
-        // What a lock over neck and clothes hides beneath the face or, where
-        // these cut it off, beneath them too.
-        let rest = level == BOTTOM && mask(&|at| self.own[at] && self.level[at] == REAR).any();
-        if !own.any() && !rest {
-            return None;
-        }
-        let here = |at| self.nearest[at] == level;
-        let over = |at| {
-            let height = (std::cmp::Reverse(self.level[at]), self.ranks[at]);
-            self.other[at] && height > (std::cmp::Reverse(level), self.rank)
-        };
-        let veil = |at: (usize, usize)| match level {
-            TOP => 0.0,
-            REAR => self.skin[at],
-            _ => self.cover[at],
-        };
-        let hair = mask(&|at| {
-            here(at) && !self.own[at] && (over(at) && self.firm[at] > 0.5 || self.roof[at])
-        });
-        let cover = mask(&|at| hair[at] || veil(at) > 0.5);
+    /// How deep what it has in `held` goes on beneath `hair`, and where
+    /// beneath skin or clothes.
+    fn flaps(&self, level: u8, held: &Mask, hair: &Mask) -> (Grid<f64>, Mask) {
+        let cells = &self.cells;
+        let (face, fine) = (cells.painter.draft.face, cells.painter.draft.fine);
+        let cover = cells.mask(|at| hair[at] || cells.veil(level, at) > 0.5);
         let cover = morph::close(&cover, &morph::square(3), 1);
-        let held = mask(&|at| own[at] || rest && self.own[at] && self.level[at] == REAR);
         let mut border = Edging {
-            cells: self.border.cells.and(&held),
+            cells: self.border.cells.and(held),
             most: self.border.most.clone(),
             crossing: self.border.crossing.clone(),
             widens: WIDENS[0],
             least: LEAST * face,
         };
-        let flap = border.flap(&cover, &self.gap, &self.near);
+        let flap = border.flap(&cover, &cells.gap, &cells.near);
         let flap = hair.zip(&flap, |&on, &deep| if on { deep } else { 0.0 });
-        let hidden = if level > TOP {
-            border.most = Grid::new(h, w, HIDE * face);
-            border.widens = WIDENS[1];
-            let slim = border.flap(&cover, &self.gap, &self.near);
-            let hidden = self.hidden(level);
-            mask(&|at| {
-                hidden[at] && (slim[at] > 0.0 || self.onward[at] || self.gap[at] <= SEAM * fine)
-            })
-        } else {
-            Mask::new(h, w, false)
-        };
-        let to_hidden = far_from(&hidden);
-
-        let to_own = far_from(&own);
-        // Where it dips under what this piece lies over, the strands of the
-        // lock must not come apart.
-        let deeper = mask(&|at| self.own[at] && self.level[at] > level && !self.apart[at]);
-        let joint = run_on(&own, &deeper, &self.flow, (LAPPING * face, face), |_, _| {
-            false
+        if level == TOP {
+            return (flap, cells.mask(|_| false));
+        }
+        border.most = flap.map(|_| HIDE * face);
+        border.widens = WIDENS[1];
+        let slim = border.flap(&cover, &cells.gap, &cells.near);
+        let hidden = self.hidden(level);
+        let hidden = cells.mask(|at| {
+            let close = self.onward[at] || cells.gap[at] <= SEAM * fine;
+            hidden[at] && (slim[at] > 0.0 || close)
         });
+        (flap, hidden)
+    }
+
+    /// Where it dips under what its piece at `level` lies over, so that its
+    /// strands do not come apart there.
+    fn joint(&self, level: u8, own: &Mask) -> Mask {
+        let cells = &self.cells;
+        let face = cells.painter.draft.face;
+        let deeper = cells.mask(|at| cells.own[at] && cells.level[at] > level && !self.apart[at]);
+        let far = (LAPPING * face, face);
+        let joint = run_on(own, &deeper, &cells.flow, far, |_, _| false);
         // Not strand by strand.
-        let joint = blur(&joint.or(&own).to_gray(), ROUND * face);
-        let joint = deeper.zip(&joint, |&deeper, &share| deeper && share > 0.5);
-        let mut alpha = own.zip(&self.alpha, |&own, &a| if own { a } else { 0.0 });
-        if level > TOP {
-            let solid = own.zip(&self.alpha, |&own, &a| own && a > 0.9);
-            let to_solid = far_from(&solid);
-            let veil = if level == REAR {
-                &self.skin
-            } else {
-                &self.cover
-            };
-            for (y, x) in own.points() {
-                let at = (y, x);
-                // No light line between hair and the skin it goes under.
-                if to_hidden[at] <= 2.5 * fine && to_solid[at] <= 3.5 * fine {
-                    alpha[at] = 1.0;
-                } else if veil[at] > 0.04 {
-                    alpha[at] = (alpha[at] + veil[at]).min(1.0);
-                }
-            }
-        }
-        let mate = |at: (usize, usize)| {
-            let behind = rest && self.level[at] == REAR && self.alpha[at] > 0.95;
-            self.own[at]
-                && self.level[at] < level
-                && (to_own[at] <= 0.04 * face
-                    || behind && to_hidden[at] <= 0.03 * face
-                    || rest && to_hidden[at] <= 2.5 * fine)
-        };
-        let on = hidden.and_not(&self.own);
-        if !own.any() && !on.any() {
-            return None;
-        }
-        // What hides at rest.
-        let room = |at: (usize, usize)| veil(at) > 0.5 || flap[at] > 0.0;
-        let (on, seen) = self.outlined(&on, &flap, room, |at| hidden[at] || self.roof[at]);
-        let soft = (0.007 * face).max(1.2);
-        let edge = blur(&seen, soft);
-        let wide = blur(&seen, soft.max((LINE * face).max(1.2)));
+        let joint = blur(&joint.or(own).to_gray(), ROUND * face);
+        deeper.zip(&joint, |&deeper, &share| deeper && share > 0.5)
+    }
 
-        let drawn = self.painter.draft.drawn.crop(self.window);
-        let inner = self.painter.inner.crop(self.window);
-        let mut paint = Paint {
-            window: self.window,
-            keep: Gray::new(h, w, 0.0),
-            add: Gray::new(h, w, 0.0),
-            fill: self.fill.clone(),
-            mix: Gray::new(h, w, 0.0),
-        };
-        let shade = self.painter.shade.as_ref().map(|s| s.crop(self.window));
-        let lower = mask(&|at| here(at) && self.other[at] && !self.cap[at] && !over(at));
-        let within = sample::inset(&lower.or(&self.own));
-        for y in 0..h {
-            for x in 0..w {
-                let at = (y, x);
-                let gap = self.gap[at];
-                let (drawn, firm) = (drawn[at], self.firm[at]);
-                // The drawing's faint colours are not to be trusted.
-                let sure = smoothstep_f32((self.alpha[at] - 0.35) / 0.4);
-                if self.own[at] {
-                    let held = if own[at] {
-                        alpha[at]
-                    } else if joint[at] || self.level[at] > level && to_own[at] <= 3.0 * fine {
-                        let ends = if joint[at] {
-                            1.0 - to_own[at] / (LAPPING * face)
-                        } else {
-                            (2.4 * fine - to_own[at]) / (1.4 * fine)
-                        };
-                        self.alpha[at] * ends.clamp(0.0, 1.0) as f32
-                    } else if mate(at) {
-                        // Nor one where it goes on beneath the clothes.
-                        if to_hidden[at] <= 2.5 * fine {
-                            1.0
-                        } else {
-                            self.alpha[at]
-                        }
-                    } else {
-                        continue;
-                    };
-                    let keep = if drawn > 0.0 {
-                        (held / drawn).min(1.0)
-                    } else {
-                        0.0
-                    };
-                    (paint.keep[at], paint.add[at]) = (keep, held - keep * drawn);
-                    if held > self.alpha[at] + 0.01 {
-                        paint.mix[at] = 1.0 - sure;
-                    }
-                    if level > TOP {
-                        // The outline it was cut along is no part of it.
-                        let cut = 1.0 - smoothstep((to_hidden[at] - 1.2 * fine) / (2.0 * fine));
-                        paint.mix[at] = paint.mix[at].max(cut as f32);
-                    }
-                    continue;
-                }
-                let away = ((gap - 2.2 * fine) / (0.012 * face).max(1.5)).clamp(0.0, 1.0) as f32;
-                let plain = away.max(1.0 - sure);
-                if !on[at] {
-                    // Too far off for any of it.
-                    if away >= 1.0 && flap[at] <= 0.0 && !lower[at] {
-                        paint.mix[at] = 1.0;
-                        continue;
-                    }
-                    let share = self.share.as_ref().filter(|_| own.any() && lower[at]);
-                    // Its cut edge fades out over the hair below, which shows
-                    // the same paint there.
-                    let laid = share.map_or(0.0, |share| {
-                        let ends = smoothstep(within[at] / (0.03 * face)) as f32;
-                        (2.0 * share[at]).min(1.0) * firm * ends
-                    });
-                    let deep = flap[at];
-                    if deep <= 0.0 {
-                        (paint.add[at], paint.mix[at]) = (laid, plain);
-                        continue;
-                    }
-                    let held = if self.roof[at] { 1.0 } else { firm };
-                    paint.add[at] = laid.max(deep.min(1.0) as f32 * held);
-                    // It ends in an inked edge like any other lock.
-                    let aside = 1.0 - self.border.crossing[self.near[at]].powi(2);
-                    let line = 1.0 - smoothstep((deep - 0.5) / (2.2 * LINE * face));
-                    let line = aside * line * smoothstep((gap - EDGE * fine) / (0.02 * face));
-                    let line = 0.85 * line as f32;
-                    let all = 1.0 - (1.0 - plain) * (1.0 - line);
-                    if line > 0.0 {
-                        paint.fill[at] = blend(paint.fill[at], self.ink, line / all);
-                    }
-                    paint.mix[at] = all;
-                    continue;
-                }
-                let far = gap > EDGE * fine;
-                let rim = smoothstep_f32((edge[at] - 0.05) / 0.35);
-                paint.add[at] = if far {
-                    smoothstep_f32((edge[at] - 0.62) / 0.3)
-                } else {
-                    let whole = gap > SEAM * fine || inner[at] > 2.5 * fine || hidden[at];
-                    let rim = if hidden[at] && gap <= 1.5 * fine {
-                        1.0
-                    } else {
-                        rim
-                    };
-                    rim * if whole { 1.0 } else { firm }
-                };
-                let mut mix = plain;
-                if hidden[at] {
-                    mix = 1.0;
-                    if let Some(shade) = &shade {
-                        let deep = smoothstep((gap / face - 0.02) / 0.05) as f32;
-                        paint.fill[at] = blend(paint.fill[at], shade[at], deep);
-                    }
-                }
-                if far {
-                    let line = 1.0 - smoothstep_f32((wide[at] - 0.70) / 0.28);
-                    let line = 0.85 * line * smoothstep((gap - EDGE * fine) / (0.02 * face)) as f32;
-                    let all = 1.0 - (1.0 - mix) * (1.0 - line);
-                    if all > 0.0 {
-                        paint.fill[at] = blend(paint.fill[at], self.ink, line / all);
-                    }
-                    mix = all;
-                }
-                paint.mix[at] = mix;
-            }
-        }
-        // No holes where the outline of what covers it ran.
-        let open = Mask::from_fn(h, w, |y, x| {
+    /// The lock's picture at one level.
+    fn paint(&self, level: u8) -> Option<Paint> {
+        let pass = Pass::of(self, level)?;
+        let cells = &self.cells;
+        let texels = Grid::from_fn(cells.own.h(), cells.own.w(), |y, x| {
             let at = (y, x);
-            paint.keep[at] * drawn[at] + paint.add[at] < 0.95
+            if cells.own[at] {
+                pass.held(at)
+            } else if pass.on[at] {
+                pass.out_of_sight(at)
+            } else {
+                pass.beneath(at)
+            }
         });
-        let holes = label(&open, false);
-        let areas = holes.areas();
-        let most = PI * (0.5 * WEB * face).powi(2);
-        for (i, part) in holes.windows().into_iter().enumerate() {
-            let inside = part.y0 > 0 && part.x0 > 0 && part.y1 < h && part.x1 < w;
-            if !inside || areas[i] as f64 > most {
-                continue;
-            }
-            let hole = holes.map.crop(part).map(|&name| name as usize == i + 1);
-            for (y, x) in hole.points() {
-                let at = (part.y0 + y, part.x0 + x);
-                let above = self.own[at] && self.level[at] < level && self.alpha[at] > 0.9;
-                if above || hair[at] || veil(at) > 0.04 {
-                    paint.add[at] = 1.0 - paint.keep[at] * drawn[at];
-                    paint.mix[at] = 1.0;
-                }
-            }
-        }
+        let mut paint = Paint {
+            window: cells.window,
+            keep: texels.map(|texel| texel.keep),
+            add: texels.map(|texel| texel.add),
+            fill: texels.map(|texel| texel.fill),
+            mix: texels.map(|texel| texel.mix),
+        };
+        pass.close_holes(&mut paint);
         Some(paint)
     }
 
@@ -903,9 +779,10 @@ impl<'a> Lock<'a> {
         room: impl Fn((usize, usize)) -> bool,
         clear: impl Fn((usize, usize)) -> bool,
     ) -> (Mask, Gray) {
-        let (face, fine) = (self.painter.draft.face, self.painter.draft.fine);
+        let cells = &self.cells;
+        let (face, fine) = (cells.painter.draft.face, cells.painter.draft.fine);
         let (h, w) = on.shape();
-        let all = self.own.or(on);
+        let all = cells.own.or(on);
         let web = (0.5 * WEB * face).round() as usize;
         let web = morph::close(&all, &morph::ellipse(web), 1);
         let web = Mask::from_fn(h, w, |y, x| all[(y, x)] || web[(y, x)] && room((y, x)));
@@ -914,29 +791,29 @@ impl<'a> Lock<'a> {
             let at = (y, x);
             let inside = body[at] > 0.5 && (on[at] || room(at));
             // A corner of the seam would stick out.
-            let seam = self.gap[at] <= 1.5 || body[at] > 0.35 && self.gap[at] <= SEAM * fine;
-            !self.own[at] && (inside || on[at] && seam)
+            let seam = cells.gap[at] <= 1.5 || body[at] > 0.35 && cells.gap[at] <= SEAM * fine;
+            !cells.own[at] && (inside || on[at] && seam)
         });
         // Nothing sticks out where the lock's outline meets that of its cover.
-        let all = self.own.or(&on);
+        let all = cells.own.or(&on);
         let nub = morph::ellipse(((NUB * face).round() as usize).max(2));
         let even = morph::open(&all, &nub, 1).or(&self.onward);
         let on = on.and(&even);
         let seen = Grid::from_fn(h, w, |y, x| {
             let at = (y, x);
-            match (self.own[at], on[at]) {
+            match (cells.own[at], on[at]) {
                 (true, _) => 1.0,
                 (_, true) if clear(at) => 1.0,
-                (_, true) => self.firm[at],
+                (_, true) => cells.firm[at],
                 _ => flap[at].clamp(0.0, 1.0) as f32,
             }
         });
-        let all = label(&on.or(&self.own), true);
-        let joined = all.counts(&self.own);
+        let all = label(&on.or(&cells.own), true);
+        let joined = all.counts(&cells.own);
         let on = on.zip(&all.map, |&on, &name| on && joined[name as usize - 1] > 0);
         // A bare touch is no border.
-        let parts = label(&on.zip(&self.gap, |&on, &gap| on && gap > 1.5), true);
-        let touching = parts.counts(&self.gap.map(|&gap| gap > 1.5 && gap <= 2.9));
+        let parts = label(&on.zip(&cells.gap, |&on, &gap| on && gap > 1.5), true);
+        let touching = parts.counts(&cells.gap.map(|&gap| gap > 1.5 && gap <= 2.9));
         let onward = parts.counts(&self.onward);
         let on = Mask::from_fn(h, w, |y, x| {
             let at = (y, x);
@@ -944,9 +821,293 @@ impl<'a> Lock<'a> {
                 let part = name as usize - 1;
                 touching[part] as f64 >= 0.1 * face || onward[part] > 0
             };
-            on[at] && (self.gap[at] <= 1.5 || wide(parts.map[at]))
+            on[at] && (cells.gap[at] <= 1.5 || wide(parts.map[at]))
         });
         (on, seen)
+    }
+}
+
+/// One cell of a [`Paint`].
+#[derive(Clone, Copy)]
+struct Texel {
+    keep: f32,
+    add: f32,
+    fill: [f32; 3],
+    mix: f32,
+}
+
+impl Texel {
+    /// With that share of `ink` laid over it.
+    fn inked(mut self, ink: [f32; 3], share: f32) -> Self {
+        let all = 1.0 - (1.0 - self.mix) * (1.0 - share);
+        if share > 0.0 {
+            self.fill = blend(self.fill, ink, share / all);
+        }
+        self.mix = all;
+        self
+    }
+}
+
+/// What a lock shows at one level.
+struct Pass<'a> {
+    lock: &'a Lock<'a>,
+    level: u8,
+    /// Whether this is under neck and clothes and the lock has hair over them.
+    rest: bool,
+    own: Mask,
+    /// How far each cell is from it, and from what of it hides all below.
+    to_own: Grid<f64>,
+    to_solid: Grid<f64>,
+    joint: Mask,
+    /// Other hair over the lock, and how deep it goes on beneath that.
+    hair: Mask,
+    flap: Grid<f64>,
+    /// Where it goes on beneath skin or clothes, and how far that is.
+    hidden: Mask,
+    to_hidden: Grid<f64>,
+    /// All of it that is out of sight, how much of a cell near its outline can
+    /// be seen, and the same over the width of a line.
+    on: Mask,
+    edge: Gray,
+    wide: Gray,
+    /// Where it lies on a lock below it, how far inside those two, and its
+    /// share there.
+    lower: Mask,
+    within: Grid<f64>,
+    share: Option<&'a Gray>,
+    drawn: Gray,
+    /// How far inside the layer's own outline each cell lies.
+    inner: Grid<f64>,
+    shade: Option<Rgb>,
+}
+
+impl<'a> Pass<'a> {
+    fn of(lock: &'a Lock<'a>, level: u8) -> Option<Self> {
+        let cells = &lock.cells;
+        let (painter, window) = (cells.painter, cells.window);
+        let face = painter.draft.face;
+        let own = cells.mask(|at| cells.own[at] && cells.level[at] == level);
+        let solid = cells.mask(|at| own[at] && cells.alpha[at] > 0.9);
+        // What a lock over neck and clothes hides beneath the face or, where
+        // these cut it off, beneath them too.
+        let rear = cells.mask(|at| cells.own[at] && cells.level[at] == REAR);
+        let rest = level == BOTTOM && rear.any();
+        if !own.any() && !rest {
+            return None;
+        }
+        let held = if rest { &own.or(&rear) } else { &own };
+        let here = |at| cells.nearest[at] == level;
+        let hair = cells.mask(|at| {
+            let covered = cells.over(level, at) && cells.firm[at] > 0.5 || cells.roof[at];
+            here(at) && !cells.own[at] && covered
+        });
+        let (flap, hidden) = lock.flaps(level, held, &hair);
+        let on = hidden.and_not(&cells.own);
+        if !own.any() && !on.any() {
+            return None;
+        }
+        // What hides at rest.
+        let room = |at: (usize, usize)| cells.veil(level, at) > 0.5 || flap[at] > 0.0;
+        let clear = |at: (usize, usize)| hidden[at] || cells.roof[at];
+        let (on, seen) = lock.outlined(&on, &flap, room, clear);
+        let soft = (0.007 * face).max(1.2);
+        let lower = cells
+            .mask(|at| here(at) && cells.other[at] && !cells.cap[at] && !cells.over(level, at));
+        Some(Self {
+            lock,
+            level,
+            rest,
+            to_own: far_from(&own),
+            to_solid: far_from(&solid),
+            share: lock.share.as_ref().filter(|_| own.any()),
+            joint: lock.joint(level, &own),
+            own,
+            hair,
+            flap,
+            to_hidden: far_from(&hidden),
+            hidden,
+            on,
+            edge: blur(&seen, soft),
+            wide: blur(&seen, soft.max((LINE * face).max(1.2))),
+            within: sample::inset(&lower.or(&cells.own)),
+            lower,
+            drawn: painter.draft.drawn.crop(window),
+            inner: painter.inner.crop(window),
+            shade: painter.shade.as_ref().map(|shade| shade.crop(window)),
+        })
+    }
+
+    /// How much of a cell of its own it covers.
+    fn opacity(&self, at: (usize, usize)) -> f32 {
+        let cells = &self.lock.cells;
+        let fine = cells.painter.draft.fine;
+        let (alpha, veil) = (cells.alpha[at], cells.veil(self.level, at));
+        // No light line between hair and the skin it goes under.
+        if self.to_hidden[at] <= 2.5 * fine && self.to_solid[at] <= 3.5 * fine {
+            1.0
+        } else if veil > 0.04 {
+            (alpha + veil).min(1.0)
+        } else {
+            alpha
+        }
+    }
+
+    /// How much of a cell of the lock it covers, or nothing where it is not
+    /// shown at this level.
+    fn shown(&self, at: (usize, usize)) -> Option<f32> {
+        let cells = &self.lock.cells;
+        let (face, fine) = (cells.painter.draft.face, cells.painter.draft.fine);
+        let (alpha, level) = (cells.alpha[at], cells.level[at]);
+        let (to_own, to_hidden) = (self.to_own[at], self.to_hidden[at]);
+        if self.own[at] {
+            return Some(self.opacity(at));
+        }
+        if self.joint[at] {
+            let ends = 1.0 - to_own / (LAPPING * face);
+            return Some(alpha * ends.clamp(0.0, 1.0) as f32);
+        }
+        if level > self.level {
+            let ends = (2.4 * fine - to_own) / (1.4 * fine);
+            return (to_own <= 3.0 * fine).then(|| alpha * ends.clamp(0.0, 1.0) as f32);
+        }
+        let behind = self.rest && level == REAR && alpha > 0.95;
+        let close = to_own <= 0.04 * face
+            || behind && to_hidden <= 0.03 * face
+            || self.rest && to_hidden <= 2.5 * fine;
+        // Nor one where it goes on beneath the clothes.
+        let whole = to_hidden <= 2.5 * fine;
+        close.then_some(if whole { 1.0 } else { alpha })
+    }
+
+    /// How far the drawing's colour is not to be trusted, because it is faint.
+    fn unsure(&self, at: (usize, usize)) -> f32 {
+        1.0 - smoothstep_f32((self.lock.cells.alpha[at] - 0.35) / 0.4)
+    }
+
+    fn blank(&self, at: (usize, usize)) -> Texel {
+        Texel {
+            keep: 0.0,
+            add: 0.0,
+            fill: self.lock.fill[at],
+            mix: 0.0,
+        }
+    }
+
+    /// A cell of the lock itself.
+    fn held(&self, at: (usize, usize)) -> Texel {
+        let cells = &self.lock.cells;
+        let fine = cells.painter.draft.fine;
+        let mut texel = self.blank(at);
+        let Some(shown) = self.shown(at) else {
+            return texel;
+        };
+        let drawn = self.drawn[at];
+        if drawn > 0.0 {
+            texel.keep = (shown / drawn).min(1.0);
+        }
+        texel.add = shown - texel.keep * drawn;
+        if shown > cells.alpha[at] + 0.01 {
+            texel.mix = self.unsure(at);
+        }
+        if self.level > TOP {
+            // The outline it was cut along is no part of it.
+            let cut = 1.0 - smoothstep((self.to_hidden[at] - 1.2 * fine) / (2.0 * fine));
+            texel.mix = texel.mix.max(cut as f32);
+        }
+        texel
+    }
+
+    /// A cell beside the lock, with its colour carried on.
+    fn beside(&self, at: (usize, usize)) -> Texel {
+        let cells = &self.lock.cells;
+        let draft = cells.painter.draft;
+        let away = (cells.gap[at] - 2.2 * draft.fine) / (0.012 * draft.face).max(1.5);
+        Texel {
+            mix: (away.clamp(0.0, 1.0) as f32).max(self.unsure(at)),
+            ..self.blank(at)
+        }
+    }
+
+    /// A cell that lies beneath other hair or on a lock below.
+    fn beneath(&self, at: (usize, usize)) -> Texel {
+        let cells = &self.lock.cells;
+        let (face, fine) = (cells.painter.draft.face, cells.painter.draft.fine);
+        let (firm, deep) = (cells.firm[at], self.flap[at]);
+        let mut texel = self.beside(at);
+        if let Some(share) = self.share.filter(|_| self.lower[at]) {
+            // Its cut edge fades out over the hair below, which shows the same
+            // paint there.
+            let ends = smoothstep(self.within[at] / (0.03 * face)) as f32;
+            texel.add = (2.0 * share[at]).min(1.0) * firm * ends;
+        }
+        if deep <= 0.0 {
+            return texel;
+        }
+        let held = if cells.roof[at] { 1.0 } else { firm };
+        texel.add = texel.add.max(deep.min(1.0) as f32 * held);
+        // It ends in an inked edge like any other lock.
+        let aside = 1.0 - self.lock.border.crossing[cells.near[at]].powi(2);
+        let line = 1.0 - smoothstep((deep - 0.5) / (2.2 * LINE * face));
+        let line = aside * line * smoothstep((cells.gap[at] - EDGE * fine) / (0.02 * face));
+        texel.inked(self.lock.ink, 0.85 * line as f32)
+    }
+
+    /// A cell that goes on out of sight.
+    fn out_of_sight(&self, at: (usize, usize)) -> Texel {
+        let cells = &self.lock.cells;
+        let (face, fine) = (cells.painter.draft.face, cells.painter.draft.fine);
+        let (gap, hidden, edge) = (cells.gap[at], self.hidden[at], self.edge[at]);
+        let far = gap > EDGE * fine;
+        let mut texel = self.beside(at);
+        texel.add = if far {
+            smoothstep_f32((edge - 0.62) / 0.3)
+        } else {
+            let whole = gap > SEAM * fine || self.inner[at] > 2.5 * fine || hidden;
+            let rim = if hidden && gap <= 1.5 * fine {
+                1.0
+            } else {
+                smoothstep_f32((edge - 0.05) / 0.35)
+            };
+            rim * if whole { 1.0 } else { cells.firm[at] }
+        };
+        if hidden {
+            texel.mix = 1.0;
+            if let Some(shade) = &self.shade {
+                let deep = smoothstep((gap / face - 0.02) / 0.05) as f32;
+                texel.fill = blend(texel.fill, shade[at], deep);
+            }
+        }
+        if !far {
+            return texel;
+        }
+        let line = 1.0 - smoothstep_f32((self.wide[at] - 0.70) / 0.28);
+        let line = 0.85 * line * smoothstep((gap - EDGE * fine) / (0.02 * face)) as f32;
+        texel.inked(self.lock.ink, line)
+    }
+
+    /// Fills the holes where the outline of what covers it ran.
+    fn close_holes(&self, paint: &mut Paint) {
+        let cells = &self.lock.cells;
+        let ((h, w), drawn) = (self.own.shape(), &self.drawn);
+        let open = cells.mask(|at| paint.keep[at] * drawn[at] + paint.add[at] < 0.95);
+        let holes = label(&open, false);
+        let areas = holes.areas();
+        let most = PI * (0.5 * WEB * cells.painter.draft.face).powi(2);
+        for (i, part) in holes.windows().into_iter().enumerate() {
+            let inside = part.y0 > 0 && part.x0 > 0 && part.y1 < h && part.x1 < w;
+            if !inside || areas[i] as f64 > most {
+                continue;
+            }
+            let hole = holes.map.crop(part).map(|&name| name as usize == i + 1);
+            for (y, x) in hole.points() {
+                let at = (part.y0 + y, part.x0 + x);
+                let above = cells.own[at] && cells.level[at] < self.level && cells.alpha[at] > 0.9;
+                if above || self.hair[at] || cells.veil(self.level, at) > 0.04 {
+                    paint.add[at] = 1.0 - paint.keep[at] * drawn[at];
+                    paint.mix[at] = 1.0;
+                }
+            }
+        }
     }
 }
 

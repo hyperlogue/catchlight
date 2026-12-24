@@ -13,7 +13,7 @@ use super::sheet::{FACE, Head, Sheet, Strokes, Under, opacity};
 use super::split::{Split, commonest};
 use super::stacking::{self, Hang};
 use super::zones::BEHIND;
-use super::{far_from, grown, opened};
+use super::{Part, far_from, grown, opened};
 use crate::grid::{Gray, Grid, Mask, Rgb, Window};
 use crate::ops::cv::{self, Border};
 use crate::ops::label::label;
@@ -113,6 +113,10 @@ pub struct Draft {
     /// Hair to paint on the skin or the clothes it lay over: slivers taken off
     /// it, and what now hangs behind their edges.
     pub laps: Mask,
+}
+
+fn is_hair(layer: &Layer) -> bool {
+    HairPiece::of(layer).is_some() && !layer.tag.contains("shadow") && layer.opacity >= 1.0
 }
 
 /// What a cell covers of an image, in colour times alpha and alpha.
@@ -405,23 +409,277 @@ fn named(
     }
 }
 
+/// The bits of a mask, each with some room around it.
+fn bits(mask: &Mask) -> Vec<(Window, Mask)> {
+    let found = label(mask, true);
+    let windows = found.windows().into_iter().enumerate();
+    let bits = windows.map(|(i, window)| {
+        let window = window.grown(1, mask.shape());
+        (window, found.map.crop(window).map(|&n| n as usize == i + 1))
+    });
+    bits.collect()
+}
+
+/// The cells right around a bit.
+fn ring(bit: &Mask) -> Mask {
+    grown(bit, 1).and_not(bit)
+}
+
+/// A lock and the levels found so far for its cells.
+struct Levels {
+    window: Window,
+    held: Mask,
+    /// Those of them with paint.
+    own: Mask,
+    level: Grid<u8>,
+    /// Where neck, clothes or hair over them cover it.
+    body: Mask,
+}
+
+impl Levels {
+    /// From what covers it cell by cell, or nothing for a lock that is all
+    /// over the head.
+    fn of(draft: &Draft, name: i32, window: Window, behind: &Mask) -> Option<Self> {
+        let sigma = (0.02 * draft.face).max(1.0);
+        let held = draft.locks.crop(window).map(|&held| held == name);
+        let own = held.zip(&draft.alpha.crop(window), |&held, &a| held && a > HAZE);
+        let behind = behind.crop(window);
+        if !own.and(&behind).any() {
+            return None;
+        }
+        let blur = |mask: &Mask| cv::gaussian_blur(&mask.to_gray(), sigma, Border::Reflect101);
+        let all = blur(&own);
+        let covers = |cover: &Gray, hair: &Gray| {
+            let cover = cover
+                .crop(window)
+                .zip(&hair.crop(window), |&a, &b| a.max(b) > 0.5);
+            let part = blur(&cover.and(&own));
+            let share = part.zip(&all, |&part, &all| part / all.max(1e-3) > 0.5);
+            (cover, share)
+        };
+        let (_, on_skin) = covers(&draft.skin, &draft.hair[0]);
+        let (body, on_body) = covers(&draft.body, &draft.hair[1]);
+        let level = Grid::from_fn(own.h(), own.w(), |y, x| {
+            let at = (y, x);
+            match (on_skin[at], behind[at], on_body[at]) {
+                (true, ..) | (_, false, _) => TOP,
+                (false, true, true) => REAR,
+                (false, true, false) => BOTTOM,
+            }
+        });
+        Some(Self {
+            window,
+            held,
+            own,
+            level,
+            body,
+        })
+    }
+
+    /// A cell of the layer.
+    const fn cell(&self, (y, x): (usize, usize)) -> (usize, usize) {
+        (self.window.y0 + y, self.window.x0 + x)
+    }
+
+    fn at(&self, level: u8) -> Mask {
+        self.level.zip(&self.own, |&at, &own| own && at == level)
+    }
+
+    /// What is thin and runs along its own deeper hair goes down to that: it
+    /// laps over the outline of a jaw, an ear or a sleeve.
+    fn sink_laps(&mut self, draft: &Draft, laps: &mut Mask) {
+        let apart = draft.apart.crop(self.window);
+        for from in [TOP, REAR] {
+            let flat = self.at(from);
+            let thin = flat.and_not(&opened(&flat, (0.5 * LAP * draft.face).round() as usize));
+            for (part, bit) in bits(&thin) {
+                let ring = ring(&bit);
+                let levels = self.level.crop(part);
+                let deep = ring.zip(&levels, |&ring, &level| ring && level > from);
+                let deep = deep.and(&self.held.crop(part)).and_not(&apart.crop(part));
+                if deep.count() as f64 > 0.25 * ring.count() as f64 {
+                    let (to, _) = commonest(&levels.select(&deep));
+                    for (y, x) in bit.points() {
+                        let at = (part.y0 + y, part.x0 + x);
+                        let cell = self.cell(at);
+                        laps[cell] = draft.hides(to, cell) > 0.97;
+                        self.level[at] = to;
+                    }
+                }
+            }
+        }
+    }
+
+    /// What is too small to be a piece of its own moves up a level, never
+    /// down, or the drawing would lose it at rest.
+    fn lift_scraps(&mut self, draft: &mut Draft) {
+        let small = draft.cells(LEAST);
+        for from in [BOTTOM, REAR, TOP] {
+            let found = bits(&self.at(from));
+            let all: usize = found.iter().map(|(_, bit)| bit.count()).sum();
+            for (part, bit) in found {
+                if bit.count() as f64 >= small {
+                    continue;
+                }
+                let ring = ring(&bit);
+                let levels = self.level.crop(part);
+                let up = ring.zip(&levels, |&ring, &level| ring && level < from);
+                let up = up.and(&self.own.crop(part));
+                let place = |(y, x): (usize, usize)| (part.y0 + y, part.x0 + x);
+                if up.any() {
+                    let (to, _) = commonest(&levels.select(&up));
+                    for at in bit.points() {
+                        self.level[place(at)] = to;
+                    }
+                } else if from == TOP && (all as f64) < small {
+                    self.hand_over(
+                        draft,
+                        bit.points().into_iter().map(place).collect(),
+                        ring.points().into_iter().map(place).collect(),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Gives a bit of it to the lock beside it, if any is in its `ring`.
+    fn hand_over(
+        &mut self,
+        draft: &mut Draft,
+        bit: Vec<(usize, usize)>,
+        ring: Vec<(usize, usize)>,
+    ) {
+        let beside = ring.into_iter().filter_map(|at| {
+            let cell = self.cell(at);
+            let other = draft.locks[cell];
+            (!self.held[at] && draft.alpha[cell] > 0.5 && other != 0).then_some(other)
+        });
+        let beside: Vec<_> = beside.collect();
+        if beside.is_empty() {
+            return;
+        }
+        let (to, _) = commonest(&beside);
+        for at in bit {
+            draft.locks[self.cell(at)] = to;
+            self.held[at] = false;
+        }
+    }
+
+    /// Faint cells go along with the nearest ones that have paint.
+    fn settle(&mut self) {
+        if self.own.any() {
+            let (_, nearest) = sample::nearest(&self.own.not());
+            self.level = nearest.map(|&at| self.level[at]);
+        }
+        self.own = self.own.and(&self.held);
+    }
+
+    /// Whether what of it goes behind the head comes down over neck or
+    /// clothes.
+    fn falls_over(&self, draft: &Draft) -> bool {
+        let far = draft.far.crop(self.window);
+        let below = self.own.zip(&self.level, |&own, &level| own && level > TOP);
+        let below = far.select(&below);
+        if below.is_empty() {
+            return false;
+        }
+        let half = median(&below);
+        let falls = self.own.and(&self.body);
+        let falls = falls.zip(&far, |&on, &far| on && far > half).count() as f64;
+        let tip = End::of(&self.own, &far).tip;
+        let end = self.own.zip(&far, |&own, &far| own && far > tip - 0.06);
+        let ends_on = 2 * end.and(&self.body).count() > end.count();
+        falls > draft.cells(LEAST) && (ends_on || falls > 0.12 * below.len() as f64)
+    }
+
+    /// Lays it over neck and clothes all the way. What it hides beneath them
+    /// still goes there.
+    fn lie_over(&mut self, draft: &mut Draft) {
+        for at in self.held.points() {
+            if self.level[at] == BOTTOM {
+                draft.under[self.cell(at)] = true;
+            }
+        }
+        self.level = self.level.map(|&level| level.min(REAR));
+    }
+
+    /// Its slivers that lap over a collar or a neck stay there as paint.
+    fn leave_slivers(&mut self, draft: &Draft, laps: &mut Mask) {
+        for (part, bit) in bits(&self.at(REAR)) {
+            if bit.count() as f64 >= draft.cells(LEAST) {
+                continue;
+            }
+            let deep = sample::inset(&bit);
+            let deep = deep.data().iter().copied().fold(0.0, f64::max);
+            for (y, x) in bit.points() {
+                let at = (part.y0 + y, part.x0 + x);
+                self.level[at] = BOTTOM;
+                laps[self.cell(at)] |= 2.0 * deep <= 1.2 * LAP * draft.face;
+            }
+        }
+    }
+}
+
 impl Draft {
-    /// Lays `layer` out by `split`, over the layers in `below`. Takes the
-    /// locks that rest out of `hangs`.
-    #[expect(clippy::too_many_arguments, reason = "one call, from one place")]
-    pub fn new(
+    /// Lays the layer of `part` out over the drafts in `below`. Takes the
+    /// locks that rest out of its `hangs`.
+    pub(super) fn new(
         stack: &Stack,
-        layer: &Layer,
-        split: &Split,
-        sheet: &Sheet,
-        strokes: &Strokes,
+        part: &mut Part,
         head: &Head,
-        hangs: &mut BTreeMap<u32, Hang>,
-        order: &[u32],
         below: &[Self],
         over: [bool; 2],
     ) -> Self {
-        let front = HairPiece::of(layer).is_some_and(HairPiece::front);
+        let (mut draft, behind) = Self::laid_out(stack, part, head, below, over);
+        let (hangs, rank) = (&mut part.hangs, part.layer.rank);
+        let (origin, step, shape) = (draft.origin, draft.step, draft.locks.shape());
+        let on = |kind: &(dyn Fn(&Layer) -> bool + Sync)| {
+            opacity(
+                stack.layers.iter().filter(|&l| kind(l)),
+                origin,
+                step,
+                shape,
+            )
+        };
+        draft.gather_wisps();
+        let body = on(&|l| Under::of(l) == Some(Under::Body));
+        if draft.front {
+            draft.skin = on(&|l| Under::of(l) == Some(Under::Skin));
+            draft.body = on(&|l| matches!(Under::of(l), Some(Under::Neck | Under::Body)));
+
+            let roof = on(&|l| is_hair(l) && l.rank > rank);
+            let roof = cv::gaussian_blur(&roof, 1.5, Border::Reflect101).map(|&a| a > 0.92);
+            let roof = morph::close(&roof, &morph::square(5), 1);
+            draft.roof = morph::open(&roof, &morph::square(7), 1);
+            draft.find_levels(&behind, hangs);
+        } else {
+            let veil = on(&|l| {
+                let front = is_hair(l) && HairPiece::of(l).is_some_and(HairPiece::front);
+                front || Under::of(l).is_some()
+            });
+            draft.rest_hidden(&veil, &body, head, hangs);
+            draft.veil = veil;
+        }
+        draft.find_tucked(&body, hangs);
+        if draft.front {
+            draft.find_ends(&behind, &body, hangs);
+        }
+        let names: Vec<_> = hangs.keys().copied().collect();
+        let caught = par::map(&names, |&name| Some((name, draft.catcher(name)?)));
+        stacking::catch(hangs, caught.into_iter().flatten().collect());
+        draft
+    }
+
+    /// The layer in cells, all of it on top, and which hair the splitter found
+    /// behind the head.
+    fn laid_out(
+        stack: &Stack,
+        part: &Part,
+        head: &Head,
+        below: &[Self],
+        over: [bool; 2],
+    ) -> (Self, Mask) {
+        let (layer, split, strokes) = (&part.layer, &part.split, &part.strokes);
         let texels = layer.texels_per_unit();
         let face = 2.0 * head.half * texels.x;
         let by = if face < DETAIL {
@@ -430,58 +688,58 @@ impl Draft {
             (face / DETAIL).floor()
         };
         let paint = means(layer, by);
-        let shape = paint.shape();
+        let (h, w) = paint.shape();
         let origin = dvec2(layer.place[0], layer.place[1]);
         let step = by / texels;
-        let face = face / by;
         let mut rank = vec![0; split.count + 1];
-        for (place, &name) in order.iter().enumerate() {
+        for (place, &name) in part.order.iter().enumerate() {
             rank[name as usize] = place + 1;
         }
-        let named = named(split, sheet, strokes, &rank, (origin, step), shape);
+        let named = named(split, &part.sheet, strokes, &rank, (origin, step), (h, w));
         let alpha = paint.map(|p| if p[3] < HAZE { 0.0 } else { p[3] });
-        let on = |kind: &(dyn Fn(&Layer) -> bool + Sync)| {
-            let layers = stack.layers.iter().filter(|&l| kind(l));
-            opacity(layers, origin, step, shape)
-        };
-        let hair = |l: &Layer| {
-            let hair = HairPiece::of(l).is_some() && !l.tag.contains("shadow");
-            hair && l.opacity >= 1.0
-        };
-        let rows = &named.pixels;
-        let line = strokes.line.map(|&v| v as f32);
-        let line = Grid::par_from_fn(shape.0, shape.1, |y, x| {
-            sample::at(&line, rows.0[y], rows.1[x], filter::Edge::Nearest) as f32
-        });
-        let cell = |at: f64, n: usize| (at.round().max(0.0) as usize).min(n - 1);
+        // What the working pixel in each cell says.
+        let (rows, columns) = &named.pixels;
         let pixel = |(y, x): (usize, usize), (h, w): (usize, usize)| {
-            (cell(rows.0[y], h), cell(rows.1[x], w))
+            let at = |at: f64, n: usize| (at.round().max(0.0) as usize).min(n - 1);
+            (at(rows[y], h), at(columns[x], w))
         };
-        let flow = Grid::from_fn(shape.0, shape.1, |y, x| {
+        let line = strokes.line.map(|&v| v as f32);
+        let line = Grid::par_from_fn(h, w, |y, x| {
+            sample::at(&line, rows[y], columns[x], filter::Edge::Nearest) as f32
+        });
+        let flow = Grid::from_fn(h, w, |y, x| {
             strokes.flow[pixel((y, x), strokes.flow.shape())]
         });
-        let far = Grid::from_fn(shape.0, shape.1, |y, x| {
+        let far = Grid::from_fn(h, w, |y, x| {
             let far = split.far[pixel((y, x), split.far.shape())];
             if far.is_finite() { far } else { 0.0 }
         });
-        let apart = Mask::from_fn(shape.0, shape.1, |y, x| {
+        let apart = Mask::from_fn(h, w, |y, x| {
             split.zones.tapered[pixel((y, x), split.far.shape())]
         });
-        let hides = [None, Some(Under::Skin), Some(Under::Body)].map(|most| {
-            let above = |l: &Layer| hair(l) && l.rank > layer.rank;
-            let cover = on(&|l| {
-                above(l)
+        let shore = [None, Some(Under::Skin), Some(Under::Body)].map(|most| {
+            let covers = |l: &&Layer| {
+                is_hair(l) && l.rank > layer.rank
                     || Under::of(l).is_some_and(|under| match most {
                         None => false,
                         Some(Under::Skin) => under == Under::Skin,
                         Some(_) => true,
                     })
-            });
-            cover.zip(&alpha, |&a, &b| a.max(b) > 0.5)
+            };
+            let cover = opacity(stack.layers.iter().filter(covers), origin, step, (h, w));
+            sample::inset(&cover.zip(&alpha, |&a, &b| a.max(b) > 0.5))
         });
-        let mut draft = Self {
+        let hair = [REAR, BOTTOM].map(|level| {
+            Grid::par_from_fn(h, w, |y, x| {
+                let p = origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * step;
+                below.iter().map(|d| d.stays(level, p)).fold(0.0, f32::max)
+            })
+        });
+        let nowhere = || Mask::new(h, w, false);
+        let clear = || Gray::new(h, w, 0.0);
+        let draft = Self {
             by,
-            face,
+            face: face / by,
             origin,
             step,
             fine: by.recip().max(1.0),
@@ -491,55 +749,23 @@ impl Draft {
             locks: named.locks,
             rank,
             shares: named.shares,
-            level: Grid::new(shape.0, shape.1, TOP),
-            under: Mask::new(shape.0, shape.1, false),
+            level: Grid::new(h, w, TOP),
+            under: nowhere(),
             apart,
-            front,
-            veil: Gray::new(shape.0, shape.1, 0.0),
-            skin: Gray::new(shape.0, shape.1, 0.0),
-            body: Gray::new(shape.0, shape.1, 0.0),
-            hair: [REAR, BOTTOM].map(|level| {
-                Grid::par_from_fn(shape.0, shape.1, |y, x| {
-                    let p = origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * step;
-                    below.iter().map(|d| d.stays(level, p)).fold(0.0, f32::max)
-                })
-            }),
+            front: HairPiece::of(layer).is_some_and(HairPiece::front),
+            veil: clear(),
+            skin: clear(),
+            body: clear(),
+            hair,
             over,
-            roof: Mask::new(shape.0, shape.1, false),
-
-            shore: hides.map(|cover| sample::inset(&cover)),
+            roof: nowhere(),
+            shore,
             line,
             flow,
             far,
-            laps: Mask::new(shape.0, shape.1, false),
+            laps: nowhere(),
         };
-        draft.gather_wisps();
-        let body = on(&|l| Under::of(l) == Some(Under::Body));
-        if front {
-            draft.skin = on(&|l| Under::of(l) == Some(Under::Skin));
-            draft.body = on(&|l| matches!(Under::of(l), Some(Under::Neck | Under::Body)));
-
-            let roof = on(&|l| hair(l) && l.rank > layer.rank);
-            let roof = cv::gaussian_blur(&roof, 1.5, Border::Reflect101).map(|&a| a > 0.92);
-            let roof = morph::close(&roof, &morph::square(5), 1);
-            draft.roof = morph::open(&roof, &morph::square(7), 1);
-            draft.find_levels(&named.behind, hangs);
-        } else {
-            let veil = on(&|l| {
-                let front = hair(l) && HairPiece::of(l).is_some_and(HairPiece::front);
-                front || Under::of(l).is_some()
-            });
-            draft.rest_hidden(&veil, &body, head, hangs);
-            draft.veil = veil;
-        }
-        draft.find_tucked(&body, hangs);
-        if front {
-            draft.find_ends(&named.behind, &body, hangs);
-        }
-        let names: Vec<_> = hangs.keys().copied().collect();
-        let caught = par::map(&names, |&name| Some((name, draft.catcher(name)?)));
-        stacking::catch(hangs, caught.into_iter().flatten().collect());
-        draft
+        (draft, named.behind)
     }
 
     /// How much of the layer stays over what is at `level`, at a place on the
@@ -693,7 +919,20 @@ impl Draft {
             if window.h() == 0 || window.w() == 0 {
                 continue;
             }
-            self.level_lock(name, window, behind, &mut laps);
+            let Some(mut levels) = Levels::of(self, name, window, behind) else {
+                continue;
+            };
+            levels.sink_laps(self, &mut laps);
+            levels.lift_scraps(self);
+            levels.settle();
+            if levels.falls_over(self) {
+                levels.lie_over(self);
+            } else {
+                levels.leave_slivers(self, &mut laps);
+            }
+            for at in levels.held.points() {
+                self.level[levels.cell(at)] = levels.level[at];
+            }
         }
         let firm = |at| {
             let (skin, body): (f32, f32) = (self.skin[at], self.body[at]);
@@ -826,164 +1065,6 @@ impl Draft {
             TOP => 0.0,
             REAR => self.skin[at],
             _ => self.skin[at].max(self.body[at]),
-        }
-    }
-
-    fn level_lock(&mut self, name: i32, window: Window, behind: &Mask, laps: &mut Mask) {
-        let small = self.cells(LEAST);
-        let sigma = (0.02 * self.face).max(1.0);
-        let here = |at: (usize, usize)| (window.y0 + at.0, window.x0 + at.1);
-        let mut held = self.locks.crop(window).map(|&held| held == name);
-        let alpha = self.alpha.crop(window);
-        let mut own = held.zip(&alpha, |&held, &a| held && a > HAZE);
-        let behind = behind.crop(window);
-        if !own.and(&behind).any() {
-            return;
-        }
-        let blur = |mask: &Mask| cv::gaussian_blur(&mask.to_gray(), sigma, Border::Reflect101);
-        let all = blur(&own);
-        let covers = |cover: &Gray, hair: &Gray| {
-            let cover = cover
-                .crop(window)
-                .zip(&hair.crop(window), |&a, &b| a.max(b) > 0.5);
-            let part = blur(&cover.and(&own));
-            let share = part.zip(&all, |&part, &all| part / all.max(1e-3) > 0.5);
-            (cover, share)
-        };
-        let (_, on_skin) = covers(&self.skin, &self.hair[0]);
-        let (body, on_body) = covers(&self.body, &self.hair[1]);
-        let mut level = Grid::from_fn(own.h(), own.w(), |y, x| {
-            let at = (y, x);
-            match (on_skin[at], behind[at], on_body[at]) {
-                (true, ..) | (_, false, _) => TOP,
-                (false, true, true) => REAR,
-                (false, true, false) => BOTTOM,
-            }
-        });
-        let apart = self.apart.crop(window);
-        let around = |bit: &Mask| grown(bit, 1).and_not(bit);
-        // Bits of a mask with some room around them.
-        let bits = |mask: &Mask| {
-            let found = label(mask, true);
-            let windows = found.windows().into_iter().enumerate();
-            let bits = windows.map(|(i, window)| {
-                let window = window.grown(1, mask.shape());
-                (window, found.map.crop(window).map(|&n| n as usize == i + 1))
-            });
-            bits.collect::<Vec<_>>()
-        };
-        // Thin, and along its own deeper hair: a lap over the outline of a
-        // jaw, an ear or a sleeve.
-        for from in [TOP, REAR] {
-            let flat = level.zip(&own, |&level, &own| own && level == from);
-            let thin = flat.and_not(&opened(&flat, (0.5 * LAP * self.face).round() as usize));
-            for (part, bit) in bits(&thin) {
-                let ring = around(&bit);
-                let levels = level.crop(part);
-                let deep = ring.zip(&levels, |&ring, &level| ring && level > from);
-                let deep = deep.and(&held.crop(part)).and_not(&apart.crop(part));
-                if deep.count() as f64 > 0.25 * ring.count() as f64 {
-                    let (to, _) = commonest(&levels.select(&deep));
-                    for (y, x) in bit.points() {
-                        let at = (part.y0 + y, part.x0 + x);
-                        laps[here(at)] = self.hides(to, here(at)) > 0.97;
-                        level[at] = to;
-                    }
-                }
-            }
-        }
-        // What is too small to be a piece of its own moves up a level, never
-        // down, or the drawing would lose it at rest.
-        for from in [BOTTOM, REAR, TOP] {
-            let found = bits(&level.zip(&own, |&level, &own| own && level == from));
-            let all: usize = found.iter().map(|(_, bit)| bit.count()).sum();
-            for (part, bit) in found {
-                if bit.count() as f64 >= small {
-                    continue;
-                }
-                let ring = around(&bit);
-                let levels = level.crop(part);
-                let up = ring.zip(&levels, |&ring, &level| ring && level < from);
-                let up = up.and(&own.crop(part));
-                if up.any() {
-                    let (to, _) = commonest(&levels.select(&up));
-                    for (y, x) in bit.points() {
-                        level[(part.y0 + y, part.x0 + x)] = to;
-                    }
-                } else if from == TOP && (all as f64) < small {
-                    // Or to the lock beside it.
-                    let mut beside = Vec::new();
-                    for (y, x) in ring.points() {
-                        let at = (part.y0 + y, part.x0 + x);
-                        let other = self.locks[here(at)];
-                        if !held[at] && alpha[at] > 0.5 && other != 0 {
-                            beside.push(other);
-                        }
-                    }
-                    if !beside.is_empty() {
-                        let (to, _) = commonest(&beside);
-                        for (y, x) in bit.points() {
-                            let at = (part.y0 + y, part.x0 + x);
-                            self.locks[here(at)] = to;
-                            held[at] = false;
-                        }
-                    }
-                }
-            }
-        }
-        if own.any() {
-            let (_, nearest) = sample::nearest(&own.not());
-            level = nearest.map(|&at| level[at]);
-        }
-        own = own.and(&held);
-        let below: Vec<f64> = own
-            .points()
-            .into_iter()
-            .filter(|&at| level[at] > TOP)
-            .map(|at| self.far[here(at)])
-            .collect();
-        if !below.is_empty() {
-            let half = median(&below);
-            let falls = own.points().into_iter();
-            let falls = falls
-                .filter(|&at| body[at] && self.far[here(at)] > half)
-                .count() as f64;
-            let far = self.far.crop(window);
-            let tip = End::of(&own, &far).tip;
-            let end = own.zip(&far, |&own, &far| own && far > tip - 0.06);
-            let ends_on = 2 * end.and(&body).count() > end.count();
-            if falls > small && (ends_on || falls > 0.12 * below.len() as f64) {
-                // A lock that comes down over neck or clothes lies over them
-                // all the way. What it hides beneath them still goes there.
-                for (y, x, level) in level.cells_mut() {
-                    let at = (y, x);
-                    if *level == BOTTOM && held[at] {
-                        self.under[here(at)] = true;
-                    }
-                    *level = (*level).min(REAR);
-                }
-            } else {
-                // Slivers of it that lap over a collar or a neck stay there
-                // as paint.
-                for (part, bit) in bits(&level.zip(&own, |&level, &own| own && level == REAR)) {
-                    if bit.count() as f64 >= small {
-                        continue;
-                    }
-                    let deep = sample::inset(&bit)
-                        .data()
-                        .iter()
-                        .copied()
-                        .fold(0.0, f64::max);
-                    for (y, x) in bit.points() {
-                        let at = (part.y0 + y, part.x0 + x);
-                        level[at] = BOTTOM;
-                        laps[here(at)] |= 2.0 * deep <= 1.2 * LAP * self.face;
-                    }
-                }
-            }
-        }
-        for (y, x) in held.points() {
-            self.level[here((y, x))] = level[(y, x)];
         }
     }
 }
