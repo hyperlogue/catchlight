@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Override};
+use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Override, Step};
 use catchlight_editor_server::{FileStorage, ImageModel, ImageService, Storage, face_landmarker};
 
 fn confirm_face_download(source: &str) -> bool {
@@ -19,7 +19,18 @@ fn confirm_face_download(source: &str) -> bool {
         && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-const USAGE: &str = "\
+/// The step before those of the library: `--without` keeps the head's usual
+/// turn and nod.
+const HEAD_GRAPH: &str = "head-graph";
+
+fn usage() -> String {
+    let library = Step::ALL.map(|step| (step.name(), step.description()));
+    let steps = [(HEAD_GRAPH, "fit the turn and nod to a picture of the head")];
+    let steps = steps.into_iter().chain(library);
+    let steps = steps.map(|(name, does)| format!("      {name:<25}{does}"));
+    let steps = steps.collect::<Vec<_>>().join("\n");
+    format!(
+        "\
 usage: catchlight-editor rig <source> -o <project.clp> [options]
 
 Builds a rig from a directory containing layers.json, drawing.png and
@@ -28,7 +39,8 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
   catchlight-editor rig portrait-layers -o portrait.clp
 
   -o, --output <file>          a new .clp Project with tuning, or a .clm export
-  --without head-graph         keep the head's usual turn and nod
+  --without <step>             leave out a step; repeat it to leave out more:
+{steps}
   --tune <name=value>          replace one value of the rig's tuning, such as
                                gaze_x=0.3 or headwear_follow=0.8; repeat it
                                to replace more. An unknown name lists them
@@ -53,7 +65,13 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
                                Set CATCHLIGHT_HRNETV2 to a local copy
                                for unattended runs.
 
-Set CATCHLIGHT_RIG_TIMINGS=1 to print stage times to stderr.";
+Set CATCHLIGHT_RIG_TIMINGS=1 to print stage times to stderr."
+    )
+}
+
+fn misuse(problem: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!("{problem}\n\n{}", usage())
+}
 
 #[derive(Debug, PartialEq)]
 struct Draw {
@@ -67,7 +85,7 @@ fn draw_with(draw: &mut Option<Draw>, service: ImageService) -> Result<&mut Draw
         model: None,
     });
     if draw.service != service {
-        bail!("choose one of --gpt and --gemini\n\n{USAGE}");
+        return Err(misuse("choose one of --gpt and --gemini"));
     }
     Ok(draw)
 }
@@ -81,6 +99,7 @@ struct Rig {
     closed_eyes: Option<PathBuf>,
     head_graph: Option<PathBuf>,
     no_head_graph: bool,
+    left_out: Vec<Step>,
     tuning: Vec<Override>,
 }
 
@@ -92,7 +111,7 @@ fn parse(args: &[OsString]) -> Result<Rig> {
         let flag = arg.to_str().unwrap_or_default();
         let mut value = || {
             args.next()
-                .ok_or_else(|| anyhow!("{flag} needs a value\n\n{USAGE}"))
+                .ok_or_else(|| misuse(format!("{flag} needs a value")))
         };
         let text = |value: &OsString| {
             let text = value.to_str().map(str::to_owned);
@@ -100,13 +119,14 @@ fn parse(args: &[OsString]) -> Result<Rig> {
         };
         match flag {
             "-o" | "--output" => output = Some(PathBuf::from(value()?)),
-            "--without" => {
-                let step = text(value()?)?;
-                if step != "head-graph" {
-                    bail!("there is no step {step:?}\n\n{USAGE}");
+            "--without" => match text(value()?)?.as_str() {
+                HEAD_GRAPH => rig.no_head_graph = true,
+                step => {
+                    let found = step.parse();
+                    rig.left_out
+                        .push(found.map_err(|_| misuse(format!("there is no step {step:?}")))?);
                 }
-                rig.no_head_graph = true;
-            }
+            },
             "--gpt" => drop(draw_with(&mut rig.draw, ImageService::OpenAi)?),
             "--gemini" => drop(draw_with(&mut rig.draw, ImageService::Gemini)?),
             "--gpt-model" => {
@@ -123,13 +143,16 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             "--mouth-sheet" => rig.mouth_sheet = Some(value()?.into()),
             "--closed-eyes" => rig.closed_eyes = Some(value()?.into()),
             "--head-graph" => rig.head_graph = Some(value()?.into()),
-            _ if flag.starts_with('-') => bail!("unknown flag {flag}\n\n{USAGE}"),
+            _ if flag.starts_with('-') => return Err(misuse(format!("unknown flag {flag}"))),
             _ if source.is_none() => source = Some(PathBuf::from(arg)),
-            _ => bail!("unexpected argument {}\n\n{USAGE}", arg.to_string_lossy()),
+            _ => {
+                let arg = arg.to_string_lossy();
+                return Err(misuse(format!("unexpected argument {arg}")));
+            }
         }
     }
-    rig.source = source.ok_or_else(|| anyhow!("rig needs a source\n\n{USAGE}"))?;
-    rig.output = output.ok_or_else(|| anyhow!("rig needs -o <project.clp>\n\n{USAGE}"))?;
+    rig.source = source.ok_or_else(|| misuse("rig needs a source"))?;
+    rig.output = output.ok_or_else(|| misuse("rig needs -o <project.clp>"))?;
     if !rig
         .output
         .extension()
@@ -138,7 +161,7 @@ fn parse(args: &[OsString]) -> Result<Rig> {
         bail!("the output must have a .clp or .clm extension");
     }
     if rig.no_head_graph && rig.head_graph.is_some() {
-        bail!("--head-graph is given and skipped\n\n{USAGE}");
+        return Err(misuse("--head-graph is given and skipped"));
     }
     Ok(rig)
 }
@@ -162,9 +185,11 @@ impl Rig {
         };
         let mut head_graph = read(self.head_graph.as_ref())?;
         let given = head_graph.is_some();
-        let mut character = Character::read_layer_stack(&self.source)
+        let character = Character::read_layer_stack(&self.source)
             .with_context(|| self.source.display().to_string())?
             .with_tuning(self.tuning.clone());
+        let left_out = self.left_out.iter().copied();
+        let mut character = left_out.fold(character, Character::without);
         for note in character.notes() {
             eprintln!("{note}");
         }
@@ -286,7 +311,7 @@ impl Rig {
 
 pub fn command(args: &[OsString]) -> Result<()> {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
-        println!("{USAGE}");
+        println!("{}", usage());
         return Ok(());
     }
     let rig = parse(args)?;
@@ -336,11 +361,17 @@ mod tests {
             closed_eyes: Some("eyes.png".into()),
             head_graph: Some("heads.png".into()),
             no_head_graph: false,
+            left_out: Vec::new(),
             tuning: vec!["gaze_x=0.3".parse().unwrap()],
         };
         assert_eq!(rig.unwrap(), wanted);
-        let without = parsed(&["girl.layers", "-o", "girl.clp", "--without", "head-graph"]);
-        assert!(without.unwrap().no_head_graph);
+        let mut without = vec!["girl.layers", "-o", "girl.clp", "--without", "head-graph"];
+        for step in Step::ALL {
+            assert!(usage().contains(step.description()));
+            without.extend(["--without", step.name()]);
+        }
+        let without = parsed(&without).unwrap();
+        assert!(without.no_head_graph && without.left_out == Step::ALL);
     }
 
     #[test]
