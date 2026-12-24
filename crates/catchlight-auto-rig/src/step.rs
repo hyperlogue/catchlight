@@ -1,0 +1,107 @@
+use std::fmt;
+use std::str::FromStr;
+
+/// A step that [`Character::without`](crate::Character::without) leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Step {
+    NeckShadow,
+    BackHair,
+    ArmOrder,
+    HairStrands,
+    Cloth,
+    Visemes,
+    Emotions,
+    Thinning,
+    Tuning,
+}
+
+impl Step {
+    /// In the order they are taken.
+    pub const ALL: [Self; 9] = [
+        Self::NeckShadow,
+        Self::BackHair,
+        Self::ArmOrder,
+        Self::HairStrands,
+        Self::Cloth,
+        Self::Visemes,
+        Self::Emotions,
+        Self::Thinning,
+        Self::Tuning,
+    ];
+
+    const fn described(self) -> (&'static str, &'static str) {
+        match self {
+            Self::NeckShadow => (
+                "neck-shadow",
+                "let the chin's shadow on the neck follow the jaw",
+            ),
+            Self::BackHair => ("back-hair", "paint back hair where other pieces hide it"),
+            Self::ArmOrder => ("arm-order", "let the arms pass in front of the body"),
+            Self::HairStrands => ("hair-strands", "cut the hair into strands that swing"),
+            Self::Cloth => ("cloth", "let loose cloth swing where a map marks it"),
+            Self::Visemes => ("visemes", "write the mouth shapes of speech"),
+            Self::Emotions => ("emotions", "write the standard emotions"),
+            Self::Thinning => ("thinning", "drop the vertices no motion needs"),
+            Self::Tuning => ("tuning", "add a Project's choices, such as hair swing"),
+        }
+    }
+
+    /// What [`FromStr`] reads and [`Display`](fmt::Display) writes.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        self.described().0
+    }
+
+    /// What it does, in one line.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        self.described().1
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.name())
+    }
+}
+
+impl FromStr for Step {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        let mut steps = Self::ALL.into_iter();
+        steps.find(|step| step.name() == name).ok_or_else(|| {
+            let known = Self::ALL.map(Self::name).join(", ");
+            format!("there is no step {name:?}, only {known}")
+        })
+    }
+}
+
+/// The steps a caller left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftOut([bool; Step::ALL.len()]);
+
+impl LeftOut {
+    pub const fn add(&mut self, step: Step) {
+        self.0[step as usize] = true;
+    }
+
+    pub const fn has(&self, step: Step) -> bool {
+        self.0[step as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_step_is_read_by_the_name_it_is_written_with() {
+        for (at, step) in Step::ALL.into_iter().enumerate() {
+            assert_eq!(step as usize, at);
+            assert_eq!(step.to_string().parse(), Ok(step));
+        }
+        let error = "face".parse::<Step>().unwrap_err();
+        assert!(error.contains("no step \"face\"") && error.contains("hair-strands"));
+    }
+}

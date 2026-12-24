@@ -8,32 +8,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::path::PathBuf;
 
     use catchlight_auto_rig::face_landmarks::FaceLandmarker;
-    use catchlight_auto_rig::{Character, ExpressionArt};
+    use catchlight_auto_rig::{Character, ExpressionArt, Step};
     use catchlight_project::Project;
     use catchlight_project_file::ClpFile;
 
-    const USAGE: &str = "usage: catchlight-auto-rig <layers> -o <project.clp> [--head-graph <png>] [--tune <name=value>]...";
+    let usage = || {
+        let steps = Step::ALL.map(|step| format!("  {step:<14}{}", step.description()));
+        let steps = steps.join("\n");
+        format!(
+            "usage: catchlight-auto-rig <layers> -o <project.clp> [--head-graph <png>] [--tune <name=value>]... [--without <step>]...\nsteps:\n{steps}"
+        )
+    };
     let mut args = std::env::args_os().skip(1);
-    let source = PathBuf::from(args.next().ok_or(USAGE)?);
+    let source = PathBuf::from(args.next().ok_or_else(usage)?);
     if source == std::path::Path::new("--help") {
-        println!("{USAGE}");
+        println!("{}", usage());
         return Ok(());
     }
     let mut output = None;
     let mut graph = None;
     let mut tuning = Vec::new();
+    let mut left_out: Vec<Step> = Vec::new();
     while let Some(flag) = args.next() {
-        let value = args.next().ok_or(USAGE)?;
+        let value = args.next().ok_or_else(usage)?;
         match flag.to_str() {
             Some("-o") => output = Some(PathBuf::from(value)),
             Some("--head-graph") => graph = Some(PathBuf::from(value)),
-            Some("--tune") => tuning.push(value.to_str().ok_or(USAGE)?.parse()?),
-            _ => return Err(USAGE.into()),
+            Some("--tune") => tuning.push(value.to_str().ok_or_else(usage)?.parse()?),
+            Some("--without") => left_out.push(value.to_str().ok_or_else(usage)?.parse()?),
+            _ => return Err(usage().into()),
         }
     }
-    let output = output.ok_or(USAGE)?;
-    let name = output.file_stem().and_then(|s| s.to_str()).ok_or(USAGE)?;
-    let mut character = Character::read_layer_stack(&source)?.with_tuning(tuning);
+    let output = output.ok_or_else(usage)?;
+    let name = output.file_stem().and_then(|s| s.to_str());
+    let name = name.ok_or_else(usage)?;
+    let character = Character::read_layer_stack(&source)?.with_tuning(tuning);
+    let mut character = left_out.into_iter().fold(character, Character::without);
     if let Some(graph) = graph {
         let weights = std::env::var_os("CATCHLIGHT_HRNETV2")
             .ok_or("set CATCHLIGHT_HRNETV2 to the landmark weights for --head-graph")?;

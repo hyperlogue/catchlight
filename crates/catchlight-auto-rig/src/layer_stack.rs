@@ -16,7 +16,9 @@ use crate::ops::{par, pil};
 use crate::repair::neck_shadow_split;
 use crate::rig::layers::{HairPiece, Layer, Stack};
 use crate::rig::whole_limb;
-use crate::{Character, ExpressionPictures, MouthName, Result, RigError, eye_pieces, parts};
+use crate::{
+    Character, Clothing, ExpressionPictures, MouthName, Result, RigError, eye_pieces, parts,
+};
 
 #[derive(Deserialize)]
 struct Layout {
@@ -211,7 +213,7 @@ impl Character {
                 solidify(layer);
             }
         }
-        split_cast(&mut layers, &mut originals, &picture);
+        let drawn_neck = split_cast(&mut layers, &mut originals, &picture);
         crate::spill::trim(&mut layers, &picture);
         let clothing = layers
             .iter()
@@ -222,6 +224,7 @@ impl Character {
             .collect();
         let mut character =
             Self::from_whole_ears(Stack::new(dvec2(w as f64, h as f64), layers), picture)?;
+        character.drawn_neck = drawn_neck;
         character.pictures = ExpressionPictures {
             mouths: layout
                 .mouths
@@ -259,22 +262,45 @@ impl Character {
     }
 }
 
+/// The neck before [`split_cast`] took the shadow off it.
+#[derive(Debug, Clone)]
+pub struct DrawnNeck {
+    image: Rgba8,
+    /// What the artwork gave as its original.
+    original: Option<Rgba8>,
+}
+
+impl DrawnNeck {
+    pub fn put_back(self, stack: &mut Stack, clothing: &mut Clothing) {
+        let mut layers = std::mem::take(&mut stack.layers);
+        layers.retain(|layer| layer.name != CAST);
+        if let Some(original) = self.original {
+            clothing.insert("neck".to_owned(), (original, self.image.clone()));
+        }
+        if let Some(neck) = layers.iter_mut().find(|layer| layer.name == "neck") {
+            neck.repaint(self.image);
+        }
+        *stack = Stack::new(stack.world, layers);
+    }
+}
+
+const CAST: &str = "neck-shadow";
+
 // A cast painted into the neck stays behind when the head turns. Lift it
 // onto its own layer, which the rig carries with the jaw.
-fn split_cast(layers: &mut Vec<Layer>, originals: &mut BTreeMap<String, Layer>, drawing: &Rgb8) {
-    let cast = "neck-shadow";
+fn split_cast(
+    layers: &mut Vec<Layer>,
+    originals: &mut BTreeMap<String, Layer>,
+    drawing: &Rgb8,
+) -> Option<DrawnNeck> {
     if layers
         .iter()
-        .any(|l| l.name == cast || l.tag == "face-shadow")
+        .any(|l| l.name == CAST || l.tag == "face-shadow")
     {
-        return;
+        return None;
     }
-    let Some(at) = layers.iter().position(|l| l.name == "neck" && plain(l)) else {
-        return;
-    };
-    let Some(face) = layers.iter().position(|l| l.tag == "face") else {
-        return;
-    };
+    let at = layers.iter().position(|l| l.name == "neck" && plain(l))?;
+    let face = layers.iter().position(|l| l.tag == "face")?;
     let [x, y, w, h] = layers[at].place;
     let meets = |[left, top, width, height]: Place| {
         left < x + w && x < left + width && top < y + h && y < top + height
@@ -296,8 +322,10 @@ fn split_cast(layers: &mut Vec<Layer>, originals: &mut BTreeMap<String, Layer>, 
             .push(Part::new(name, layer.place, layer.image.clone()));
     }
     neck_shadow_split(&mut near);
-    let (Some(neck), Some(shadow)) = (near.get("neck"), near.get("face-shadow")) else {
-        return;
+    let (neck, shadow) = (near.get("neck")?, near.get("face-shadow")?);
+    let drawn = DrawnNeck {
+        image: layers[at].image.clone(),
+        original: originals.get("neck").map(|layer| layer.image.clone()),
     };
     if let Some(original) = originals.get_mut("neck") {
         let lifted = layers[at].image.zip(&neck.image, |&from, &to| (from, to));
@@ -309,10 +337,11 @@ fn split_cast(layers: &mut Vec<Layer>, originals: &mut BTreeMap<String, Layer>, 
         });
     }
     layers[at].image = neck.image.clone();
-    let mut layer = Layer::new(cast, shadow.place, shadow.image.clone());
+    let mut layer = Layer::new(CAST, shadow.place, shadow.image.clone());
     layer.blend = shadow.blend;
     layer.masks.clone_from(&shadow.masks);
     layers.insert(at + 1, layer);
+    Some(drawn)
 }
 
 pub fn plain(layer: &Layer) -> bool {
@@ -563,11 +592,11 @@ fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ExpressionArt;
     use crate::grid::{Rgb8, Rgba8};
     use crate::parts::tests::complete;
     use crate::rig::fixture::{Points, node, param};
     use crate::rigmeasure::{geometry, textured};
+    use crate::{ExpressionArt, Step};
     use serde_json::json;
 
     #[test]
@@ -761,6 +790,7 @@ mod tests {
             let [r, g, b] = [230.0, 190.0, 170.0].map(|c| (c * light) as u8);
             [r, g, b, 255]
         });
+        let drawn = neck.clone();
         portrait.insert(1, Layer::new("neck", [125., 120., 50., 90.], neck));
         let mut page = Rgb8::new(400, 300, [255; 3]);
         let mut textures = BTreeMap::new();
@@ -777,10 +807,13 @@ mod tests {
         }
         let drawing = pil::encode_rgb_png(&page).unwrap();
         let layout = json!({"world":[300,400],"layers":layers}).to_string();
-        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing)
-            .unwrap()
-            .build_project("test", &ExpressionArt::default())
-            .unwrap();
+        let character =
+            Character::from_layer_stack(layout.as_bytes(), &textures, &drawing).unwrap();
+        let kept = character.clone().without(Step::NeckShadow).stack;
+        assert!(kept.piece(CAST).is_none());
+        assert_eq!(kept.piece("neck").unwrap().image, drawn);
+        let project = character.build_project("test", &ExpressionArt::default());
+        let project = project.unwrap();
         let model = &project.models.values().next().unwrap().model;
         let cast = node("neck-shadow").unwrap();
         let catchlight_core::ModelNodeKind::Part(part) = &model.node(&cast).unwrap().kind else {

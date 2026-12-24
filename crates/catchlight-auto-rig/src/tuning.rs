@@ -5,22 +5,21 @@ use catchlight_core::{Model, ModelNodeKind, ResponseSource, TexId};
 use catchlight_project::tuning::{
     self, Axis, Control, ModelPatch, Property, Sample, Target, TuningDefinition,
 };
-use catchlight_project::{BlobHash, Files, ProjectModel};
+use catchlight_project::{BlobHash, ProjectModel};
 
 use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
 use crate::ops::pil;
 use crate::repair::Clothing;
 use crate::rig::{arm_front, compact, mouth_follow};
-use crate::standard;
 
-fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>> {
+fn clothes(model: &Model, clothing: &Clothing) -> Result<Option<TuningDefinition>> {
     let mut targets = Vec::new();
     for (piece, (drawn, cleaned)) in clothing {
         if drawn.alpha() != cleaned.alpha() {
             continue;
         }
-        let names = std::iter::once(piece.clone()).chain(arm_front::copies(&piece));
+        let names = std::iter::once(piece.clone()).chain(arm_front::copies(piece));
         for name in names {
             let Some(id) = model.node_ids().find(|id| {
                 id.as_str() == name
@@ -36,7 +35,7 @@ fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>
             };
             // A later repair or the body fit may have repainted this
             // receiver. A split arm draws it with a share of its alpha.
-            let Some(drawn) = cut_like(&texture.data, &cleaned, &drawn)? else {
+            let Some(drawn) = cut_like(&texture.data, cleaned, drawn)? else {
                 continue;
             };
             let data = compact::png(&drawn)?;
@@ -229,35 +228,36 @@ fn mouth(model: &Model) -> Result<Option<TuningDefinition>> {
     }))
 }
 
-pub fn create(name: String, mut model: Model, clothing: Clothing) -> Result<ProjectModel> {
-    let mut timing = crate::Timings::start();
-    standard::move_to_controls(&mut model)?;
-    crate::rig::thin::meshes(&mut model)?;
-    timing.stage("mesh thinning");
+/// Adds the choices that the model of `held` offers.
+pub fn add(held: &mut ProjectModel, clothing: &Clothing) -> Result<()> {
     let mut definitions = Vec::new();
-    definitions.extend(hair(&model)?);
-    definitions.extend(mouth(&model)?);
-    definitions.extend(clothes(&model, clothing)?);
-    let mut held = ProjectModel {
-        name,
-        model,
-        files: Files::default(),
-    };
+    definitions.extend(hair(&held.model)?);
+    definitions.extend(mouth(&held.model)?);
+    definitions.extend(clothes(&held.model, clothing)?);
     let generator =
         serde_json::json!({"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")});
-    tuning::install(&mut held, definitions, generator)?;
-    timing.stage("project tuning");
-    Ok(held)
+    tuning::install(held, definitions, generator)?;
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::grid::Rgba8;
     use crate::rig::fixture::{add_param, hair, head, respond};
     use catchlight_core::{NodeId, ResponseInput};
-    use catchlight_project::{Contents, MemoryStore, Project};
+    use catchlight_project::{Contents, Files, MemoryStore, Project};
     use std::collections::BTreeMap;
+
+    pub fn tuned(model: Model, clothing: &Clothing) -> Result<ProjectModel> {
+        let mut held = ProjectModel {
+            name: "test".into(),
+            model,
+            files: Files::default(),
+        };
+        add(&mut held, clothing)?;
+        Ok(held)
+    }
 
     #[test]
     fn a_hair_swing_choice_scales_every_spring_but_not_what_it_takes_from_the_one_above() {
@@ -275,7 +275,7 @@ mod tests {
         let source = ResponseSource::Parent;
         chained.inputs.push(ResponseInput { source, gain: 1.0 });
         rig.set_motion_response(&below, chained).unwrap();
-        let mut held = create("test".into(), rig, Clothing::new()).unwrap();
+        let mut held = tuned(rig, &Clothing::new()).unwrap();
         let built = ["front_hair_lift", "below"].map(|id| spring(&held.model, id));
         for (choice, gain, damping) in [("calmer", 1.0, 1.6), ("livelier", 1.25, 1.0)] {
             let choice = tuning::TuningValue::Choice(choice.into());
@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn tuning_survives_saving_and_resets_to_the_same_export() {
         let rig = hair(0.1, 0.02).unwrap();
-        let model = create("test".into(), rig, Clothing::new()).unwrap();
+        let model = tuned(rig, &Clothing::new()).unwrap();
         let before = model.model.to_clm_bytes().unwrap();
         let store = MemoryStore::new();
         Project::create(&store, &Contents::from(model)).unwrap();
@@ -346,7 +346,7 @@ mod tests {
         let clothing = Clothing::from([("face".to_owned(), (drawn, cleaned))]);
         let store = MemoryStore::new();
         let model = Model::from_clm_file(&file).unwrap();
-        let mut held = create("test".into(), model, clothing.clone()).unwrap();
+        let mut held = tuned(model, &clothing).unwrap();
         let before = held.model.to_clm_bytes().unwrap();
         let settings = BTreeMap::from([(
             "clothing-shading".to_owned(),
@@ -358,7 +358,7 @@ mod tests {
         assert!(held.model.to_clm_bytes().unwrap() == before);
         file.textures[0].data = compact::png(&Rgba8::new(24, 24, [1, 2, 3, 255])).unwrap();
         let model = Model::from_clm_file(&file).unwrap();
-        let mut changed = create("test".into(), model, clothing).unwrap();
+        let mut changed = tuned(model, &clothing).unwrap();
         assert!(tuning::apply(&mut changed, &store, settings).is_err());
     }
 }

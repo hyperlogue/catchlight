@@ -1,13 +1,14 @@
 use catchlight_core::Model;
+use catchlight_project::{Files, ProjectModel};
 use glam::{DVec2, dvec2};
 
-use crate::ExpressionPictures;
 use crate::error::{Result, RigError};
 use crate::expressions::{self, ArtRequest, Drawing, decode, enhance, on_white, small_enough};
 use crate::face_landmarks::FaceLandmarker;
 use crate::grid::{Rgb8, Rgba8};
 use crate::headgraph;
-use crate::rig::build::{Maps, Rig, document};
+use crate::layer_stack::DrawnNeck;
+use crate::rig::build::{Given, Rig};
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
 use crate::rig::frame::{self, Anchors};
@@ -18,7 +19,8 @@ use crate::rig::layers::{
     HairPiece, Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face,
 };
 use crate::rig::{cloth, hair_sway};
-use crate::rig::{mouth_follow, speech};
+use crate::step::{LeftOut, Step};
+use crate::{ExpressionPictures, finish};
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -33,10 +35,18 @@ struct FittedHead {
     tuning: fields::Tuning,
     track: Option<Track>,
     cast: headgraph::shadow::Cast,
+    /// What was left out of `stack`.
+    left_out: LeftOut,
 }
 
-fn prepare(stack: Stack, anchors: Anchors, middle: Option<&headgraph::Front>) -> Stack {
-    let stack = with_head_guide(stack, Some(anchors), middle);
+fn prepare(
+    stack: Stack,
+    anchors: Anchors,
+    middle: Option<&headgraph::Front>,
+    left_out: LeftOut,
+) -> Stack {
+    let backed = !left_out.has(Step::BackHair);
+    let stack = with_head_guide(stack, Some(anchors), middle, backed);
     with_chest_cast(with_neck_under_face(with_chest_shadow_join(
         with_wide_cast(stack),
     )))
@@ -56,6 +66,9 @@ pub struct Character {
     pub(crate) cloth_sway: std::collections::BTreeMap<String, cloth::Map>,
     pub(crate) pictures: ExpressionPictures,
     clothing: crate::Clothing,
+    /// The neck as it was drawn, once its shadow has been lifted off it.
+    pub(crate) drawn_neck: Option<DrawnNeck>,
+    left_out: LeftOut,
 }
 
 impl Character {
@@ -112,6 +125,8 @@ impl Character {
             cloth_sway: Default::default(),
             pictures: ExpressionPictures::default(),
             clothing: crate::Clothing::new(),
+            drawn_neck: None,
+            left_out: LeftOut::default(),
         })
     }
 
@@ -133,6 +148,20 @@ impl Character {
     #[must_use]
     pub fn with_tuning(mut self, tuning: Vec<Override>) -> Self {
         self.tuning = tuning;
+        self
+    }
+
+    /// Leave out one step of the build. [`Self::fit_head`] measures the
+    /// artwork after [`Step::NeckShadow`] and [`Step::BackHair`], so leave
+    /// those out before it.
+    #[must_use]
+    pub fn without(mut self, step: Step) -> Self {
+        self.left_out.add(step);
+        if step == Step::NeckShadow
+            && let Some(neck) = self.drawn_neck.take()
+        {
+            neck.put_back(&mut self.stack, &mut self.clothing);
+        }
         self
     }
 
@@ -288,6 +317,7 @@ impl Character {
             self.stack.clone(),
             frame::measure_about(&self.stack, axis)?,
             bald.as_ref(),
+            self.left_out,
         );
         let mut anchors = frame::measure_about(&stack, axis)?;
         anchors.facing = read.home.map_or(0.0, |home| home.yaw);
@@ -319,6 +349,7 @@ impl Character {
             tuning: fitted,
             track,
             cast: headgraph::shadow::Cast::fit(&casts),
+            left_out: self.left_out,
         });
         Ok(fit)
     }
@@ -387,10 +418,7 @@ impl Character {
 
     /// Reuse guides measured against this character's original stack.
     pub fn build_with_guides(self, guides: &ExpressionGuides) -> Result<Model> {
-        let mut model = self.assemble(guides)?;
-        crate::standard::move_to_controls(&mut model)?;
-        crate::rig::thin::meshes(&mut model)?;
-        Ok(model)
+        Ok(self.finished(guides)?.1)
     }
 
     pub fn build_project(
@@ -404,59 +432,84 @@ impl Character {
 
     /// A single entry ready to insert into an existing or a new Project.
     pub fn build_project_with_guides(
-        mut self,
+        self,
         name: impl Into<String>,
         guides: &ExpressionGuides,
-    ) -> Result<catchlight_project::ProjectModel> {
-        let clothing = std::mem::take(&mut self.clothing);
-        crate::tuning::create(name.into(), self.assemble(guides)?, clothing)
+    ) -> Result<ProjectModel> {
+        let left_out = self.left_out;
+        let (rig, model) = self.finished(guides)?;
+        let mut held = ProjectModel {
+            name: name.into(),
+            model,
+            files: Files::default(),
+        };
+        if !left_out.has(Step::Tuning) {
+            let mut timing = crate::Timings::start();
+            finish::tuning(&mut held, &rig)?;
+            timing.stage("project tuning");
+        }
+        Ok(held)
     }
 
-    /// The model with its visemes still written as param settings.
-    fn assemble(self, guides: &ExpressionGuides) -> Result<Model> {
+    fn finished(self, guides: &ExpressionGuides) -> Result<(Rig, Model)> {
+        let left_out = self.left_out;
+        let rig = self.rig(guides)?;
+        let mut model = rig.model()?;
         let mut timing = crate::Timings::start();
-        guides.check()?;
-        let maps = Maps {
+        finish::mouth_follow(&mut model)?;
+        if !left_out.has(Step::Visemes) {
+            finish::visemes(&mut model, &rig)?;
+        }
+        timing.stage("mouth fit");
+        finish::controls(&mut model, &rig)?;
+        if !left_out.has(Step::Emotions) {
+            finish::emotions(&mut model)?;
+        }
+        timing.stage("controls");
+        if !left_out.has(Step::Thinning) {
+            finish::thin(&mut model)?;
+        }
+        timing.stage("mesh thinning");
+        Ok((rig, model))
+    }
+
+    /// Cuts the character into the pieces the model draws and finds what moves
+    /// them. The build methods go on from here with [`Rig::model`] and the
+    /// steps in [`finish`]. `guides` are measured against this character.
+    pub fn rig(self, guides: &ExpressionGuides) -> Result<Rig> {
+        let mut timing = crate::Timings::start();
+        let given = Given {
+            guides: Some(guides),
+            tuning: &self.tuning,
             body_parts: self.body_parts.as_ref(),
             cloth_sway: Some(&self.cloth_sway),
             hair_strands: self.hair_strands.as_ref(),
+            left_out: self.left_out,
         };
         let mut rig = if let Some(head) = self.head {
+            for step in [Step::NeckShadow, Step::BackHair] {
+                if self.left_out.has(step) && !head.left_out.has(step) {
+                    let message = format!("leave out {step} before the head is fitted");
+                    return Err(RigError::Source(message));
+                }
+            }
             drop(self.stack);
-            let mut rig = Rig::measured(
-                &head.stack,
-                head.anchors,
-                head.tuning,
-                Some(guides),
-                &self.tuning,
-                maps,
-            )?
-            .with_track(head.track);
+            let mut rig = Rig::measured(&head.stack, head.anchors, head.tuning, &given)?
+                .with_track(head.track);
             rig.cast = head.cast;
             rig.limit_fitted_travel(&self.tuning);
             rig
         } else {
-            let stack = prepare(self.stack, self.anchors, None);
+            let stack = prepare(self.stack, self.anchors, None, self.left_out);
             let anchors = frame::measure(&stack)?;
             let tuning = fields::single_image_tuning(&anchors);
-            Rig::measured(&stack, anchors, tuning, Some(guides), &self.tuning, maps)?
+            Rig::measured(&stack, anchors, tuning, &given)?
         };
         rig.hair_depth = self.hair_depth;
         rig.hair_sway = self.hair_sway;
+        rig.clothing = self.clothing;
         timing.stage("preparation");
-        let file = document(&rig)?;
-        let mut timing = crate::Timings::start();
-        let mut model = Model::from_clm_file(&file)?;
-        mouth_follow::calibrate(&mut model)?;
-        if let Some((guides, hole)) = guides.mouth.as_ref().zip(rig.mouth_hole()) {
-            speech::write(&mut model, guides, hole)?;
-        }
-        timing.stage("model loading and mouth fit");
-        crate::standard::mark_body(&mut model, &crate::standard::Waypoints::of(&rig))?;
-        crate::standard::name_arm_copies(&mut model)?;
-        crate::standard::author(&mut model)?;
-        timing.stage("controls");
-        Ok(model)
+        Ok(rig)
     }
 }
 
@@ -788,16 +841,24 @@ mod tests {
         }
 
         let blank = sway.map(|_| [0; 4]);
+        let skipped = mapped.clone().without(Step::Cloth);
         let cleared = mapped.with_cloth_sway("torso", &png(&blank)).unwrap();
-        let whole = cleared.build(&art).unwrap();
-        assert!(Points::on(&whole, "torso-loose", &points).is_err());
+        for character in [skipped, cleared] {
+            let whole = character.build(&art).unwrap();
+            assert!(Points::on(&whole, "torso-loose", &points).is_err());
+        }
     }
 
     #[test]
     fn an_exact_guide_keeps_its_calibration_even_if_a_later_guide_fails() {
         use crate::rig::head_fit::tests::{rest, views};
         let mut character = portrait();
-        let stack = prepare(character.stack.clone(), character.anchors.clone(), None);
+        let stack = prepare(
+            character.stack.clone(),
+            character.anchors.clone(),
+            None,
+            LeftOut::default(),
+        );
         let anchors = frame::measure(&stack).unwrap();
         let expected = fields::Tuning {
             nod_degrees: 4.5,
@@ -977,7 +1038,12 @@ mod tests {
         };
         let character = portrait();
         let guides = character.guides(&art).unwrap();
-        let before = character.assemble(&guides).unwrap();
+        let rig = character.rig(&guides).unwrap();
+        let mut before = rig.model().unwrap();
+        finish::mouth_follow(&mut before).unwrap();
+        finish::visemes(&mut before, &rig).unwrap();
+        crate::standard::map_controls(&mut before).unwrap();
+        finish::emotions(&mut before).unwrap();
         let after = portrait().build(&art).unwrap();
 
         let data = after.extension::<Expressions>().unwrap();
@@ -1047,6 +1113,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_finishing_step_left_out_adds_nothing() {
+        let art = ExpressionArt {
+            mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
+            ..ExpressionArt::default()
+        };
+        let base = portrait();
+        let guides = base.guides(&art).unwrap();
+        // The visemes, the emotions, whether there is tuning and the vertices.
+        let built = |left_out: &[Step]| {
+            let character = left_out
+                .iter()
+                .fold(base.clone(), |c, &step| c.without(step));
+            let held = character.build_project_with_guides("test", &guides);
+            let held = held.unwrap();
+            let expressions = held.model.extension::<Expressions>().ok();
+            let [visemes, emotions] = [Group::Viseme, Group::Expression]
+                .map(|group| expressions.map_or(0, |found| found.count(group)));
+            let store = catchlight_project::MemoryStore::new();
+            let tuned = catchlight_project::tuning::read(&held, &store).unwrap();
+            let nodes = held.model.nodes_in_order().into_iter();
+            let vertices = nodes.map(|id| {
+                let mesh = held.model.node(&id).unwrap().mesh();
+                mesh.map_or(0, |mesh| mesh.verts.len())
+            });
+            (visemes, emotions, tuned.is_some(), vertices.sum::<usize>())
+        };
+        let all = built(&[]);
+        assert_eq!((all.0, all.1, all.2), (21, 5, true));
+        let some = built(&[Step::Visemes, Step::Tuning]);
+        assert_eq!(some, (0, 5, false, all.3));
+        let some = built(&[Step::Emotions, Step::Thinning]);
+        assert!(some.0 == 21 && some.1 == 0 && some.2 && some.3 > all.3);
+    }
+
+    #[test]
+    fn the_artwork_stays_as_a_step_left_out_would_have_found_it() {
+        use crate::rig::layers::Layer;
+
+        let mut stack = character();
+        let sleeve = Rgba8::new(60, 20, [120, 80, 90, 255]);
+        let arm = Layer::new("upper-arm-l", [195.0, 185.0, 20.0, 60.0], sleeve);
+        stack.layers.insert(0, arm);
+        let stack = Stack::new(stack.world, stack.layers);
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let base = Character::from_stack(stack.clone(), reference).unwrap();
+        let guides = base.guides(&ExpressionArt::default()).unwrap();
+        let rig = |character: Character| character.rig(&guides).unwrap();
+        let has = |rig: &Rig, name: &str| rig.pieces().iter().any(|piece| piece.name == name);
+
+        let whole = rig(base.clone());
+        let front = crate::rig::arm_front::copies("upper-arm-l")[0].clone();
+        assert!(!whole.strands().is_empty() && has(&whole, &front));
+        assert!(whole.strands().iter().all(|s| has(&whole, &s.parts()[0])));
+        assert!(!has(&rig(base.clone().without(Step::ArmOrder)), &front));
+
+        let plain = [Step::HairStrands, Step::BackHair].into_iter();
+        let plain = rig(plain.fold(base.clone(), Character::without));
+        assert!(plain.strands().is_empty());
+        let back = plain.pieces().iter().find(|p| p.name == "back hair");
+        assert_eq!(back.unwrap().image, stack.get("back hair").unwrap().image);
+
+        let mut fitted = base;
+        fitted.head = Some(FittedHead {
+            stack,
+            anchors: fitted.anchors.clone(),
+            tuning: fields::Tuning::default(),
+            track: None,
+            cast: headgraph::shadow::Cast::default(),
+            left_out: LeftOut::default(),
+        });
+        let late = fitted.without(Step::BackHair).rig(&guides).unwrap_err();
+        assert!(late.to_string().contains("back-hair"), "{late}");
     }
 
     #[test]

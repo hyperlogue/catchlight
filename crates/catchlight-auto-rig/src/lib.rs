@@ -9,6 +9,7 @@ mod eyesheet;
 pub mod face_landmarks;
 mod facepaint;
 pub mod figure;
+pub mod finish;
 mod fringe;
 pub mod garmentshadow;
 pub mod grid;
@@ -33,6 +34,7 @@ pub mod rig;
 pub mod rigmeasure;
 mod spill;
 mod standard;
+mod step;
 pub mod tags;
 mod tuning;
 
@@ -42,8 +44,11 @@ pub use headgraph::Pose;
 pub use notes::notes;
 pub use pipeline::{Character, ExpressionArt};
 pub use repair::{Clothing, Options, repair, with_clothing};
+pub use rig::build::Rig;
 pub use rig::fields::{Override, Tuning, TuningKey};
+pub use rig::hair::Strand;
 pub use rig::head_fit::{HeadFit, ViewPose};
+pub use step::Step;
 
 struct Timings(Option<std::time::Instant>);
 

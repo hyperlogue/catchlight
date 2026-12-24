@@ -21,18 +21,21 @@ use super::body::{Body, Lean, Role};
 use super::cloth::{self, Cloth};
 use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{self, Override, Tuning};
-use super::frame::{self, Anchors};
+use super::frame::Anchors;
+use super::hair::Strand;
 use super::head_track::Track;
 use super::layers::{Layer, Stack};
 use super::mouth::Mouth;
 use super::parts::{Detail, PartMesh, mesh, painted_grid};
 use super::posture::{self, Posture};
 use super::tree::{Axis, Deform, Group, Model, Node, Param, Part, flatten};
-use super::{arm_front, compact, expr, expression_art, limbs, mouth_draw};
+use super::{arm_front, compact, expression_art, limbs, mouth_draw};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
 use crate::ops::par;
+use crate::repair::Clothing;
+use crate::step::{LeftOut, Step};
 
 const HEAD_YAW: Param = Param::new("head_yaw", -30.0, 30.0, 0.0);
 const HEAD_PITCH: Param = Param::new("head_pitch", -30.0, 30.0, 0.0);
@@ -42,12 +45,13 @@ pub(super) const ROLL_KEYS: [f64; 3] = [-30.0, 0.0, 30.0];
 const UNIT: [f64; 2] = [0.0, 1.0];
 const ENDS: [f64; 3] = [-1.0, 0.0, 1.0];
 
+/// A character cut into its final pieces, and what moves each of them.
 #[derive(Debug, Clone)]
 pub struct Rig {
-    pub stack: Stack,
-    pub anchors: Anchors,
-    pub body: Body,
-    mouth: Option<Mouth>,
+    pub(crate) stack: Stack,
+    pub(crate) anchors: Anchors,
+    pub(crate) body: Body,
+    pub(crate) mouth: Option<Mouth>,
     closed_eyes: BTreeMap<&'static str, Contour>,
     pub(super) tuning: Tuning,
     pub(super) track: Option<Track>,
@@ -56,7 +60,7 @@ pub struct Rig {
     pub(crate) cast: crate::headgraph::shadow::Cast,
     pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
     pub(crate) hair_sway: BTreeMap<String, super::hair_sway::Map>,
-    pub(crate) strands: Vec<super::hair::Strand>,
+    pub(crate) strands: Vec<Strand>,
     touch: Option<Arc<super::hair::Touch>>,
     contact: super::hair::Contact,
     /// The row below which the back hair lies against the body, in the
@@ -65,40 +69,61 @@ pub struct Rig {
     arms: arm_front::Split,
     posture: Option<Posture>,
     pub(crate) cloth: Cloth,
+    pub(crate) clothing: Clothing,
 }
 
-/// Pictures over the clothes that say how they move.
+/// What a caller gives beside the artwork.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Maps<'a> {
+pub(crate) struct Given<'a> {
+    pub guides: Option<&'a ExpressionGuides>,
+    pub tuning: &'a [Override],
     pub body_parts: Option<&'a Rgba8>,
     pub cloth_sway: Option<&'a BTreeMap<String, cloth::Map>>,
     pub hair_strands: Option<&'a Rgba8>,
+    pub left_out: LeftOut,
 }
 
 impl Rig {
-    pub fn new(stack: &Stack, guides: Option<&ExpressionGuides>) -> Result<Self> {
-        Self::tuned(stack, guides, &[])
+    /// The pieces the model draws, from back to front.
+    #[must_use]
+    pub fn pieces(&self) -> &[Layer] {
+        &self.stack.layers
     }
 
-    pub fn tuned(
-        stack: &Stack,
-        guides: Option<&ExpressionGuides>,
-        overrides: &[Override],
-    ) -> Result<Self> {
-        let anchors = frame::measure(stack)?;
-        let tuning = fields::single_image_tuning(&anchors);
-        let maps = Maps::default();
-        Self::measured(stack, anchors, tuning, guides, overrides, maps)
+    /// The same, to paint on with [`Layer::repaint`] or to show differently.
+    pub fn pieces_mut(&mut self) -> &mut [Layer] {
+        &mut self.stack.layers
+    }
+
+    /// Where the figure's features lie in the drawing.
+    #[must_use]
+    pub const fn anchors(&self) -> &Anchors {
+        &self.anchors
+    }
+
+    /// The hair that was cut into strands.
+    #[must_use]
+    pub fn strands(&self) -> &[Strand] {
+        &self.strands
+    }
+
+    /// The model that draws the pieces and moves them. [`crate::finish`] adds
+    /// what it still lacks, such as the standard controls.
+    pub fn model(&self) -> Result<catchlight_core::Model> {
+        let file = document(self)?;
+        let mut timing = crate::Timings::start();
+        let model = catchlight_core::Model::from_clm_file(&file)?;
+        timing.stage("model loading");
+        Ok(model)
     }
 
     pub(crate) fn measured(
         stack: &Stack,
         anchors: Anchors,
         mut tuning: Tuning,
-        guides: Option<&ExpressionGuides>,
-        overrides: &[Override],
-        maps: Maps<'_>,
+        given: &Given<'_>,
     ) -> Result<Self> {
+        let guides = given.guides;
         let guide = guides.and_then(|guides| guides.mouth.as_ref());
         let eyes = guides.and_then(|guides| guides.closed_eyes.as_ref());
         if let Some(guides) = guides {
@@ -115,11 +140,11 @@ impl Rig {
         let stack = with_eye_art(stack, &anchors, guides)?;
         let chin = anchors.roll.to_canvas(dvec2(anchors.cx, anchors.chin_y));
         let stack = super::collar::with_facing(stack, chin.x);
-        tuning.apply(overrides);
+        tuning.apply(given.tuning);
         let roll = anchors.roll;
         let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
         let stack = super::legs::underpaint(super::legs::parted(stack));
-        let posture = maps
+        let posture = given
             .body_parts
             .zip(stack.piece("torso"))
             .filter(|_| limbs::arm_pieces().all(|(_, name)| stack.piece(&name).is_none()))
@@ -130,16 +155,25 @@ impl Rig {
         let shoulder = |side: &str| body.arms.get(side).map(|arm| arm.root);
         let sizes = [anchors.face.h(), anchors.waist_y];
         arm_front::tuck(&mut stack, shoulder, sizes);
-        let (stack, arms) = arm_front::split(stack, |side| {
-            body.arms.get(side).and_then(|arm| arm.seam.as_ref())
-        });
+        let (stack, arms) = if given.left_out.has(Step::ArmOrder) {
+            (stack, arm_front::Split::default())
+        } else {
+            arm_front::split(stack, |side| {
+                body.arms.get(side).and_then(|arm| arm.seam.as_ref())
+            })
+        };
         let hair_rest = super::hair_backing::lies_below(&stack, &anchors);
         let mut stack = stack;
         let super::hair::Cutting {
             strands,
             touch,
             contact,
-        } = super::hair::cut(&mut stack, &anchors, maps.hair_strands);
+        } = super::hair::cut(
+            &mut stack,
+            &anchors,
+            given.hair_strands,
+            given.left_out.has(Step::HairStrands),
+        );
         if let Some(posture) = &posture {
             posture.cut(&mut stack);
         }
@@ -149,7 +183,10 @@ impl Rig {
             ..Lean::default()
         };
         let moves = |p| body.posed(&[p], lean, Role::Torso)[0].distance(p);
-        let cloth = maps.cloth_sway.map_or_else(Cloth::default, |maps| {
+        let sway = given
+            .cloth_sway
+            .filter(|_| !given.left_out.has(Step::Cloth));
+        let cloth = sway.map_or_else(Cloth::default, |maps| {
             cloth::cut(&mut stack, maps, torn.as_slice(), &anchors, moves)
         });
         Ok(Self {
@@ -169,30 +206,26 @@ impl Rig {
             tuning,
             track: None,
             travel,
-            neck_lean_override: overrides.iter().any(|v| v.key() == "neck_follow_degrees"),
+            neck_lean_override: given
+                .tuning
+                .iter()
+                .any(|v| v.key() == "neck_follow_degrees"),
             cast: crate::headgraph::shadow::Cast::default(),
             hair_depth: BTreeMap::new(),
             hair_sway: BTreeMap::new(),
             arms,
             posture,
             cloth,
+            clothing: Clothing::new(),
         })
     }
 
     /// The rig with the face's parts following `track` as the head turns
     /// and nods.
     #[must_use]
-    pub fn with_track(mut self, track: Option<Track>) -> Self {
+    pub(crate) fn with_track(mut self, track: Option<Track>) -> Self {
         self.track = track;
         self
-    }
-
-    #[must_use]
-    pub const fn mouth_hole(&self) -> Option<&expr::Hole> {
-        match &self.mouth {
-            Some(mouth) => Some(&mouth.hole),
-            None => None,
-        }
     }
 
     pub(super) fn chin(&self) -> DVec2 {
@@ -405,8 +438,8 @@ pub(crate) mod tests {
     use crate::grid::Grid;
     use crate::layers::Place;
     use crate::rig::expression_guides::ClosedEye;
-    use crate::rig::frame::SIDES;
     use crate::rig::frame::tests::portrait;
+    use crate::rig::frame::{SIDES, measure};
 
     pub fn ellipse(name: &str, place: Place, colour: [u8; 3]) -> Layer {
         let (h, w) = (place[3] as usize, place[2] as usize);
@@ -444,6 +477,27 @@ pub(crate) mod tests {
         Stack::new(portrait().world, layers)
     }
 
+    impl Rig {
+        pub fn new(stack: &Stack, guides: Option<&ExpressionGuides>) -> Result<Self> {
+            Self::tuned(stack, guides, &[])
+        }
+
+        pub fn tuned(
+            stack: &Stack,
+            guides: Option<&ExpressionGuides>,
+            tuning: &[Override],
+        ) -> Result<Self> {
+            let anchors = measure(stack)?;
+            let given = Given {
+                guides,
+                tuning,
+                ..Given::default()
+            };
+            let measured = fields::single_image_tuning(&anchors);
+            Self::measured(stack, anchors, measured, &given)
+        }
+    }
+
     fn lash_height(model: &Loaded, puppet: &mut Puppet, open: f32) -> f32 {
         puppet.set_param_value(&ParamId::new("eye_right_open").unwrap(), open);
         puppet.tick(model, 1.0 / 60.0);
@@ -455,7 +509,7 @@ pub(crate) mod tests {
     #[test]
     fn a_drawn_character_becomes_a_model_that_loads_and_blinks() {
         let rig = Rig::new(&character(), None).unwrap();
-        assert!(rig.mouth_hole().is_some());
+        assert!(rig.mouth.is_some());
         let file = document(&rig).unwrap();
         for layer in &rig.stack.layers {
             assert!(file.doc.nodes.iter().any(|node| node.name == layer.name));

@@ -431,7 +431,7 @@ mod tests {
         let mut model = face(9.0).unwrap();
         calibrate(&mut model).unwrap();
         let clothing = crate::repair::Clothing::new();
-        let mut held = crate::tuning::create("head".into(), model, clothing).unwrap();
+        let mut held = crate::tuning::tests::tuned(model, &clothing).unwrap();
         let store = catchlight_project::MemoryStore::new();
         let range = lead_range(&held.model).unwrap().unwrap();
         let mut positions = Vec::new();

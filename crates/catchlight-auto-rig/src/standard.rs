@@ -33,23 +33,32 @@ fn authoring(error: impl std::fmt::Display) -> RigError {
     RigError::Expression(error.to_string())
 }
 
-pub fn author(model: &mut Model) -> Result<()> {
-    let names = ControlNames::StandardOnly;
-    let mut mapped = BTreeSet::new();
+/// Maps each standard control that has a param of its name onto that param.
+pub fn map_controls(model: &mut Model) -> Result<()> {
     for control in &CONTROLS {
         let param = ParamId::new(control.name).map_err(authoring)?;
         if model.param(&param).is_some() {
+            let names = ControlNames::StandardOnly;
             humanoid::map(model, control.name, &param, None, names).map_err(authoring)?;
-            mapped.insert(control.name);
         }
     }
+    Ok(())
+}
+
+/// Writes the standard emotions with the settings whose controls are mapped.
+pub fn write_emotions(model: &mut Model) -> Result<()> {
+    let mapped: BTreeSet<String> = model.extension::<Humanoid>().map_or_default(|humanoid| {
+        let names = humanoid.mappings().map(|(control, _)| control.to_owned());
+        names.collect()
+    });
     for emotion in standard_emotions() {
         let settings: Vec<_> = emotion
             .settings
             .into_iter()
-            .filter(|s| matches!(&s.target, Target::Control(c) if mapped.contains(c.as_str())))
+            .filter(|s| matches!(&s.target, Target::Control(c) if mapped.contains(c)))
             .collect();
         if !settings.is_empty() {
+            let names = ControlNames::StandardOnly;
             expressions::set(model, Group::Expression, &emotion.name, settings, names)
                 .map_err(authoring)?;
         }

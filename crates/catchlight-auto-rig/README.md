@@ -28,10 +28,36 @@ the model’s `catchlight.tuning` controls where available. Inspect them with
 `catchlight_project::tuning::read`, change one with `select`, or restore its
 default with `reset`. Playback exports contain only the resulting pose and art.
 
+Take the steps one by one to look at the pieces, change them or finish the
+model your own way. `Character::without` and `--without` leave out a `Step`:
+
+```rust,no_run
+use catchlight_auto_rig::{Character, ExpressionArt, Step, finish};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let character = Character::read_layer_stack("portrait.layers".as_ref())?;
+let character = character.without(Step::ArmOrder);
+let guides = character.guides(&ExpressionArt::default())?;
+let mut rig = character.rig(&guides)?;
+for piece in rig.pieces_mut() {
+    if piece.name == "headwear" {
+        piece.opacity = 0.0;
+    }
+}
+let mut model = rig.model()?;
+finish::mouth_follow(&mut model)?;
+finish::controls(&mut model, &rig)?;
+finish::thin(&mut model)?;
+std::fs::write("portrait.clm", model.to_clm_bytes()?)?;
+# Ok(())
+# }
+```
+
 To test changes without building the desktop editor, run
 `cargo run --release -p catchlight-auto-rig --example catchlight-auto-rig -- portrait.layers -o portrait.clp`.
-The example accepts repeated `--tune name=value` options. For `--head-graph`
-set `CATCHLIGHT_HRNETV2` to a local copy of the face landmark weights.
+The example accepts repeated `--tune name=value` and `--without step` options.
+For `--head-graph` set `CATCHLIGHT_HRNETV2` to a local copy of the face landmark
+weights.
 
 The rig infers hair depth from the outline of each layer. To give it the
 depth instead, set `hair_depth` on a hair or headwear layer in `layers.json`

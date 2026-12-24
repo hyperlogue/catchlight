@@ -92,24 +92,46 @@ fn line_lengths(points: &[DVec2]) -> Vec<f64> {
         .collect()
 }
 
-/// A strand painted on layers of its own.
+/// A strand of hair, painted on pieces of its own.
 #[derive(Debug, Clone)]
 pub struct Strand {
-    pub name: String,
-    /// The layers it was painted on, from front to back.
-    pub parts: Vec<String>,
+    pub(super) name: String,
+    pub(super) parts: Vec<String>,
     /// Along all of it.
     line: Line,
     /// How far its upper and its lower end turn with the hair behind the
     /// head.
-    pub ends: [f64; 2],
+    pub(super) ends: [f64; 2],
     /// Missing where it rests against the head.
-    pub swing: Option<Arc<Swing>>,
+    pub(super) swing: Option<Arc<Swing>>,
 }
 
 impl Strand {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The names of its pieces, from front to back.
+    #[must_use]
+    pub fn parts(&self) -> &[String] {
+        &self.parts
+    }
+
+    /// From its root to its tip, in pixels of the drawing.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        self.line.length()
+    }
+
+    /// Whether it swings, or rests against the head.
+    #[must_use]
+    pub const fn swings(&self) -> bool {
+        self.swing.is_some()
+    }
+
     /// How far `p` turns with the hair behind the head.
-    pub fn rear(&self, p: DVec2) -> f64 {
+    pub(super) fn rear(&self, p: DVec2) -> f64 {
         let [upper, lower] = self.ends;
         if upper == lower {
             return upper;
@@ -118,7 +140,7 @@ impl Strand {
         upper + (lower - upper) * smoothstep((along - 0.15) / 0.6)
     }
 
-    pub fn mesh(&self, layer: &Layer) -> Option<PartMesh> {
+    pub(super) fn mesh(&self, layer: &Layer) -> Option<PartMesh> {
         let swing = self.swing.as_ref()?;
         Some(ribbon::mesh(layer, &self.line, swing.face))
     }
@@ -212,8 +234,8 @@ pub struct Cutting {
 }
 
 /// Cuts the hair of `stack` into strands. Laid over each other the pieces
-/// still give the drawing.
-pub fn cut(stack: &mut Stack, a: &Anchors, strands: Option<&Rgba8>) -> Cutting {
+/// still give the drawing. `whole` only finds where hair lies on the cheeks.
+pub fn cut(stack: &mut Stack, a: &Anchors, strands: Option<&Rgba8>, whole: bool) -> Cutting {
     let given = strands.map(|picture| Given::read(picture, stack.world));
     let face = a.face.w();
     let places = Places::of(stack);
@@ -252,6 +274,13 @@ pub fn cut(stack: &mut Stack, a: &Anchors, strands: Option<&Rgba8>) -> Cutting {
     let contact = Contact {
         places: touching.collect(),
     };
+    if whole {
+        return Cutting {
+            strands: Vec::new(),
+            touch: None,
+            contact,
+        };
+    }
     let lined = found.iter().zip(&sheets).zip(&splits);
     let lined: Vec<_> = lined
         .map(|(((rank, layer), sheet), (_, split, ..))| {
@@ -685,7 +714,7 @@ mod tests {
     fn cutting(before: Stack, picture: Option<&Rgba8>) -> Sample {
         let mut after = before.clone();
         let anchors = frame::measure(&before).unwrap();
-        let Cutting { strands, touch, .. } = cut(&mut after, &anchors, picture);
+        let Cutting { strands, touch, .. } = cut(&mut after, &anchors, picture, false);
         Sample {
             before,
             after,
@@ -764,6 +793,16 @@ mod tests {
         assert!(skin.sample(edge) > 0.9 && hair.sample(edge) > 0.9);
         let at = hair.to_texel(edge);
         assert_eq!(hair.image[(at.y as usize, at.x as usize)], INK);
+    }
+
+    #[test]
+    fn hair_left_whole_is_untouched_and_known_to_lie_on_the_cheek() {
+        let before = cut_along_the_cheek();
+        let anchors = frame::measure(&before).unwrap();
+        let mut after = before.clone();
+        let whole = cut(&mut after, &anchors, None, true);
+        assert!(after == before && whole.strands.is_empty() && whole.touch.is_none());
+        assert!(whole.contact.away(dvec2(100.0, 100.0)) < 5.0);
     }
 
     #[test]

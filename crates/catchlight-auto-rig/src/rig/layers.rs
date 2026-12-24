@@ -207,6 +207,12 @@ impl Layer {
         }
     }
 
+    /// Changes its picture.
+    pub fn repaint(&mut self, image: Rgba8) {
+        self.alpha = image.alpha_unit();
+        self.image = image;
+    }
+
     #[must_use]
     pub fn motion_tag(&self) -> &str {
         tags::garment_shadow(&self.tag).unwrap_or(&self.tag)
@@ -410,13 +416,14 @@ fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
 #[must_use]
 pub fn with_side_face(stack: Stack) -> Stack {
     let anchors = frame::measure(&stack).ok();
-    with_head_guide(stack, anchors, None)
+    with_head_guide(stack, anchors, None, true)
 }
 
 pub(crate) fn with_head_guide(
     mut stack: Stack,
     mut anchors: Option<frame::Anchors>,
     guide: Option<&crate::headgraph::Front>,
+    back_hair: bool,
 ) -> Stack {
     let found = stack
         .position("face")
@@ -443,7 +450,7 @@ pub(crate) fn with_head_guide(
     {
         super::ear::trim_double_line(&mut stack.layers[face_at]);
     }
-    if let Some(a) = &anchors {
+    if let Some(a) = anchors.as_ref().filter(|_| back_hair) {
         super::hair_backing::fit(&mut stack, a);
     }
     let face_at = stack.position("face").unwrap_or(face_at);

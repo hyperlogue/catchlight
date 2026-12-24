@@ -166,6 +166,12 @@ impl Mouth {
         }
     }
 
+    /// The art it speaks by.
+    #[must_use]
+    pub const fn drawn(&self) -> Option<&MouthGuide> {
+        self.drawn.as_ref()
+    }
+
     fn deform<'a>(
         &self,
         axes: impl Into<Vec<Axis>>,
