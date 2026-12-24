@@ -150,7 +150,16 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
     a * (1.0 - t) + b * t
 }
 
-fn lit_columns(tex: &Rgb, band: &Mask) -> Option<Grid<Light>> {
+/// Whether `colour` can be the skin of a face in `lit`, or that in the shade,
+/// which takes more of the green than of the red. A collar loses both alike,
+/// and a line leaves little of either.
+fn is_skin(colour: [f32; 3], lit: [f32; 3]) -> bool {
+    let left = |c: usize| linear(f64::from(colour[c]) / 255.0) / linear(f64::from(lit[c]) / 255.0);
+    let (red, green) = (left(0), left(1));
+    red > 0.4 && green <= red * mix(0.93, 1.1, smoothstep((red - 0.85) / 0.1))
+}
+
+fn lit_columns(tex: &Rgb, band: &Mask, face: [f32; 3]) -> Option<Grid<Light>> {
     let (h, w) = tex.shape();
     let medians: Vec<(f64, [f32; 3])> = (0..w)
         .filter_map(|x| {
@@ -160,6 +169,7 @@ fn lit_columns(tex: &Rgb, band: &Mask) -> Option<Grid<Light>> {
                 .collect();
             (!seen.is_empty()).then(|| (x as f64, median_rgb(&seen)))
         })
+        .filter(|&(_, colour)| is_skin(colour, face))
         .collect();
     if medians.is_empty() || (medians.len() as f64) < 0.3 * w as f64 {
         return None;
@@ -271,6 +281,8 @@ pub fn neck_shadow_split(layers: &mut Layers) {
 struct Neck<'a> {
     image: &'a Rgba8,
     rgb: Rgb,
+    /// The skin of the face.
+    face: [f32; 3],
     margin: f64,
     /// What lies deeper in it than the margin.
     interior: Mask,
@@ -305,27 +317,29 @@ impl<'a> Neck<'a> {
         shadow.masks = vec!["neck".to_owned()];
         shadow.after = Some("neck".to_owned());
 
-        let face = shadow
+        let covers = shadow
             .sample_canvas(&layers.canvas_alpha(&["face"]))
             .map(|&alpha| alpha > 0.5);
         let over_neck = (pad_x..pad_x + w)
-            .filter(|&x| (pad_y..sheet_h).any(|y| face[(y, x)]))
+            .filter(|&x| (pad_y..sheet_h).any(|y| covers[(y, x)]))
             .count();
         if (over_neck as f64) < 0.5 * w as f64 {
             return None;
         }
         let (columns, chin): (Vec<f64>, Vec<f64>) = (0..sheet_w)
             .filter_map(|x| {
-                let last = (0..sheet_h).rev().find(|&y| face[(y, x)])?;
+                let last = (0..sheet_h).rev().find(|&y| covers[(y, x)])?;
                 Some((x as f64, last as f64 - pad_y as f64))
             })
             .unzip();
         let jaw = (0..sheet_w)
             .map(|x| interp(x as f64, &columns, &chin).round_ties_even() as i64)
             .collect();
+        let face = &layers.get("face")?.image;
         let neck = Self {
             image: &neck.image,
             rgb: neck.image.rgb(),
+            face: median_rgb(&face.rgb().select(&face.map(|pixel| pixel[3] > 127))),
             margin,
             interior,
             pad: (pad_x, pad_y),
@@ -357,7 +371,7 @@ impl<'a> Neck<'a> {
             let band = Mask::from_fn(h, w, |y, x| {
                 self.interior[(y, x)] && (0..deep).contains(&past(y, x))
             });
-            Some((edge, lit_columns(&self.rgb, &band)?))
+            Some((edge, lit_columns(&self.rgb, &band, self.face)?))
         })?;
         let lit = lit.data().iter();
         Some((
@@ -481,7 +495,7 @@ mod tests {
     const SKIN: [f32; 3] = [240.0, 205.0, 180.0];
 
     /// A pointed face over a neck layer `left..right` down to `end`, whose skin takes
-    /// `light(x, depth below the jaw)` of its full colour.
+    /// `light(x, depth below the jaw)` of its full green and blue, and half that off its red.
     fn portrait(
         (left, right, end): (usize, usize, usize),
         shown: impl Fn(usize, usize) -> bool,
@@ -494,7 +508,9 @@ mod tests {
         });
         let neck = Rgba8::from_fn(end - 60, right - left, |y, x| {
             let (cx, cy) = ((left + x) as f64 + 0.5, y as f64 + 60.5);
-            let [r, g, b] = SKIN.map(|c| (f64::from(c) * light(cx, cy - jaw(cx))) as u8);
+            let light = light(cx, cy - jaw(cx));
+            let light = [f64::midpoint(1.0, light), light, light];
+            let [r, g, b] = [0, 1, 2].map(|c| (f64::from(SKIN[c]) * light[c]) as u8);
             [r, g, b, if shown(y + 60, left + x) { 255 } else { 0 }]
         });
         let place = [left as f64, 60.0, (right - left) as f64, (end - 60) as f64];
@@ -556,6 +572,20 @@ mod tests {
         assert!(green(&layers, (108, 90)) > 0.95 * 205.0);
         let shaded = green(&layers, (100, 126)) / 205.0;
         assert!((0.7..0.8).contains(&shaded), "{shaded}");
+    }
+
+    #[test]
+    fn a_collar_painted_on_the_neck_does_not_colour_the_skin_behind_the_cast() {
+        let cast = |_, depth| if depth < 12.0 { 0.7 } else { 1.0 };
+        let mut layers = portrait((60, 140, 160), |_, _| true, cast);
+        for (y, x, pixel) in layers.parts[0].image.cells_mut() {
+            if x < 25 && y + 60 > 100 {
+                *pixel = [90, 100, 140, 255];
+            }
+        }
+        neck_shadow_split(&mut layers);
+        assert!(layers.has("face-shadow"));
+        assert!(green(&layers, (75, 72)) > 0.95 * 205.0);
     }
 
     #[test]
