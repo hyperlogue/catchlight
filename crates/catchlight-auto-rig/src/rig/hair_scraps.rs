@@ -1,6 +1,6 @@
 //! Bits of the hair's lines that a drawing's split leaves with the eyes, the
 //! brows and the nose. The hair hides them at rest, and bares them as it moves
-//! off the face.
+//! off the face. Bits of the cheek's outline on a lid would leave the cheek.
 
 use glam::DVec2;
 
@@ -12,11 +12,14 @@ use crate::ops::color::luma;
 use crate::ops::label::label;
 use crate::ops::math::{argmax, median_rgb};
 use crate::ops::morph;
+use crate::ops::sample::distance;
 
 /// How much darker than the skin ink is, in levels.
 const INK: f32 = 18.0;
-/// The share of a scrap that lies hidden at least.
+/// The share of a scrap that lies hidden, or along the outline, at least.
 const HIDDEN: f64 = 0.7;
+/// The outline of the face lies this near its edge, in face widths.
+const EDGE: f64 = 0.03;
 /// How far its faint rim reaches, in pixels.
 const RIM: f64 = 1.5;
 
@@ -27,14 +30,24 @@ pub fn clear(layers: &mut [Layer]) {
     };
     let shown = face.image.map(|pixel| pixel[3] > 127);
     let skin = luma(median_rgb(&face.image.rgb().select(&shown)));
+    let edge = EDGE * face.place[2] * face.texels_per_unit().x;
+    let on = face.alpha.pad(1, 1, 1, 1, 0.0).map(|&alpha| alpha > 0.5);
+    let deep = distance(&on);
+    // The face up to its outline.
+    let inner = Layer {
+        alpha: face
+            .alpha
+            .like(|(y, x)| f32::from(u8::from(deep[(y + 1, x + 1)] > edge))),
+        ..face.clone()
+    };
     for at in 0..layers.len() {
-        if let Some(image) = without(&layers[at], &layers[at + 1..], skin) {
+        if let Some(image) = without(&layers[at], &layers[at + 1..], &inner, skin) {
             layers[at].repaint(image);
         }
     }
 }
 
-fn without(layer: &Layer, above: &[Layer], skin: f32) -> Option<Rgba8> {
+fn without(layer: &Layer, above: &[Layer], inner: &Layer, skin: f32) -> Option<Rgba8> {
     let is = |tag: &str| layer.tag.starts_with(tag);
     let lid = is("eyelid-top");
     if layer.blend != Blend::Normal || !(lid || is("eyebrow") || is("eyelash") || is("nose")) {
@@ -51,11 +64,16 @@ fn without(layer: &Layer, above: &[Layer], skin: f32) -> Option<Rgba8> {
     let fine = layer.texels_per_unit();
     let [x, y, ..] = layer.place;
     let hidden = opacity(hair, DVec2::new(x, y), fine.recip(), ink.shape());
+    let inner = opacity([inner], DVec2::new(x, y), fine.recip(), ink.shape());
+    let outline = bits.sums(&ink.zip(&inner, |&ink, &inner| ink * (1.0 - inner)));
     let all = bits.sums(&ink);
     let hidden = bits.sums(&ink.zip(&hidden, |&ink, &hidden| ink * hidden));
     // A lid is skin, with its crease on a layer of its own.
     let own = (!lid).then(|| argmax(&all) + 1);
-    let scraps = bits.mask_where(|bit| Some(bit) != own && hidden[bit - 1] > HIDDEN * all[bit - 1]);
+    let scraps = bits.mask_where(|bit| {
+        let of = |part: &[f64], share: f64| part[bit - 1] > share * all[bit - 1];
+        Some(bit) != own && (of(&hidden, HIDDEN) || lid && of(&outline, HIDDEN))
+    });
     if !scraps.any() {
         return None;
     }
@@ -103,5 +121,25 @@ mod tests {
         assert!(shown(1, 10) && shown(1, 36) && !shown(1, 50));
         assert!(shown(2, 36) && !shown(2, 50));
         assert!(layers[3].image.data().iter().all(|pixel| pixel[3] > 0));
+    }
+
+    #[test]
+    fn a_bit_of_the_line_of_the_cheek_leaves_a_lid_and_its_crease_stays() {
+        let face = Layer::new(
+            "face",
+            [0.0, 0.0, 100.0, 100.0],
+            Rgba8::new(100, 100, [250, 220, 200, 255]),
+        );
+        let lid = Rgba8::from_fn(30, 40, |y, x| {
+            let on = (4..30).contains(&x) && (8..11).contains(&y) || (37..39).contains(&x);
+            [60, 40, 30, if on { 255 } else { 0 }]
+        });
+        let mut layers = vec![
+            face,
+            Layer::new("eyelid-top-l", [60.0, 20.0, 40.0, 30.0], lid),
+        ];
+        clear(&mut layers);
+        let shown = |x: usize| layers[1].image[(9, x)][3] > 0;
+        assert!(shown(10) && shown(28) && !shown(37));
     }
 }
