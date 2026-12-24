@@ -50,7 +50,7 @@ impl Character {
     }
 
     /// The same, once each ear has all of itself.
-    pub(crate) fn from_whole_ears(stack: Stack, picture: Rgb8) -> Result<Self> {
+    pub(crate) fn from_whole_ears(mut stack: Stack, picture: Rgb8) -> Result<Self> {
         let (height, width) = picture.shape();
         if stack.world.x != width as f64 || stack.world.y != height as f64 {
             return Err(RigError::Source(
@@ -80,6 +80,7 @@ impl Character {
                 layer.name
             )));
         }
+        crate::rig::hair_scraps::clear(&mut stack.layers);
         let stack = crate::rig::whole_limb::split_hands(stack);
         let anchors = frame::measure(&stack)?;
         Ok(Self {
