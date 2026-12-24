@@ -7,10 +7,11 @@ use super::expr::{self, Curve, Hole, Lip, mouth_expression_strength};
 use super::expression_art::{RIM_LOWER, RIM_UNDER_TONGUE, rim_reach};
 use super::expression_guides::{MouthGuide, MouthName, transfer_y};
 use super::frame::Roll;
+use super::layers::Layer;
 use super::meshing::curve_indices;
 use super::mouth_art::{CONTACT, DENSITY, TONGUE_FRONT, guides_within_reach};
 use super::mouth_ribbon::{Ribbon, lip_at, turn};
-use super::parts::{COVER, band_mesh, columns_within};
+use super::parts::{COVER, PartMesh, band_mesh, columns_within};
 use super::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
 use crate::ops::math::{linspace, smoothstep};
 
@@ -586,10 +587,7 @@ impl Mouth {
     }
 
     fn rig_lip<'a>(&'a self, part: &mut Part<'a>, columns: &[f64]) {
-        let hole = &self.hole;
-        let layer = part.layer;
-        let bounds = part.bounds(&self.roll);
-        let xs = columns_within(&bounds, columns);
+        let (hole, layer) = (&self.hole, part.layer);
         let painted_closed = self.guide.is_some() || hole.seam_curve.is_some();
         let lip = match &*layer.tag {
             "mouth-upper" => Some(Lip::Upper),
@@ -603,8 +601,40 @@ impl Mouth {
             None if meets => contact(p, hole, form, opening),
             None => pose(p, hole, form, opening),
         };
+        let mut ribbon = None;
+        if let Some(guide) = &self.guide {
+            ribbon = self.ribbon(guide, layer, columns).map(Arc::new);
+            let closed = move |p: DVec2, opening: f64, width: f64| {
+                let p = if lip == Some(Lip::Lower) {
+                    stretch_lip(p, hole, opening, width)
+                } else {
+                    p
+                };
+                field(p, 0.0, opening)
+            };
+            let [spoken, widened] = self.guided(guide, ribbon.clone(), lip, closed);
+            part.deforms.extend(if layer.tag == "mouth-rim" {
+                [widened, spoken]
+            } else {
+                [spoken, widened]
+            });
+        } else {
+            part.deforms.push(self.deform(speech(), move |points, v| {
+                points.iter().map(|&p| field(p, v[0], v[1])).collect()
+            }));
+        }
+        part.mesh = match ribbon {
+            Some(ribbon) => ribbon.mesh(layer, &self.roll),
+            None => self.band(part, columns, lip),
+        };
+        part.fades.extend(self.fade(&layer.tag));
+    }
+
+    /// The mesh of a piece that lies along the lips.
+    fn band(&self, part: &Part<'_>, columns: &[f64], lip: Option<Lip>) -> PartMesh {
+        let bounds = part.bounds(&self.roll);
         let edges = |x| {
-            let (top, bottom, seam) = hole.edges(x);
+            let (top, bottom, seam) = self.hole.edges(x);
             if lip.is_some() {
                 (seam, seam)
             } else {
@@ -616,85 +646,73 @@ impl Mouth {
             Some(_) => [1, 0, 1],
             None => [1, 1, 1],
         };
-        match &self.guide {
-            None => {
-                part.deforms.push(self.deform(speech(), move |points, v| {
-                    points.iter().map(|&p| field(p, v[0], v[1])).collect()
-                }));
-                part.mesh = band_mesh(layer, &self.roll, &bounds, &xs, edges, rows);
-            }
-            Some(guide) => {
-                let posed = move |points: &[DVec2], opening, width, form| {
-                    let closed: Vec<DVec2> = points
-                        .iter()
-                        .map(|&p| {
-                            let p = if lip == Some(Lip::Lower) {
-                                stretch_lip(p, hole, opening, width)
-                            } else {
-                                p
-                            };
-                            field(p, 0.0, opening)
-                        })
-                        .collect();
-                    guide.mouth_pose(&closed, hole, opening, width, form, lip)
-                };
-                let fitted = |drawn: &MouthGuide| {
-                    guide[MouthName::Open].width / drawn[MouthName::Open].width
-                };
-                let ribbon = self.drawn.as_ref().and_then(|drawn| match &*layer.tag {
-                    "mouth-rim" => {
-                        let under_tongue = layer.name == RIM_LOWER;
-                        Some(self.rim(drawn, fitted(drawn), columns, under_tongue))
-                    }
-                    "mouth-cavity" => Some(self.cavity(columns)),
-                    _ => None,
-                });
-                let ribbon = ribbon.map(Arc::new);
-                let strip = ribbon.clone();
-                let drawn = move |points: &[DVec2], opening, width, form| {
-                    let posed = |edges: &[DVec2]| posed(edges, opening, width, form);
-                    match &strip {
-                        Some(strip) => strip.posed(points, hole, posed),
-                        None => posed(points),
-                    }
-                };
-                let still = drawn.clone();
-                let spoken = self.deform(speech(), move |points, v| still(points, v[1], 0.0, v[0]));
-                let widened = self.deform(wide(), move |points, v| {
-                    let wide = drawn(points, v[1], v[0], 0.0);
-                    let still = drawn(points, v[1], 0.0, 0.0);
-                    let pairs = wide.iter().zip(&still).zip(points);
-                    pairs.map(|((wide, still), p)| p + wide - still).collect()
-                });
-                part.mesh = match &ribbon {
-                    Some(ribbon) => ribbon.mesh(layer, &self.roll),
-                    None => band_mesh(layer, &self.roll, &bounds, &xs, edges, rows),
-                };
-                if layer.tag == "mouth-rim" {
-                    part.deforms.extend([widened, spoken]);
-                } else {
-                    part.deforms.extend([spoken, widened]);
-                }
-            }
-        }
+        let xs = columns_within(&bounds, columns);
+        band_mesh(part.layer, &self.roll, &bounds, &xs, edges, rows)
+    }
+
+    /// The drawn paint that a rim or a cavity shows instead of its own.
+    fn ribbon(&self, guide: &MouthGuide, layer: &Layer, columns: &[f64]) -> Option<Ribbon> {
+        let drawn = self.drawn.as_ref()?;
         match &*layer.tag {
-            "mouth-cavity" => part.fades.push(appear(0.06)),
-            "mouth-under-shadow" => part
-                .fades
-                .push(Fade::new([Axis::new(&OPEN, [0.0, 0.25, 1.0])], |v| {
-                    0.75 + 0.25 * (v[0] / 0.25).min(1.0)
-                })),
+            "mouth-rim" => {
+                let fitted = guide[MouthName::Open].width / drawn[MouthName::Open].width;
+                Some(self.rim(drawn, fitted, columns, layer.name == RIM_LOWER))
+            }
+            "mouth-cavity" => Some(self.cavity(columns)),
+            _ => None,
+        }
+    }
+
+    /// How a piece takes on the drawn shapes as the mouth speaks and as it
+    /// widens. `closed` says where its points go before that.
+    fn guided<'a>(
+        &'a self,
+        guide: &'a MouthGuide,
+        ribbon: Option<Arc<Ribbon>>,
+        lip: Option<Lip>,
+        closed: impl Fn(DVec2, f64, f64) -> DVec2 + Copy + Send + Sync + 'a,
+    ) -> [Deform<'a>; 2] {
+        let hole = &self.hole;
+        let drawn = move |points: &[DVec2], opening, width, form| {
+            let posed = |points: &[DVec2]| {
+                let closed = points.iter().map(|&p| closed(p, opening, width));
+                let closed: Vec<DVec2> = closed.collect();
+                guide.mouth_pose(&closed, hole, opening, width, form, lip)
+            };
+            match &ribbon {
+                Some(ribbon) => ribbon.posed(points, hole, posed),
+                None => posed(points),
+            }
+        };
+        let still = drawn.clone();
+        [
+            self.deform(speech(), move |points, v| still(points, v[1], 0.0, v[0])),
+            self.deform(wide(), move |points, v| {
+                let wide = drawn(points, v[1], v[0], 0.0);
+                let still = drawn(points, v[1], 0.0, 0.0);
+                let pairs = wide.iter().zip(&still).zip(points);
+                pairs.map(|((wide, still), p)| p + wide - still).collect()
+            }),
+        ]
+    }
+
+    /// How a piece comes or goes as the mouth opens.
+    fn fade<'a>(&self, tag: &str) -> Option<Fade<'a>> {
+        let guided = self.guide.is_some();
+        match tag {
+            "mouth-cavity" => Some(appear(0.06)),
+            "mouth-under-shadow" => {
+                let axis = Axis::new(&OPEN, [0.0, 0.25, 1.0]);
+                Some(Fade::new([axis], |v| 0.75 + 0.25 * (v[0] / 0.25).min(1.0)))
+            }
             // Fade the closed seam as the upper rim comes in, keeping the
             // lower lip with its gloss and the shadow beneath it.
-            "mouth-upper" if self.guide.is_some() => {
-                part.fades.push(Fade::new(
-                    [Axis::new(&OPEN, [0.0, 0.08, 0.2, 0.35, 1.0])],
-                    |v| 1.0 - smoothstep(v[0] / 0.35),
-                ));
+            "mouth-upper" if guided => {
+                let axis = Axis::new(&OPEN, [0.0, 0.08, 0.2, 0.35, 1.0]);
+                Some(Fade::new([axis], |v| 1.0 - smoothstep(v[0] / 0.35)))
             }
-            "mouth-rim" if self.guide.is_some() => part.fades.push(appear(RIM_FADE)),
-            "mouth-rim" => part.fades.push(appear(0.25)),
-            _ => {}
+            "mouth-rim" => Some(appear(if guided { RIM_FADE } else { 0.25 })),
+            _ => None,
         }
     }
 

@@ -2,7 +2,7 @@
 //! on the paint beneath them.
 
 use super::outline::Hidden;
-use crate::grid::{Grid, Mask, Rgba8};
+use crate::grid::{Grid, Mask, Rgb, Rgba8, Window};
 use crate::ops::color::luma;
 use crate::ops::math::{percentile_f32, smoothstep};
 use crate::ops::{filter, par, sample};
@@ -103,61 +103,81 @@ fn outline(layer: &Layer, unit: f64) -> f32 {
     band(0.0025, 0.006) / band(0.015, 0.025)
 }
 
-/// The paint of the piece of that `rank`.
-fn paint(
-    layer: &Layer,
-    order: &Grid<usize>,
-    rank: usize,
-    sleeves: &[bool],
+/// A piece of the drawing and what lies around it. Its cells count from the
+/// corner of a window.
+struct Piece<'a> {
+    layer: &'a Layer,
+    order: &'a Grid<usize>,
     unit: f64,
-    ink: f32,
-) -> Rgba8 {
-    let solid = |at| layer.image[at][3] >= SOLID;
-    let own = order.map(|&other| other == rank);
-    let mut image = layer.image.clone();
-    let near = own.bounds().map(|own| {
+    window: Window,
+    own: Mask,
+    /// What lies over it.
+    over: Mask,
+    /// How far each cell is from it, and by how much its hidden outline is
+    /// farther, in texels.
+    away: Grid<f64>,
+    within: Grid<f64>,
+}
+
+impl<'a> Piece<'a> {
+    fn of(layer: &'a Layer, order: &'a Grid<usize>, rank: usize, unit: f64) -> Option<Self> {
+        let own = order.map(|&other| other == rank);
         let reach = (DEPTH * unit).ceil() as usize + 2;
-        own.grown(reach, order.shape())
-    });
-    let Some(window) = near else {
-        return Rgba8::new(image.h(), image.w(), [0; 4]);
-    };
-    let (h, w) = (window.h(), window.w());
-    let at = |y: usize, x: usize| (y + window.y0, x + window.x0);
-    let over = Mask::from_fn(h, w, |y, x| order[at(y, x)] > rank);
-    let own = own.crop(window);
-    let away = sample::distance(&own.not());
-    let clear = sample::distance(&over.not());
-    // Where the drawing is cut off, the paint under a piece goes on to its end.
-    let through = sample::distance(&own.or(&over));
-    let outline = Hidden::new(&own, &over, unit, DEPTH + FADE);
-    // The outline goes on where this is zero, texels inside it above.
-    let within = Grid::par_from_fn(h, w, |y, x| {
-        let (away, through) = (away[(y, x)], through[(y, x)]);
-        let part = THROUGH * (away + through) - away;
-        let [depth, sure] = outline
-            .as_ref()
-            .map_or([0.0; 2], |outline| outline.at(y, x));
-        (part + sure * (depth * unit - part)).min(through - INSET * unit)
-    });
-    let within = filter::gaussian(&within, EVEN * unit);
-    let inside = |y: usize, x: usize| {
-        let down = within[((y + 1).min(h - 1), x)] - within[(y.saturating_sub(1), x)];
-        let across = within[(y, (x + 1).min(w - 1))] - within[(y, x.saturating_sub(1))];
-        within[(y, x)] / (0.5 * down.hypot(across)).max(0.2)
-    };
-    let rgb = layer.image.crop(window).rgb();
-    let known = Grid::from_fn(h, w, |y, x| {
-        let here = (y, x);
-        f32::from(u8::from(
-            own[here] && clear[here] >= CLEAR && solid(at(y, x)),
-        ))
-    });
-    let mut tone = sample::spread(&rgb, &known);
-    let sleeve = Mask::from_fn(h, w, |y, x| sleeves[order[at(y, x)]] && over[(y, x)]);
-    if sleeve.any() {
+        let window = own.bounds()?.grown(reach, order.shape());
+        let own = own.crop(window);
+        let over = order.crop(window).map(|&other| other > rank);
+        let away = sample::distance(&own.not());
+        // Where the drawing is cut off, the paint under a piece goes on to its end.
+        let through = sample::distance(&own.or(&over));
+        let outline = Hidden::new(&own, &over, unit, DEPTH + FADE);
+        let within = Grid::par_from_fn(own.h(), own.w(), |y, x| {
+            let (away, through) = (away[(y, x)], through[(y, x)]);
+            let part = THROUGH * (away + through) - away;
+            let [depth, sure] = outline
+                .as_ref()
+                .map_or([0.0; 2], |outline| outline.at(y, x));
+            (part + sure * (depth * unit - part)).min(through - INSET * unit)
+        });
+        Some(Self {
+            layer,
+            order,
+            unit,
+            window,
+            own,
+            over,
+            away,
+            within: filter::gaussian(&within, EVEN * unit),
+        })
+    }
+
+    /// A cell's texel in the layer.
+    const fn texel(&self, (y, x): (usize, usize)) -> (usize, usize) {
+        (y + self.window.y0, x + self.window.x0)
+    }
+
+    fn solid(&self, cell: (usize, usize)) -> bool {
+        self.layer.image[self.texel(cell)][3] >= SOLID
+    }
+
+    /// Its colours carried on, below one of the `sleeves` those of cloth alike.
+    fn tone(&self, sleeves: &[bool]) -> Rgb {
+        let (h, w) = self.own.shape();
+        let rgb = self.layer.image.crop(self.window).rgb();
+        let clear = sample::distance(&self.over.not());
+        let known = Grid::from_fn(h, w, |y, x| {
+            let at = (y, x);
+            let known = self.own[at] && clear[at] >= CLEAR && self.solid(at);
+            f32::from(u8::from(known))
+        });
+        let tone = sample::spread(&rgb, &known);
+        let sleeve = Mask::from_fn(h, w, |y, x| {
+            sleeves[self.order[self.texel((y, x))]] && self.over[(y, x)]
+        });
+        if !sleeve.any() {
+            return tone;
+        }
         let sewn = sleeve.map(|&sleeve| f32::from(u8::from(sleeve)));
-        let sewn = filter::blur_rgb(&sample::spread(&rgb, &sewn), WEAVE * unit);
+        let sewn = filter::blur_rgb(&sample::spread(&rgb, &sewn), WEAVE * self.unit);
         let like = |a: [f32; 3], b: [f32; 3], reach: f32| {
             let apart: f32 = a.into_iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
             (-apart / (3.0 * reach * reach)).exp()
@@ -171,51 +191,75 @@ fn paint(
             &rgb,
             &weight.zip(&known, |weight, known| weight + ODD * known),
         );
-        tone = Grid::par_from_fn(h, w, |y, x| {
+        Grid::par_from_fn(h, w, |y, x| {
             let at = (y, x);
             if !sleeve[at] {
                 return tone[at];
             }
             // Such cloth may be far behind the paint at hand, or nowhere.
-            let near = (away[at] + CLEAR) / there[at].max(CLEAR);
+            let near = (self.away[at] + CLEAR) / there[at].max(CLEAR);
             let near = smoothstep((near - NEAR[0]) / (NEAR[1] - NEAR[0])) as f32;
             let share = near * like(alike[at], sewn[at], 2.0 * ALIKE);
             std::array::from_fn(|c| tone[at][c] + share * (alike[at][c] - tone[at][c]))
-        });
+        })
     }
 
+    /// What it shows once a piece over it has moved away, with a line in that
+    /// share of its brightness along its outline.
+    fn hidden(&self, tone: &Rgb, ink: f32) -> Grid<Option<[u8; 4]>> {
+        let (h, w) = self.own.shape();
+        let (depth, within) = (DEPTH * self.unit, &self.within);
+        Grid::par_from_fn(h, w, |y, x| {
+            let here = (y, x);
+            let away = self.away[here];
+            if !self.over[here] || !self.solid(here) || away >= depth || within[here] <= -1.0 {
+                return None;
+            }
+            let down = within[((y + 1).min(h - 1), x)] - within[(y.saturating_sub(1), x)];
+            let across = within[(y, (x + 1).min(w - 1))] - within[(y, x.saturating_sub(1))];
+            let within = within[here] / (0.5 * down.hypot(across)).max(0.2);
+            let line = (LINE * self.unit - within + 0.5).clamp(0.0, 1.0) as f32;
+            let shade = if ink < FAINT {
+                1.0 - line * (1.0 - ink)
+            } else {
+                1.0
+            };
+            let rgb = tone[here].map(|value| value * shade);
+            let [r, g, b] = rgb.map(|value| value.round() as u8);
+            let fade = smoothstep((depth - away) / (FADE * depth));
+            let alpha = (within + 0.5).clamp(0.0, 1.0) * fade;
+            Some([r, g, b, (255.0 * alpha).round() as u8])
+        })
+    }
+}
+
+/// The paint of the piece of that `rank`.
+fn paint(
+    layer: &Layer,
+    order: &Grid<usize>,
+    rank: usize,
+    sleeves: &[bool],
+    unit: f64,
+    ink: f32,
+) -> Rgba8 {
+    let Some(piece) = Piece::of(layer, order, rank, unit) else {
+        return Rgba8::new(order.h(), order.w(), [0; 4]);
+    };
+    let mut image = layer.image.clone();
     for (pixel, &other) in image.data_mut().iter_mut().zip(order.data()) {
         if other != rank {
             pixel[3] = 0;
         }
     }
-    let depth = DEPTH * unit;
-    let hidden = Grid::par_from_fn(h, w, |y, x| {
-        let (here, there) = ((y, x), at(y, x));
-        let away = away[here];
-        if !over[here] || !solid(there) || away >= depth || within[here] <= -1.0 {
-            return None;
-        }
-        let within = inside(y, x);
-        let line = (LINE * unit - within + 0.5).clamp(0.0, 1.0) as f32;
-        let shade = if ink < FAINT {
-            1.0 - line * (1.0 - ink)
-        } else {
-            1.0
-        };
-        let rgb = tone[here].map(|value| value * shade);
-        let [r, g, b] = rgb.map(|value| value.round() as u8);
-        let alpha = (within + 0.5).clamp(0.0, 1.0) * smoothstep((depth - away) / (FADE * depth));
-        Some([r, g, b, (255.0 * alpha).round() as u8])
-    });
-    for (y, x, &away) in away.cells() {
-        let (here, there) = ((y, x), at(y, x));
-        if own[here] {
+    let hidden = piece.hidden(&piece.tone(sleeves), ink);
+    for (y, x, &away) in piece.away.cells() {
+        let (here, there) = ((y, x), piece.texel((y, x)));
+        if piece.own[here] {
             continue;
         }
         if let Some(hidden) = hidden[here] {
             image[there] = hidden;
-        } else if !over[here] && away < FEATHER && order[there] > 0 && solid(there) {
+        } else if !piece.over[here] && away < FEATHER && order[there] > 0 && piece.solid(here) {
             let [r, g, b, _] = layer.image[there];
             image[there] = [r, g, b, (255.0 * (FEATHER - away)).min(255.0) as u8];
         }

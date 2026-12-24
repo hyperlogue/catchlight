@@ -1,4 +1,4 @@
-use glam::{DVec2, dvec2};
+use glam::dvec2;
 
 use super::expr::{Curve, Hole, Lip};
 use super::frame::Roll;
@@ -67,19 +67,16 @@ impl Contact {
     pub(super) fn half(&self, source: &Layer, template: &Layer, roll: Roll, lip: Lip) -> Layer {
         let texel = source.texels_per_unit().y.recip();
         let mut image = source.image.clone();
-        for y in 0..image.h() {
-            for x in 0..image.w() {
-                let p =
-                    roll.to_aligned(source.to_canvas(DVec2::new(x as f64 + 0.5, y as f64 + 0.5)));
-                let below = ((p.y - self.y(p.x)) / texel + 0.22).clamp(0.0, 1.0);
-                let alpha = f64::from(image[(y, x)][3]) / 255.0;
-                let lower = alpha * below;
-                let share = match lip {
-                    Lip::Lower => lower,
-                    Lip::Upper => (alpha - lower) / (1.0 - lower).max(1e-9),
-                };
-                image[(y, x)][3] = (255.0 * share).round() as u8;
-            }
+        for (y, x, pixel) in image.cells_mut() {
+            let p = roll.to_aligned(source.centre(y, x));
+            let below = ((p.y - self.y(p.x)) / texel + 0.22).clamp(0.0, 1.0);
+            let alpha = f64::from(pixel[3]) / 255.0;
+            let lower = alpha * below;
+            let share = match lip {
+                Lip::Lower => lower,
+                Lip::Upper => (alpha - lower) / (1.0 - lower).max(1e-9),
+            };
+            pixel[3] = (255.0 * share).round() as u8;
         }
         template.showing(source.place, image)
     }
@@ -135,7 +132,7 @@ mod tests {
     fn both_lips_reproduce_the_source_brushstroke_at_rest() {
         let roll = Roll {
             angle: 0.0,
-            pivot: DVec2::ZERO,
+            pivot: dvec2(0.0, 0.0),
         };
         let image = Rgba8::from_fn(12, 60, |y, x| {
             let alpha = match y {

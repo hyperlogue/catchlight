@@ -12,7 +12,7 @@ use crate::rig::frame::{self, SIDES};
 use crate::rig::layers::HairPiece;
 use crate::rig::parts::{COVER, Detail, split_at_row};
 use crate::rig::pitch::CONTROL as BODY_PITCH;
-use crate::rig::posture::{self, Hold, Limb};
+use crate::rig::posture::{self, Grip, Hold, Limb};
 use crate::rig::tree::{Axis, Deform, Group, Node, Param, Part, Weld};
 use crate::rig::{arm_front, hair, limbs, neck};
 
@@ -64,35 +64,92 @@ impl<'a> Builder<'a> {
 
     pub(super) fn body(mut self) -> Result<(Group<'a>, Vec<Weld>)> {
         let head = self.head()?;
-        let mut rest = self.take_where(Detail::Body, |_| true);
-        share_meshes(&mut rest);
+        let mut parts = self.take_where(Detail::Body, |_| true);
+        share_meshes(&mut parts);
         for (name, side) in &self.rig.arms.recast {
-            if let Some(part) = rest.iter_mut().find(|part| part.layer.name == *name) {
+            if let Some(part) = parts.iter_mut().find(|part| part.layer.name == *name) {
                 part.fades.push(limbs::tucked(side));
             }
         }
-        let welds = self.welds(&mut rest);
-        let mut torso = limbs::legs(&mut rest, self.stack);
-        let posture = self.rig.posture.as_ref();
-        let limbs = posture.map_or(&[][..], |posture| &posture.limbs);
-        let grips = posture.map_or(&[][..], |posture| &posture.grips);
-        let mut posed: Vec<Vec<Node<'a>>> = vec![Vec::new(); limbs.len()];
-        let mut held: Vec<Vec<Node<'a>>> = vec![Vec::new(); grips.len()];
-        let mut cape = Vec::new();
-        let neck_roll = self.rig.neck_roll();
-        let neck_follow = self.rig.neck_follow();
+        let welds = self.welds(&mut parts);
+        let sorted = self.sorted(parts);
         let motion = &self.rig.body;
-        let mut arms = BTreeMap::new();
+        let mut groups = vec![
+            self.carried("Torso", Carrier::Body(Role::Torso), sorted.torso),
+            self.carried(
+                "Head Carriage",
+                Carrier::Body(Role::Head),
+                vec![head.into()],
+            ),
+        ];
+        let arm_name = |piece: &str| {
+            if piece.ends_with('l') {
+                "Left Arm"
+            } else {
+                "Right Arm"
+            }
+        };
+        for (side, parts) in sorted.arms {
+            let arm = motion.arms.get(side).map(Role::Arm);
+            groups
+                .push(arm.and_then(|arm| self.carried(arm_name(side), Carrier::Body(arm), parts)));
+        }
+        for (limb, parts) in sorted.limbs {
+            groups.push(self.carried(arm_name(limb.name), Carrier::Limb(limb), parts));
+        }
+        for (grip, parts) in sorted.held {
+            let name = match grip.name {
+                "grip-l" => "Left Hand",
+                "grip-r" => "Right Hand",
+                _ => "Hands",
+            };
+            let hold = Carrier::Held(grip.hold, self.a.face.h());
+            groups.push(self.carried(name, hold, parts));
+        }
+        let limbs = self.rig.posture.as_ref();
+        let limbs = limbs.map_or(&[][..], |posture| &posture.limbs);
+        groups.push(self.carried("Cape", Carrier::Draped(limbs), sorted.cape));
+        let moved = Deform::each([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], |p, v| {
+            p + motion.translation(v[0] / 10.0)
+        });
+        let groups = groups.into_iter().flatten().map(Node::from);
+        Ok((Group::new("Body", [moved], (2, 2), groups.collect()), welds))
+    }
+
+    /// Lets loose cloth swing and the neck follow the head, and sorts all
+    /// parts by what carries them.
+    fn sorted(&self, mut parts: Vec<Part<'a>>) -> Sorted<'a> {
+        let rig = self.rig;
+        let posture = rig.posture.as_ref();
+        let mut sorted = Sorted {
+            torso: limbs::legs(&mut parts, self.stack),
+            limbs: posture.map_or_else(Vec::new, |posture| {
+                posture
+                    .limbs
+                    .iter()
+                    .map(|limb| (limb, Vec::new()))
+                    .collect()
+            }),
+            held: posture.map_or_else(Vec::new, |posture| {
+                posture
+                    .grips
+                    .iter()
+                    .map(|grip| (grip, Vec::new()))
+                    .collect()
+            }),
+            ..Sorted::default()
+        };
         for side in SIDES {
-            if let Some(arm) = motion.arms.get(side) {
-                let seam = arm.seam.as_ref();
-                arms.insert(side, limbs::arm(&mut rest, self.stack, side, seam));
+            if let Some(arm) = rig.body.arms.get(side) {
+                let arm = limbs::arm(&mut parts, self.stack, side, arm.seam.as_ref());
+                sorted.arms.insert(side, arm);
             }
         }
+        let necks = [rig.neck_roll(), rig.neck_follow()];
         let [_, lean] = self.tilts(Role::Torso);
-        for mut part in rest {
+        for mut part in parts {
             let mut name = part.layer.name.as_str();
-            if let Some((piece, source)) = self.rig.cloth.find(name) {
+            if let Some((piece, source)) = rig.cloth.find(name) {
                 if let Some(mesh) = piece.mesh(part.layer) {
                     part.mesh = mesh;
                 }
@@ -102,73 +159,32 @@ impl<'a> Builder<'a> {
                     .extend(piece.swing.deforms(tilts, Some(&share)));
                 name = source;
             }
-            if let Some(at) = limbs.iter().position(|limb| limb.name == name) {
-                posed[at].push(part.into());
-                continue;
-            }
-            if let Some(at) = grips.iter().position(|grip| grip.name == name) {
-                held[at].push(part.into());
-                continue;
-            }
-            if !limbs.is_empty() && name == posture::CAPE_OVER {
-                cape.push(part.into());
-                continue;
-            }
             if part.layer.tag == "neck" {
                 neck::apply_head_motion(
                     &mut part,
                     self.stack.get("face"),
-                    self.rig.chin(),
+                    rig.chin(),
                     self.a.face.h(),
-                    self.rig.track.is_some(),
-                    [neck_roll.clone(), neck_follow.clone()],
+                    rig.track.is_some(),
+                    necks.clone(),
                 );
             }
-            let side = part.layer.arm_side();
-            match side.filter(|side| motion.arms.contains_key(side)) {
-                Some(side) => arms.entry(side).or_default().push(part.into()),
-                None => torso.push(part.into()),
-            }
-        }
-        let mut groups = vec![
-            self.carried("Torso", Carrier::Body(Role::Torso), torso),
-            self.carried(
-                "Head Carriage",
-                Carrier::Body(Role::Head),
-                vec![head.into()],
-            ),
-        ];
-        for (side, name) in [("l", "Left Arm"), ("r", "Right Arm")] {
-            let arm = motion.arms.get(side).zip(arms.remove(side));
-            groups.push(
-                arm.and_then(|(arm, parts)| {
-                    self.carried(name, Carrier::Body(Role::Arm(arm)), parts)
-                }),
-            );
-        }
-        for (limb, parts) in limbs.iter().zip(posed) {
-            let name = if limb.name.ends_with('l') {
-                "Left Arm"
+            let painted_apart = !sorted.limbs.is_empty();
+            let arm = part.layer.arm_side();
+            let to = if let Some(limb) = sorted.limbs.iter_mut().find(|limb| limb.0.name == name) {
+                &mut limb.1
+            } else if let Some(held) = sorted.held.iter_mut().find(|held| held.0.name == name) {
+                &mut held.1
+            } else if painted_apart && name == posture::CAPE_OVER {
+                &mut sorted.cape
+            } else if let Some(arm) = arm.and_then(|side| sorted.arms.get_mut(side)) {
+                arm
             } else {
-                "Right Arm"
+                &mut sorted.torso
             };
-            groups.push(self.carried(name, Carrier::Limb(limb), parts));
+            to.push(part.into());
         }
-        for (grip, parts) in grips.iter().zip(held) {
-            let name = match grip.name {
-                "grip-l" => "Left Hand",
-                "grip-r" => "Right Hand",
-                _ => "Hands",
-            };
-            let hold = Carrier::Held(grip.hold, self.a.face.h());
-            groups.push(self.carried(name, hold, parts));
-        }
-        groups.push(self.carried("Cape", Carrier::Draped(limbs), cape));
-        let moved = Deform::each([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], |p, v| {
-            p + motion.translation(v[0] / 10.0)
-        });
-        let groups = groups.into_iter().flatten().map(Node::from);
-        Ok((Group::new("Body", [moved], (2, 2), groups.collect()), welds))
+        sorted
     }
 
     fn carried(
@@ -268,6 +284,17 @@ impl<'a> Builder<'a> {
             ..Group::new(planted, [grounded], cells, vec![leaned.into()])
         })
     }
+}
+
+/// The body's parts by what carries them.
+#[derive(Default)]
+struct Sorted<'a> {
+    torso: Vec<Node<'a>>,
+    arms: BTreeMap<&'static str, Vec<Node<'a>>>,
+    /// Arms and hands that were cut out of the torso's drawing.
+    limbs: Vec<(&'a Limb, Vec<Node<'a>>)>,
+    held: Vec<(&'a Grip, Vec<Node<'a>>)>,
+    cape: Vec<Node<'a>>,
 }
 
 /// What a group of the body's parts goes along with.
