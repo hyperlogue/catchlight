@@ -316,9 +316,12 @@ impl<'a> Builder<'a> {
             roll(p, v[0] / 30.0)
         });
         // No mesh cell above the jaw should interpolate the hanging
-        // hair's resistance to rotation into the face.
+        // hair's resistance to rotation into the face, and those below it
+        // have to follow how that grows.
+        let (chin, reach) = (self.rig.chin().y, self.roll_reach());
+        let rows = [0.0, 0.25, 0.5, 0.75, 1.0].map(|down| chin + down * reach);
         Ok(Group {
-            guide_rows: vec![self.rig.chin().y],
+            guide_rows: rows.to_vec(),
             ..Group::new("Head", [tilted], (6, 10), children)
         })
     }

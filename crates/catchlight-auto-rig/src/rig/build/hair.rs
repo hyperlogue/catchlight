@@ -249,16 +249,22 @@ impl<'a> Builder<'a> {
         ]
     }
 
+    /// How far below the chin the hair stops tilting with the head.
+    pub(super) fn roll_reach(&self) -> f64 {
+        let rests = hair_backing::rests_on_body(self.stack, self.a);
+        let share = if rests { 0.6 } else { 1.3 };
+        share * self.a.face.h()
+    }
+
     /// Where a tilt by `share` of the largest takes each place of the head
     /// and the hair that hangs from it.
     pub(super) fn head_roll(&self) -> impl Fn(DVec2, f64) -> DVec2 + Send + Sync + 'a + use<'a> {
-        let (a, tuning, chin) = (self.a, self.tuning, self.rig.chin());
+        let (tuning, chin) = (self.tuning, self.rig.chin());
         let pivot = self
             .rig
             .neck_bend()
             .map_or(chin, |(top, root)| dvec2(chin.x, f64::midpoint(top, root)));
-        let rests = hair_backing::rests_on_body(self.stack, a);
-        let reach = if rests { 0.6 } else { 1.3 } * a.face.h();
+        let reach = self.roll_reach();
         let hold = tuning.hair_roll_hold / 100.0;
         move |p, share| {
             let degrees = share * tuning.roll_degrees;

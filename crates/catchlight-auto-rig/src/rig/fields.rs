@@ -53,7 +53,7 @@ tuning! {
     /// How far it tilts at full roll, in degrees.
     roll_degrees: 15.0,
     /// How far hanging hair keeps upright as the head tilts, in percent.
-    hair_roll_hold: 80.0,
+    hair_roll_hold: 100.0,
     iris_shift: 5.5,
     iris_far_shift: 1.5,
     iris_keep_width: 5.0,
