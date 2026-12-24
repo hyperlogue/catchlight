@@ -11,7 +11,7 @@ use super::draft::{BOTTOM, CAP, Draft, End, REAR, TOP};
 use super::flap::Border as Edging;
 use super::paths::distance_up_to;
 use super::shade::Shade;
-use super::sheet::Head;
+use super::sheet::{Head, heads};
 use super::stacking::Hang;
 use super::{far_from, grown, line_lengths, opened};
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8, Window};
@@ -238,12 +238,15 @@ impl<'a> Painter<'a> {
         let places = Grid::par_from_fn(h, w, |y, x| head.at(draft.middle((y, x))));
         let ears = stack.layers.iter().filter(|l| l.tag.starts_with("ears"));
         let ears = super::sheet::opacity(ears, draft.origin, draft.step, (h, w));
+        let skull = super::sheet::opacity(heads(stack), draft.origin, draft.step, (h, w));
         let mut on = Mask::new(h, w, false);
         let mut above = Mask::new(h, w, false);
         for side in [-1.0, 1.0] {
             let ear = ears.zip(&places, |&a, p| if p.x * side > 0.0 { a } else { 0.0 });
             let shown: Vec<_> = ear.map(|&a| a > 0.5).points();
-            if (shown.len() as f64) < 0.004 * draft.face * draft.face {
+            let out = shown.iter().filter(|&&at| skull[at] < 0.5).count();
+            // Above one behind the cheek, the head shows.
+            if (shown.len() as f64) < 0.004 * draft.face * draft.face || 2 * out < shown.len() {
                 continue;
             }
             let top = shown.iter().map(|&at| places[at].y);

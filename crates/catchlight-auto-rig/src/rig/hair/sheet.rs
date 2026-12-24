@@ -305,6 +305,12 @@ pub fn body(stack: &Stack) -> Vec<&Layer> {
         .collect()
 }
 
+/// The face with all of its outline.
+pub fn heads(stack: &Stack) -> impl Iterator<Item = &Layer> {
+    let layers = stack.layers.iter();
+    layers.filter(|layer| layer.tag == "face" || layer.tag == HEADBACK)
+}
+
 /// How opaque the chosen layers are together at each cell of a grid laid on
 /// the canvas from `origin` with `step` between its cells.
 pub fn opacity<'a>(
@@ -338,6 +344,8 @@ pub struct Cover {
     /// The ears are skin too.
     pub skin: Gray,
     pub ears: Gray,
+    /// The face without them.
+    pub head: Gray,
     pub neck: Gray,
     pub body: Gray,
 }
@@ -351,6 +359,7 @@ impl Cover {
         };
         let ears = stack.layers.iter().filter(|l| l.tag.starts_with("ear"));
         let ears = opacity(ears, sheet.origin, step, sheet.alpha.shape());
+        let head = opacity(heads(stack), sheet.origin, step, sheet.alpha.shape());
         let (skin, (neck, body)) = par::join(
             || of(Under::Skin),
             || par::join(|| of(Under::Neck), || of(Under::Body)),
@@ -358,6 +367,7 @@ impl Cover {
         Self {
             skin,
             ears,
+            head,
             neck,
             body,
         }

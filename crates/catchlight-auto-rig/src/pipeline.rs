@@ -13,7 +13,7 @@ use crate::rig::frame::{self, Anchors};
 use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
 use crate::rig::layers::{HairPiece, Stack, with_chest_shadow_join, with_neck_under_face};
 use crate::rig::side_face::with_side_face;
-use crate::rig::{cloth, hair_sway};
+use crate::rig::{cloth, far_ear, hair_sway};
 use crate::step::{LeftOut, Step};
 use crate::{ExpressionPictures, finish, images};
 
@@ -372,8 +372,11 @@ impl Character {
     /// Cuts the character into the pieces the model draws and finds what moves
     /// them. The build methods go on from here with [`Rig::model`] and the
     /// steps in [`finish`]. `guides` are measured against this character.
-    pub fn rig(self, guides: &ExpressionGuides) -> Result<Rig> {
+    pub fn rig(mut self, guides: &ExpressionGuides) -> Result<Rig> {
         let mut timing = crate::Timings::start();
+        if !self.left_out.has(Step::FarEar) {
+            far_ear::paint(&mut self.stack, &mut self.anchors);
+        }
         let given = Given {
             picture: Some(&self.picture),
             guides: Some(guides),
@@ -1017,6 +1020,12 @@ mod tests {
         assert!(!whole.strands().is_empty() && has(&whole, &front));
         assert!(whole.strands().iter().all(|s| has(&whole, &s.parts()[0])));
         assert!(!has(&rig(base.clone().without(Step::ArmOrder)), &front));
+
+        // The fixture has the ear on its left alone.
+        let mut turned = base.clone();
+        turned.anchors.facing = -0.4;
+        assert!(has(&rig(turned.clone()), "ears-r"));
+        assert!(!has(&rig(turned.without(Step::FarEar)), "ears-r"));
 
         let plain = [Step::HairStrands, Step::BackHair].into_iter();
         let plain = rig(plain.fold(base, Character::without));

@@ -11,6 +11,7 @@ pub mod expr;
 pub mod expression_art;
 pub mod expression_guides;
 mod eyelid;
+pub mod far_ear;
 pub mod fields;
 #[cfg(test)]
 pub mod fixture;

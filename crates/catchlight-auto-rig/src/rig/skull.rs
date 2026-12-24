@@ -7,12 +7,14 @@
 //! toward the viewer, from the axis the head turns about.
 
 mod even;
+pub mod twin;
 
 use std::f64::consts::PI;
 
 use glam::{DVec2, dvec2};
 
 use self::even::Even;
+use self::twin::Set;
 use super::frame::{Anchors, Roll};
 use super::layers::{Layer, Rect};
 use crate::layers::Place;
@@ -212,6 +214,8 @@ pub struct Skull {
     outline: Vec<f64>,
     /// Missing where the drawing faces the viewer.
     even: Option<Even>,
+    /// Where the ear is that the drawing hides, if it was made.
+    hidden_ear: Option<Set>,
 }
 
 impl Skull {
@@ -232,6 +236,7 @@ impl Skull {
             chin: below(a.chin_y).clamp(0.8, 2.2),
             outline: Vec::new(),
             even: None,
+            hidden_ear: a.hidden_ear,
         };
         skull.trace(face);
         skull.even = Even::read(&skull, a);
@@ -514,29 +519,42 @@ impl Skull {
         self.step(moved[0] - moved[1])
     }
 
-    /// Where the places of an ear go. It is flat, stands out from the head
-    /// where the outline of the face passes its middle, and slips behind the
-    /// cheek as the head turns that side away.
-    pub fn ear(&self, ear: &Rect, look: Look) -> impl Fn(DVec2) -> DVec2 + use<'_> {
-        let side = (ear.cx() - self.origin.x).signum();
-        let row = (ear.cy() - self.origin.y) / self.unit;
+    /// Where an ear in row `y` of either `side` stands out from the head: where
+    /// the outline of the face passes.
+    fn root(&self, side: f64, y: f64) -> DVec2 {
         let (mut low, mut high) = (0.0, 1.5);
         for _ in 0..30 {
             let x = f64::midpoint(low, high);
-            let out = dvec2(side * x, row) - self.middle();
+            let out = dvec2(side * x, y) - self.middle();
             if out.length() < self.edge(out).distance(self.middle()) {
                 low = x;
             } else {
                 high = x;
             }
         }
-        let root = dvec2(side * low, row);
+        dvec2(side * low, y)
+    }
+
+    /// Where the places of an ear go. It is flat, stands out from the head
+    /// where the outline of the face passes its middle, and slips behind the
+    /// cheek as the head turns that side away.
+    pub fn ear(&self, ear: &Rect, look: Look) -> impl Fn(DVec2) -> DVec2 + use<'_> {
+        let side = (ear.cx() - self.origin.x).signum();
+        let root = self.root(side, (ear.cy() - self.origin.y) / self.unit);
         let [from, to] = [self.rest, look].map(|look| self.seen_at(root, look, On::Skin));
         let behind = |yaw: f64| EAR * (side * yaw).sin().max(0.0);
-        let tucked = (behind(look.yaw) - behind(self.rest.yaw)).max(0.0);
-        let tucked = dvec2(side * tucked, 0.0);
+        let tucked = behind(look.yaw) - behind(self.rest.yaw);
+        let made = self.hidden_ear.filter(|_| side * self.rest.yaw > 0.0);
+        let tucked = made.map_or_else(
+            // Behind the cheek, a drawn one has nothing to come out.
+            || dvec2(side * tucked.max(0.0), 0.0),
+            |made| {
+                let turned = 1.0 - (look.yaw / self.rest.yaw).clamp(0.0, 1.0);
+                dvec2(side * made.tuck * tucked, made.down * turned)
+            },
+        );
         let wider = self.wider(|even| even.ears, side > 0.0, look.yaw);
-        let width = self.ear_width(ear, look.yaw) * wider;
+        let width = self.ear_width(ear, look.yaw) * made.map_or(wider, |_| 1.0);
         move |p| {
             let across = (self.seen(p).x - from.x) * (width - 1.0);
             p + self.step(to - from - tucked + dvec2(across, 0.0))

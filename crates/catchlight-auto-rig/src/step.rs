@@ -5,6 +5,7 @@ use std::str::FromStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Step {
     NeckShadow,
+    FarEar,
     BackHair,
     ArmOrder,
     HairStrands,
@@ -19,8 +20,9 @@ pub enum Step {
 
 impl Step {
     /// In the order they are taken.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::NeckShadow,
+        Self::FarEar,
         Self::BackHair,
         Self::ArmOrder,
         Self::HairStrands,
@@ -39,6 +41,7 @@ impl Step {
                 "neck-shadow",
                 "let the chin's shadow on the neck follow the jaw",
             ),
+            Self::FarEar => ("far-ear", "paint the ear that a turned head hides"),
             Self::BackHair => ("back-hair", "paint back hair where other pieces hide it"),
             Self::ArmOrder => ("arm-order", "let the arms pass in front of the body"),
             Self::HairStrands => ("hair-strands", "cut the hair into strands that swing"),

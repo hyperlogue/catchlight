@@ -813,6 +813,32 @@ mod tests {
     }
 
     #[test]
+    fn hair_beside_an_ear_that_the_cheek_hides_lies_over_its_top_only() {
+        let before = |ear: Option<[f64; 4]>, high, low| {
+            let mut stack = cut_along_the_cheek();
+            let face = stack.position("face").unwrap();
+            if let Some(place) = ear {
+                let size = (place[3] as usize, place[2] as usize);
+                let ear = Layer::new("ears-r", place, Rgba8::new(size.0, size.1, LIT));
+                stack.layers.insert(face, ear);
+            }
+            let cut = cutting(Stack::new(stack.world, stack.layers), None);
+            let face = cut.layer("face").rank;
+            [high, low].map(|p: [f64; 2]| {
+                let mut layers = cut.after.layers.iter().rev();
+                let top = layers.find(|l| l.masks.is_empty() && l.sample(p.into()) > 0.5);
+                top.unwrap().rank > face
+            })
+        };
+        let [high, low] = [[96.0, 84.0], [96.0, 106.0]];
+        assert_eq!(
+            before(Some([106.0, 82.0, 14.0, 30.0]), high, low),
+            [true, false]
+        );
+        assert_eq!(before(None, high, low), [true, true]);
+    }
+
+    #[test]
     fn hair_beside_a_cheek_keeps_beside_it_as_the_head_turns() {
         let rig = build::Rig::new(&cut_along_the_cheek(), None).unwrap();
         let model = model(&rig);

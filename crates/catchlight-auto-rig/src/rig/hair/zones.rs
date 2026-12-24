@@ -25,6 +25,9 @@ const GUESS: f64 = 140.0;
 const EAR: f64 = 0.004;
 const CONCHA: f64 = 0.35;
 const LOBE: f64 = 0.75;
+/// How much of the height of an ear that comes out from behind the cheek lies
+/// under the hair above it.
+const TOP: f64 = 0.27;
 /// Over how much of its height the edge of hair over a cheek runs out, at
 /// most and at least, and beside hair that ends on it, and how far it comes
 /// off the cheek, in face widths.
@@ -169,7 +172,7 @@ impl Zones {
         let beside = around.beside();
         let along = beside.zip(&around.to_skin, |&on, &far| on && far <= NEAR);
         let unread = Self {
-            cut: around.mask(|at| along[at] && around.no_ear[around.side(at)]),
+            cut: around.mask(|at| along[at] && around.hides_ear(at, f64::INFINITY)),
             along,
             ..Self::all_over(&around.solid)
         };
@@ -190,6 +193,9 @@ impl Zones {
             unread.under
         };
         around.lay_laps(&mut map);
+        // The outline of the head must not come out above an ear.
+        let over = around.mask(|at| map[at] == BEHIND && around.above_ear(at));
+        map.fill_where(&over, OVER);
         close_windows(&mut map, &around.solid);
         let votes = Grid::from_fn(map.h(), map.w(), |y, x| {
             let at = (y, x);
@@ -253,8 +259,9 @@ struct Around<'a> {
     to_skin: Grid<f64>,
     /// Hair that lies over the head for sure.
     front: Mask,
-    /// The sides where no ear is drawn, so that the hair has to hide it.
-    no_ear: [bool; 2],
+    /// How far down the hair on each side has to hide the ear: all of it where
+    /// none is drawn.
+    hides: [f64; 2],
     /// What going along a line costs.
     line: Grid<f64>,
 }
@@ -276,7 +283,7 @@ impl<'a> Around<'a> {
                 let at = (y, x);
                 hair[at] && (places[at].y < -0.35 || skin[at] && in_skin[at] > 5.0 * CELL)
             }),
-            no_ear: [true; 2],
+            hides: [f64::INFINITY; 2],
             line: strokes
                 .ink
                 .zip(&lightest, |&ink, &light| SLIPS * (ink - light)),
@@ -287,10 +294,22 @@ impl<'a> Around<'a> {
             body,
         };
         let mut seen = [0; 2];
-        for at in around.ears.and_not(&around.hair).points() {
-            seen[around.side(at)] += 1;
+        let mut hidden = [(0, f64::INFINITY, f64::NEG_INFINITY); 2];
+        for at in around.ears.points() {
+            let (side, y) = (around.side(at), around.places[at].y);
+            if cover.head[at] > 0.5 {
+                let (area, top, lobe) = hidden[side];
+                hidden[side] = (area + 1, top.min(y), lobe.max(y));
+            } else if !around.hair[at] {
+                seen[side] += 1;
+            }
         }
-        around.no_ear = seen.map(|area| f64::from(area) < EAR * FACE * FACE);
+        let least = |area: i32| f64::from(area) >= EAR * FACE * FACE;
+        around.hides = [0, 1].map(|side| match hidden[side] {
+            _ if least(seen[side]) => f64::NEG_INFINITY,
+            (area, top, lobe) if least(area) => top + TOP * (lobe - top),
+            _ => f64::INFINITY,
+        });
         around
     }
 
@@ -333,7 +352,13 @@ impl<'a> Around<'a> {
 
     /// Whether hair there hides the ear, whose lowest part lies at `low`.
     fn hides_ear(&self, at: (usize, usize), low: f64) -> bool {
-        self.no_ear[self.side(at)] && self.places[at].y < low
+        self.places[at].y < self.hides[self.side(at)].min(low)
+    }
+
+    /// Whether hair lies above an ear that comes out from behind the cheek.
+    fn above_ear(&self, at: (usize, usize)) -> bool {
+        let low = self.hides[self.side(at)];
+        low.is_finite() && self.places[at].y < low
     }
 
     /// Which of the hair `beside` what it could lie on is cut off by it.
