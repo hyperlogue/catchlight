@@ -77,66 +77,87 @@ pub(super) fn trim_double_line(face: &mut Layer) {
     }
 }
 
-/// Continue a straight medial cut under the cheek. The painted outer rim,
-/// cartilage and lobe stay in their original texels.
-pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
-    let (h, w) = ear.image.shape();
-    let left = ear.bbox(SOLID)?.cx() < face.bbox(SOLID)?.cx();
-    let src_x = |x: usize| if left { x } else { w - 1 - x };
-    let spans: Vec<_> = (0..h)
-        .map(|y| {
-            let solid = |&x: &usize| ear.image[(y, src_x(x))][3] > 153;
+/// An ear as it was drawn, its columns counted from the outer rim to the face.
+struct Drawn<'a> {
+    ear: &'a Layer,
+    left: bool,
+    /// The first and last solid column of each row.
+    spans: Vec<Option<(usize, usize)>>,
+    top: usize,
+    bottom: usize,
+}
+
+impl<'a> Drawn<'a> {
+    fn of(ear: &'a Layer, face: &Layer) -> Option<Self> {
+        let mut drawn = Self {
+            ear,
+            left: ear.bbox(SOLID)?.cx() < face.bbox(SOLID)?.cx(),
+            spans: Vec::new(),
+            top: 0,
+            bottom: 0,
+        };
+        let (h, w) = ear.image.shape();
+        let spans = (0..h).map(|y| {
+            let solid = |&x: &usize| drawn.pixel(y, x)[3] > 153;
             Some(((0..w).find(solid)?, (0..w).rfind(solid)?))
-        })
-        .collect();
-    let top = spans.iter().position(Option::is_some)?;
-    let bottom = spans.iter().rposition(Option::is_some)?;
-    let height = (bottom - top) as f64;
-    if height < 8.0 {
-        return None;
-    }
-    let scale = ear.texels_per_unit();
-    let pad = ((0.14 * height * scale.x / scale.y).ceil() as usize).min(w.div_ceil(2));
-    let rows = (top..=bottom).filter(|&y| (0.18..0.90).contains(&((y - top) as f64 / height)));
-    let (ys, ends): (Vec<_>, Vec<_>) = rows
-        .filter_map(|y| Some((y as f64, spans[y]?.1 as f64)))
-        .unzip();
-    if ys.len() < 5 || pad == 0 {
-        return None;
-    }
-    let line = Polynomial::fit(&ys, &ends, 1);
-    let residual: Vec<_> = ys
-        .iter()
-        .zip(&ends)
-        .map(|(&y, &x)| (line.at(y) - x).abs())
-        .collect();
-    if percentile(&residual, 85.0) > (0.032 * height * scale.x / scale.y).max(1.5) {
-        return None;
-    }
-    // A detached accessory or a complete ear can also have a straight side.
-    // A cut root runs into the face along most of its height.
-    let inward = if left { pad as f64 } else { -(pad as f64) };
-    let contact = ys
-        .iter()
-        .zip(&ends)
-        .filter(|&(&y, &x)| {
-            face.sample(ear.to_canvas(dvec2(src_x(x as usize) as f64 + 0.5 + inward, y + 0.5)))
-                > 0.75
-        })
-        .count();
-    if 3 * contact < 2 * ys.len() {
-        return None;
+        });
+        drawn.spans = spans.collect();
+        drawn.top = drawn.spans.iter().position(Option::is_some)?;
+        drawn.bottom = drawn.spans.iter().rposition(Option::is_some)?;
+        (drawn.height() >= 8.0).then_some(drawn)
     }
 
-    let inked = ys
-        .iter()
-        .filter(|&&y| {
-            let y = y as usize;
-            let Some((outer, end)) = spans[y] else {
-                return false;
-            };
+    const fn height(&self) -> f64 {
+        (self.bottom - self.top) as f64
+    }
+
+    /// That share of its height, in columns.
+    fn columns(&self, share: f64) -> f64 {
+        let scale = self.ear.texels_per_unit();
+        share * self.height() * scale.x / scale.y
+    }
+
+    /// Where that column is in the picture.
+    const fn source(&self, x: usize) -> usize {
+        if self.left {
+            x
+        } else {
+            self.ear.image.w() - 1 - x
+        }
+    }
+
+    fn pixel(&self, y: usize, x: usize) -> [u8; 4] {
+        self.ear.image[(y, self.source(x))]
+    }
+
+    /// The rows along the middle of the ear with where they end, if that is in
+    /// a straight line.
+    fn straight_side(&self) -> Option<Vec<(usize, usize)>> {
+        let middle = |&y: &usize| (0.18..0.90).contains(&self.down(y));
+        let rows = (self.top..=self.bottom).filter(middle);
+        let rows: Vec<_> = rows.filter_map(|y| Some((y, self.spans[y]?.1))).collect();
+        if rows.len() < 5 {
+            return None;
+        }
+        let ends = rows.iter().map(|&(y, end)| (y as f64, end as f64));
+        let (ys, ends): (Vec<_>, Vec<_>) = ends.unzip();
+        let line = Polynomial::fit(&ys, &ends, 1);
+        let off = ys.iter().zip(&ends).map(|(&y, &x)| (line.at(y) - x).abs());
+        let off = percentile(&off.collect::<Vec<_>>(), 85.0);
+        (off <= self.columns(0.032).max(1.5)).then_some(rows)
+    }
+
+    /// How far down the ear a row lies.
+    fn down(&self, y: usize) -> f64 {
+        (y - self.top) as f64 / self.height()
+    }
+
+    /// Whether a line is drawn where most of `rows` end.
+    fn outlined(&self, rows: &[(usize, usize)]) -> bool {
+        let inked = rows.iter().filter(|&&(y, end)| {
+            let outer = self.spans[y].map_or(end, |span| span.0);
             let level = |x| {
-                let [r, g, b, _] = ear.image[(y, src_x(x))];
+                let [r, g, b, _] = self.pixel(y, x);
                 luma([r, g, b].map(f32::from))
             };
             let edge = level(end).min(level(end.saturating_sub(1).max(outer)));
@@ -144,39 +165,35 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
                 .map(|t| f64::from(level(end - (t * (end - outer) as f64).round() as usize)));
             let skin = percentile(&middle, 65.0) as f32;
             edge < 0.78 * skin && skin - edge > 26.0
-        })
-        .count();
-    if inked * 2 > ys.len() {
-        return None;
+        });
+        inked.count() * 2 > rows.len()
     }
 
-    // A horizontal strip can consist entirely of cartilage. Select skin
-    // across the joint before estimating its gradual change along the ear.
-    let rows: Vec<Vec<[f32; 3]>> = spans
-        .iter()
-        .enumerate()
-        .map(|(y, span)| {
-            let Some((outer, end)) = *span else {
-                return Vec::new();
-            };
-            let reach = (0.55 * (end - outer) as f64).round() as usize;
-            (end - reach..=end)
-                .filter_map(|x| {
-                    let [r, g, b, a] = ear.image[(y, src_x(x))];
-                    (a > 219).then(|| [r, g, b].map(f32::from))
-                })
-                .collect()
-        })
-        .collect();
-    let levels: Vec<_> = rows.iter().flatten().copied().map(luma).collect();
-    if levels.is_empty() {
-        return None;
-    }
-    let floor = percentile_f32(&levels, 60.0) - 15.0;
-    let range = (percentile_f32(&levels, 96.0) - floor).max(10.0);
-    let sums: Vec<_> = rows
-        .iter()
-        .map(|row| {
+    /// The colour of its skin along its rows and how much of it there is. A row
+    /// can consist entirely of cartilage, so skin is told apart by its
+    /// lightness in all of them, before its gradual change is estimated.
+    fn skin(&self) -> Option<[Vec<f64>; 4]> {
+        let rows: Vec<Vec<[f32; 3]>> = self
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(y, span)| {
+                let Some((outer, end)) = *span else {
+                    return Vec::new();
+                };
+                let reach = (0.55 * (end - outer) as f64).round() as usize;
+                let paint = (end - reach..=end).map(|x| self.pixel(y, x));
+                let paint = paint.filter(|pixel| pixel[3] > 219);
+                paint.map(|[r, g, b, _]| [r, g, b].map(f32::from)).collect()
+            })
+            .collect();
+        let levels: Vec<_> = rows.iter().flatten().copied().map(luma).collect();
+        if levels.is_empty() {
+            return None;
+        }
+        let floor = percentile_f32(&levels, 60.0) - 15.0;
+        let range = (percentile_f32(&levels, 96.0) - floor).max(10.0);
+        let sum = |row: &Vec<[f32; 3]>| {
             let mut sum = [0.0; 4];
             for &rgb in row {
                 let weight = f64::from(((luma(rgb) - floor) / range).clamp(0.0, 1.0));
@@ -186,33 +203,49 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
                 sum[3] += weight;
             }
             sum
-        })
-        .collect();
-    let bands = [0, 1, 2, 3].map(|c| {
-        let values: Vec<_> = sums.iter().map(|row| row[c]).collect();
-        gaussian_1d(&values, (0.13 * height).max(1.0), Edge::Nearest)
+        };
+        let sums: Vec<_> = rows.iter().map(sum).collect();
+        Some([0, 1, 2, 3].map(|c| {
+            let values: Vec<_> = sums.iter().map(|row| row[c]).collect();
+            gaussian_1d(&values, (0.13 * self.height()).max(1.0), Edge::Nearest)
+        }))
+    }
+}
+
+/// Continue a straight medial cut under the cheek. The painted outer rim,
+/// cartilage and lobe stay in their original texels.
+pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
+    let drawn = Drawn::of(ear, face)?;
+    let (h, w) = ear.image.shape();
+    let pad = (drawn.columns(0.14).ceil() as usize).min(w.div_ceil(2));
+    let rows = drawn.straight_side().filter(|_| pad > 0)?;
+    // A detached accessory or a complete ear can also have a straight side.
+    // A cut root runs into the face along most of its height.
+    let inward = if drawn.left {
+        pad as f64
+    } else {
+        -(pad as f64)
+    };
+    let meets = rows.iter().filter(|&&(y, x)| {
+        let beside = dvec2(drawn.source(x) as f64 + 0.5 + inward, y as f64 + 0.5);
+        face.sample(ear.to_canvas(beside)) > 0.75
     });
-    let dx = pad as f64 / scale.x;
-    let [x, y, width, height_world] = ear.place;
-    let place = [if left { x } else { x - dx }, y, width + dx, height_world];
-    let image = Rgba8::from_fn(h, w + pad, |y, output_x| {
-        let x = if left {
-            output_x
+    if 3 * meets.count() < 2 * rows.len() || drawn.outlined(&rows) {
+        return None;
+    }
+
+    let skin = drawn.skin()?;
+    let image = Rgba8::from_fn(h, w + pad, |y, column| {
+        let x = if drawn.left {
+            column
         } else {
-            w + pad - 1 - output_x
+            w + pad - 1 - column
         };
-        let old = if x < w {
-            ear.image[(y, src_x(x))]
-        } else {
-            [0; 4]
-        };
-        let Some((outer, end)) = spans[y] else {
+        let old = if x < w { drawn.pixel(y, x) } else { [0; 4] };
+        let Some((outer, end)) = drawn.spans[y].filter(|span| x >= span.1 && old[3] < 255) else {
             return old;
         };
-        if x < end || old[3] == 255 {
-            return old;
-        }
-        let t = (y - top) as f64 / height;
+        let t = drawn.down(y);
         let taper = smoothstep(t.min(1.0 - t) / 0.10);
         let reach = (pad as f64).min(0.48 * (end - outer) as f64) * taper;
         let edge = (end as f64 + reach + 0.5 - x as f64).clamp(0.0, 1.0);
@@ -221,25 +254,22 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         let middle = smoothstep((t.min(1.0 - t) - 0.16) / 0.14);
         let along = (x - end) as f64 / reach.max(1.0);
         let alpha = edge * (1.0 - middle * smoothstep(along));
-        if alpha == 0.0 {
-            return old;
-        }
-        let weight = bands[3][y];
-        if weight <= f64::EPSILON {
+        let weight = skin[3][y];
+        if alpha == 0.0 || weight <= f64::EPSILON {
             return old;
         }
         let top = f64::from(old[3]) / 255.0;
         let under = (1.0 - top) * alpha;
         let cover = top + under;
-        if cover == 0.0 {
-            return old;
-        }
-        let rgb: [u8; 3] = std::array::from_fn(|c| {
-            ((top * f64::from(old[c]) + under * bands[c][y] / weight) / cover).round() as u8
+        let [r, g, b] = [0, 1, 2].map(|c| {
+            ((top * f64::from(old[c]) + under * skin[c][y] / weight) / cover).round() as u8
         });
-        [rgb[0], rgb[1], rgb[2], (cover * 255.0).round() as u8]
+        [r, g, b, (cover * 255.0).round() as u8]
     });
-    Some(ear.showing(place, image))
+    let dx = pad as f64 / ear.texels_per_unit().x;
+    let [x, y, width, height] = ear.place;
+    let x = if drawn.left { x } else { x - dx };
+    Some(ear.showing([x, y, width + dx, height], image))
 }
 
 #[cfg(test)]

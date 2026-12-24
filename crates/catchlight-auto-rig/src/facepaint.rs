@@ -292,89 +292,140 @@ pub struct Blush {
     pub deep: Option<Rgba8>,
 }
 
-#[must_use]
-pub fn split_blush(image: &Rgba8, cheeks: &[Cheek], covered: &Mask) -> Option<(Rgba8, Vec<Blush>)> {
-    let (h, w) = image.shape();
-    let width = w as f64;
-    let inside = image.map(|p| p[3] > 250);
-    let depth = distance(&inside);
-    let rim = (0.012 * width).max(2.0);
-    let core = depth.map(|&d| d > rim);
-    let light = light(image);
-    let luma = light.map(|&p| luminance(p));
-    let green = light.map(|&[r, g, _]| g / r.max(1e-4));
-    let zones: Vec<Grid<f64>> = cheeks
-        .iter()
-        .map(|cheek| {
-            Grid::from_fn(h, w, |y, x| {
-                let at = dvec2(x as f64 + 0.5, y as f64 + 0.5);
-                ((at - cheek.centre) / cheek.radius).length()
+/// A face and the light its skin gives back, by which blush is told from it.
+struct Face {
+    /// Inside of its outline, how deep, and where that no longer matters.
+    inside: Mask,
+    depth: Grid<f64>,
+    core: Mask,
+    light: Light,
+    luma: Grid<f64>,
+    /// The bare skin around the cheeks.
+    skin: [f64; 3],
+    skin_luma: f64,
+    /// 0 for ink, 1 for skin.
+    lit: Grid<f64>,
+    /// How much less green each place is than the skin, and how much darker.
+    excess: Grid<f64>,
+    drop: Grid<f64>,
+    /// How far each place is from the middle of each cheek, by its radius.
+    zones: Vec<Grid<f64>>,
+    sigma: f64,
+}
+
+impl Face {
+    fn read(image: &Rgba8, cheeks: &[Cheek]) -> Option<Self> {
+        let (h, w) = image.shape();
+        let width = w as f64;
+        let inside = image.map(|p| p[3] > 250);
+        let depth = distance(&inside);
+        let rim = (0.012 * width).max(2.0);
+        let core = depth.map(|&d| d > rim);
+        let light = light(image);
+        let luma = light.map(|&p| luminance(p));
+        let green = light.map(|&[r, g, _]| g / r.max(1e-4));
+        let zones: Vec<Grid<f64>> = cheeks
+            .iter()
+            .map(|cheek| {
+                Grid::from_fn(h, w, |y, x| {
+                    let at = dvec2(x as f64 + 0.5, y as f64 + 0.5);
+                    ((at - cheek.centre) / cheek.radius).length()
+                })
             })
-        })
-        .collect();
-    let mut ring = Mask::from_fn(h, w, |y, x| {
-        let around = |zone: &Grid<f64>| zone[(y, x)] > 1.3 && zone[(y, x)] < 2.2;
-        core[(y, x)] && zones.iter().any(around)
-    });
-    if ring.count() < 50 {
-        ring.clone_from(&core);
-    }
-    let seen = light.select(&ring);
-    if seen.len() < 50 {
-        return None;
-    }
-    let skin = [0, 1, 2].map(|c| median(&seen.iter().map(|p| p[c]).collect::<Vec<_>>()));
-    let skin_green = median(&green.select(&ring));
-    let skin_luma = median(&luma.select(&ring));
-    let lit = luma.zip(&inside, |luma, &inside| {
-        if inside {
-            ((luma / skin_luma - BLUSH_DARK) / 0.15).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    });
-    let sigma = (0.006 * width).max(1.0);
-    let mass = gaussian(&lit.map(|&lit| f64::from(u8::from(lit > 0.5))), sigma);
-    let smooth = |value: &dyn Fn(usize, usize) -> f64| {
-        let held = Grid::from_fn(
-            h,
-            w,
-            |y, x| {
-                if lit[(y, x)] > 0.5 { value(y, x) } else { 0.0 }
-            },
-        );
-        gaussian(&held, sigma).zip(&mass, |v, mass| v / mass.max(1e-3))
-    };
-    let excess = smooth(&|y, x| skin_green - green[(y, x)]);
-    let drop = smooth(&|y, x| 1.0 - luma[(y, x)] / skin_luma);
-    let mut peaks: Vec<Option<f64>> = zones
-        .iter()
-        .map(|zone| {
-            let inner = core.zip(zone, |&core, &z| core && z < 1.0);
-            if inner.count() < 20 {
-                return None;
-            }
-            let peak = percentile(&excess.select(&inner), 90.0);
-            (peak > 0.03 && median(&luma.select(&inner)) > 0.7 * skin_luma).then_some(peak)
-        })
-        .collect();
-    if peaks.iter().any(Option::is_some) && plain_skin(image, covered).is_none() {
-        peaks.fill(None);
-    }
-    let away =
-        |d: f64, (near, far): (f64, f64)| smoothstep((d - near * width) / ((far - near) * width));
-    let mut reach = depth.map(|&d| away(d, BLUSH_RIM));
-    if covered.any() {
-        reach.zip_apply(&distance(&covered.not()), |reach, &d| {
-            *reach *= away(d, BLUSH_FRINGE);
+            .collect();
+        let mut ring = Mask::from_fn(h, w, |y, x| {
+            let around = |zone: &Grid<f64>| zone[(y, x)] > 1.3 && zone[(y, x)] < 2.2;
+            core[(y, x)] && zones.iter().any(around)
         });
+        if ring.count() < 50 {
+            ring.clone_from(&core);
+        }
+        let seen = light.select(&ring);
+        if seen.len() < 50 {
+            return None;
+        }
+        let skin_green = median(&green.select(&ring));
+        let skin_luma = median(&luma.select(&ring));
+        let lit = luma.zip(&inside, |luma, &inside| {
+            if inside {
+                ((luma / skin_luma - BLUSH_DARK) / 0.15).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        });
+        let sigma = (0.006 * width).max(1.0);
+        let mass = gaussian(&lit.map(|&lit| f64::from(u8::from(lit > 0.5))), sigma);
+        let smooth = |value: &dyn Fn((usize, usize)) -> f64| {
+            let held = |y, x| {
+                let at = (y, x);
+                if lit[at] > 0.5 { value(at) } else { 0.0 }
+            };
+            let held = gaussian(&Grid::from_fn(h, w, held), sigma);
+            held.zip(&mass, |v, mass| v / mass.max(1e-3))
+        };
+        Some(Self {
+            excess: smooth(&|at| skin_green - green[at]),
+            drop: smooth(&|at| 1.0 - luma[at] / skin_luma),
+            skin: [0, 1, 2].map(|c| median(&seen.iter().map(|p| p[c]).collect::<Vec<_>>())),
+            skin_luma,
+            inside,
+            depth,
+            core,
+            light,
+            luma,
+            lit,
+            zones,
+            sigma,
+        })
     }
-    let raise = |zone: &Grid<f64>, peak: f64, base: &Rgba8| {
+
+    /// The core of the face within a cheek.
+    fn within(&self, zone: &Grid<f64>) -> Mask {
+        self.core.zip(zone, |&core, &z| core && z < 1.0)
+    }
+
+    /// How strongly a cheek blushes, if it does.
+    fn peak(&self, zone: &Grid<f64>) -> Option<f64> {
+        let inner = self.within(zone);
+        if inner.count() < 20 {
+            return None;
+        }
+        let peak = percentile(&self.excess.select(&inner), 90.0);
+        let light = median(&self.luma.select(&inner)) > 0.7 * self.skin_luma;
+        (peak > 0.03 && light).then_some(peak)
+    }
+
+    /// How far a blush may be lifted, less near the outline and what is
+    /// `covered`.
+    fn reach(&self, covered: &Mask) -> Grid<f64> {
+        let width = self.inside.w() as f64;
+        let away = |d: f64, (near, far): (f64, f64)| {
+            smoothstep((d - near * width) / ((far - near) * width))
+        };
+        let mut reach = self.depth.map(|&d| away(d, BLUSH_RIM));
+        if covered.any() {
+            reach.zip_apply(&distance(&covered.not()), |reach, &d| {
+                *reach *= away(d, BLUSH_FRINGE);
+            });
+        }
+        reach
+    }
+
+    /// `base` without the blush of a cheek, and that blush.
+    fn lifted(
+        &self,
+        zone: &Grid<f64>,
+        peak: f64,
+        reach: &Grid<f64>,
+        base: &Rgba8,
+    ) -> Option<(Rgba8, Rgba8)> {
+        let (h, w) = self.inside.shape();
         let support = Mask::from_fn(h, w, |y, x| {
             let z = zone[(y, x)];
-            inside[(y, x)] && z < BLUSH_ZONE.1 && zones.iter().all(|other| z <= other[(y, x)])
+            let nearest = self.zones.iter().all(|other| z <= other[(y, x)]);
+            self.inside[(y, x)] && z < BLUSH_ZONE.1 && nearest
         });
-        let plain = support.zip(&excess, |&support, &v| support && v < 0.25 * peak);
+        let plain = support.zip(&self.excess, |&support, &v| support && v < 0.25 * peak);
         if plain.count() < 20 {
             return None;
         }
@@ -384,34 +435,48 @@ pub fn split_blush(image: &Rgba8, cheeks: &[Cheek], covered: &Mask) -> Option<(R
                 return 0.0;
             }
             let fall = smoothstep((BLUSH_ZONE.1 - zone[i]) / (BLUSH_ZONE.1 - BLUSH_ZONE.0));
-            let rosy = ((excess[i] / drop[i].max(0.01) - BLUSH_ROSY) / 0.3).clamp(0.0, 1.0);
-            let strong = (excess[i] / (0.5 * peak)).clamp(0.0, 1.0);
-            smoothstep(strong * fall * reach[i] * lit[i] * rosy)
+            let rosy = self.excess[i] / self.drop[i].max(0.01);
+            let rosy = ((rosy - BLUSH_ROSY) / 0.3).clamp(0.0, 1.0);
+            let strong = (self.excess[i] / (0.5 * peak)).clamp(0.0, 1.0);
+            smoothstep(strong * fall * reach[i] * self.lit[i] * rosy)
         });
-        let inner = core.zip(zone, |&core, &z| core && z < 1.0);
+        let inner = self.within(zone);
         let strong = inner.zip(&weight, |&inner, &v| inner && v > 0.5);
         if (strong.count() as f64) < BLUSH_FILL * inner.count() as f64 {
             return None;
         }
-        let at = |y, x| ((x as f64 + 0.5) / width, (y as f64 + 0.5) / h as f64);
-        let bare = skin_field(&light, &plain, at, false).map(|v| v.map(|v| v.clamp(0.0, 1.0)));
-        let dim = luma.zip(&bare, |luma, &bare| luma / luminance(bare).max(1e-6));
+        let at = |y, x| ((x as f64 + 0.5) / w as f64, (y as f64 + 0.5) / h as f64);
+        let bare = skin_field(&self.light, &plain, at, false);
+        let bare = bare.map(|v| v.map(|v| v.clamp(0.0, 1.0)));
+        let dim = self
+            .luma
+            .zip(&bare, |luma, &bare| luma / luminance(bare).max(1e-6));
         let full = zone.zip(&weight, |&z, &v| z < 1.0 && v > 0.9);
         let own = if full.any() {
             percentile(&dim.select(&full), 5.0)
         } else {
             1.0
         };
-        let shade = gaussian(&dim.map(|v| (v / own).clamp(0.0, 1.0)), sigma);
+        let shade = gaussian(&dim.map(|v| (v / own).clamp(0.0, 1.0)), self.sigma);
         let background = bare.zip(&shade, |bare, shade| bare.map(|v| srgb(v * shade)));
         Some(lift(base, &background, &weight))
-    };
+    }
+}
+
+#[must_use]
+pub fn split_blush(image: &Rgba8, cheeks: &[Cheek], covered: &Mask) -> Option<(Rgba8, Vec<Blush>)> {
+    let face = Face::read(image, cheeks)?;
+    let mut peaks: Vec<_> = face.zones.iter().map(|zone| face.peak(zone)).collect();
+    if peaks.iter().any(Option::is_some) && plain_skin(image, covered).is_none() {
+        peaks.fill(None);
+    }
+    let reach = face.reach(covered);
     let mut base = image.clone();
     let mut blushes = Vec::new();
-    for (zone, peak) in zones.iter().zip(peaks) {
-        let drawn = synthesize(&core, zone, skin);
-        let raised = peak.and_then(|peak| raise(zone, peak, &base));
-        let (overlay, deep) = if let Some((bare, overlay)) = raised {
+    for (zone, peak) in face.zones.iter().zip(peaks) {
+        let drawn = synthesize(&face.core, zone, face.skin);
+        let lifted = peak.and_then(|peak| face.lifted(zone, peak, &reach, &base));
+        let (overlay, deep) = if let Some((bare, overlay)) = lifted {
             base = bare;
             (overlay, Some(drawn))
         } else {

@@ -1,6 +1,6 @@
-use glam::{DAffine2, DMat2, DVec2, DVec3, Vec4Swizzles};
+use glam::{DAffine2, DMat2, DVec2, DVec3, DVec4, Vec4Swizzles};
 
-use crate::grid::{Grid, Mask, Rgba8};
+use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::ops::filter::{Edge, median as median_filter, median_1d, per_channel};
 use crate::ops::label::{label, runs};
 use crate::ops::math::{Pchip, Polynomial, argmax, interp_or, median};
@@ -172,135 +172,212 @@ fn median_colour(colours: &[DVec3]) -> DVec3 {
     DVec3::new(channel(0), channel(1), channel(2))
 }
 
-fn crossings(frame: &Frame, crease_alpha: &Grid<f64>) -> Option<Mask> {
-    let columns = crease_alpha.w();
-    let width = columns as f64;
-    let curve = centre_line(crease_alpha)?;
-    let radius = strip_radius(columns);
-    let rows = 2 * radius + 1;
-    let line: Vec<f64> = (0..columns)
-        .map(|x| curve.at(x as f64) - radius as f64)
-        .collect();
-    let strip = |y: usize, x: usize| (y as f64 + line[x], x as f64);
-    let seen = Grid::from_fn(rows, columns, |y, x| {
-        let (y, x) = strip(y, x);
-        glam::DVec4::from(at_rgb(&frame.rgba, y, x, Edge::Constant))
-    });
-    let selected = Grid::from_fn(rows, columns, |y, x| {
-        let (y, x) = strip(y, x);
-        at(crease_alpha, y, x, Edge::Constant)
-    });
-    let window = round(0.14 * width) | 1;
-    let smooth = |plane: &Grid<f64>| median_filter(plane, (1, window), Edge::Nearest);
-    let on_white = seen.zip(&selected, |seen, &alpha| {
-        (seen.xyz() * alpha + 1.0 - alpha).to_array()
-    });
-    let expected = per_channel(&on_white, smooth).map(|&rgb| DVec3::from(rgb));
-    let expected_alpha = smooth(&selected);
+/// The strip of a frame along the centre line of a crease, laid out straight.
+struct Strip {
+    radius: usize,
+    seen: Grid<DVec4>,
+    /// The crease by itself, over white, and how opaque it is.
+    crease: Grid<DVec3>,
+    alpha: Grid<f64>,
+}
 
-    let bottom: Vec<usize> = (0..columns)
-        .map(|x| {
-            (0..rows)
-                .rev()
-                .find(|&y| expected_alpha[(y, x)] > 0.15)
-                .unwrap_or(0)
+impl Strip {
+    fn read(frame: &Frame, crease_alpha: &Grid<f64>, curve: &Polynomial) -> Self {
+        let columns = crease_alpha.w();
+        let radius = strip_radius(columns);
+        let rows = 2 * radius + 1;
+        let line: Vec<f64> = (0..columns)
+            .map(|x| curve.at(x as f64) - radius as f64)
+            .collect();
+        let strip = |y: usize, x: usize| (y as f64 + line[x], x as f64);
+        let seen = Grid::from_fn(rows, columns, |y, x| {
+            let (y, x) = strip(y, x);
+            DVec4::from(at_rgb(&frame.rgba, y, x, Edge::Constant))
+        });
+        let selected = Grid::from_fn(rows, columns, |y, x| {
+            let (y, x) = strip(y, x);
+            at(crease_alpha, y, x, Edge::Constant)
+        });
+        let window = round(0.14 * columns as f64) | 1;
+        let smooth = |plane: &Grid<f64>| median_filter(plane, (1, window), Edge::Nearest);
+        let on_white = seen.zip(&selected, |seen, &alpha| {
+            (seen.xyz() * alpha + 1.0 - alpha).to_array()
+        });
+        Self {
+            radius,
+            seen,
+            crease: per_channel(&on_white, smooth).map(|&rgb| DVec3::from(rgb)),
+            alpha: smooth(&selected),
+        }
+    }
+
+    const fn width(&self) -> f64 {
+        self.seen.w() as f64
+    }
+
+    fn mask(&self, fits: impl Fn((usize, usize)) -> bool) -> Mask {
+        Mask::from_fn(self.seen.h(), self.seen.w(), |y, x| fits((y, x)))
+    }
+
+    /// What is drawn right below the crease.
+    fn below(&self) -> Mask {
+        let (rows, columns) = self.seen.shape();
+        let bottom: Vec<usize> = (0..columns)
+            .map(|x| {
+                (0..rows)
+                    .rev()
+                    .find(|&y| self.alpha[(y, x)] > 0.15)
+                    .unwrap_or(0)
+            })
+            .collect();
+        let inside = band(columns);
+        self.mask(|(y, x)| {
+            inside.contains(&x)
+                && self.seen[(y, x)].w > 0.5
+                && y > bottom[x] + 1
+                && (y as f64) < bottom[x] as f64 + 0.025 * self.width()
         })
-        .collect();
-    let inside = band(columns);
-    let corridor = Mask::from_fn(rows, columns, |y, x| {
-        inside.contains(&x)
-            && seen[(y, x)].w > 0.5
-            && y > bottom[x] + 1
-            && (y as f64) < bottom[x] as f64 + 0.025 * width
-    });
-    let labels = label(&corridor, true);
-    let rise = (0.008 * width).max(3.0);
-    let mut branch = corridor.map(|_| false);
-    for (index, part) in labels.windows().into_iter().enumerate() {
-        if ((part.h() - 1) as f64) < rise || (part.w() - 1) as f64 > 0.16 * width {
-            continue;
-        }
-        let near = part.x0 as f64 - 0.04 * width..(part.x1 - 1) as f64 + 0.04 * width;
-        let nearby: Vec<DVec3> = expected
-            .cells()
-            .filter(|&(y, x, _)| {
-                let x_at = x as f64;
-                expected_alpha[(y, x)] > 0.5 && x_at > near.start && x_at < near.end
-            })
-            .map(|(y, x, &colour)| {
-                let alpha = expected_alpha[(y, x)];
-                (colour - 1.0 + alpha) / alpha.max(1e-12)
-            })
-            .collect();
-        if nearby.is_empty() {
-            continue;
-        }
-        let own = |y: usize| {
-            let labels = &labels;
-            (part.x0..part.x1).filter(move |&x| labels.map[(y, x)] as usize == index + 1)
-        };
-        let tip: Vec<DVec3> = (part.y1 - 2..part.y1)
-            .flat_map(|y| own(y).map(move |x| (y, x)))
-            .map(|cell| seen[cell].xyz())
-            .collect();
-        let crease_ink = median_colour(&nearby);
-        let direction = crease_ink - median_colour(&tip);
-        let contrast = direction.length().max(1e-12);
-        let direction = direction / contrast;
-        let inked =
-            |cell: (usize, usize)| (crease_ink - seen[cell].xyz()).dot(direction) > 0.5 * contrast;
+    }
 
+    /// The colour of the crease between two columns.
+    fn ink(&self, from: f64, to: f64) -> Option<DVec3> {
+        let near = self.crease.cells().filter(|&(y, x, _)| {
+            let x_at = x as f64;
+            self.alpha[(y, x)] > 0.5 && x_at > from && x_at < to
+        });
+        let near = near.map(|(y, x, &colour)| {
+            let alpha = self.alpha[(y, x)];
+            (colour - 1.0 + alpha) / alpha.max(1e-12)
+        });
+        let near: Vec<DVec3> = near.collect();
+        (!near.is_empty()).then(|| median_colour(&near))
+    }
+}
+
+/// How the colour of a strand differs from that of the crease.
+struct Contrast {
+    crease: DVec3,
+    towards: DVec3,
+    much: f64,
+}
+
+impl Contrast {
+    fn of(crease: DVec3, strand: DVec3) -> Self {
+        let off = crease - strand;
+        let much = off.length().max(1e-12);
+        Self {
+            crease,
+            towards: off / much,
+            much,
+        }
+    }
+
+    fn holds(&self, seen: DVec4) -> bool {
+        (self.crease - seen.xyz()).dot(self.towards) > 0.5 * self.much
+    }
+}
+
+/// A strand of the lash that runs up across a crease.
+struct Strand {
+    colour: Contrast,
+    /// Its first and last row below the crease, and along them its middle and
+    /// half its width.
+    rows: (f64, f64),
+    middle: Polynomial,
+    half: Polynomial,
+}
+
+impl Strand {
+    /// Reads it from what is below the crease, the cells `own` in `part`.
+    fn read(strip: &Strip, part: Window, own: impl Fn(&(usize, usize)) -> bool) -> Option<Self> {
+        let width = strip.width();
+        let rise = (0.008 * width).max(3.0);
+        if ((part.h() - 1) as f64) < rise || (part.w() - 1) as f64 > 0.16 * width {
+            return None;
+        }
+        let cells = |y: usize| (part.x0..part.x1).map(move |x| (y, x)).filter(&own);
+        let crease = strip.ink(
+            part.x0 as f64 - 0.04 * width,
+            (part.x1 - 1) as f64 + 0.04 * width,
+        )?;
+        let tip: Vec<DVec3> = (part.y1 - 2..part.y1)
+            .flat_map(cells)
+            .map(|cell| strip.seen[cell].xyz())
+            .collect();
+        let colour = Contrast::of(crease, median_colour(&tip));
         let (mut ys, mut middles, mut halves) = (Vec::new(), Vec::new(), Vec::new());
         for y in part.y0..part.y1 {
-            let mut xs = own(y).filter(|&x| inked((y, x)));
-            if let Some(first) = xs.next() {
-                let last = xs.next_back().unwrap_or(first);
+            let mut inked = cells(y).filter(|&cell| colour.holds(strip.seen[cell]));
+            if let Some((_, first)) = inked.next() {
+                let last = inked.next_back().map_or(first, |(_, x)| x);
                 ys.push(y as f64);
                 middles.push((first + last) as f64 / 2.0);
                 halves.push((last - first + 1) as f64 / 2.0);
             }
         }
-        let (Some(&first), Some(&last)) = (ys.first(), ys.last()) else {
-            continue;
-        };
-        if last - first < rise {
-            continue;
+        let rows = (*ys.first()?, *ys.last()?);
+        if rows.1 - rows.0 < rise {
+            return None;
         }
-        let axis = Polynomial::fit(&ys, &middles, 1);
-        let half_width = Polynomial::fit(&ys, &halves, 1);
-        if axis.derivative().at(0.0).abs() > 4.0 {
-            continue;
-        }
-        let region = Mask::from_fn(rows, columns, |y, x| {
+        let middle = Polynomial::fit(&ys, &middles, 1);
+        (middle.derivative().at(0.0).abs() <= 4.0).then(|| Self {
+            colour,
+            rows,
+            middle,
+            half: Polynomial::fit(&ys, &halves, 1),
+        })
+    }
+
+    /// Adds where it shows on the crease.
+    fn mark(&self, strip: &Strip, on: &mut Mask) {
+        let width = strip.width();
+        let (first, last) = self.rows;
+        let region = strip.mask(|(y, x)| {
             let (y, x) = (y as f64, x as f64);
-            let reach = (half_width.at(y) + 0.007 * width).max(0.012 * width);
-            (x - axis.at(y)).abs() < reach && y <= last && y >= first - 0.08 * width
+            let reach = (self.half.at(y) + 0.007 * width).max(0.012 * width);
+            (x - self.middle.at(y)).abs() < reach && y <= last && y >= first - 0.08 * width
         });
         let residual = |cell: (usize, usize)| {
-            let seen = seen[cell];
+            let seen = strip.seen[cell];
             let white = seen.xyz() * seen.w + 1.0 - seen.w;
-            let darker = (expected[cell] - white).dot(direction) / 3.0_f64.sqrt();
-            darker.max(0.5 * (seen.w - expected_alpha[cell]))
+            let darker = (strip.crease[cell] - white).dot(self.colour.towards) / 3.0_f64.sqrt();
+            darker.max(0.5 * (seen.w - strip.alpha[cell]))
         };
-        let allowed = Mask::from_fn(rows, columns, |y, x| {
-            let cell = (y, x);
-            region[cell] && seen[cell].w > 0.0 && residual(cell) > 0.012 && inked(cell)
+        let allowed = strip.mask(|cell| {
+            region[cell]
+                && strip.seen[cell].w > 0.0
+                && residual(cell) > 0.012
+                && self.colour.holds(strip.seen[cell])
         });
-        let seeds = Mask::from_fn(rows, columns, |y, x| {
-            let cell = (y, x);
-            allowed[cell] && residual(cell) > 0.12 && y > radius + 2 && expected_alpha[cell] < 0.05
+        let seeds = strip.mask(|cell| {
+            let clear = cell.0 > strip.radius + 2 && strip.alpha[cell] < 0.05;
+            allowed[cell] && residual(cell) > 0.12 && clear
         });
         let traced = propagate(&seeds, &allowed, &square(3));
         for cell in dilate(&traced, &square(3), 1).points() {
-            let alpha = seen[cell].w;
-            let fringe = region[cell] && alpha > 0.0 && alpha < 0.5 && expected_alpha[cell] < 0.2;
-            branch[cell] |= traced[cell] || fringe;
+            let alpha = strip.seen[cell].w;
+            let fringe = region[cell] && alpha > 0.0 && alpha < 0.5 && strip.alpha[cell] < 0.2;
+            on[cell] |= traced[cell] || fringe;
         }
     }
-    let branch = branch.to_gray();
+}
+
+/// Where strands of the lash cross the crease.
+fn crossings(frame: &Frame, crease_alpha: &Grid<f64>) -> Option<Mask> {
+    let curve = centre_line(crease_alpha)?;
+    let strip = Strip::read(frame, crease_alpha, &curve);
+    let labels = label(&strip.below(), true);
+    let mut crossed = strip.mask(|_| false);
+    for (index, part) in labels.windows().into_iter().enumerate() {
+        let own = |cell: &(usize, usize)| labels.map[*cell] as usize == index + 1;
+        if let Some(strand) = Strand::read(&strip, part, own) {
+            strand.mark(&strip, &mut crossed);
+        }
+    }
+    let crossed = crossed.to_gray();
     Some(frame.original.map(|point| {
-        let y = point.y - curve.at(point.x) + radius as f64;
-        at(&branch, y, point.x, Edge::Constant) > 0.2
+        let y = point.y - curve.at(point.x) + strip.radius as f64;
+        at(&crossed, y, point.x, Edge::Constant) > 0.2
     }))
 }
 
