@@ -871,6 +871,11 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
             vec![("file".to_owned(), std::fs::read(lan.join(name)).unwrap())],
         );
     }
+    let unshaded = JobSettings {
+        hair_shadow: Some(false),
+        ..JobSettings::default()
+    };
+    agent.settings(session, unshaded).unwrap();
     let rigged = agent.ok(Command::CharacterJobRig {
         session,
         replace_hand_edits: false,
@@ -889,6 +894,10 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
         })
         .unwrap();
     assert!(parts.iter().any(|id| id == "torso"), "{parts:?}");
+    assert!(
+        !parts.iter().any(|id| id.starts_with("hair-shadow")),
+        "{parts:?}"
+    );
 
     // A layer moved on the canvas is placed where it now is; the others
     // keep their places.

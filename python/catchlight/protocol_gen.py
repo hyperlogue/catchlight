@@ -5222,7 +5222,7 @@ class RigOptions:
 
     # Put the blush on layers of its own, which `blush` fades.
     blush: bool
-    # Shade the face under the front hair.
+    # Shade what the hair hangs over, with a shadow that swings with it.
     hair_shadow: bool
     # Shade each garment where another overlaps it.
     clothing_shadows: bool

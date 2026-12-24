@@ -690,6 +690,7 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let layers = manifest["layers"].as_array_mut().unwrap();
+    layers.retain(|layer| layer["tag"] != "hair-shadow");
     let hair = layers.iter_mut().find(|l| l["tag"] == "back hair").unwrap();
     let map = std::fs::read(folder.join(hair["file"].as_str().unwrap())).unwrap();
     let mut map = images::decode_rgba(&map).unwrap();

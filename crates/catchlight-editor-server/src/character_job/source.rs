@@ -581,7 +581,7 @@ pub enum Source {
 
 impl Source {
     /// The character to rig, a layer folder's as `catchlight-editor rig`
-    /// builds it, which takes none of `options`.
+    /// builds it, which takes only the hair's shadow of `options`.
     pub fn character(&self, options: Options) -> Result<Character, EditorError> {
         match self {
             Self::SeeThrough(source) => source.character(options),
@@ -589,7 +589,8 @@ impl Source {
                 manifest,
                 textures,
                 drawing,
-            } => Character::from_layer_stack(manifest, textures, drawing),
+            } => Character::from_layer_stack(manifest, textures, drawing)
+                .map(|character| split::shaded(character, options)),
         }
         .map_err(|e| refused(&e))
     }

@@ -1833,7 +1833,7 @@ export type RigOptions = {
    */
   blush: boolean,
   /**
-   * Shade the face under the front hair.
+   * Shade what the hair hangs over, with a shadow that swings with it.
    */
   hair_shadow: boolean,
   /**

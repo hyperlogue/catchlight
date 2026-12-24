@@ -68,6 +68,15 @@ fn piece(name: &str) -> &str {
     }
 }
 
+/// `character`, without the shade of its hair where `options` turn that off.
+pub fn shaded(character: Character, options: Options) -> Character {
+    if options.hair_shadow {
+        character
+    } else {
+        character.without(Step::HairShadow)
+    }
+}
+
 impl SeeThrough {
     fn prepared(&self, options: Options) -> Result<(Stack, Rgb8, Clothing)> {
         let mut layers = self.layers()?;
@@ -89,11 +98,7 @@ impl SeeThrough {
     pub(crate) fn character(&self, options: Options) -> Result<Character> {
         let (stack, picture, clothing) = self.prepared(options)?;
         let character = Character::from_stack(stack, picture)?.with_clothing(clothing);
-        Ok(if options.hair_shadow {
-            character
-        } else {
-            character.without(Step::HairShadow)
-        })
+        Ok(shaded(character, options))
     }
 
     pub fn write_stack(&self, dir: &Path) -> Result<()> {

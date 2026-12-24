@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 const STEPS: ReadonlyArray<[keyof RigOptions, string, string]> = [
   ["blush", "Separate blush", "Lets the blush fade in and out."],
-  ["hair_shadow", "Hair shadow", "The front hair shades the face and moves with it."],
+  ["hair_shadow", "Hair shadow", "The hair shades what it hangs over, and the shade swings with it."],
   ["clothing_shadows", "Clothing shadows", "Each garment shades what it overlaps."],
 ];
 

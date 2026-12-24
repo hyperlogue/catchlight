@@ -511,7 +511,7 @@ pub enum SessionSource {
 pub struct RigOptions {
     /// Put the blush on layers of its own, which `blush` fades.
     pub blush: bool,
-    /// Shade the face under the front hair.
+    /// Shade what the hair hangs over, with a shadow that swings with it.
     pub hair_shadow: bool,
     /// Shade each garment where another overlaps it.
     pub clothing_shadows: bool,

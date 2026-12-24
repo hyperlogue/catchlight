@@ -675,8 +675,8 @@ const fn rig_text(step: RigStep) -> (&'static str, Option<&'static str>) {
             Some("The blush goes on layers of its own, so it can fade."),
         ),
         RigStep::HairShadow => (
-            "Hair shadow on the face",
-            Some("Shades the face under the front hair."),
+            "Hair shadow",
+            Some("Shades what the hair hangs over, and swings with it."),
         ),
         RigStep::ClothingShadows => (
             "Clothing shadows",
