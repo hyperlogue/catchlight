@@ -74,7 +74,7 @@ enum Fill {
     Ink,
 }
 
-fn without_jaw_ink(drawn: Rgb, bottom: &[i64], shown: &Mask) -> Rgb {
+fn without_jaw_ink(drawn: Rgb, bottom: &[i64], shown: &Mask, interior: &Mask) -> Rgb {
     let (h, w) = drawn.shape();
     let luma = drawn.map(|&pixel| luma(pixel));
     let depth = |y: usize, x: usize| y as i64 - bottom[x];
@@ -139,8 +139,11 @@ fn without_jaw_ink(drawn: Rgb, bottom: &[i64], shown: &Mask) -> Rgb {
             .map(|fill| fill.2)
             .collect();
         let colour = median_rgb(&like);
-        for y in (bottom[x] - up).max(0)..end.min(h as i64) {
-            out[(y as usize, x)] = colour;
+        for y in (bottom[x] - up).max(0) as usize..end.clamp(0, h as i64) as usize {
+            // The neck's own outline goes on up behind the jaw.
+            if interior[(y, x)] {
+                out[(y, x)] = colour;
+            }
         }
     }
     out
@@ -451,7 +454,8 @@ fn seen(layers: &Layers, at: usize, neck: &Neck<'_>) -> (Rgb, Mask) {
             drawn[(y, x)] = neck.rgb[(y, x)];
         }
     }
-    (without_jaw_ink(drawn, neck.bottom(), &shown), shown)
+    let bare = without_jaw_ink(drawn, neck.bottom(), &shown, &neck.interior);
+    (bare, shown)
 }
 
 /// The neck without the shadow that the chin throws on it, and that shadow.
@@ -586,6 +590,28 @@ mod tests {
         neck_shadow_split(&mut layers);
         assert!(layers.has("face-shadow"));
         assert!(green(&layers, (75, 72)) > 0.95 * 205.0);
+    }
+
+    #[test]
+    fn the_line_of_the_jaw_goes_and_the_outline_of_the_neck_stays() {
+        let ink = [40.0, 30.0, 30.0];
+        // The neck gets wider further down.
+        let inside = |y: usize, x: usize| x > 20 - y / 5;
+        let interior = Mask::from_fn(60, 60, inside);
+        let shown = Mask::from_fn(60, 60, |y, x| y > 20 && inside(y, x));
+        let drawn = Rgb::from_fn(60, 60, |y, x| {
+            if (21..23).contains(&y) || !inside(y, x) {
+                ink
+            } else {
+                SKIN
+            }
+        });
+        let out = without_jaw_ink(drawn, &[20; 60], &shown, &interior);
+        for (y, x, &colour) in out.cells() {
+            if x > 25 || !inside(y, x) {
+                assert_eq!(colour, if x > 25 { SKIN } else { ink }, "{y} {x}");
+            }
+        }
     }
 
     #[test]
