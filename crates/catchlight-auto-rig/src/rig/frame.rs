@@ -55,6 +55,8 @@ impl Roll {
 pub struct Eye {
     pub opening: Rect,
     pub corners: [DVec2; 2],
+    /// The two ends of its lash, or its corners if it has none.
+    pub lash: [DVec2; 2],
     pub region: Rect,
     pub iris: Option<Rect>,
 }
@@ -110,6 +112,8 @@ pub struct Anchors {
     pub brows: BTreeMap<&'static str, Rect>,
     pub ears: BTreeMap<&'static str, Rect>,
     pub nose: Option<Rect>,
+    /// The middle of its paint, less what lies near the eyes.
+    pub nose_middle: Option<DVec2>,
     pub mouth: Option<Rect>,
     pub torso: Option<Rect>,
     pub shoulder_y: f64,
@@ -232,6 +236,11 @@ fn opening<'a>(stack: &'a Stack, side: &str) -> Option<&'a Layer> {
         .find(|layer| layer.bbox(SOLID).is_some())
 }
 
+/// The middle of the points below row `y`.
+fn below(points: &[DVec2], y: f64) -> DVec2 {
+    mean(points.iter().copied().filter(|p| p.y > y))
+}
+
 /// The features that tell how a face is drawn turned. Each lies at much the same
 /// place of every head.
 fn marks(
@@ -239,7 +248,7 @@ fn marks(
     face: &Rect,
     eyes: &BTreeMap<&str, Eye>,
     brows: &BTreeMap<&str, Rect>,
-    nose: &[DVec2],
+    nose: Option<DVec2>,
     [mouth, eye_y, mouth_y]: [f64; 3],
 ) -> Vec<Mark> {
     let mark = |seen, side, depth, weight| Mark {
@@ -264,20 +273,14 @@ fn marks(
     for (side, brow) in brows {
         out.push(mark(brow.cx(), 0.55 * sign(side), Some(0.76), 0.5));
     }
-    let middle = |points: &[DVec2], from: f64| {
-        let low = points.iter().copied().filter(|p| p.y > from);
-        mean(low).x
-    };
-    if !nose.is_empty() {
-        let nose_box = Rect::of(nose);
-        let tip = middle(nose, nose_box.y1 - (0.25 * nose_box.h()).max(3.0));
-        out.push(mark(tip, 0.0, Some(1.14), 1.0));
+    if let Some(tip) = nose {
+        out.push(mark(tip.x, 0.0, Some(1.14), 1.0));
     }
     if mouth.is_finite() {
         out.push(mark(mouth, 0.0, Some(0.80), 1.0));
     }
-    let chin = middle(skin, face.y1 - 0.012 * face.h());
-    out.push(mark(chin, 0.0, Some(0.72), 0.6));
+    let chin = below(skin, face.y1 - 0.012 * face.h());
+    out.push(mark(chin.x, 0.0, Some(0.72), 0.6));
     let rows = [
         (eye_y + 0.25 * (mouth_y - eye_y), 0.98, 0.5),
         (mouth_y, 0.72, 1.0),
@@ -336,6 +339,8 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
     let face = Rect::of(&skin);
     let eye = |side: &str| {
         let layer = opening(stack, side)?;
+        let lash = stack.get(&format!("eyelash-{side}"));
+        let lash = lash.filter(|layer| layer.bbox(SOLID).is_some());
         let parts = [
             "eyewhite",
             "eyelash",
@@ -346,6 +351,7 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         Some(Eye {
             opening: aligned_box(Some(layer), &roll)?,
             corners: corners(layer, &roll),
+            lash: corners(lash.unwrap_or(layer), &roll),
             region: Rect::union_all(parts.map(|tag| aligned(&format!("{tag}-{side}"))))?,
             iris: aligned(&format!("irides-{side}")),
         })
@@ -395,13 +401,18 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
     };
     let inner = |x: f64| x.clamp(face.x0 + face.w() * 0.3, face.x1 - face.w() * 0.3);
     let cx = inner(cx);
-    let nostrils = stack.get("nose").map(|nose| roll.solid_points(nose));
+    let low_nose = nose.zip(stack.get("nose")).map(|(nose, layer)| {
+        let points = roll.solid_points(layer);
+        let tip = nose.y1 - (0.25 * nose.h()).max(3.0);
+        let half = f64::midpoint(eye_centre.y, nose.y1);
+        [tip, half].map(|row| below(&points, row.min(tip)))
+    });
     let marks = marks(
         &skin,
         &face,
         &eyes,
         &brows,
-        nostrils.as_deref().unwrap_or_default(),
+        low_nose.map(|[tip, _]| tip),
         [
             mouth.map_or(f64::NAN, |mouth| mouth.cx()),
             eye_centre.y,
@@ -454,6 +465,7 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         brows,
         ears: sided("ears"),
         nose,
+        nose_middle: low_nose.map(|[_, middle]| middle),
         mouth,
         torso,
         shoulder_y,

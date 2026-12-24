@@ -6,10 +6,13 @@
 //! From between the eyes, x goes to the viewer's right and y down. z goes
 //! toward the viewer, from the axis the head turns about.
 
+mod even;
+
 use std::f64::consts::PI;
 
 use glam::{DVec2, dvec2};
 
+use self::even::Even;
 use super::frame::{Anchors, Roll};
 use super::layers::{Layer, Rect};
 use crate::layers::Place;
@@ -40,8 +43,6 @@ const EAR: f64 = 0.5;
 const HAIR: DVec2 = dvec2(1.18, 1.55);
 /// How much farther out the depth of hair levels off.
 const LEVEL: f64 = 1.2;
-/// The most that the eyes are taken to be drawn differently wide by mistake.
-const UNEVEN: f64 = 1.35;
 /// How far from the middle a place lies over the face, and where it no longer
 /// does.
 const OVER: [f64; 2] = [0.85, 1.2];
@@ -150,6 +151,29 @@ fn rim(wide: f64, away: f64, y: f64) -> f64 {
     below + (above - below) * smoothstep((0.1 - y) / 0.6)
 }
 
+/// What `around` the middle, from the crown past the chin, holds on the way
+/// `out` of it.
+fn reach(around: &[f64], out: DVec2) -> f64 {
+    let at = (out.x.atan2(out.y) + PI) / (2.0 * PI) * DIRECTIONS as f64;
+    let i = (at as usize).min(DIRECTIONS - 1);
+    around[i] + (around[i + 1] - around[i]) * (at - i as f64)
+}
+
+/// The two ends of `around` meet at the crown. Smooths them from the middle of
+/// a second round.
+fn smooth_around(around: &[f64], sigma: f64) -> Vec<f64> {
+    let twice = [&around[..DIRECTIONS], around].concat();
+    let smooth = gaussian_1d(&twice, sigma, Edge::Nearest);
+    let again = |i| {
+        if 2 * i < DIRECTIONS {
+            i + DIRECTIONS
+        } else {
+            i
+        }
+    };
+    (0..=DIRECTIONS).map(|i| smooth[again(i)]).collect()
+}
+
 /// Where `look` shows a place of the straight head.
 fn shown(p: DVec2, depth: f64, look: Look) -> DVec2 {
     let (sin, cos) = look.yaw.sin_cos();
@@ -186,9 +210,8 @@ pub struct Skull {
     /// How far the outline lies from the middle of the face, from the crown
     /// around past the chin.
     outline: Vec<f64>,
-    /// How much wider the eyes to the left and right of the viewer must get to
-    /// come out alike on the straight head.
-    evens: [f64; 2],
+    /// Missing where the drawing faces the viewer.
+    even: Option<Even>,
 }
 
 impl Skull {
@@ -208,19 +231,10 @@ impl Skull {
             nose: a.nose.map_or(0.42, |nose| below(nose.y1)).max(0.1),
             chin: below(a.chin_y).clamp(0.8, 2.2),
             outline: Vec::new(),
-            evens: [1.0; 2],
+            even: None,
         };
         skull.trace(face);
-        let width = |side| {
-            let corners = a.eyes.get(side)?.corners;
-            let [from, to] =
-                corners.map(|p| skull.straight_at(skull.seen(a.roll.to_canvas(p)), On::Feature));
-            Some((to.x - from.x).abs().max(0.1))
-        };
-        if let Some((left, right)) = width("r").zip(width("l")) {
-            let wider = (right / left).sqrt().clamp(1.0 / UNEVEN, UNEVEN);
-            skull.evens = [wider, wider.recip()];
-        }
+        skull.even = Even::read(&skull, a);
         skull
     }
 
@@ -276,38 +290,44 @@ impl Skull {
         }
         let around = found.iter().enumerate().map(|(i, found)| {
             let angle = i as f64 * step - PI;
-            let degrees = angle.to_degrees().abs();
-            let longer = if degrees < 90.0 { 0.65 } else { 0.35 };
-            let shared = interp(degrees, &linspace(0.0, 180.0, 16), &OUTLINE)
-                + (self.chin - CHIN) * longer * angle.cos().powi(2);
+            let shared = self.shared(angle);
             if found.is_empty() {
                 return shared;
             }
-            let most = shared + interp(degrees, &OUTSIDE[0], &OUTSIDE[1]);
+            let most = shared + interp(angle.to_degrees().abs(), &OUTSIDE[0], &OUTSIDE[1]);
             median(found).clamp(shared - INSIDE, most)
         });
-        let around: Vec<f64> = around.collect();
-        // Its two ends meet at the crown. Smooth them from the middle of a
-        // second round.
-        let twice = [&around[..DIRECTIONS], &around[..]].concat();
-        let smooth = gaussian_1d(&twice, 3.0, Edge::Nearest);
-        let again = |i| {
-            if 2 * i < DIRECTIONS {
-                i + DIRECTIONS
-            } else {
-                i
-            }
-        };
-        self.outline = (0..=DIRECTIONS).map(|i| smooth[again(i)]).collect();
+        self.outline = smooth_around(&around.collect::<Vec<_>>(), 3.0);
+    }
+
+    /// How far the outline that every head shares lies from the middle, at an
+    /// angle from the chin.
+    fn shared(&self, angle: f64) -> f64 {
+        let degrees = angle.to_degrees().abs();
+        let longer = if degrees < 90.0 { 0.65 } else { 0.35 };
+        interp(degrees, &linspace(0.0, 180.0, 16), &OUTLINE)
+            + (self.chin - CHIN) * longer * angle.cos().powi(2)
     }
 
     /// The outline of the straight head on the way `out` of its middle.
     fn edge(&self, out: DVec2) -> DVec2 {
-        let at = (out.x.atan2(out.y) + PI) / (2.0 * PI) * DIRECTIONS as f64;
-        let i = (at as usize).min(DIRECTIONS - 1);
-        let [from, to] = [self.outline[i], self.outline[i + 1]];
-        let reach = from + (to - from) * (at - i as f64);
-        self.middle() + reach * out.normalize_or(DVec2::Y)
+        self.middle() + reach(&self.outline, out) * out.normalize_or(DVec2::Y)
+    }
+
+    /// What makes the two sides alike, and how far it does with the head turned
+    /// by `yaw`.
+    fn even(&self, yaw: f64) -> Option<(&Even, f64)> {
+        let even = self.even.as_ref()?;
+        let share = even.aside * (1.0 - (yaw / self.rest.yaw).clamp(0.0, 1.0));
+        (share > 0.0).then_some((even, share))
+    }
+
+    /// How much wider one of a pair gets, by which side of the viewer it is on.
+    fn wider(&self, pair: fn(&Even) -> [f64; 2], right: bool, yaw: f64) -> f64 {
+        let even = self.even(yaw);
+        even.map_or(1.0, |(even, share)| {
+            pair(even)[usize::from(right)].powf(share)
+        })
     }
 
     /// How deep the middle of the face lies at row `y`.
@@ -323,8 +343,11 @@ impl Skull {
     /// How deep a place lies with the head turned by `yaw`.
     fn depth(&self, p: DVec2, yaw: f64, on: On) -> f64 {
         let out = p - self.middle();
-        let edge = self.edge(out);
-        let reach = edge.distance(self.middle());
+        let mut reach = reach(&self.outline, out);
+        if let Some((even, share)) = self.even(yaw) {
+            reach += (self::reach(&even.outline, out) - reach) * share;
+        }
+        let edge = self.middle() + reach * out.normalize_or(DVec2::Y);
         let turned = [away(-1.0, yaw), away(1.0, yaw)];
         let turned = turned[0] + (turned[1] - turned[0]) * ramp(p.x / 0.24 + 0.5);
         let wide = edge.x.abs();
@@ -345,7 +368,10 @@ impl Skull {
         }
     }
 
-    fn seen_at(&self, p: DVec2, look: Look, on: On) -> DVec2 {
+    fn seen_at(&self, mut p: DVec2, look: Look, on: On) -> DVec2 {
+        if let Some((even, share)) = self.even(look.yaw) {
+            p = p.lerp(even.place(self, p, on), share);
+        }
         shown(p, self.depth(p, look.yaw, on), look)
     }
 
@@ -376,21 +402,22 @@ impl Skull {
         p + self.step(self.seen_at(at, look, on) - self.seen_at(at, self.rest, on))
     }
 
-    /// The same for an eye or a brow with its middle at `middle`. The far eye
-    /// is drawn with less perspective than a head has, and would come out wide
-    /// as a head that is drawn turned faces the front.
+    /// The same for an eye or a brow with its middle at `middle`.
     pub fn turned_eye(&self, p: DVec2, middle: DVec2, look: Look, on: On) -> DVec2 {
         let [p, at] = [p, middle].map(|p| self.turned(p, look, on));
-        let drawn = self.rest.yaw;
-        let aside = smoothstep((drawn.to_degrees().abs() - 6.0) / 8.0);
-        if aside == 0.0 {
-            return p;
-        }
-        let share = aside * (1.0 - (look.yaw / drawn).clamp(0.0, 1.0));
-        let right = self.seen(middle).x > drawn.sin() * 0.7;
-        let wider = self.evens[usize::from(right)].powf(share);
+        let wider = self.wider(|even| even.eyes, self.on_right(middle), look.yaw);
         let along = DVec2::from_angle(self.roll.angle);
         p + along * (p - at).dot(along) * (wider - 1.0)
+    }
+
+    /// How much wider the iris at `middle` gets within its eye.
+    pub fn iris(&self, middle: DVec2, look: Look) -> f64 {
+        self.wider(|even| even.irises, self.on_right(middle), look.yaw)
+    }
+
+    /// Whether an eye belongs to the half of the face on the viewer's right.
+    fn on_right(&self, middle: DVec2) -> bool {
+        self.seen(middle).x > self.rest.yaw.sin() * 0.7
     }
 
     /// Whether the drawn face, with the part of it that hair hides, covers `p`.
@@ -478,15 +505,22 @@ impl Skull {
         let behind = |yaw: f64| EAR * (side * yaw).sin().max(0.0);
         let tucked = (behind(look.yaw) - behind(self.rest.yaw)).max(0.0);
         let tucked = dvec2(side * tucked, 0.0);
-        let out = (65.0 - 30.0 * ear.w() / ear.h())
-            .clamp(25.0, 55.0)
-            .to_radians();
-        let width = |yaw: f64| (out + side * yaw).cos().max(0.2);
-        let width = (width(look.yaw) / width(self.rest.yaw)).clamp(0.3, 1.3);
+        let wider = self.wider(|even| even.ears, side > 0.0, look.yaw);
+        let width = self.ear_width(ear, look.yaw) * wider;
         move |p| {
             let across = (self.seen(p).x - from.x) * (width - 1.0);
             p + self.step(to - from - tucked + dvec2(across, 0.0))
         }
+    }
+
+    /// How wide a turn by `yaw` shows an ear, in shares of its drawn width.
+    fn ear_width(&self, ear: &Rect, yaw: f64) -> f64 {
+        let side = (ear.cx() - self.origin.x).signum();
+        let out = (65.0 - 30.0 * ear.w() / ear.h())
+            .clamp(25.0, 55.0)
+            .to_radians();
+        let width = |yaw: f64| (out + side * yaw).cos().max(0.2);
+        (width(yaw) / width(self.rest.yaw)).clamp(0.3, 1.3)
     }
 
     /// The line of the jaw from the viewer's left to right: where each place of
@@ -595,7 +629,7 @@ mod tests {
         On::HeadSide,
     ];
 
-    fn look(yaw: f64, pitch: f64) -> Look {
+    pub fn look(yaw: f64, pitch: f64) -> Look {
         Look {
             yaw: yaw.to_radians(),
             pitch: pitch.to_radians(),
@@ -603,14 +637,14 @@ mod tests {
     }
 
     /// The upright fixture as if its drawing had the head turned by `yaw`.
-    fn head(yaw: f64) -> (Skull, Anchors) {
+    pub fn head(yaw: f64) -> (Skull, Anchors) {
         let stack = character();
         let mut anchors = measure(&stack).unwrap();
         anchors.facing = yaw.to_radians();
         (Skull::of(stack.get("face").unwrap(), &anchors), anchors)
     }
 
-    fn places() -> impl Iterator<Item = DVec2> {
+    pub fn places() -> impl Iterator<Item = DVec2> {
         let rows = (30..220).step_by(10);
         rows.flat_map(|y| {
             (90..=210)

@@ -571,6 +571,7 @@ mod tests {
         let eye = Eye {
             opening: Rect::new(0.0, 0.0, 10.0, 10.0),
             corners: [dvec2(0.0, 4.0), dvec2(10.0, 6.0)],
+            lash: [dvec2(0.0, 4.0), dvec2(10.0, 6.0)],
             region: Rect::new(0.0, 0.0, 10.0, 10.0),
             iris: None,
         };
@@ -593,6 +594,7 @@ mod tests {
         let eye = Eye {
             opening: Rect::new(0.0, 0.0, 20.0, 10.0),
             corners: [dvec2(0.0, 4.0), dvec2(20.0, 6.0)],
+            lash: [dvec2(0.0, 4.0), dvec2(20.0, 6.0)],
             region: Rect::new(0.0, 0.0, 20.0, 10.0),
             iris: None,
         };

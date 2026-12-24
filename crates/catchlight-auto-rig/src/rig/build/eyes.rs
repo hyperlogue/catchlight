@@ -350,7 +350,10 @@ impl<'a> Builder<'a> {
             let turned = self.aligned(turn_axes(), move |p, v| {
                 let yaw = rig.turned(rig.look(v));
                 let far = (region.cx() - rig.anchors.cx) * yaw > 0.0;
-                p + fields::iris(&region, p, far, yaw, &rig.tuning)
+                let middle = rig.anchors.roll.to_canvas(dvec2(region.cx(), region.cy()));
+                let wider = rig.skull.iris(middle, rig.look(v));
+                let across = dvec2(p.x - region.cx(), 0.0) * (wider - 1.0);
+                p + fields::iris(&region, p, far, yaw, &rig.tuning) + across
             });
             let name = format!("Iris {}", side.to_uppercase());
             Group::new(name, [turned], (3, 3), nodes(irises))
