@@ -8,7 +8,7 @@ use crate::ops::math::{
 };
 use crate::ops::morph::{cross, erode, fill_holes, open, open_1d, square};
 use crate::ops::sample::inset;
-use crate::repair::head_cast::HeadCast;
+use crate::repair::head_cast::{HeadCast, Light};
 
 const CHIN_SHADOW_CONTRAST: f64 = 12.0;
 /// How far short of fully lit the skin below the cast may be. A pointed cast
@@ -150,7 +150,7 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
     a * (1.0 - t) + b * t
 }
 
-fn lit_columns(tex: &Rgb, band: &Mask) -> Option<Grid<[f64; 3]>> {
+fn lit_columns(tex: &Rgb, band: &Mask) -> Option<Grid<Light>> {
     let (h, w) = tex.shape();
     let medians: Vec<(f64, [f32; 3])> = (0..w)
         .filter_map(|x| {
@@ -266,148 +266,211 @@ pub fn neck_shadow_split(layers: &mut Layers) {
     layers.parts[at].image.paste(window.y0, window.x0, &lit);
 }
 
-fn split(layers: &mut Layers) {
-    let Some(neck_index) = layers.position("neck") else {
-        return;
-    };
-    let neck = &layers.parts[neck_index];
-    let img = &neck.image;
-    let (h, w) = img.shape();
-    let margin = share(0.04, w).max(2) as f64;
-    let interior = neck_interior(img, margin);
-    if interior.count() < 20 {
-        return;
-    }
-    let (pad_x, pad_y) = (share(0.5, w) as usize, share(0.5, h) as usize);
-    // The shadow can fall past the end of the neck as the head nods.
-    let (sheet_h, sheet_w) = (h + pad_y + share(0.35, h) as usize, w + 2 * pad_x);
-    let [x, y, pw, ph] = neck.place;
-    let (sx, sy) = (pw / w as f64, ph / h as f64);
-    let place = [
-        x - pad_x as f64 * sx,
-        y - pad_y as f64 * sy,
-        sheet_w as f64 * sx,
-        sheet_h as f64 * sy,
-    ];
-    let mut shadow = Part::new("face-shadow", place, Rgba8::new(sheet_h, sheet_w, [0; 4]));
-    shadow.blend = Blend::Multiply;
-    shadow.masks = vec!["neck".to_owned()];
-    shadow.after = Some("neck".to_owned());
-    let face = shadow
-        .sample_canvas(&layers.canvas_alpha(&["face"]))
-        .map(|&alpha| alpha > 0.5);
-    let over_neck = (pad_x..pad_x + w)
-        .filter(|&x| (pad_y..sheet_h).any(|y| face[(y, x)]))
-        .count();
-    if (over_neck as f64) < 0.5 * w as f64 {
-        return;
-    }
-    let (columns, chin): (Vec<f64>, Vec<f64>) = (0..sheet_w)
-        .filter_map(|x| {
-            let last = (0..sheet_h).rev().find(|&y| face[(y, x)])?;
-            Some((x as f64, last as f64 - pad_y as f64))
-        })
-        .unzip();
-    let jaw: Vec<i64> = (0..sheet_w)
-        .map(|x| interp(x as f64, &columns, &chin).round_ties_even() as i64)
-        .collect();
-    let bottom = &jaw[pad_x..pad_x + w];
+/// A neck in the shadow of the chin, and where it lies on the larger sheet for
+/// that shadow.
+struct Neck<'a> {
+    image: &'a Rgba8,
+    rgb: Rgb,
+    margin: f64,
+    /// What lies deeper in it than the margin.
+    interior: Mask,
+    /// Columns and rows of the sheet before it.
+    pad: (usize, usize),
+    /// The row of the neck where the face ends in each column of the sheet.
+    jaw: Vec<i64>,
+}
 
-    let front: Vec<&str> = layers.parts[neck_index + 1..]
+impl<'a> Neck<'a> {
+    /// The neck and its empty sheet.
+    fn read(layers: &Layers, neck: &'a Part) -> Option<(Self, Part)> {
+        let (h, w) = neck.image.shape();
+        let margin = share(0.04, w).max(2) as f64;
+        let interior = neck_interior(&neck.image, margin);
+        if interior.count() < 20 {
+            return None;
+        }
+        let (pad_x, pad_y) = (share(0.5, w) as usize, share(0.5, h) as usize);
+        // The shadow can fall past the end of the neck as the head nods.
+        let (sheet_h, sheet_w) = (h + pad_y + share(0.35, h) as usize, w + 2 * pad_x);
+        let [x, y, pw, ph] = neck.place;
+        let (sx, sy) = (pw / w as f64, ph / h as f64);
+        let place = [
+            x - pad_x as f64 * sx,
+            y - pad_y as f64 * sy,
+            sheet_w as f64 * sx,
+            sheet_h as f64 * sy,
+        ];
+        let mut shadow = Part::new("face-shadow", place, Rgba8::new(sheet_h, sheet_w, [0; 4]));
+        shadow.blend = Blend::Multiply;
+        shadow.masks = vec!["neck".to_owned()];
+        shadow.after = Some("neck".to_owned());
+
+        let face = shadow
+            .sample_canvas(&layers.canvas_alpha(&["face"]))
+            .map(|&alpha| alpha > 0.5);
+        let over_neck = (pad_x..pad_x + w)
+            .filter(|&x| (pad_y..sheet_h).any(|y| face[(y, x)]))
+            .count();
+        if (over_neck as f64) < 0.5 * w as f64 {
+            return None;
+        }
+        let (columns, chin): (Vec<f64>, Vec<f64>) = (0..sheet_w)
+            .filter_map(|x| {
+                let last = (0..sheet_h).rev().find(|&y| face[(y, x)])?;
+                Some((x as f64, last as f64 - pad_y as f64))
+            })
+            .unzip();
+        let jaw = (0..sheet_w)
+            .map(|x| interp(x as f64, &columns, &chin).round_ties_even() as i64)
+            .collect();
+        let neck = Self {
+            image: &neck.image,
+            rgb: neck.image.rgb(),
+            margin,
+            interior,
+            pad: (pad_x, pad_y),
+            jaw,
+        };
+        Some((neck, shadow))
+    }
+
+    fn bottom(&self) -> &[i64] {
+        &self.jaw[self.pad.0..self.pad.0 + self.image.w()]
+    }
+
+    /// How far each pixel lies below the soft end of a shadow that reaches
+    /// `edge` below the jaw.
+    fn past(&self, edge: usize) -> impl Fn(usize, usize) -> i64 {
+        let ramp = share(0.05, self.image.h()).max(2);
+        move |y, x| y as i64 - (self.bottom()[x] + edge as i64 + ramp)
+    }
+
+    /// Where the shadow ends in `drawn`, and each column's colour in the light
+    /// below that.
+    fn lit(&self, drawn: &Rgb) -> Option<(usize, Vec<Light>)> {
+        let (h, w) = drawn.shape();
+        let level = drawn.map(|&pixel| luma(pixel));
+        let deep = share(0.12, h).max(3);
+        let (edge, lit) = LIT_SLACK.into_iter().find_map(|slack| {
+            let edge = chin_shadow_edge(&level, &self.interior, self.bottom(), slack)?;
+            let past = self.past(edge);
+            let band = Mask::from_fn(h, w, |y, x| {
+                self.interior[(y, x)] && (0..deep).contains(&past(y, x))
+            });
+            Some((edge, lit_columns(&self.rgb, &band)?))
+        })?;
+        let lit = lit.data().iter();
+        Some((
+            edge,
+            lit.map(|&rgb| rgb.map(|v| linear(v / 255.0))).collect(),
+        ))
+    }
+
+    /// The shadow on its sheet. On the neck it keeps what it can of `light`.
+    fn cast(&self, cast: &HeadCast, light: &Grid<Light>, sheet: (usize, usize)) -> Rgba8 {
+        let (h, w) = light.shape();
+        let (pad_x, pad_y) = self.pad;
+        let depth = inset(&self.interior);
+        Grid::from_fn(sheet.0, sheet.1, |row, column| {
+            let y = row as f64 - pad_y as f64;
+            let on_neck = row.checked_sub(pad_y).zip(column.checked_sub(pad_x));
+            let on_neck = on_neck.filter(|&(y, x)| y < h && x < w && self.interior[(y, x)]);
+            let light = on_neck.map_or_else(
+                || cast.at(y, column),
+                |(y, x)| {
+                    let feather = smoothstep(depth[(y, x)] / self.margin);
+                    cast.own(light[(y, x)], y as f64, (pad_x, x), feather)
+                },
+            );
+            let [r, g, b] = light.map(encode);
+            [r, g, b, 255]
+        })
+    }
+
+    /// The neck without the `shadow` in its `paint`.
+    fn without(&self, shadow: &Rgba8, paint: &Grid<Light>, lit: &[Light]) -> Rgba8 {
+        let mut out = self.image.clone();
+        for (y, x, pixel) in out.cells_mut() {
+            let [r, g, b, _] = shadow[(self.pad.1 + y, self.pad.0 + x)];
+            if pixel[3] == 0 || [r, g, b] == [255; 3] {
+                continue;
+            }
+            let hidden = y as i64 <= self.bottom()[x] && self.interior[(y, x)];
+            // Nothing of the skin can be read through near-black ink.
+            let light = [r, g, b].map(linear_u8);
+            let clear = smoothstep((light.iter().sum::<f64>() / 3.0 - 0.06) / 0.12);
+            for c in 0..3 {
+                let (lit, own) = (lit[x][c], paint[(y, x)][c]);
+                let lifted = if hidden {
+                    lit
+                } else {
+                    mix(lit, (own / light[c].max(0.02)).min(lit.max(own)), clear)
+                };
+                pixel[c] = encode(lifted.clamp(0.0, 1.0));
+            }
+        }
+        out
+    }
+}
+
+fn encode(v: f64) -> u8 {
+    (255.0 * srgb(v)).round_ties_even() as u8
+}
+
+/// The neck as the drawing shows it, and where nothing covers it there.
+fn seen(layers: &Layers, at: usize, neck: &Neck<'_>) -> (Rgb, Mask) {
+    let front: Vec<&str> = layers.parts[at + 1..]
         .iter()
         .filter(|part| part.blend == Blend::Normal && part.opacity > 0.0 && part.masks.is_empty())
         .map(|part| part.name.as_str())
         .collect();
-    let clear = neck
+    let part = &layers.parts[at];
+    let clear = part
         .sample_canvas(&layers.canvas_alpha(&front))
         .map(|&alpha| alpha < 0.02);
-    let shown = erode(&clear, &cross(), 1).and(&interior);
-    let tex = img.rgb();
-    let drawn = match layers.sample_source(neck) {
-        Some(mut drawn) => {
-            for (y, x, &shown) in shown.cells() {
-                if !shown {
-                    drawn[(y, x)] = tex[(y, x)];
-                }
-            }
-            without_jaw_ink(drawn, bottom, &shown)
-        }
-        None => tex.clone(),
+    let shown = erode(&clear, &cross(), 1).and(&neck.interior);
+    let Some(mut drawn) = layers.sample_source(part) else {
+        return (neck.rgb.clone(), shown);
     };
-    let level = drawn.map(|&pixel| luma(pixel));
-    let ramp = share(0.05, h).max(2);
-    let deep = share(0.12, h).max(3);
-    let found = LIT_SLACK.into_iter().find_map(|slack| {
-        let edge = chin_shadow_edge(&level, &interior, bottom, slack)?;
-        let band = Grid::from_fn(h, w, |y, x| {
-            let below = y as i64 - (bottom[x] + edge as i64 + ramp);
-            interior[(y, x)] && (0..deep).contains(&below)
-        });
-        Some((edge, lit_columns(&tex, &band)?))
-    });
-    let Some((edge, lit)) = found else {
-        return;
-    };
-    let skin: Vec<[f64; 3]> = (0..w)
-        .map(|x| lit[(0, x)].map(|v| linear(v / 255.0)))
-        .collect();
-    let paint: Grid<[f64; 3]> = Grid::from_fn(h, w, |y, x| {
-        let below = y as i64 - (bottom[x] + edge as i64 + ramp);
-        let t = (below as f64 / (2 * ramp) as f64).clamp(0.0, 1.0);
-        let (drawn, own) = (drawn[(y, x)], tex[(y, x)]);
-        std::array::from_fn(|c| linear(mix(f64::from(drawn[c]), f64::from(own[c]), t) / 255.0))
-    });
-    let light = Grid::from_fn(h, w, |y, x| {
-        std::array::from_fn(|c| paint[(y, x)][c] / skin[x][c].max(1e-6))
-    });
-    let visible = shown.count() >= 20 && layers.source.is_some();
-    let seen = if visible { &shown } else { &interior };
-    let Some(cast) = HeadCast::fit(&light, seen, &jaw, pad_x, edge)
-        .or_else(|| HeadCast::fit(&light, &interior, &jaw, pad_x, edge))
-    else {
-        return;
-    };
-    let encode = |v: f64| (255.0 * srgb(v)).round_ties_even() as u8;
-    let depth = inset(&interior);
-    shadow.image = Grid::from_fn(sheet_h, sheet_w, |row, column| {
-        let y = row as f64 - pad_y as f64;
-        let on_neck = row.checked_sub(pad_y).zip(column.checked_sub(pad_x));
-        let light = match on_neck.filter(|&(y, x)| y < h && x < w && interior[(y, x)]) {
-            Some((y, x)) => {
-                let feather = smoothstep(depth[(y, x)] / margin);
-                cast.own(light[(y, x)], y as f64, (pad_x, x), feather)
-            }
-            None => cast.at(y, column),
-        };
-        let [r, g, b] = light.map(encode);
-        [r, g, b, 255]
-    });
-    let mut out = img.clone();
-    for (y, x, pixel) in img.cells() {
-        let at = (pad_y + y, pad_x + x);
-        let [r, g, b, _] = shadow.image[at];
-        if pixel[3] == 0 || [r, g, b] == [255; 3] {
-            continue;
-        }
-        let hidden = y as i64 <= bottom[x];
-        // Nothing of the skin can be read through near-black ink.
-        let light = [r, g, b].map(linear_u8);
-        let clear = smoothstep((light.iter().sum::<f64>() / 3.0 - 0.06) / 0.12);
-        for (c, light) in light.into_iter().enumerate() {
-            let ceiling = skin[x][c].max(paint[(y, x)][c]);
-            let lifted = if hidden && interior[(y, x)] {
-                skin[x][c]
-            } else {
-                mix(
-                    skin[x][c],
-                    (paint[(y, x)][c] / light.max(0.02)).min(ceiling),
-                    clear,
-                )
-            };
-            out[(y, x)][c] = encode(lifted.clamp(0.0, 1.0));
+    for (y, x, &shown) in shown.cells() {
+        if !shown {
+            drawn[(y, x)] = neck.rgb[(y, x)];
         }
     }
-    layers.parts[neck_index].image = out;
+    (without_jaw_ink(drawn, neck.bottom(), &shown), shown)
+}
+
+/// The neck without the shadow that the chin throws on it, and that shadow.
+fn lifted(layers: &Layers, at: usize) -> Option<(Rgba8, Part)> {
+    let (neck, mut shadow) = Neck::read(layers, &layers.parts[at])?;
+    let (drawn, shown) = seen(layers, at, &neck);
+    let (edge, lit) = neck.lit(&drawn)?;
+    let (h, w) = drawn.shape();
+    let (past, ramp) = (neck.past(edge), share(0.05, h).max(2));
+    let paint: Grid<Light> = Grid::from_fn(h, w, |y, x| {
+        let t = (past(y, x) as f64 / (2 * ramp) as f64).clamp(0.0, 1.0);
+        let (drawn, own) = (drawn[(y, x)], neck.rgb[(y, x)]);
+        std::array::from_fn(|c| linear(mix(f64::from(drawn[c]), f64::from(own[c]), t) / 255.0))
+    });
+    let light: Grid<Light> = Grid::from_fn(h, w, |y, x| {
+        std::array::from_fn(|c| paint[(y, x)][c] / lit[x][c].max(1e-6))
+    });
+    let fit = |on: &Mask| HeadCast::fit(&light, on, &neck.jaw, neck.pad.0, edge);
+    let visible = shown.count() >= 20 && layers.source.is_some();
+    let seen = if visible { &shown } else { &neck.interior };
+    let cast = fit(seen).or_else(|| fit(&neck.interior))?;
+    shadow.image = neck.cast(&cast, &light, shadow.image.shape());
+    Some((neck.without(&shadow.image, &paint, &lit), shadow))
+}
+
+fn split(layers: &mut Layers) {
+    let Some(at) = layers.position("neck") else {
+        return;
+    };
+    let Some((image, shadow)) = lifted(layers, at) else {
+        return;
+    };
+    layers.parts[at].image = image;
     layers.parts.push(shadow);
 }
 

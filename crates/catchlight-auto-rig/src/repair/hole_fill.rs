@@ -44,8 +44,9 @@ pub fn hole_fill(layers: &mut Layers) {
         .map(|(index, _)| index)
         .collect();
     for hole in &holes {
-        if !open_throat(layers, hole, &src, &covers, &hosts) {
-            fill(layers, hole, &src, &covers, &hosts);
+        match Gap::find(layers, hole, &src, &covers, &hosts) {
+            Some(gap) => gap.close(layers, &src),
+            None => fill(layers, hole, &src, &covers, &hosts),
         }
     }
 }
@@ -117,10 +118,7 @@ fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, covers: &[Cover], hosts: &[
             (mask.count() as f64 >= least).then(|| Rim {
                 host,
                 mask,
-                paint: layers
-                    .canvas_rgb(&layers.parts[host])
-                    .crop(hole.window)
-                    .map(|pixel| pixel.map(|v| v * 255.0)),
+                paint: painted(layers, host, hole.window),
             })
         })
         .collect();
@@ -193,121 +191,143 @@ fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, covers: &[Cover], hosts: &[
     }
 }
 
-fn open_throat(
-    layers: &mut Layers,
-    hole: &Hole,
-    src: &Rgb,
-    covers: &[Cover],
-    hosts: &[usize],
-) -> bool {
-    let (Some(neck_index), Some(shirt_index)) =
-        (layers.position("neck"), layers.position("topwear"))
-    else {
-        return false;
-    };
-    let [nx, ny, nw, nh] = layers.parts[neck_index].place;
-    let (hx, hy) = hole.centre;
-    if layers.parts[shirt_index].opacity != 1.0
-        || neck_index >= shirt_index
-        || !hosts.contains(&neck_index)
-        || !hosts.contains(&shirt_index)
-        || !(nx < hx && hx < nx + nw && ny + 0.85 * nh < hy && hy < ny + 1.8 * nh)
-    {
-        return false;
-    }
-    let edge = |v: f64, size: usize| (v.ceil().max(0.0) as usize).min(size);
-    let window = Window {
-        y0: (ny + 0.45 * nh).max(0.0) as usize,
-        y1: edge(ny + 1.9 * nh, src.h()),
-        x0: nx.max(0.0) as usize,
-        x1: edge(nx + nw, src.w()),
-    };
-    let mut hole_mask = layers.blank_mask();
-    hole_mask.paste(hole.window.y0, hole.window.x0, &hole.mask);
-    let hole_mask = hole_mask.crop(window);
-    let drawing = src.crop(window);
-    let cloth = covers[shirt_index].crop(window).map(|&alpha| alpha >= 0.5);
-    let skin_alpha = covers[neck_index].crop(window);
-    let labels = label(&cloth.not(), false);
-    let shared = labels.counts(&hole_mask);
-    if shared.iter().all(|&count| count == 0) {
-        return false;
-    }
-    let opening = labels.mask(1 + argmax(&shared));
-    let Some(throat) = Throat::find(&cloth, &opening, &skin_alpha, nh) else {
-        return false;
-    };
-    let inside_hole = opening.and(&hole_mask).count() as f64;
-    if inside_hole < 0.8 * hole.mask.count() as f64 {
-        return false;
-    }
-    let foreground = layers
-        .canvas_rgb(&layers.parts[shirt_index])
-        .crop(window)
-        .map(|pixel| pixel.map(|v| v * 255.0));
-    let holed = median_rgb(&drawing.select(&hole_mask));
-    if !throat.drawn_as_skin(&cloth, &drawing, &foreground, holed) {
-        return false;
+/// A hole below the neck in which the drawing shows skin, down to a collar that
+/// the shirt was given too high.
+struct Gap {
+    neck: usize,
+    shirt: usize,
+    window: Window,
+    radius: f64,
+    cloth: Mask,
+    /// How opaque the neck is.
+    neck_alpha: Gray,
+    /// The skin inside of the collar, and how far off it each pixel is.
+    skin: Mask,
+    away: Grid<f64>,
+    /// How much of the drawing replaces the parts there.
+    zone: Grid<f64>,
+    /// That skin on the canvas, and what of it is clear of the collar.
+    aperture: Mask,
+    known: Mask,
+}
+
+impl Gap {
+    fn find(
+        layers: &Layers,
+        hole: &Hole,
+        src: &Rgb,
+        covers: &[Cover],
+        hosts: &[usize],
+    ) -> Option<Self> {
+        let (neck, shirt) = (layers.position("neck")?, layers.position("topwear")?);
+        let [nx, ny, nw, nh] = layers.parts[neck].place;
+        let (hx, hy) = hole.centre;
+        if layers.parts[shirt].opacity != 1.0
+            || neck >= shirt
+            || !hosts.contains(&neck)
+            || !hosts.contains(&shirt)
+            || !(nx < hx && hx < nx + nw && ny + 0.85 * nh < hy && hy < ny + 1.8 * nh)
+        {
+            return None;
+        }
+        let edge = |v: f64, size: usize| (v.ceil().max(0.0) as usize).min(size);
+        let window = Window {
+            y0: (ny + 0.45 * nh).max(0.0) as usize,
+            y1: edge(ny + 1.9 * nh, src.h()),
+            x0: nx.max(0.0) as usize,
+            x1: edge(nx + nw, src.w()),
+        };
+        let mut hole_mask = layers.blank_mask();
+        hole_mask.paste(hole.window.y0, hole.window.x0, &hole.mask);
+        let hole_mask = hole_mask.crop(window);
+        let drawing = src.crop(window);
+        let cloth = covers[shirt].crop(window).map(|&alpha| alpha >= 0.5);
+        let neck_alpha = covers[neck].crop(window);
+        let labels = label(&cloth.not(), false);
+        let shared = labels.counts(&hole_mask);
+        if shared.iter().all(|&count| count == 0) {
+            return None;
+        }
+        let opening = labels.mask(1 + argmax(&shared));
+        let throat = Throat::find(&cloth, &opening, &neck_alpha, nh)?;
+        let inside_hole = opening.and(&hole_mask).count() as f64;
+        let holed = median_rgb(&drawing.select(&hole_mask));
+        if inside_hole < 0.8 * hole.mask.count() as f64
+            || !throat.drawn_as_skin(&cloth, &drawing, &painted(layers, shirt, window), holed)
+        {
+            return None;
+        }
+
+        let radius = (0.08 * nw).round_ties_even().max(2.0);
+        let skin = throat.trace_collar(&drawing, &opening, radius);
+        let away = distance(&skin.not());
+        let zone = Grid::from_fn(cloth.h(), cloth.w(), |y, x| {
+            let below = ((y as f64 - throat.anchor as f64) / radius).clamp(0.0, 1.0);
+            (1.0 - away[(y, x)] / radius).clamp(0.0, 1.0) * below
+        });
+        let blocked = covers[shirt + 1..].iter().any(|cover| {
+            let alpha = cover.crop(window);
+            let covered = |(y, x, &zone): (usize, usize, &f64)| zone > 0.0 && alpha[(y, x)] > 0.1;
+            zone.cells().any(covered)
+        });
+        let mut aperture = layers.blank_mask();
+        aperture.paste(window.y0, window.x0, &skin);
+        let margin = (0.015 * nw).round_ties_even().max(1.0) as usize;
+        let known = erode(&aperture, &disk(margin), 1);
+        (!blocked && known.any()).then_some(Self {
+            neck,
+            shirt,
+            window,
+            radius,
+            cloth,
+            neck_alpha,
+            skin,
+            away,
+            zone,
+            aperture,
+            known,
+        })
     }
 
-    let (h, w) = cloth.shape();
-    let radius = (0.08 * nw).round_ties_even().max(2.0);
-    let skin = throat.trace_collar(&drawing, &opening, radius);
-    let near = distance(&skin.not());
-    let zone = Grid::from_fn(h, w, |y, x| {
-        let below = ((y as f64 - throat.anchor as f64) / radius).clamp(0.0, 1.0);
-        (1.0 - near[(y, x)] / radius).clamp(0.0, 1.0) * below
-    });
-    let blocked = covers[shirt_index + 1..].iter().any(|cover| {
-        let alpha = cover.crop(window);
-        let covered = |(y, x, &zone): (usize, usize, &f64)| zone > 0.0 && alpha[(y, x)] > 0.1;
-        zone.cells().any(covered)
-    });
-    let mut aperture = layers.blank_mask();
-    aperture.paste(window.y0, window.x0, &skin);
-    let margin = (0.015 * nw).round_ties_even().max(1.0) as usize;
-    let known = erode(&aperture, &disk(margin), 1);
-    if blocked || !known.any() {
-        return false;
-    }
-    let on_canvas = |tile: &Gray| {
-        let mut out = Gray::new(src.h(), src.w(), 0.0);
-        out.paste(window.y0, window.x0, tile);
-        out
-    };
-    let inside = distance(&skin_alpha.map(|&alpha| alpha >= 0.95));
-    let faded = zone.zip(&inside, |zone, inside| {
-        (zone * (2.0 - inside / (radius / 2.0).max(1.0)).clamp(0.0, 1.0)) as f32
-    });
-    let neck = &mut layers.parts[neck_index];
-    let faded = neck.sample_canvas(&on_canvas(&faded));
-    neck.image.zip_apply(&faded, |pixel, &faded| {
-        pixel[3] = (f32::from(pixel[3]) * (1.0 - faded)).round_ties_even() as u8;
-    });
-    let backed = Grid::from_fn(h, w, |y, x| {
-        let at = (y, x);
-        if skin[at] || cloth[at] || zone[at] > 0.0 {
-            (radius + 1.0 - near[at]).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        }
-    });
-    let canvas = Window {
-        y0: 0,
-        y1: src.h(),
-        x0: 0,
-        x1: src.w(),
-    };
-    let neck = &mut layers.parts[neck_index];
-    apply(neck, canvas, &on_canvas(&backed), src, &known);
-    let shirt = &layers.parts[shirt_index];
-    let blend = shirt.sample_canvas(&on_canvas(&zone.map(|&zone| zone as f32)));
-    let bare = shirt.sample_canvas(&feather(&aperture));
-    let drawn = shirt.sample_canvas_rgb(src);
-    let image = &mut layers.parts[shirt_index].image;
-    for y in 0..image.h() {
-        for x in 0..image.w() {
-            let (pixel, blend) = (&mut image[(y, x)], blend[(y, x)]);
+    /// Paints the skin on the neck, and takes the shirt back to its collar.
+    fn close(&self, layers: &mut Layers, src: &Rgb) {
+        let (radius, zone) = (self.radius, &self.zone);
+        let on_canvas = |tile: &Gray| {
+            let mut out = Gray::new(src.h(), src.w(), 0.0);
+            out.paste(self.window.y0, self.window.x0, tile);
+            out
+        };
+        let inside = distance(&self.neck_alpha.map(|&alpha| alpha >= 0.95));
+        let faded = zone.zip(&inside, |zone, inside| {
+            (zone * (2.0 - inside / (radius / 2.0).max(1.0)).clamp(0.0, 1.0)) as f32
+        });
+        let neck = &mut layers.parts[self.neck];
+        let faded = neck.sample_canvas(&on_canvas(&faded));
+        neck.image.zip_apply(&faded, |pixel, &faded| {
+            pixel[3] = (f32::from(pixel[3]) * (1.0 - faded)).round_ties_even() as u8;
+        });
+        let backed = Grid::from_fn(zone.h(), zone.w(), |y, x| {
+            let at = (y, x);
+            if self.skin[at] || self.cloth[at] || zone[at] > 0.0 {
+                (radius + 1.0 - self.away[at]).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            }
+        });
+        let canvas = Window {
+            y0: 0,
+            y1: src.h(),
+            x0: 0,
+            x1: src.w(),
+        };
+        apply(neck, canvas, &on_canvas(&backed), src, &self.known);
+
+        let shirt = &mut layers.parts[self.shirt];
+        let blend = shirt.sample_canvas(&on_canvas(&zone.map(|&zone| zone as f32)));
+        let bare = shirt.sample_canvas(&feather(&self.aperture));
+        let drawn = shirt.sample_canvas_rgb(src);
+        for (y, x, pixel) in shirt.image.cells_mut() {
+            let blend = blend[(y, x)];
             let [r, g, b] = drawn[(y, x)];
             let target = [r, g, b, 255.0 * (1.0 - bare[(y, x)])];
             for (value, target) in pixel.iter_mut().zip(target) {
@@ -316,7 +336,12 @@ fn open_throat(
             }
         }
     }
-    true
+}
+
+/// The colours of a part in a window of the canvas.
+fn painted(layers: &Layers, part: usize, window: Window) -> Rgb {
+    let paint = layers.canvas_rgb(&layers.parts[part]).crop(window);
+    paint.map(|pixel| pixel.map(|v| v * 255.0))
 }
 
 struct Throat {

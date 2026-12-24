@@ -97,98 +97,151 @@ fn median_profile(profiles: &[Profile]) -> Profile {
         .collect()
 }
 
-pub fn bridge_join_ink(neck: &Part, chest: &Part, drawing: Option<&Rgb>) -> Option<Rgba8> {
-    let [nx, ny, nw, nh] = neck.place;
-    let [_, _, cw, ch] = chest.place;
-    let (h, w) = chest.image.shape();
-    let (step, ystep) = (cw / w as f64, ch / h as f64);
-    let before = (0.025 * nh / ystep).ceil().max(2.0) as usize;
-    let after = ((0.08 * nh / ystep).ceil().max(4.0) as usize).min(h);
-    let rows = before + after;
-    let (neck_h, neck_w) = (neck.image.h() as f64, neck.image.w() as f64);
-    let backing = premultiplied(&neck.image);
-    let front = premultiplied(&chest.image.crop_rows(0..after));
-    let mut core = Mask::new(rows, w, false);
-    let rgb = Grid::from_fn(rows, w, |row, x| {
-        let y = row as f64 - before as f64;
-        let wy = chest.place[1] + (y + 0.5) * ystep;
-        let sx = (chest.texel_x(x) - nx) / nw * neck_w - 0.5;
-        let sy = (wy - ny) / nh * neck_h - 0.5;
-        let under = at_rgb(&backing, sy, sx, Edge::Constant);
-        let over = if row < before {
-            [0.0; 4]
-        } else {
-            front[(row - before, x)]
-        };
-        let mixed = divided(std::array::from_fn(|c| {
-            over[c] + under[c] * (1.0 - over[3])
-        }));
-        core[(row, x)] = mixed[3] >= 0.5;
-        [mixed[0], mixed[1], mixed[2]]
-    });
-    if core.any_row().contains(&false) {
-        return None;
+/// The rows around the upper edge of a chest, with the neck beneath it, in the
+/// chest's texels.
+struct Join {
+    /// Rows above that edge, and how many from the end on are clear of it.
+    before: usize,
+    clear: usize,
+    /// The size of a texel across and down.
+    step: f64,
+    ystep: f64,
+    channels: [Vec<Vec<f64>>; 3],
+    core: Mask,
+    inside: Grid<f64>,
+    /// Where outlines are read, inward from the edge.
+    distances: Vec<f64>,
+}
+
+/// One side of a [`Join`], which `direction` leads inward from.
+struct Side {
+    direction: f64,
+    edge: Vec<f64>,
+    normal: Vec<f64>,
+}
+
+impl Join {
+    fn read(neck: &Part, chest: &Part) -> Option<Self> {
+        let [nx, ny, nw, nh] = neck.place;
+        let [_, _, cw, ch] = chest.place;
+        let (h, w) = chest.image.shape();
+        let (step, ystep) = (cw / w as f64, ch / h as f64);
+        let before = (0.025 * nh / ystep).ceil().max(2.0) as usize;
+        let after = ((0.08 * nh / ystep).ceil().max(4.0) as usize).min(h);
+        let rows = before + after;
+        let (neck_h, neck_w) = (neck.image.h() as f64, neck.image.w() as f64);
+        let backing = premultiplied(&neck.image);
+        let front = premultiplied(&chest.image.crop_rows(0..after));
+        let mixed = Grid::from_fn(rows, w, |row, x| {
+            let y = row as f64 - before as f64;
+            let wy = chest.place[1] + (y + 0.5) * ystep;
+            let sx = (chest.texel_x(x) - nx) / nw * neck_w - 0.5;
+            let sy = (wy - ny) / nh * neck_h - 0.5;
+            let under = at_rgb(&backing, sy, sx, Edge::Constant);
+            let over = if row < before {
+                [0.0; 4]
+            } else {
+                front[(row - before, x)]
+            };
+            divided(std::array::from_fn(|c| {
+                over[c] + under[c] * (1.0 - over[3])
+            }))
+        });
+        let core = mixed.map(|pixel| pixel[3] >= 0.5);
+        if core.any_row().contains(&false) {
+            return None;
+        }
+        Some(Self {
+            before,
+            clear: (after / 5).max(2),
+            step,
+            ystep,
+            channels: [0, 1, 2].map(|c| {
+                (0..rows)
+                    .map(|row| mixed.row(row).iter().map(|pixel| pixel[c]).collect())
+                    .collect()
+            }),
+            inside: distance_scaled(&core, (ystep, step)),
+            core,
+            distances: linspace(-0.01 * nw, 0.035 * nw, 64),
+        })
     }
-    let inside = distance_scaled(&core, (ystep, step));
-    let mut revised = chest.image.clone();
-    let distances = linspace(-0.01 * nw, 0.035 * nw, 64);
-    let columns: Vec<f64> = (0..w).map(|x| x as f64).collect();
-    let channels: [Vec<Vec<f64>>; 3] = [0, 1, 2].map(|c| {
-        (0..rows)
-            .map(|row| rgb.row(row).iter().map(|pixel| pixel[c]).collect())
-            .collect()
-    });
-    for direction in [1.0, -1.0] {
-        let edge: Vec<f64> = (0..rows)
-            .map(|row| outermost(core.row(row), direction > 0.0) as f64)
+
+    fn side(&self, direction: f64) -> Side {
+        let edge: Vec<f64> = (0..self.core.h())
+            .map(|row| outermost(self.core.row(row), direction > 0.0) as f64)
             .collect();
         let edge = gaussian_1d(&edge, 0.6, Edge::Reflect);
-        let slope = gradient(&edge.iter().map(|x| x * step).collect::<Vec<_>>(), ystep);
-        let normal: Vec<f64> = slope.iter().map(|s| (1.0 + s * s).sqrt()).collect();
+        let slope = gradient(
+            &edge.iter().map(|x| x * self.step).collect::<Vec<_>>(),
+            self.ystep,
+        );
+        Side {
+            direction,
+            edge,
+            normal: slope.iter().map(|s| (1.0 + s * s).sqrt()).collect(),
+        }
+    }
+
+    /// The colours across the outline of a side, above the join and below it, if
+    /// a line is drawn along both.
+    fn lines(&self, side: &Side) -> Option<[Profile; 2]> {
+        let (rows, w) = self.core.shape();
+        let columns: Vec<f64> = (0..w).map(|x| x as f64).collect();
         let profiles: Vec<Profile> = (0..rows)
             .map(|row| {
                 let at = |d: &f64| {
-                    let x = edge[row] + direction * d * normal[row] / step;
-                    [0, 1, 2].map(|c: usize| interp(x, &columns, &channels[c][row]))
+                    let x = side.edge[row] + side.direction * d * side.normal[row] / self.step;
+                    [0, 1, 2].map(|c: usize| interp(x, &columns, &self.channels[c][row]))
                 };
-                distances.iter().map(at).collect()
+                self.distances.iter().map(at).collect()
             })
             .collect();
-        let lower = (after / 5).max(2);
-        let above = median_profile(&profiles[..(before / 2).max(2)]);
-        let below = median_profile(&profiles[rows - lower..]);
         let inked = |profile: &Profile| {
             let skin = mean(profile[profile.len() - 1]);
             let darkest = profile
                 .iter()
-                .zip(&distances)
+                .zip(&self.distances)
                 .filter(|(_, d)| **d >= 0.0)
                 .map(|(&colour, _)| mean(colour))
                 .fold(f64::INFINITY, f64::min);
             skin >= 0.2 && darkest <= 0.65 * skin
         };
-        if !inked(&above) || !inked(&below) {
-            continue;
-        }
-        for i in before..rows - lower {
-            let row = i - before;
+        let above = median_profile(&profiles[..(self.before / 2).max(2)]);
+        let below = median_profile(&profiles[rows - self.clear..]);
+        (inked(&above) && inked(&below)).then_some([above, below])
+    }
+
+    /// Carries the line of a side on across the chest's upper edge.
+    fn carry(
+        &self,
+        side: &Side,
+        [above, below]: &[Profile; 2],
+        drawing: Option<&Rgb>,
+        chest: &mut Rgba8,
+    ) {
+        let (rows, w) = self.core.shape();
+        let last = self.distances.len() - 1;
+        let (outer, inner) = (self.distances[0], self.distances[last]);
+        for i in self.before..rows - self.clear {
+            let row = i - self.before;
             let t = i as f64 / (rows - 1) as f64;
             let reference: [Vec<f64>; 3] = [0, 1, 2].map(|c: usize| {
-                let pairs = above.iter().zip(&below);
+                let pairs = above.iter().zip(below);
                 pairs.map(|(a, b)| a[c] * (1.0 - t) + b[c] * t).collect()
             });
-            let skin = [0, 1, 2].map(|c: usize| reference[c][distances.len() - 1]);
+            let skin = [0, 1, 2].map(|c: usize| reference[c][last]);
             for x in 0..w {
-                let away = (x as f64 - edge[i]) * direction * step / normal[i];
-                let pixel = &mut revised[(row, x)];
-                if away < distances[0]
-                    || away >= distances[distances.len() - 1]
-                    || inside[(i, x)] > distances[distances.len() - 1] + step
+                let away = (x as f64 - side.edge[i]) * side.direction * self.step / side.normal[i];
+                let pixel = &mut chest[(row, x)];
+                if away < outer
+                    || away >= inner
+                    || self.inside[(i, x)] > inner + self.step
                     || pixel[3] == 0
                 {
                     continue;
                 }
-                let target = [0, 1, 2].map(|c: usize| interp(away, &distances, &reference[c]));
+                let target = [0, 1, 2].map(|c: usize| interp(away, &self.distances, &reference[c]));
                 let weight = ((0.8 - mean(target) / mean(skin)) / 0.3).clamp(0.0, 1.0);
                 if weight <= 0.0 {
                     continue;
@@ -204,7 +257,18 @@ pub fn bridge_join_ink(neck: &Part, chest: &Part, drawing: Option<&Rgb>) -> Opti
             }
         }
     }
-    Some(revised)
+}
+
+/// The chest with the neck's outlines drawn on across its upper edge.
+pub fn bridge_join_ink(neck: &Part, chest: &Part, drawing: Option<&Rgb>) -> Option<Rgba8> {
+    let join = Join::read(neck, chest)?;
+    let mut image = chest.image.clone();
+    for side in [1.0, -1.0].map(|direction| join.side(direction)) {
+        if let Some(lines) = join.lines(&side) {
+            join.carry(&side, &lines, drawing, &mut image);
+        }
+    }
+    Some(image)
 }
 
 pub fn clean_join(neck: &Part, chest: &Part) -> Option<(Rgba8, Rgba8)> {

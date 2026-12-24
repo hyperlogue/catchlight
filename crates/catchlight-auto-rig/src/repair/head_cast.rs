@@ -15,51 +15,61 @@ fn mean(light: Light) -> f64 {
     light.iter().sum::<f64>() / 3.0
 }
 
-/// The shadow the head throws on the neck: the jaw's outline moved down the
-/// neck, with one run of tones from the jaw to its edge. Nothing here belongs
-/// to the neck, so it can follow the head whole.
-pub(super) struct HeadCast {
-    jaw: Vec<f64>,
-    reach: Vec<f64>,
-    tone: Vec<Light>,
-    /// How far each column carries a dark mark on below the shadow.
-    marked: Vec<f64>,
+/// The light drawn on a neck below the jaw, as a share of the lit skin's.
+struct Drawn<'a> {
+    light: &'a Grid<Light>,
+    seen: &'a Mask,
+    jaw: &'a [i64],
+    left: usize,
+    /// How far below the jaw the shadow ends.
+    edge: usize,
 }
 
-impl HeadCast {
-    /// Fits the shadow to `light`, the drawn share of the lit skin's colour
-    /// on the neck, which spans the columns from `left` on.
-    pub(super) fn fit(
-        light: &Grid<Light>,
-        seen: &Mask,
-        jaw: &[i64],
-        left: usize,
-        edge: usize,
-    ) -> Option<Self> {
-        let (h, w) = light.shape();
-        let at = |x: usize, depth: usize| {
-            let y = usize::try_from(jaw[left + x] + depth as i64).ok()?;
-            (y < h && seen[(y, x)]).then(|| light[(y, x)])
-        };
-        let deepest = 2 * edge + 4;
-        let dark = (1..=edge)
-            .filter_map(|depth| {
-                let row: Vec<f64> = (0..w).filter_map(|x| at(x, depth)).map(mean).collect();
-                (row.len() >= (w / 5).max(3)).then(|| median(&row))
-            })
-            .fold(f64::NAN, f64::min);
-        if dark.is_nan() || dark > 0.97 {
-            return None;
-        }
-        let lit = 1.0 - 0.35 * (1.0 - dark);
-        let run = (edge / 4).max(2);
+impl Drawn<'_> {
+    const fn width(&self) -> usize {
+        self.light.w()
+    }
+
+    const fn deepest(&self) -> usize {
+        2 * self.edge + 4
+    }
+
+    /// Rows over which light counts as steady.
+    fn run(&self) -> usize {
+        (self.edge / 4).max(2)
+    }
+
+    fn sigma(&self) -> f64 {
+        (0.015 * self.width() as f64).max(0.75)
+    }
+
+    fn at(&self, x: usize, depth: usize) -> Option<Light> {
+        let y = usize::try_from(self.jaw[self.left + x] + depth as i64).ok()?;
+        (y < self.light.h() && self.seen[(y, x)]).then(|| self.light[(y, x)])
+    }
+
+    /// The light in the darkest row.
+    fn darkest(&self) -> Option<f64> {
+        let w = self.width();
+        let rows = (1..=self.edge).filter_map(|depth| {
+            let row = (0..w).filter_map(|x| self.at(x, depth)).map(mean);
+            let row: Vec<f64> = row.collect();
+            (row.len() >= (w / 5).max(3)).then(|| median(&row))
+        });
+        rows.reduce(f64::min)
+    }
+
+    /// How deep the shadow reaches in each column of the sheet, and where its
+    /// own edge says so.
+    fn reach(&self, lit: f64) -> (Vec<f64>, Vec<bool>) {
+        let (w, edge) = (self.width(), self.edge as f64);
         // The last return to light, so a highlight inside the shadow does not
         // cut its tip off. A tendon that runs on down never returns.
         let crossing = |x: usize| {
-            (2..deepest).rev().find(|&depth| {
-                let light = |depth| at(x, depth).map(mean);
+            (2..self.deepest()).rev().find(|&depth| {
+                let light = |depth| self.at(x, depth).map(mean);
                 light(depth - 1).is_some_and(|v| v <= lit)
-                    && (0..run).all(|d| light(depth + d).is_some_and(|v| v > lit))
+                    && (0..self.run()).all(|d| light(depth + d).is_some_and(|v| v > lit))
             })
         };
         let half = 0.5 * w as f64;
@@ -67,13 +77,8 @@ impl HeadCast {
         let points: Vec<(usize, f64)> = (0..w)
             .filter_map(|x| Some((x, crossing(x)? as f64)))
             .collect();
-        let curve = Curve::fit(
-            &points
-                .iter()
-                .map(|&(x, d)| (side(x), d))
-                .collect::<Vec<_>>(),
-            edge as f64,
-        );
+        let sides: Vec<_> = points.iter().map(|&(x, depth)| (side(x), depth)).collect();
+        let curve = Curve::fit(&sides, edge);
         let mut traced = vec![0.0; w];
         let (mut columns, mut offsets) = (Vec::new(), Vec::new());
         for &(x, depth) in &points {
@@ -84,30 +89,35 @@ impl HeadCast {
                 offsets.push(offset);
             }
         }
-        let sigma = (0.015 * w as f64).max(0.75);
-        let traced = gaussian_1d(&traced, sigma, Edge::Nearest);
+        let traced = gaussian_1d(&traced, self.sigma(), Edge::Nearest);
         let offsets: Vec<f64> = if columns.is_empty() {
             vec![0.0; w]
         } else {
             let line: Vec<f64> = (0..w)
                 .map(|x| interp(x as f64, &columns, &offsets) * traced[x])
                 .collect();
-            gaussian_1d(&median_1d(&line, 5, Edge::Nearest), sigma, Edge::Nearest)
+            let line = median_1d(&line, 5, Edge::Nearest);
+            gaussian_1d(&line, self.sigma(), Edge::Nearest)
         };
-        let reach: Vec<f64> = (0..jaw.len())
-            .map(|column| {
-                let x = column as f64 + 0.5 - left as f64;
-                let drawn = column.checked_sub(left).and_then(|x| offsets.get(x));
-                let depth = curve.at((x - half) / half) + drawn.copied().unwrap_or(0.0);
-                depth.max(0.2 * edge as f64).max(1.0)
-            })
-            .collect();
+        let reach = (0..self.jaw.len()).map(|column| {
+            let x = column as f64 + 0.5 - self.left as f64;
+            let drawn = column.checked_sub(self.left).and_then(|x| offsets.get(x));
+            let depth = curve.at((x - half) / half) + drawn.copied().unwrap_or(0.0);
+            depth.max(0.2 * edge).max(1.0)
+        });
+        let traced = traced.iter().map(|&on| points.is_empty() || on > 0.5);
+        (reach.collect(), traced.collect())
+    }
 
+    /// How far each column carries a dark mark on below a shadow that reaches
+    /// that far.
+    fn marked(&self, reach: &[f64]) -> Vec<f64> {
+        let (w, run) = (self.width(), self.run());
         let marks: Vec<f64> = (0..w)
             .map(|x| {
-                let start = (1.25 * reach[left + x]) as usize + 1;
+                let start = (1.25 * reach[self.left + x]) as usize + 1;
                 let below: Vec<f64> = (start..start + 2 * run)
-                    .filter_map(|depth| at(x, depth))
+                    .filter_map(|depth| self.at(x, depth))
                     .map(mean)
                     .collect();
                 if below.len() < run {
@@ -124,13 +134,17 @@ impl HeadCast {
                 near.iter().copied().fold(0.0, f64::max)
             })
             .collect();
-        let marked = gaussian_1d(&marks, sigma, Edge::Nearest);
+        gaussian_1d(&marks, self.sigma(), Edge::Nearest)
+    }
 
+    /// The run of tones from the jaw to where light has returned, read in the
+    /// `traced` columns. It only gets lighter.
+    fn tone(&self, reach: &[f64], traced: &[bool]) -> Option<Vec<Light>> {
         let mut bins = vec![Vec::new(); CLEAR];
-        for x in (0..w).filter(|&x| points.is_empty() || traced[x] > 0.5) {
-            for depth in 0..deepest {
-                let bin = (depth as f64 / reach[left + x] * STEPS as f64) as usize;
-                if let (Some(light), true) = (at(x, depth), bin < CLEAR) {
+        for x in (0..self.width()).filter(|&x| traced[x]) {
+            for depth in 0..self.deepest() {
+                let bin = (depth as f64 / reach[self.left + x] * STEPS as f64) as usize;
+                if let (Some(light), true) = (self.at(x, depth), bin < CLEAR) {
                     bins[bin].push(light);
                 }
             }
@@ -154,22 +168,54 @@ impl HeadCast {
             }
             line
         });
-        let tone = (0..CLEAR)
-            .map(|bin| {
-                let open = smoothstep((bin as f64 / STEPS as f64 - 1.3) / 0.5);
-                std::array::from_fn(|c| {
-                    let light = lines[c][bin].clamp(0.0, 1.0);
-                    light + (1.0 - light) * open
-                })
+        let tones = (0..CLEAR).map(|bin| {
+            let open = smoothstep((bin as f64 / STEPS as f64 - 1.3) / 0.5);
+            std::array::from_fn(|c| {
+                let light = lines[c][bin].clamp(0.0, 1.0);
+                light + (1.0 - light) * open
             })
-            .collect();
-        let sigma = (0.01 * w as f64).max(0.75);
+        });
+        Some(tones.collect())
+    }
+}
+
+/// The shadow the head throws on the neck: the jaw's outline moved down the
+/// neck, with one run of tones from the jaw to its edge. Nothing here belongs
+/// to the neck, so it can follow the head whole.
+pub(super) struct HeadCast {
+    jaw: Vec<f64>,
+    reach: Vec<f64>,
+    tone: Vec<Light>,
+    /// How far each column carries a dark mark on below the shadow.
+    marked: Vec<f64>,
+}
+
+impl HeadCast {
+    /// Fits the shadow to `light`, the drawn share of the lit skin's colour
+    /// on the neck, which spans the columns from `left` on.
+    pub(super) fn fit(
+        light: &Grid<Light>,
+        seen: &Mask,
+        jaw: &[i64],
+        left: usize,
+        edge: usize,
+    ) -> Option<Self> {
+        let drawn = Drawn {
+            light,
+            seen,
+            jaw,
+            left,
+            edge,
+        };
+        let dark = drawn.darkest().filter(|&dark| dark <= 0.97)?;
+        let (reach, traced) = drawn.reach(1.0 - 0.35 * (1.0 - dark));
         let outline: Vec<f64> = jaw.iter().map(|&y| y as f64).collect();
+        let sigma = (0.01 * light.w() as f64).max(0.75);
         Some(Self {
             jaw: gaussian_1d(&outline, sigma, Edge::Nearest),
+            marked: drawn.marked(&reach),
+            tone: drawn.tone(&reach, &traced)?,
             reach,
-            tone,
-            marked,
         })
     }
 
