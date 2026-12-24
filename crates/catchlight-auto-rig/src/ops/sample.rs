@@ -164,9 +164,7 @@ pub fn zoom_grid<T: Real, const N: usize>(grid: &Grid<[T; N]>, h: usize, w: usiz
 
 #[must_use]
 pub fn shift<T: Real>(grid: &Grid<T>, dy: f64, dx: f64) -> Grid<T> {
-    Grid::from_fn(grid.h(), grid.w(), |y, x| {
-        T::from_f64(at(grid, y as f64 - dy, x as f64 - dx, Edge::Constant))
-    })
+    grid.like(|(y, x)| T::from_f64(at(grid, y as f64 - dy, x as f64 - dx, Edge::Constant)))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -240,7 +238,7 @@ fn features(mask: &Mask, (sy, sx): (f64, f64)) -> Grid<(i32, i32)> {
 }
 
 fn distances(found: &Grid<(i32, i32)>, (sy, sx): (f64, f64)) -> Grid<f64> {
-    Grid::par_from_fn(found.h(), found.w(), |y, x| {
+    found.par_like(|(y, x)| {
         let (fy, fx) = found[(y, x)];
         let dy = (f64::from(fy) - y as f64) * sy;
         let dx = (f64::from(fx) - x as f64) * sx;
@@ -320,8 +318,8 @@ pub fn spread(rgb: &Rgb, weight: &Gray) -> Rgb {
     let mut out: Rgb = Grid::new(shape.0, shape.1, mean);
     for fine in levels.iter().rev().skip(1) {
         let wide = cv::resize_linear(&out, (2 * out.h(), 2 * out.w()));
-        out = Grid::par_from_fn(fine.h(), fine.w(), |y, x| {
-            let ([r, g, b, w], up) = (fine[(y, x)], wide[(y, x)]);
+        out = fine.par_like(|at| {
+            let ([r, g, b, w], up) = (fine[at], wide[at]);
             let share = (4.0 * w).clamp(0.0, 1.0);
             let own = [r, g, b].map(|v| v / w.max(1e-6));
             std::array::from_fn(|c| own[c] * share + up[c] * (1.0 - share))

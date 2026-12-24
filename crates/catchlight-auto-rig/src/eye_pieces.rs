@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use glam::{DVec2, dvec2};
 
-use crate::grid::{Mask, Rgba8, Window};
+use crate::grid::{Rgba8, Window};
 use crate::lashsplit::eyelash_split;
 use crate::layers::{Layers, Part};
 use crate::ops::label::label;
@@ -110,8 +110,7 @@ fn open(layers: &mut Vec<Layer>, side: &str) {
     let paint = layer.image.pad(by, by, by, by, [0; 4]);
     let behind = dilate(&known, &disk(by), 1);
     let fill = nc_fill(&paint.rgb(), &known, 0.5 * by as f64);
-    let image = Rgba8::from_fn(paint.h(), paint.w(), |y, x| {
-        let at = (y, x);
+    let image = paint.like(|at| {
         let [r, g, b] = if known[at] {
             [paint[at][0], paint[at][1], paint[at][2]]
         } else {
@@ -165,15 +164,13 @@ fn rim(layers: &mut Vec<Layer>, side: &str) {
         x1: end.x as usize,
     };
     let patch = face.image.crop(window);
-    let open = Mask::from_fn(patch.h(), patch.w(), |y, x| {
+    let open = patch.like(|(y, x)| {
         let texel = dvec2((x + window.x0) as f64, (y + window.y0) as f64) + 0.5;
         opening.sample(face.to_canvas(texel)) > SOLID
     });
     let reach = RIM * eye.w() * face.texels_per_unit().x;
     let away = distance(&open.not());
-    let plain_skin = Mask::from_fn(patch.h(), patch.w(), |y, x| {
-        away[(y, x)] > reach && patch[(y, x)][3] == 255
-    });
+    let plain_skin = patch.like(|at| away[at] > reach && patch[at][3] == 255);
     if !plain_skin.any() {
         return;
     }

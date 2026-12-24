@@ -6,6 +6,7 @@ use crate::ops::label::{label, runs};
 use crate::ops::math::{Pchip, Polynomial, argmax, interp_or, median};
 use crate::ops::morph::{dilate, dilate_1d, propagate, square};
 use crate::ops::sample::{at, at_rgb};
+use crate::paint::premultiplied;
 
 const FRAME_MAX: f64 = 768.0;
 
@@ -215,10 +216,6 @@ impl Strip {
         self.seen.w() as f64
     }
 
-    fn mask(&self, fits: impl Fn((usize, usize)) -> bool) -> Mask {
-        Mask::from_fn(self.seen.h(), self.seen.w(), |y, x| fits((y, x)))
-    }
-
     /// What is drawn right below the crease.
     fn below(&self) -> Mask {
         let (rows, columns) = self.seen.shape();
@@ -231,7 +228,7 @@ impl Strip {
             })
             .collect();
         let inside = band(columns);
-        self.mask(|(y, x)| {
+        self.seen.like(|(y, x)| {
             inside.contains(&x)
                 && self.seen[(y, x)].w > 0.5
                 && y > bottom[x] + 1
@@ -332,7 +329,7 @@ impl Strand {
     fn mark(&self, strip: &Strip, on: &mut Mask) {
         let width = strip.width();
         let (first, last) = self.rows;
-        let region = strip.mask(|(y, x)| {
+        let region = strip.seen.like(|(y, x)| {
             let (y, x) = (y as f64, x as f64);
             let reach = (self.half.at(y) + 0.007 * width).max(0.012 * width);
             (x - self.middle.at(y)).abs() < reach && y <= last && y >= first - 0.08 * width
@@ -343,13 +340,13 @@ impl Strand {
             let darker = (strip.crease[cell] - white).dot(self.colour.towards) / 3.0_f64.sqrt();
             darker.max(0.5 * (seen.w - strip.alpha[cell]))
         };
-        let allowed = strip.mask(|cell| {
+        let allowed = strip.seen.like(|cell| {
             region[cell]
                 && strip.seen[cell].w > 0.0
                 && residual(cell) > 0.012
                 && self.colour.holds(strip.seen[cell])
         });
-        let seeds = strip.mask(|cell| {
+        let seeds = strip.seen.like(|cell| {
             let clear = cell.0 > strip.radius + 2 && strip.alpha[cell] < 0.05;
             allowed[cell] && residual(cell) > 0.12 && clear
         });
@@ -367,7 +364,7 @@ fn crossings(frame: &Frame, crease_alpha: &Grid<f64>) -> Option<Mask> {
     let curve = centre_line(crease_alpha)?;
     let strip = Strip::read(frame, crease_alpha, &curve);
     let labels = label(&strip.below(), true);
-    let mut crossed = strip.mask(|_| false);
+    let mut crossed = strip.seen.like(|_| false);
     for (index, part) in labels.windows().into_iter().enumerate() {
         let own = |cell: &(usize, usize)| labels.map[*cell] as usize == index + 1;
         if let Some(strand) = Strand::read(&strip, part, own) {
@@ -451,11 +448,8 @@ fn complete(crease: &mut Rgba8, occluded: &Mask, frame: &Frame) {
         let y = row as f64 - radius as f64 + curve.at(x);
         at_rgb(&frame.coords, y, x, Edge::Nearest)
     });
-    let premultiplied = crease.map(|pixel| {
-        let [r, g, b, a] = pixel.map(|v| f64::from(v) / 255.0);
-        [r * a, g * a, b * a, a]
-    });
-    let mut profile = coords.map(|&[y, x]| at_rgb(&premultiplied, y, x, Edge::Constant));
+    let paint = premultiplied(crease);
+    let mut profile = coords.map(|&[y, x]| at_rgb(&paint, y, x, Edge::Constant));
     let occluded = occluded.to_gray();
     let missing = coords.map(|&[y, x]| at(&occluded, y, x, Edge::Constant));
     let expected = median_filter(
@@ -498,7 +492,7 @@ fn complete(crease: &mut Rgba8, occluded: &Mask, frame: &Frame) {
             continue;
         }
         let sampled = at_rgb(&profile, normal, point.x, Edge::Constant);
-        let under = premultiplied.data()[i];
+        let under = paint.data()[i];
         let [r, g, b, a]: [f64; 4] =
             std::array::from_fn(|c| under[c] * (1.0 - amount) + sampled[c] * amount);
         let [r, g, b] = [r, g, b].map(|v| v / a.max(1e-12));

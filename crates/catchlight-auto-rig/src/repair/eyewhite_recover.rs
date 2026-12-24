@@ -91,8 +91,7 @@ fn recovered_eyewhite(layers: &Layers, lash: &Part, iris: &Part) -> Option<Rgba8
     let trusted = clear.zip(&value, |&clear, &value| clear && value >= limit);
     let fill = nc_fill(&rgb, &trusted, 4.0);
     let alpha = gaussian(&opening.to_gray(), 0.7);
-    Some(Rgba8::from_fn(opening.h(), opening.w(), |y, x| {
-        let at = (y, x);
+    Some(opening.like(|at| {
         let [r, g, b] = if trusted[at] { rgb[at] } else { fill[at] };
         [r, g, b, alpha[at] * 255.0].map(|v| v.clamp(0.0, 255.0) as u8)
     }))

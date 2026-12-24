@@ -37,7 +37,7 @@ pub fn onto_lines(
         let around = 2 * reach as usize + 1;
         let most = filter::maximum(&deep, (around, around));
         for (y, x) in own.points() {
-            let at = (window.y0 + y, window.x0 + x);
+            let at = window.at((y, x));
             let deep = deep[(y, x)];
             if held(at) {
                 lead[at] = Some(0.0);
@@ -54,7 +54,7 @@ pub fn onto_lines(
     );
     let mut order: Vec<usize> = (0..from.len()).collect();
     order.sort_by(|&a, &b| far.data()[a].total_cmp(&far.data()[b]));
-    let mut taken = Grid::from_fn(names.h(), names.w(), |y, x| y * names.w() + x);
+    let mut taken = names.like(|(y, x)| y * names.w() + x);
     for at in order {
         if from[at] != NONE {
             taken.data_mut()[at] = taken.data()[from[at]];

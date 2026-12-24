@@ -2,11 +2,14 @@ use std::f64::consts::SQRT_2;
 
 use glam::DVec2;
 
+use crate::facepaint::eye_opening;
 use crate::grid::{Gray, Grid, Mask};
 use crate::layers::{Layers, Order, Part};
 use crate::ops::color::{delta_e, luma, srgb_to_lab};
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{Graph, Polynomial, dijkstra, interp, linspace, median_f32, median_rgb};
+use crate::ops::math::{
+    Graph, Polynomial, dijkstra, interp, linspace, median_f32, median_rgb, range,
+};
 use crate::ops::morph::{cross, dilate, disk, erode, propagate};
 use crate::ops::par;
 use crate::ops::sample::distance;
@@ -76,11 +79,6 @@ pub fn stroke_ownership(alpha: &Gray, upper: &Mask, stroke: &Mask) -> Mask {
     out
 }
 
-fn socket<'a>(layers: &'a Layers, side: &str) -> Option<&'a Part> {
-    let part = |tag| layers.get(&format!("{tag}-{side}"));
-    part("eye-aperture").or_else(|| part("eyewhite"))
-}
-
 fn centre(socket: &Part) -> Option<DVec2> {
     let (mut sum, mut total) = (DVec2::ZERO, 0.0);
     for (row, column, pixel) in socket.image.cells() {
@@ -93,7 +91,7 @@ fn centre(socket: &Part) -> Option<DVec2> {
 
 #[must_use]
 pub fn socket_centre(layers: &Layers, side: &str) -> Option<DVec2> {
-    socket(layers, side).and_then(centre)
+    eye_opening(layers, side).and_then(centre)
 }
 
 #[must_use]
@@ -117,11 +115,7 @@ fn socket_divider(socket: &Part, centre: DVec2, tilt: f64, lash: &Part) -> Grid<
         .filter(|(_, _, pixel)| pixel[3] >= 128)
         .map(|(row, column, _)| turned(socket, row, column))
         .collect();
-    let (low, high) = solid
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), (u, _)| {
-            (low.min(*u), high.max(*u))
-        });
+    let (low, high) = range(solid.iter().map(|(u, _)| *u));
     if solid.len() < 2 || high <= low {
         return Grid::from_fn(h, w, |row, _| lash.texel_y(row) - centre.y);
     }
@@ -166,7 +160,7 @@ fn skin(layers: &Layers) -> Option<[f32; 3]> {
 
 fn split(layers: &mut Layers, side: &str, tilt: f64, skin: Option<[f32; 3]>) {
     let name = format!("eyelash-{side}");
-    let (Some(lash), Some(socket)) = (layers.get(&name), socket(layers, side)) else {
+    let (Some(lash), Some(socket)) = (layers.get(&name), eye_opening(layers, side)) else {
         return;
     };
     let Some(centre) = centre(socket) else {

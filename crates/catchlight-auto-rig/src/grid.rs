@@ -34,6 +34,17 @@ impl Window {
         self.x1 - self.x0
     }
 
+    /// Where a cell of it lies in the grid it is a window of.
+    #[must_use]
+    pub const fn at(&self, (y, x): (usize, usize)) -> (usize, usize) {
+        (self.y0 + y, self.x0 + x)
+    }
+
+    /// What `f` gives for each of its cells, by their place in that grid.
+    pub fn each<T>(&self, mut f: impl FnMut((usize, usize)) -> T) -> Grid<T> {
+        Grid::from_fn(self.h(), self.w(), |y, x| f(self.at((y, x))))
+    }
+
     #[must_use]
     pub fn grown(&self, by: usize, (h, w): (usize, usize)) -> Self {
         Self {
@@ -174,6 +185,17 @@ impl<T> Grid<T> {
             w: self.w,
             data: par::range(self.data.len(), |i| f(&self.data[i])),
         }
+    }
+
+    /// A grid as large as this one, of what `f` gives for the place of each
+    /// cell.
+    pub fn like<U>(&self, mut f: impl FnMut((usize, usize)) -> U) -> Grid<U> {
+        Grid::from_fn(self.h, self.w, |y, x| f((y, x)))
+    }
+
+    /// [`Self::like`] on every core.
+    pub fn par_like<U: Send>(&self, f: impl Fn((usize, usize)) -> U + Send + Sync) -> Grid<U> {
+        Grid::par_from_fn(self.h, self.w, |y, x| f((y, x)))
     }
 
     pub fn map<U>(&self, f: impl FnMut(&T) -> U) -> Grid<U> {

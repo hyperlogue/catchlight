@@ -130,7 +130,7 @@ impl<'a> Piece<'a> {
         // Where the drawing is cut off, the paint under a piece goes on to its end.
         let through = sample::distance(&own.or(&over));
         let outline = Hidden::new(&own, &over, unit, DEPTH + FADE);
-        let within = Grid::par_from_fn(own.h(), own.w(), |y, x| {
+        let within = own.par_like(|(y, x)| {
             let (away, through) = (away[(y, x)], through[(y, x)]);
             let part = THROUGH * (away + through) - away;
             let [depth, sure] = outline
@@ -151,8 +151,8 @@ impl<'a> Piece<'a> {
     }
 
     /// A cell's texel in the layer.
-    const fn texel(&self, (y, x): (usize, usize)) -> (usize, usize) {
-        (y + self.window.y0, x + self.window.x0)
+    const fn texel(&self, cell: (usize, usize)) -> (usize, usize) {
+        self.window.at(cell)
     }
 
     fn solid(&self, cell: (usize, usize)) -> bool {

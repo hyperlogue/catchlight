@@ -135,10 +135,10 @@ fn recover(face: &Part, source: &Rgb8, eyes: [DVec2; 2]) -> Option<(Rgba8, [f64;
         return None;
     }
     let (_, nearest) = sample::nearest(&donors.not());
-    let painted = Rgba8::from_fn(image.h(), image.w(), |row, col| {
-        let old = image[(row, col)];
-        let d = soft[(row, col)] * unit;
-        let fade = smoothstep(((canvas(row, col) - eyes).dot(down) / span + 0.035) / 0.12);
+    let painted = image.like(|at @ (y, x)| {
+        let old = image[at];
+        let d = soft[at] * unit;
+        let fade = smoothstep(((canvas(y, x) - eyes).dot(down) / span + 0.035) / 0.12);
         let line = ((inner - d) / unit + 0.5).clamp(0.0, 1.0);
         let coverage = fade * ((d - outer) / unit + 0.5).clamp(0.0, 1.0);
         if coverage == 0.0 || (line == 0.0 && d >= fringe) {
@@ -146,7 +146,7 @@ fn recover(face: &Part, source: &Rgb8, eyes: [DVec2; 2]) -> Option<(Rgba8, [f64;
         }
         let a = f64::from(old[3]) / 255.0;
         let alpha = a.max(coverage);
-        let skin = image[nearest[(row, col)]];
+        let skin = image[nearest[at]];
         let clean = smoothstep(2.0 * d / fringe - 1.0) * (1.0 - line);
         let keep = a / alpha * (1.0 - fade * (1.0 - clean));
         let mut result = old;

@@ -9,7 +9,7 @@ use crate::paint::nc_fill;
 fn opening(white: &Part, aperture: &Part) -> Mask {
     let alpha = aperture.image.alpha();
     let [x, y, w, h] = aperture.place;
-    Mask::from_fn(white.image.h(), white.image.w(), |row, column| {
+    white.image.like(|(row, column)| {
         let u = (white.texel_y(row) - y) / h * alpha.h() as f64 - 0.5;
         let v = (white.texel_x(column) - x) / w * alpha.w() as f64 - 0.5;
         at_u8(&alpha, u, v, Edge::Constant) > 128

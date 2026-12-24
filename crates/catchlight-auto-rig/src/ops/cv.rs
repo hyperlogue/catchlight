@@ -686,10 +686,7 @@ pub fn bilinear<T: Texel>(image: &Grid<T>, x: f64, y: f64) -> T {
 #[must_use]
 pub fn remap<T: Texel>(image: &Grid<T>, x: &Gray, y: &Gray) -> Grid<T> {
     assert_eq!(x.shape(), y.shape());
-    Grid::par_from_fn(x.h(), x.w(), |row, column| {
-        let at = (row, column);
-        bilinear(image, f64::from(x[at]), f64::from(y[at]))
-    })
+    x.par_like(|at| bilinear(image, f64::from(x[at]), f64::from(y[at])))
 }
 
 fn apply(matrix: &Affine, y: usize, x: usize) -> [f64; 2] {

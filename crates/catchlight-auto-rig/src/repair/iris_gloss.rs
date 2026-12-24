@@ -1,4 +1,4 @@
-use crate::grid::{Mask, Rgb, Rgba8};
+use crate::grid::{Mask, Rgb};
 use crate::layers::{Layers, Order};
 use crate::ops::color::{max_channel, min_channel};
 use crate::ops::label::label;
@@ -70,8 +70,7 @@ pub fn iris_gloss(layers: &mut Layers) {
         let base = polar_fill(&rgb, &inner.and_not(&hole), centre, rx, ry);
 
         let (_, source) = nearest(&keep.not());
-        let gloss = Rgba8::from_fn(rgb.h(), rgb.w(), |y, x| {
-            let at = (y, x);
+        let gloss = rgb.like(|at| {
             let lit = core[source[at]];
             let floor = max_channel(base[at]);
             let share = (max_channel(rgb[at]) - floor) / (max_channel(lit) - floor).max(1.0);
@@ -79,10 +78,8 @@ pub fn iris_gloss(layers: &mut Layers) {
             let [r, g, b] = lit;
             [r, g, b, share * 255.0].map(|v| v.clamp(0.0, 255.0) as u8)
         });
-        iris.image.set_rgb(&Rgb::from_fn(rgb.h(), rgb.w(), |y, x| {
-            let at = (y, x);
-            if hole[at] { base[at] } else { rgb[at] }
-        }));
+        iris.image
+            .set_rgb(&rgb.like(|at| if hole[at] { base[at] } else { rgb[at] }));
         let place = iris.place;
         let gloss_name = format!("eye-gloss-{side}");
         layers.mint(&gloss_name, gloss, place, Order::After(&name), &[]);

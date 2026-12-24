@@ -171,13 +171,7 @@ fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, covers: &[Cover], hosts: &[
     let under =
         dilate(&hole.mask, &disk(UNDER_PX), 1).zip(&front, |&near, &front| near && front > 0.5);
     let weight = feather(&dilate(&hole.mask, &disk(1), 1).or(&under));
-    let colour = Grid::from_fn(src.h(), src.w(), |y, x| {
-        if keep[(y, x)] {
-            src[(y, x)]
-        } else {
-            paint[(y, x)]
-        }
-    });
+    let colour = src.like(|at| if keep[at] { src[at] } else { paint[at] });
     let part = &mut layers.parts[*host];
     apply(part, hole.window, &weight, &colour, &keep.or(mask));
     for above in lowest + 1..rims.len() {
@@ -261,7 +255,7 @@ impl Gap {
         let radius = (0.08 * nw).round_ties_even().max(2.0);
         let skin = throat.trace_collar(&drawing, &opening, radius);
         let away = distance(&skin.not());
-        let zone = Grid::from_fn(cloth.h(), cloth.w(), |y, x| {
+        let zone = cloth.like(|(y, x)| {
             let below = ((y as f64 - throat.anchor as f64) / radius).clamp(0.0, 1.0);
             (1.0 - away[(y, x)] / radius).clamp(0.0, 1.0) * below
         });
@@ -306,8 +300,7 @@ impl Gap {
         neck.image.zip_apply(&faded, |pixel, &faded| {
             pixel[3] = (f32::from(pixel[3]) * (1.0 - faded)).round_ties_even() as u8;
         });
-        let backed = Grid::from_fn(zone.h(), zone.w(), |y, x| {
-            let at = (y, x);
+        let backed = zone.like(|at| {
             if self.skin[at] || self.cloth[at] || zone[at] > 0.0 {
                 (radius + 1.0 - self.away[at]).clamp(0.0, 1.0) as f32
             } else {

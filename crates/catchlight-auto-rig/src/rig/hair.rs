@@ -42,7 +42,7 @@ use self::sway::Hold;
 use self::ties::Ties;
 use self::view::View;
 use super::frame::Anchors;
-use super::layers::{FACE_LINE, HEADBACK, HairPiece, Layer, STRAND, Stack, onto};
+use super::layers::{FACE_LINE, HEADBACK, HairPiece, Layer, STRAND, Stack, onto, premultiplied};
 use super::parts::PartMesh;
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::{Blend, Place};
@@ -628,14 +628,10 @@ fn paint_on(layer: &mut Layer, from: Place, image: &Rgba8) {
     let Some((window, place)) = layer.window(from) else {
         return;
     };
-    let paint = image.par_map(|pixel| {
-        let [r, g, b, a] = pixel.map(|v| f32::from(v) / 255.0);
-        [r * a, g * a, b * a, a]
-    });
-    let paint = onto(&paint, from, place, (window.h(), window.w()));
+    let paint = onto(&premultiplied(image), from, place, (window.h(), window.w()));
     for (y, x, &[r, g, b, a]) in paint.cells() {
         if a > 0.0 {
-            let pixel = &mut layer.image[(window.y0 + y, window.x0 + x)];
+            let pixel = &mut layer.image[window.at((y, x))];
             for (own, new) in pixel.iter_mut().zip([r, g, b]) {
                 *own = (f32::from(*own) * (1.0 - a) + 255.0 * new + 0.5) as u8;
             }

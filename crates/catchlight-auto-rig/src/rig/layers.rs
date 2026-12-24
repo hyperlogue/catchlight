@@ -718,7 +718,7 @@ fn outside_face(face: &Layer, bounds: &Rect) -> Layer {
 
 #[must_use]
 pub fn premultiplied(image: &Rgba8) -> Grid<[f32; 4]> {
-    image.map(|pixel| {
+    image.par_map(|pixel| {
         let [r, g, b, a] = pixel.map(|v| f32::from(v) / 255.0);
         [r * a, g * a, b * a, a]
     })

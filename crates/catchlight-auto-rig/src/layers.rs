@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Rgba8, Window};
+use crate::grid::{Gray, Mask, Rgb, Rgb8, Rgba8, Window};
 use crate::ops::color::{linear, srgb};
 use crate::ops::filter::Edge;
 use crate::ops::{pil, sample};
@@ -93,7 +93,7 @@ impl Part {
 
     #[must_use]
     pub fn sample_canvas(&self, field: &Gray) -> Gray {
-        Grid::from_fn(self.image.h(), self.image.w(), |row, column| {
+        self.image.like(|(row, column)| {
             sample::at(
                 field,
                 self.texel_y(row) - 0.5,
@@ -105,7 +105,7 @@ impl Part {
 
     #[must_use]
     pub fn sample_canvas_rgb(&self, field: &Rgb) -> Rgb {
-        Grid::from_fn(self.image.h(), self.image.w(), |row, column| {
+        self.image.like(|(row, column)| {
             sample::at_rgb(
                 field,
                 self.texel_y(row) - 0.5,
@@ -120,7 +120,7 @@ impl Part {
     pub(crate) fn sample_grid(&self, place: Place, field: &Gray, edge: Edge) -> Gray {
         let [x, y, w, h] = place;
         let (rows, columns) = (field.h() as f64, field.w() as f64);
-        Grid::from_fn(self.image.h(), self.image.w(), |row, column| {
+        self.image.like(|(row, column)| {
             let u = (self.texel_y(row) - y) / h * rows - 0.5;
             let v = (self.texel_x(column) - x) / w * columns - 0.5;
             sample::at(field, u, v, edge) as f32
@@ -131,7 +131,7 @@ impl Part {
     pub(crate) fn sample_grid_rgb(&self, place: Place, field: &Rgb, edge: Edge) -> Rgb {
         let [x, y, w, h] = place;
         let (rows, columns) = (field.h() as f64, field.w() as f64);
-        Grid::from_fn(self.image.h(), self.image.w(), |row, column| {
+        self.image.like(|(row, column)| {
             let u = (self.texel_y(row) - y) / h * rows - 0.5;
             let v = (self.texel_x(column) - x) / w * columns - 0.5;
             sample::at_rgb(field, u, v, edge).map(|c| c as f32)
@@ -455,6 +455,7 @@ fn canvas_index(origin: i64, offset: usize, size: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grid::Grid;
 
     #[test]
     fn a_missing_source_is_composed_from_its_parts_and_cropped() {

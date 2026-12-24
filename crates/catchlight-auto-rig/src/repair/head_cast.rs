@@ -2,7 +2,7 @@ use glam::{DMat3, DVec3};
 
 use crate::grid::{Grid, Mask};
 use crate::ops::filter::{Edge, gaussian_1d, median_1d};
-use crate::ops::math::{interp, median, smoothstep};
+use crate::ops::math::{interp, median, range, smoothstep};
 
 /// Steps of the tone profile from the jaw to the shadow's edge, and the depth
 /// in those steps where its light has fully returned.
@@ -302,13 +302,9 @@ impl Curve {
             }
             terms = normal.inverse() * sums;
         }
-        let kept = points
-            .iter()
-            .zip(&weights)
-            .filter(|(_, weight)| **weight > 0.0);
-        let seen = kept.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), (p, _)| {
-            (low.min(p.0), high.max(p.0))
-        });
+        let kept = points.iter().zip(&weights);
+        let kept = kept.filter(|(_, weight)| **weight > 0.0);
+        let seen = range(kept.map(|(point, _)| point.0));
         if terms.is_finite() && seen.0 < seen.1 {
             Self { terms, seen }
         } else {

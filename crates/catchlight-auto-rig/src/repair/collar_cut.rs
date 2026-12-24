@@ -149,10 +149,7 @@ fn stranded(rest: &Mask, cut: &Mask, small: f64, neck: &Mask) -> Mask {
     });
     let near_solid = dilate(&solid, &disk(COLLAR_SLIVER + 1), 1);
     let near_cut = dilate(cut, &disk(COLLAR_SLIVER + 1), 1);
-    let scraps = Grid::from_fn(rest.h(), rest.w(), |y, x| {
-        let at = (y, x);
-        rest[at] && (!near_solid[at] || !solid[at] && near_cut[at])
-    });
+    let scraps = rest.like(|at| rest[at] && (!near_solid[at] || !solid[at] && near_cut[at]));
     let seed = scraps.and(&dilate(cut, &disk(COLLAR_SLACK), 1));
     touching(&scraps, &seed)
 }

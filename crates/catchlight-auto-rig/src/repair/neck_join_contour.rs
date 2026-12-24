@@ -4,6 +4,7 @@ use crate::ops::color::srgb_to_lab;
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{gradient, interp, linspace, median, median_rgb, smoothstep};
 use crate::ops::sample::{at_rgb, distance_scaled};
+use crate::paint::premultiplied;
 
 fn skin_tone(part: &Part, xs: [f64; 2], ys: [f64; 2]) -> Option<[f32; 3]> {
     let [px, py, pw, ph] = part.place;
@@ -60,13 +61,6 @@ pub fn neck_join_contour(layers: &mut Layers) {
     if let Some(image) = bridge_join_ink(neck, chest, drawing.as_ref()) {
         layers.parts[chest_index].image = image;
     }
-}
-
-fn premultiplied(image: &Rgba8) -> Grid<[f64; 4]> {
-    image.map(|pixel| {
-        let [r, g, b, a] = pixel.map(|v| f64::from(v) / 255.0);
-        [r * a, g * a, b * a, a]
-    })
 }
 
 fn divided([r, g, b, a]: [f64; 4]) -> [f64; 4] {

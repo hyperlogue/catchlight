@@ -2,7 +2,7 @@ pub mod contact;
 
 use std::f64::consts::TAU;
 
-use crate::grid::{Grid, Mask, Rgb, Rgb8};
+use crate::grid::{Grid, Mask, Rgb, Rgb8, Rgba8};
 use crate::ops::filter::{Edge, blur, blur_rgb};
 use crate::ops::math::{interp_periodic, median_rgb};
 use crate::ops::sample;
@@ -104,7 +104,7 @@ pub fn polar_fill(rgb: &Rgb, valid: &Mask, (cx, cy): (f64, f64), rx: f64, ry: f6
         row[0] = row[POLAR_THETA];
         row[POLAR_THETA + 1] = row[1];
     }
-    Grid::from_fn(rgb.h(), rgb.w(), |y, x| {
+    rgb.like(|(y, x)| {
         if valid[(y, x)] {
             return rgb[(y, x)];
         }
@@ -113,6 +113,15 @@ pub fn polar_fill(rgb: &Rgb, valid: &Mask, (cx, cy): (f64, f64), rx: f64, ry: f6
         let rho = (dx * dx + dy * dy).sqrt() * POLAR_RHO as f64 - 0.5;
         let theta = dy.atan2(dx).rem_euclid(TAU) / TAU * POLAR_THETA as f64 + 1.0;
         sample::at_rgb(&wrapped, rho, theta, Edge::Nearest).map(|v| v as f32)
+    })
+}
+
+/// Colours times their alpha.
+#[must_use]
+pub fn premultiplied(image: &Rgba8) -> Grid<[f64; 4]> {
+    image.map(|pixel| {
+        let [r, g, b, a] = pixel.map(|v| f64::from(v) / 255.0);
+        [r * a, g * a, b * a, a]
     })
 }
 

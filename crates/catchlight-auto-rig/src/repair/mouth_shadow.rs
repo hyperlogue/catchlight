@@ -3,16 +3,10 @@ use crate::layers::{Layers, Order, Place};
 use crate::ops::color::{delta_e, srgb_to_lab_grid};
 use crate::ops::filter::gaussian;
 use crate::ops::label::{label, largest};
-use crate::ops::math::{median_f32, median_rgb};
+use crate::ops::math::{median_f32, median_rgb, range};
 use crate::ops::morph::{cross, dilate, fill_holes};
 use crate::ops::sample::distance;
 use crate::paint::{corner_line, nc_fill};
-
-fn range(values: impl Iterator<Item = f64>) -> (f64, f64) {
-    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-        (lo.min(v), hi.max(v))
-    })
-}
 
 pub fn mouth_shadow(layers: &mut Layers) {
     if layers.has("mouth-under-shadow") {
@@ -44,8 +38,8 @@ fn split_mark(image: &Rgba8, ring: &Rgba8) -> Option<(Rgba8, Rgba8)> {
     let turn = slope.hypot(1.0);
     let normal = Grid::from_fn(h, w, |y, x| (y as f64 - line[x]) / turn);
     let along = Grid::from_fn(h, w, |y, x| (x as f64 + slope * y as f64) / turn);
-    let (left, right) = range(along.select(&aperture).into_iter());
-    let (top, floor) = range(normal.select(&aperture).into_iter());
+    let (left, right) = range(along.select(&aperture));
+    let (top, floor) = range(normal.select(&aperture));
     let (width, height) = (right - left, floor - top);
     let middle = f64::midpoint(left, right);
     if width.min(height) < 4.0 {

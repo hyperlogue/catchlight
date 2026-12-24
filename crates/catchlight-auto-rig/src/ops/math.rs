@@ -100,6 +100,13 @@ pub fn gradient(values: &[f64], step: f64) -> Vec<f64> {
         .collect()
 }
 
+/// The least and the greatest of the values.
+pub fn range(values: impl IntoIterator<Item = f64>) -> (f64, f64) {
+    let ends = (f64::INFINITY, f64::NEG_INFINITY);
+    let values = values.into_iter();
+    values.fold(ends, |(low, high), v| (low.min(v), high.max(v)))
+}
+
 #[must_use]
 pub fn convolve_valid(values: &[f64], kernel: &[f64]) -> Vec<f64> {
     if kernel.len() > values.len() {

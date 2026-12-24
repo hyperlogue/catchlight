@@ -3,7 +3,7 @@ use crate::layers::{Layers, Order};
 use crate::ops::color::{delta_e, srgb_to_lab_grid};
 use crate::ops::filter::{gaussian, grey_closing, grey_closing_1d};
 use crate::ops::label::{label, largest, touching};
-use crate::ops::math::{interp, median_rgb, pad_odd, percentile};
+use crate::ops::math::{interp, median_rgb, pad_odd, percentile, range};
 use crate::ops::morph::{close, dilate, dilate_1d, disk, erode, fill_holes, rect};
 use crate::ops::sample::distance;
 use crate::paint::{column_span, corner_line, nc_fill};
@@ -179,10 +179,6 @@ impl Drawn {
         })
     }
 
-    fn mask(&self, fits: impl Fn((usize, usize)) -> bool) -> Mask {
-        Mask::from_fn(self.ink.h(), self.ink.w(), |y, x| fits((y, x)))
-    }
-
     /// The pale paint in the upper half of the aperture.
     fn teeth(&self) -> Mask {
         let teeth = largest(&self.aperture.zip(&self.rgb, |&inside, &[r, g, b]| {
@@ -192,7 +188,7 @@ impl Drawn {
         let rows: usize = teeth.points().iter().map(|&(y, _)| y).sum();
         let middle = (self.window.y0 + self.window.y1 - 1) as f64 / 2.0;
         if rows as f64 > middle * teeth.count() as f64 {
-            return self.mask(|_| false);
+            return self.ink.like(|_| false);
         }
         teeth
     }
@@ -206,18 +202,18 @@ impl Drawn {
             .lightness
             .zip(&rest, |&l, &inside| inside && f64::from(l) >= from);
         let low = (window.y1 - 1 - window.h() / 4).max(window.y0);
-        let floor = self.mask(|at| at.0 >= low && self.aperture[at]);
+        let floor = self.ink.like(|at| at.0 >= low && self.aperture[at]);
         let tongue = touching(&bright, &floor);
         let dark = rest.and_not(&bright);
         let rim = if dark.any() {
             let inner = median_rgb(&self.lab.select(&dark));
-            self.mask(|at| {
+            self.ink.like(|at| {
                 self.aperture[at]
                     && self.depth[at] <= self.band
                     && delta_e(self.lab[at], inner) > RIM_DE
             })
         } else {
-            self.mask(|_| false)
+            self.ink.like(|_| false)
         };
         Inside {
             teeth: teeth.and_not(&rim),
@@ -234,7 +230,7 @@ impl Drawn {
         let (h, w) = below.shape();
         let lab = &self.lab;
         let dark = |i| -> bool { lab[i][0] <= skin[0] - LIP_PAD_DARK };
-        let pads = self.mask(|i| {
+        let pads = self.ink.like(|i| {
             let pink = lab[i][1] - skin[1] > LIP_PAD_PINK;
             below[i] && (lab[i][0] > skin[0] + LIP_PAD_LIT || (!dark(i) && pink))
         });
@@ -265,8 +261,9 @@ impl Drawn {
     fn glossed(&self) -> Rgba8 {
         let mut image = self.image.clone();
         let (rgb, ink, spans) = (&self.rgb, &self.ink, &self.spans);
-        let below =
-            self.mask(|(y, x)| ink[(y, x)] && spans[x].is_some_and(|(_, bottom)| y > bottom));
+        let below = self
+            .ink
+            .like(|(y, x)| ink[(y, x)] && spans[x].is_some_and(|(_, bottom)| y > bottom));
         if !below.any() {
             return image;
         }
@@ -282,7 +279,7 @@ impl Drawn {
             f64::from((sum / pad.len() as f64) as f32 - plain[c])
         });
         let (width, height) = (self.window.w() as f64, self.window.h() as f64);
-        let bare = self.mask(|i| {
+        let bare = self.ink.like(|i| {
             let light = self.lab[i][0] > base[0] - LIP_PAD_DARK;
             ink[i] && !self.aperture[i] && cover[i] < 0.02 && light
         });
@@ -338,7 +335,7 @@ impl Drawn {
             &self.spans,
             &keep,
         );
-        let opens = self.mask(|(y, x)| {
+        let opens = self.ink.like(|(y, x)| {
             let (row, keep) = (y as f64, keep[x]);
             let within = |(top, bottom)| row >= top as f64 + keep && row <= bottom as f64 - keep;
             self.spans[x].is_some_and(within) && self.aperture[(y, x)]
@@ -384,7 +381,7 @@ impl Drawn {
         let height = self.window.h() as f64;
         let slack = texels(TONGUE_SLACK, height);
         let tops = column_span(tongue);
-        let band = self.mask(|(y, x)| {
+        let band = self.ink.like(|(y, x)| {
             let ends = |span: (usize, usize)| y > span.1 + slack;
             tops[x].is_some_and(|(top, _)| y >= top) && !self.spans[x].is_some_and(ends)
         });
@@ -395,7 +392,7 @@ impl Drawn {
     fn row_of_teeth(&self, teeth: &Mask, Window { y0, y1, .. }: Window) -> Rgba8 {
         let (width, height) = (self.window.w() as f64, self.window.h() as f64);
         let middle = (self.window.x0 + self.window.x1 - 1) as f64 / 2.0;
-        let band = Grid::from_fn(self.ink.h(), self.ink.w(), |y, x| {
+        let band = self.ink.like(|(y, x)| {
             let u = (x as f64 - middle) / (TEETH_WIDTH / 2.0 * width);
             let lower = (y1 - 1) as f64 - TEETH_RISE * (y1 - y0) as f64 * u * u;
             if self.spans[x].is_some() && y >= y0 && y as f64 <= lower {
@@ -488,12 +485,8 @@ fn line_across_gaps(
     let (darkest, brightest): (Vec<f64>, Vec<f64>) = tops
         .iter()
         .map(|&(x, top)| {
-            (0..depth)
-                .filter(|&d| (d as f64) < keep[x])
-                .map(|d| f64::from(lightness[(top + d, x)]))
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                    (lo.min(v), hi.max(v))
-                })
+            let line = (0..depth).filter(|&d| (d as f64) < keep[x]);
+            range(line.map(|d| f64::from(lightness[(top + d, x)])))
         })
         .unzip();
     let dark = percentile(&darkest, 25.0) + LINE_GAP_L;

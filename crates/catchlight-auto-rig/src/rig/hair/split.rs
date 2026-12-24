@@ -13,7 +13,7 @@ use super::zones::{BEHIND, OVER, Zones};
 use super::{ACROSS, INK, borders, grown, opened};
 use crate::grid::{Grid, Mask, Window};
 use crate::ops::label::{label, root};
-use crate::ops::math::{linspace, quantile};
+use crate::ops::math::{linspace, quantile, range};
 use crate::ops::{filter, morph, sample};
 
 /// How far a tip stands clear before it is an end of its own.
@@ -182,8 +182,7 @@ fn ends(free: &Mask, far: &Grid<f64>) -> (Grid<u32>, u32) {
     let smooth = |grid| filter::separable(&grid, &kernel, &kernel);
     let share = smooth(on.to_gray());
     let sum = smooth(on.zip(far, |&on, &far| if on { far as f32 } else { 0.0 }));
-    let far = Grid::from_fn(on.h(), on.w(), |y, x| {
-        let at = (y, x);
+    let far = on.like(|at| {
         if on[at] {
             f64::from(sum[at] / share[at].max(1e-6)) * FACE
         } else {
@@ -394,9 +393,7 @@ impl Growth<'_> {
 
 /// How deep inside its own region each cell of a window lies.
 fn depth(window: Window, inside: impl Fn((usize, usize)) -> bool) -> Grid<f64> {
-    sample::inset(&Mask::from_fn(window.h(), window.w(), |y, x| {
-        inside((window.y0 + y, window.x0 + x))
-    }))
+    sample::inset(&window.each(inside))
 }
 
 fn deepest(
@@ -406,7 +403,7 @@ fn deepest(
 ) -> Option<(usize, usize)> {
     let mut best = None;
     for (y, x, &deep) in deep.cells() {
-        let at = (window.y0 + y, window.x0 + x);
+        let at = window.at((y, x));
         if deep > 0.0 && best.is_none_or(|(most, _)| deep > most) && fits(at) {
             best = Some((deep, at));
         }
@@ -765,7 +762,7 @@ impl Locks<'_> {
                     mean(ink.zip(&within, |&a, &b| a.max(b)).select(side).into_iter())
                 };
                 let own_far = far.select(&strand);
-                let (low, high) = range(&own_far);
+                let (low, high) = range(own_far.iter().copied());
                 let (first, last) = bodies
                     .crop(bit)
                     .select(&held)
@@ -842,7 +839,7 @@ impl Locks<'_> {
             for (k, window) in strands.windows().into_iter().enumerate() {
                 let strand = strands.map.crop(window).map(|&held| held as usize == k + 1);
                 let (own, _) = commonest(&self.labels.crop(window).select(&strand));
-                let (low, high) = range(&self.far.crop(window).select(&strand));
+                let (low, high) = range(self.far.crop(window).select(&strand));
                 let area = strand.count() as f64;
                 if self.zones[own as usize - 1] == self.zones[name - 1]
                     && area > 12.0
@@ -850,7 +847,7 @@ impl Locks<'_> {
                     && high - low > 0.04
                 {
                     for (y, x) in strand.points() {
-                        out[(window.y0 + y, window.x0 + x)] = name as u32;
+                        out[window.at((y, x))] = name as u32;
                     }
                 }
             }
@@ -918,7 +915,7 @@ impl Locks<'_> {
             flood(&own, &mut held);
             for (y, x) in own.points() {
                 if held[(y, x)] > 0 {
-                    self.labels[(window.y0 + y, window.x0 + x)] = held[(y, x)];
+                    self.labels[window.at((y, x))] = held[(y, x)];
                 }
             }
         }
@@ -932,7 +929,7 @@ impl Locks<'_> {
         for (i, window) in self.windows().into_iter().enumerate() {
             let Some(window) = window else { continue };
             let window = window.grown(1, shape);
-            let here = |(y, x): (usize, usize)| (window.y0 + y, window.x0 + x);
+            let here = |at| window.at(at);
             let labels = self.labels.crop(window);
             let own = labels.map(|&held| held as usize == i + 1);
             let bits = label(&opened(&own, BRIDGE), true);
@@ -1034,7 +1031,7 @@ impl Locks<'_> {
                 };
                 if let Some(to) = self.mildest(&labels, &ink, &ring, dear) {
                     for (y, x) in bit.points() {
-                        out[(window.y0 + y, window.x0 + x)] = to;
+                        out[window.at((y, x))] = to;
                     }
                 }
             }
@@ -1060,14 +1057,9 @@ impl Locks<'_> {
         let past = |at: (usize, usize)| zones[at] == BEHIND && !body[at];
         for (i, window) in self.windows().into_iter().enumerate() {
             let Some(window) = window else { continue };
-            let here = |(y, x): (usize, usize)| (window.y0 + y, window.x0 + x);
+            let here = |at| window.at(at);
             let own = |at| self.labels[at] as usize == i + 1;
-            let of = |back: bool| {
-                Mask::from_fn(window.h(), window.w(), |y, x| {
-                    let at = here((y, x));
-                    own(at) && past(at) == back
-                })
-            };
+            let of = |back: bool| window.each(|at| own(at) && past(at) == back);
             let (mut back, mut front) = (of(true), of(false));
             // Where the hair laps over the outline of the clothes it is no
             // strand on them.
@@ -1096,7 +1088,7 @@ impl Locks<'_> {
                     }
                 }
             }
-            let (low, high) = range(&self.far.crop(window).select(&back));
+            let (low, high) = range(self.far.crop(window).select(&back));
             let width = back.count() as f64 / ((high - low) * FACE).max(4.0);
             if through >= RUNS_ON * f64::from(border) || onto >= WHOLE * width {
                 continue;
@@ -1191,8 +1183,7 @@ impl Locks<'_> {
         };
         let (to_tip, _) = distance(&on, cost(strokes), tip);
         let down = dvec2(-roll.sin(), roll.cos());
-        let near = Mask::from_fn(on.h(), on.w(), |y, x| {
-            let at = (y, x);
+        let near = on.like(|at| {
             on[at]
                 && self.far[at] < 0.3
                 && self.far[at] + to_tip[at] / FACE > 0.05
@@ -1257,14 +1248,6 @@ fn flood(own: &Mask, held: &mut Grid<u32>) {
 fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
     let count = values.len().max(1) as f64;
     values.sum::<f64>() / count
-}
-
-fn range(values: &[f64]) -> (f64, f64) {
-    values
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &v| {
-            (low.min(v), high.max(v))
-        })
 }
 
 /// The value found most often, the smallest of equals, and how often.
@@ -1431,7 +1414,7 @@ impl Locks<'_> {
                 }
                 let name = if own { self.zones.len() as u32 } else { 0 };
                 for (y, x) in bits.mask(k + 1).points() {
-                    let at = (window.y0 + y, window.x0 + x);
+                    let at = window.at((y, x));
                     self.labels[at] = name;
                     cap[at] |= !own && touched[k] > 0;
                 }

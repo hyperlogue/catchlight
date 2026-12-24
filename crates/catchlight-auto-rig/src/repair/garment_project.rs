@@ -40,7 +40,7 @@ fn chest_skin(part: &Part, neck: &Part) -> Option<Mask> {
     };
     let solid = part.image.map(|pixel| pixel[3] > 128);
     let [nx, ny, nw, nh] = neck.place;
-    let seed = Grid::from_fn(lab.h(), lab.w(), |row, column| {
+    let seed = lab.like(|(row, column)| {
         let (y, x) = (part.texel_y(row), part.texel_x(column));
         solid[(row, column)]
             && x > nx + 0.2 * nw
@@ -65,7 +65,7 @@ fn raise_blurred(front: &mut Gray, signal: &Gray) {
     let window = support.grown(radius, signal.shape());
     let blurred = gaussian(&signal.crop(window), OCCLUSION_BLUR_PX);
     for (y, x, &value) in blurred.cells() {
-        let out = &mut front[(window.y0 + y, window.x0 + x)];
+        let out = &mut front[window.at((y, x))];
         *out = out.max(value);
     }
 }

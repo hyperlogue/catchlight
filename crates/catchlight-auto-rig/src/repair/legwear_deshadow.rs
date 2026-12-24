@@ -81,7 +81,7 @@ pub fn legwear_deshadow(layers: &mut Layers) {
         });
         let mut line = Mask::new(h, w, false);
         for (y, x, &smooth) in local.cells() {
-            let at = (window.y0 + y, window.x0 + x);
+            let at = window.at((y, x));
             line[at] = skin[at] && !protect[at] && (luma(smooth) - luma(fixed[at])).abs() > 5.0;
         }
         let line = dilate(&line, &disk(1), 1).and_not(&protect);

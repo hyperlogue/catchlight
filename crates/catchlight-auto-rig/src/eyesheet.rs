@@ -156,8 +156,7 @@ struct Page {
 impl Page {
     fn lift(&self, part: &Mask, grow: usize) -> Rgba8 {
         let near = morph::dilate(part, &morph::cross(), grow);
-        Grid::from_fn(near.h(), near.w(), |y, x| {
-            let at = (y, x);
+        near.like(|at| {
             let alpha = if near[at] { self.alpha[at] } else { 0.0 };
             unmixed(self.rgb[at], self.ground[at], alpha, 1e-6)
         })
@@ -368,7 +367,7 @@ impl Ink {
             return None;
         }
         let in_span = spot.span();
-        let span = Mask::from_fn(dark.h(), dark.w(), |_, x| in_span[x]);
+        let span = dark.like(|(_, x)| in_span[x]);
         let reaches: Vec<usize> = labels
             .windows_within(&span)
             .into_iter()
@@ -461,7 +460,7 @@ fn lash_image(page: &mut Page, below: &Mask, clear: &Mask, spot: &Spot) -> Optio
     let firm = label(&part.zip(&page.alpha, |&on, &a| on && a > 0.3), false);
     if firm.count > 0 {
         let in_span = spot.span();
-        let span = Mask::from_fn(part.h(), part.w(), |_, x| in_span[x]);
+        let span = part.like(|(_, x)| in_span[x]);
         let within = page.alpha.zip(&span, |&a, &on| if on { a } else { 0.0 });
         let core = morph::dilate(&heaviest(&firm, &within), &morph::cross(), 3);
         part = part.and(&span.or(&core));
@@ -516,7 +515,7 @@ fn fold_image(
             let mut band = Mask::new(h, w, false);
             for (y, x) in part.points() {
                 let row = (window.y0 + y) as f64;
-                band[(window.y0 + y, window.x0 + x)] = (row - middles[x]).abs() <= tall;
+                band[window.at((y, x))] = (row - middles[x]).abs() <= tall;
             }
             let mut image = page.lift(&band, 2);
             image.fill_where(&region.not(), [0; 4]);

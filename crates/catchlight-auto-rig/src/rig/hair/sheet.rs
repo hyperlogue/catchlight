@@ -6,7 +6,7 @@ use std::f64::consts::FRAC_PI_2;
 use glam::{DVec2, dvec2};
 
 use super::super::frame::Anchors;
-use super::super::layers::{FACE_LINE, FACE_OUT, HEADBACK, HairPiece, Layer, Stack};
+use super::super::layers::{FACE_LINE, FACE_OUT, HEADBACK, HairPiece, Layer, Stack, premultiplied};
 use crate::grid::{Gray, Grid, Mask, Rgb};
 use crate::layers::Blend;
 use crate::ops::cv::{self, Border};
@@ -36,10 +36,7 @@ impl Sheet {
         let [x, y, w, h] = layer.place;
         let scale = FACE / face;
         let size = |length: f64| (length * scale).round().max(1.0) as usize;
-        let paint = Grid::par_from_fn(layer.image.h(), layer.image.w(), |y, x| {
-            let [r, g, b, a] = layer.image[(y, x)].map(|v| f32::from(v) / 255.0);
-            [r * a, g * a, b * a, a]
-        });
+        let paint = premultiplied(&layer.image);
         let shape = (size(h), size(w));
         let paint = if shape.1 < layer.image.w() {
             cv::shrink(&paint, shape)
@@ -53,7 +50,7 @@ impl Sheet {
         let firm = if alpha.data().iter().any(|&a| a > 0.6) {
             sample::nearest(&alpha.map(|&a| a <= 0.6)).1
         } else {
-            Grid::from_fn(alpha.h(), alpha.w(), |y, x| (y, x))
+            alpha.like(|at| at)
         };
         let rgb = firm.map(|&at| {
             let [r, g, b, a] = paint[at];
@@ -112,9 +109,9 @@ impl Head {
     }
 
     pub fn places(&self, sheet: &Sheet) -> Grid<DVec2> {
-        Grid::par_from_fn(sheet.alpha.h(), sheet.alpha.w(), |y, x| {
-            self.at(sheet.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)))
-        })
+        sheet
+            .alpha
+            .par_like(|(y, x)| self.at(sheet.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5))))
     }
 
     /// Whether hair at `place` lies on the skull and never swings.
@@ -165,8 +162,8 @@ fn ridges(light: &Gray) -> Grid<[f32; 2]> {
         let yy = filter::separable(light, &k2, &k0);
         let xy = filter::separable(light, &k1, &k1);
         let unit = (sigma * sigma) as f32;
-        Grid::par_from_fn(light.h(), light.w(), |y, x| {
-            let [xx, yy, xy] = [&xx, &yy, &xy].map(|grid| grid[(y, x)] * unit);
+        light.par_like(|at| {
+            let [xx, yy, xy] = [&xx, &yy, &xy].map(|grid| grid[at] * unit);
             let (mean, spread) = (f32::midpoint(xx, yy), ((xx - yy) / 2.0).hypot(xy));
             let (high, low) = (mean + spread, mean - spread);
             let strength = if high > low.abs() * 0.8 { high } else { 0.0 };
@@ -190,16 +187,13 @@ fn steps(lab: &[Gray; 3], alpha: &Gray) -> Gray {
     let inner = morph::erode(&alpha.map(|&a| a > 0.5), &morph::cross(), 2).to_gray();
     let fine = par::map(lab, |channel| slopes(channel, 0.8));
     let tensor = |a: usize, b: usize| {
-        let sum = Grid::par_from_fn(inner.h(), inner.w(), |y, x| {
-            let at = (y, x);
-            inner[at] * fine.iter().map(|g| g[a][at] * g[b][at]).sum::<f32>()
-        });
+        let sum =
+            inner.par_like(|at| inner[at] * fine.iter().map(|g| g[a][at] * g[b][at]).sum::<f32>());
         smooth(&sum, 4.0)
     };
     let parts = par::map(&[(0, 0), (0, 1), (1, 1)], |&(a, b)| tensor(a, b));
     let broad = par::map(lab, |channel| slopes(channel, 1.2));
-    Grid::par_from_fn(inner.h(), inner.w(), |y, x| {
-        let at = (y, x);
+    inner.par_like(|at| {
         let [xx, xy, yy] = [0, 1, 2].map(|k| parts[k][at]);
         // Where the colours do not vary the hair counts as upright.
         let angle = 0.5 * (2.0 * xy).atan2(xx - yy) + FRAC_PI_2 as f32;

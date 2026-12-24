@@ -9,7 +9,7 @@ use crate::ops::cv;
 use crate::ops::filter::{Edge, gaussian, gaussian_1d};
 use crate::ops::label::{label, largest, runs};
 use crate::ops::math::{
-    argmax, interp, linspace, median, median_rgb, percentile_f32, round_to, smoothstep,
+    argmax, interp, linspace, median, median_rgb, percentile_f32, range, round_to, smoothstep,
     smoothstep_f32,
 };
 use crate::ops::{morph, sample};
@@ -226,14 +226,12 @@ fn outline(mask: &Mask) -> Option<Vec<DVec2>> {
 
 fn crossings(polygon: &[DVec2], x: f64) -> (f64, f64) {
     let next = polygon.iter().cycle().skip(1);
-    polygon
+    let crossings = polygon
         .iter()
         .zip(next)
         .filter(|(a, b)| a.x != b.x && (a.x.min(b.x)..=a.x.max(b.x)).contains(&x))
-        .map(|(a, b)| a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| {
-            (lo.min(y), hi.max(y))
-        })
+        .map(|(a, b)| a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x));
+    range(crossings)
 }
 
 fn bridged(at: &[f64], depth: &[f64], missed: &[bool]) -> Vec<f64> {
@@ -408,12 +406,9 @@ impl Cell {
         let [light, a, b] = self.skin;
         let tint = (a * a + b * b).sqrt();
         let pale = (0.55 * tint).max(tint.min(7.0));
-        Grid::from_fn(self.core.h(), self.core.w(), |y, x| {
-            let [l, a, b] = self.lab[(y, x)];
-            self.core[(y, x)]
-                && self.away[(y, x)] > 2.0
-                && l > light - 2.0
-                && (a * a + b * b).sqrt() < pale
+        self.core.like(|at| {
+            let [l, a, b] = self.lab[at];
+            self.core[at] && self.away[at] > 2.0 && l > light - 2.0 && (a * a + b * b).sqrt() < pale
         })
     }
 
@@ -462,11 +457,7 @@ impl Cell {
         let mut mask = largest(&morph::fill_holes(&closed));
         let unseen = self.unveil(&mut mask, &teeth);
         let outline = outline(&mask).ok_or_else(nothing)?;
-        let (lo, hi) = outline
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-                (lo.min(p.x), hi.max(p.x))
-            });
+        let (lo, hi) = range(outline.iter().map(|p| p.x));
         if hi <= lo {
             return Err(nothing());
         }
@@ -685,10 +676,7 @@ impl Cell {
             return (Rgba8::new(1, 1, [0; 4]), DVec2::ZERO);
         };
         let window = around(found, (h, w));
-        let image = Grid::from_fn(window.h(), window.w(), |y, x| {
-            let at = (window.y0 + y, window.x0 + x);
-            unmixed(self.rgb[at], self.skin_rgb, alpha[at], 1e-3)
-        });
+        let image = window.each(|at| unmixed(self.rgb[at], self.skin_rgb, alpha[at], 1e-3));
         (image, dvec2(window.x0 as f64, window.y0 as f64))
     }
 }

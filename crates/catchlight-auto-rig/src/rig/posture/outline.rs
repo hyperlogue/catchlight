@@ -104,7 +104,7 @@ impl Hidden {
 
         let near = morph::dilate(&over, &morph::square(3), 2);
         let away = sample::distance(&own.not());
-        let cells = Grid::par_from_fn(own.h(), own.w(), |y, x| {
+        let cells = own.par_like(|(y, x)| {
             if !near[(y, x)] || away[(y, x)] * step > reach {
                 return [0.0; 2];
             }

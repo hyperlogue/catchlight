@@ -3,7 +3,7 @@
 use glam::DVec2;
 
 use super::line_lengths;
-use crate::ops::math::{interp, linspace};
+use crate::ops::math::{interp, linspace, range};
 use crate::rig::layers::Layer;
 use crate::rig::parts::{PartMesh, row_triangles};
 
@@ -150,10 +150,7 @@ pub fn mesh(layer: &Layer, line: &Line, face: f64) -> PartMesh {
             (p.dot(down), p.dot(across))
         })
         .collect();
-    let ends = places.iter().map(|p| p.0);
-    let (low, high) = ends.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), s| {
-        (low.min(s), high.max(s))
-    });
+    let (low, high) = range(places.iter().map(|p| p.0));
     let (low, high) = (low - texel, high + texel);
     let rows = ((high - low) / (ROW * face)).round().clamp(1.0, MOST_ROWS) as usize;
     let row = |i: usize| low + (high - low) * (i as f64 / rows as f64).powf(CLOSER);

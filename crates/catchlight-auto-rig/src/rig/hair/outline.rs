@@ -95,7 +95,7 @@ pub fn with_line(
     let mut lined = layer.clone();
     let mut any = false;
     for (y, x, under) in skins.cells() {
-        let at = (window.y0 + y, window.x0 + x);
+        let at = window.at((y, x));
         let [r, g, b, a] = lined.image[at].map(|v| f32::from(v) / 255.0);
         let (light, dark) = (lightest[(y, x)], darkest[(y, x)]);
         if a > 0.998 || under[3] < 0.02 || dark > DARK * light {

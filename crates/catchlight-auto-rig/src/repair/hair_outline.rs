@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::grid::{Gray, Mask, Rgb, Rgb8, Window};
+use crate::grid::{Gray, Rgb, Rgb8, Window};
 use crate::layers::{Blend, Layers, Part, Place};
 use crate::ops::color::luma;
 use crate::ops::filter::{gaussian_rgb, maximum};
@@ -112,9 +112,9 @@ fn match_outline(tile: &mut Part, face: Place, drawing: &Rgb, cover: &Gray, page
     let solid = tile.image.map(|p| p[3] > 214);
     let depth = inset(&solid);
     let page_light = luma(page.to_array());
-    let pigment = Mask::from_fn(solid.h(), solid.w(), |y, x| {
-        let [r, g, b, _] = tile.image[(y, x)];
-        depth[(y, x)] > 0.032 * f64::from(fw) * density
+    let pigment = solid.like(|at| {
+        let [r, g, b, _] = tile.image[at];
+        depth[at] > 0.032 * f64::from(fw) * density
             && luma([r, g, b].map(f32::from)) < page_light - 60.0
     });
     if pigment.count() < 12 {
@@ -126,9 +126,7 @@ fn match_outline(tile: &mut Part, face: Place, drawing: &Rgb, cover: &Gray, page
     let lines = label(&ink, true);
     let connected = lines.mask_of(&lines.touched(&solid));
     let paper = label(&ink.not(), true);
-    let border = Mask::from_fn(ink.h(), ink.w(), |y, x| {
-        y == 0 || x == 0 || y + 1 == ink.h() || x + 1 == ink.w()
-    });
+    let border = ink.like(|(y, x)| y == 0 || x == 0 || y + 1 == ink.h() || x + 1 == ink.w());
     let outside = paper.mask_of(&paper.touched(&border));
     if !outside.any() {
         return;

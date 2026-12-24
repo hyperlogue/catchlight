@@ -19,7 +19,7 @@ use crate::ops::cv::{self, Border};
 use crate::ops::label::label;
 use crate::ops::math::{median, smoothstep};
 use crate::ops::{filter, morph, par, sample};
-use crate::rig::layers::{HairPiece, Layer, Stack};
+use crate::rig::layers::{HairPiece, Layer, Stack, premultiplied};
 
 /// Over everything the layer lies over.
 pub const TOP: u8 = 0;
@@ -124,10 +124,7 @@ fn means(layer: &Layer, by: f64) -> Grid<[f32; 4]> {
     let image = &layer.image;
     if by < 1.0 {
         let parts = by.recip().round() as usize;
-        let paint = image.par_map(|pixel| {
-            let [r, g, b, a] = pixel.map(|v| f32::from(v) / 255.0);
-            [r * a, g * a, b * a, a]
-        });
+        let paint = premultiplied(image);
         return cv::resize_linear(&paint, (parts * image.h(), parts * image.w()));
     }
     let by = by as usize;
@@ -272,7 +269,7 @@ fn winners(
     let mut best = Grid::new(rows.len(), columns.len(), -1.0_f32);
     for (name, (window, share)) in &shares {
         for (y, x, &share) in share.cells() {
-            let at = (window.y0 + y, window.x0 + x);
+            let at = window.at((y, x));
             if share > best[at] {
                 (best[at], out[at]) = (share, *name);
             }
@@ -459,13 +456,10 @@ impl Levels {
         };
         let (_, on_skin) = covers(&draft.skin, &draft.hair[0]);
         let (body, on_body) = covers(&draft.body, &draft.hair[1]);
-        let level = Grid::from_fn(own.h(), own.w(), |y, x| {
-            let at = (y, x);
-            match (on_skin[at], behind[at], on_body[at]) {
-                (true, ..) | (_, false, _) => TOP,
-                (false, true, true) => REAR,
-                (false, true, false) => BOTTOM,
-            }
+        let level = own.like(|at| match (on_skin[at], behind[at], on_body[at]) {
+            (true, ..) | (_, false, _) => TOP,
+            (false, true, true) => REAR,
+            (false, true, false) => BOTTOM,
         });
         Some(Self {
             window,
@@ -477,8 +471,8 @@ impl Levels {
     }
 
     /// A cell of the layer.
-    const fn cell(&self, (y, x): (usize, usize)) -> (usize, usize) {
-        (self.window.y0 + y, self.window.x0 + x)
+    const fn cell(&self, at: (usize, usize)) -> (usize, usize) {
+        self.window.at(at)
     }
 
     fn at(&self, level: u8) -> Mask {
@@ -841,7 +835,7 @@ impl Draft {
             let own = found.map.crop(window).map(|&name| name as usize == i + 1);
             let (most, _) = commonest(&self.locks.crop(window).select(&own));
             for (y, x) in own.points() {
-                self.locks[(window.y0 + y, window.x0 + x)] = most;
+                self.locks[window.at((y, x))] = most;
             }
         }
     }
@@ -876,8 +870,7 @@ impl Draft {
         let covered = self.shore[usize::from(BOTTOM)].map(|&deep| deep > 0.0);
         let crack = morph::ellipse(((CRACK * face).round() as usize).max(1));
         let shore = sample::inset(&morph::close(&covered, &crack, 1));
-        let off = Grid::from_fn(still.h(), still.w(), |y, x| {
-            let at = (y, x);
+        let off = still.like(|at| {
             let near = shore[at] < TUCK * face;
             let hidden = still[at] && near && veil[at] > 0.5 && body[at] < 0.5;
             let off = hidden && away[at] > NEAR * face && head.at(self.middle(at)).y > -0.5;
@@ -955,11 +948,7 @@ impl Draft {
         let (window, _) = self.shares.get(&(name as i32))?;
         let deep = CAUGHT * self.face;
         let window = window.grown(deep as usize + 3, self.locks.shape());
-        let here = |at: (usize, usize)| (window.y0 + at.0, window.x0 + at.1);
-        let own = Mask::from_fn(window.h(), window.w(), |y, x| {
-            let at = here((y, x));
-            self.locks[at] == name as i32 && self.alpha[at] > 0.5
-        });
+        let own = window.each(|at| self.locks[at] == name as i32 && self.alpha[at] > 0.5);
         let far = self.far.crop(window);
         let end = End::of(&own, &far);
         let place = |(y, x): (usize, usize)| dvec2(x as f64, y as f64);
@@ -991,21 +980,22 @@ impl Draft {
             gap[*at] > 0.0 && gap[*at] < 1.6 && last(*at) && way.dot(ahead) > 0.5 * way.length()
         };
         let mut cells = Mask::new(own.h(), own.w(), true).points();
-        cells.retain(|&at| gap[at] > 0.0 && last(at) && height(here(at)).is_some());
+        cells.retain(|&at| gap[at] > 0.0 && last(at) && height(window.at(at)).is_some());
         let others = cells.iter().filter(|at| touching(at));
-        let others: Vec<_> = others.map(|&at| self.locks[here(at)]).collect();
+        let others: Vec<_> = others.map(|&at| self.locks[window.at(at)]).collect();
         let (by, count) = commonest(&others);
         if by <= 0 || (count as f64) < 0.5 * end.width {
             return None;
         }
-        let of = |cells: Vec<(usize, usize)>| cells.into_iter().filter_map(|at| height(here(at)));
+        let of =
+            |cells: Vec<(usize, usize)>| cells.into_iter().filter_map(|at| height(window.at(at)));
         let mine = of(own.points()).max()?;
         let level = usize::from(mine.0.0);
-        cells.retain(|&at| height(here(at)) > Some(mine));
+        cells.retain(|&at| height(window.at(at)) > Some(mine));
         let covers = cells.iter().filter(|at| touching(at)).count();
         let hidden = cells
             .iter()
-            .filter(|&&at| self.shore[level][here(at)] >= gap[at]);
+            .filter(|&&at| self.shore[level][window.at(at)] >= gap[at]);
         let hidden = hidden.map(|&at| gap[at]).fold(0.0, f64::max);
         let caught = if 2 * covers > count {
             hidden < deep

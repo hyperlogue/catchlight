@@ -2,7 +2,7 @@
 //! supplied as a whole view from behind, and sticks out here and there around
 //! the hair before it.
 
-use glam::dvec2;
+use glam::{DVec2, dvec2};
 
 use crate::grid::{Gray, Grid, Mask, Rgb8};
 use crate::ops::cv::{self, Border};
@@ -163,18 +163,21 @@ pub fn trim(layers: &mut [Layer], drawing: &Rgb8) {
     let stays = grown(&shown.and_not(&gone), APART as usize);
     let beneath = beneath.and_not(&stays);
     let gone = gone.or(&grown(&gone, 2).and(&soft)).or(&beneath).to_gray();
-    let layer = &mut layers[at];
-    let back = layer.clone();
-    for (y, x, pixel) in layer.image.cells_mut() {
-        if pixel[3] == 0 {
-            continue;
+    take_out(&mut layers[at], &gone, dvec2(x0 as f64, y0 as f64));
+}
+
+/// Takes the paint out of a layer that is `gone`, in pixels of the drawing from
+/// `corner` on.
+fn take_out(layer: &mut Layer, gone: &Gray, corner: DVec2) {
+    let mut image = layer.image.clone();
+    for (y, x, pixel) in image.cells_mut() {
+        if pixel[3] > 0 {
+            let p = layer.centre(y, x) - corner - 0.5;
+            let keep = 1.0 - cv::bilinear(gone, p.x, p.y);
+            pixel[3] = (f32::from(pixel[3]) * keep).round() as u8;
         }
-        let p = back.centre(y, x);
-        let p = p - dvec2(x0 as f64, y0 as f64) - 0.5;
-        let keep = 1.0 - cv::bilinear(&gone, p.x, p.y);
-        pixel[3] = (f32::from(pixel[3]) * keep).round() as u8;
     }
-    layer.alpha = layer.image.alpha_unit();
+    layer.repaint(image);
 }
 
 /// Whether the drawing has the layers in front of the hair at all. `alphas`

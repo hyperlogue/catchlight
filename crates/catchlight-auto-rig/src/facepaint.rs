@@ -246,7 +246,7 @@ pub fn skin_field(
             .map(|(seed, _)| *seed)
             .collect();
     }
-    let field = Light::from_fn(light.h(), light.w(), |y, x| apply(&model, &terms(y, x)));
+    let field = light.like(|(y, x)| apply(&model, &terms(y, x)));
     if !hold {
         return field;
     }

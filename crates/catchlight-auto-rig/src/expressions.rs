@@ -259,7 +259,7 @@ pub mod tests {
     }
 
     pub fn shut(sent: &Frame, sag: f64, hidden: &Mask) -> Rgb8 {
-        Grid::from_fn(sent.picture.h(), sent.picture.w(), |row, column| {
+        sent.picture.like(|(row, column)| {
             let before = sent.picture[(row, column)];
             for eye in sent.eyes.values() {
                 let [left, right] = eye.corners;

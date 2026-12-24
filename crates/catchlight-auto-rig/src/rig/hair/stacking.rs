@@ -270,9 +270,7 @@ fn evidence(split: &Split, light: &Grid<f64>) -> BTreeMap<(u32, u32), (f64, f64)
             let (a, b) = (mean(&own, &gap, &deep)?, mean(&theirs, &out, &inner)?);
             let low = |of: &Mask| far.select(of).into_iter().fold(f64::INFINITY, f64::min);
             let (low, their_low) = (low(&own), low(&theirs));
-            let beside = |of: &Mask, gap: &Grid<f64>| {
-                Grid::from_fn(of.h(), of.w(), |y, x| of[(y, x)] && gap[(y, x)] < 1.6)
-            };
+            let beside = |of: &Mask, gap: &Grid<f64>| of.like(|at| of[at] && gap[at] < 1.6);
             let (mine, yours) = (beside(&own, &gap), beside(&theirs, &out));
             let border = far.select(&mine);
             let share = |fits: &dyn Fn(f64) -> bool| {

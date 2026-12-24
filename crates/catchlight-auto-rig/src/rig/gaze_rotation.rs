@@ -6,7 +6,7 @@ use super::frame::Roll;
 use super::layers::{Layer, Rect};
 use super::tree::{Axis, Deform, Param, Part};
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{interp, linspace, smoothstep};
+use crate::ops::math::{interp, linspace, range, smoothstep};
 use crate::ops::mesh::Triangle;
 
 const ANGLES: DVec2 = dvec2(20.83, 21.13);
@@ -279,10 +279,8 @@ pub fn share(part: &Part<'_>) -> f64 {
 }
 
 fn spread(values: impl Iterator<Item = f64>) -> f64 {
-    let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-        (lo.min(v), hi.max(v))
-    });
-    hi - lo
+    let (low, high) = range(values);
+    high - low
 }
 
 #[cfg(test)]

@@ -208,13 +208,10 @@ impl<'a> Painter<'a> {
         let own = own.crop(window);
         let (gap, level) = (far_from(&own), draft.level.crop(window));
         let (alpha, firm) = (draft.alpha.crop(window), self.firm.crop(window));
-        let alpha = Grid::from_fn(own.h(), own.w(), |y, x| {
-            let at = (y, x);
-            match (own[at], level[at]) {
-                (true, _) => alpha[at],
-                (false, TOP) => firm[at] * smoothstep(1.0 - gap[at] / fade) as f32,
-                _ => 0.0,
-            }
+        let alpha = own.like(|at| match (own[at], level[at]) {
+            (true, _) => alpha[at],
+            (false, TOP) => firm[at] * smoothstep(1.0 - gap[at] / fade) as f32,
+            _ => 0.0,
         });
         Some(Piece {
             lock: None,
@@ -287,10 +284,7 @@ impl<'a> Painter<'a> {
         let on = on.crop(window);
         let (locks, drawn) = (draft.locks.crop(window), draft.drawn.crop(window));
         let line = draft.line.crop(window);
-        let plain = Mask::from_fn(on.h(), on.w(), |y, x| {
-            let at = (y, x);
-            locks[at] != 0 && drawn[at] > 0.9 && line[at] < 0.16
-        });
+        let plain = on.like(|at| locks[at] != 0 && drawn[at] > 0.9 && line[at] < 0.16);
         let plain = morph::erode(&plain, &morph::square(3), 1).to_gray();
         let tone = sample::spread(&draft.rgb.crop(window), &plain);
         let soft = 0.02 * draft.face;
@@ -311,10 +305,7 @@ impl<'a> Painter<'a> {
         let (draft, image) = (self.draft, &self.layer.image);
         let window = paint.window;
         let drawn = draft.drawn.crop(window);
-        let shown = Mask::from_fn(drawn.h(), drawn.w(), |y, x| {
-            let at = (y, x);
-            paint.keep[at] * drawn[at] + paint.add[at] > NOTHING
-        });
+        let shown = drawn.like(|at| paint.keep[at] * drawn[at] + paint.add[at] > NOTHING);
         if shown.count() < 4 {
             return None;
         }
@@ -435,10 +426,6 @@ impl<'a> Cells<'a> {
         })
     }
 
-    fn mask(&self, fits: impl Fn((usize, usize)) -> bool) -> Mask {
-        Mask::from_fn(self.own.h(), self.own.w(), |y, x| fits((y, x)))
-    }
-
     /// How much skin or clothes lie over what is at `level`.
     fn veil(&self, level: u8, at: (usize, usize)) -> f32 {
         match level {
@@ -523,8 +510,7 @@ impl<'a> Cells<'a> {
     /// that nothing carries on across an opening. Right up to `most`.
     fn reach(&self, bare: &Mask, most: f64) -> Grid<f64> {
         let front = self.painter.draft.front;
-        let passing = Mask::from_fn(bare.h(), bare.w(), |y, x| {
-            let at = (y, x);
+        let passing = bare.like(|at| {
             let lies_over = self.level[at] < self.nearest[at] || self.ranks[at] > self.rank;
             self.own[at]
                 || self.other[at] && lies_over && self.firm[at] > 0.5
@@ -584,10 +570,7 @@ impl<'a> Cells<'a> {
         let face = draft.face;
         let solid = self.own.zip(&self.alpha, |&own, &a| own && a > 0.9);
         // Without its soft edge and the ink along a cut.
-        let rim = Mask::from_fn(solid.h(), solid.w(), |y, x| {
-            let at = (y, x);
-            !self.own[at] && (self.other[at] || self.cap[at] || bare[at])
-        });
+        let rim = solid.like(|at| !self.own[at] && (self.other[at] || self.cap[at] || bare[at]));
         let (rim, step) = (far_from(&rim), (0.008 * face).max(1.5));
         let count = self.own.count() as f64;
         let clean = [2.5, 1.0, 0.4].into_iter().find_map(|steps| {
@@ -611,7 +594,7 @@ impl<'a> Cells<'a> {
     /// Its softened share of the cells.
     fn share(&self, name: u32) -> Option<Gray> {
         let (held, share) = self.painter.draft.shares.get(&(name as i32))?;
-        Some(Grid::from_fn(self.own.h(), self.own.w(), |y, x| {
+        Some(self.own.like(|(y, x)| {
             let (y, x) = (self.window.y0 + y, self.window.x0 + x);
             if (held.y0..held.y1).contains(&y) && (held.x0..held.x1).contains(&x) {
                 share[(y - held.y0, x - held.x0)]
@@ -676,7 +659,7 @@ impl<'a> Lock<'a> {
     fn hidden(&self, level: u8) -> Mask {
         let cells = &self.cells;
         let fine = cells.painter.draft.fine;
-        cells.mask(|at| {
+        cells.own.like(|at| {
             let gap = cells.gap[at];
             if cells.own[at] || cells.nearest[at] == TOP && !self.onward[at] {
                 return false;
@@ -704,7 +687,7 @@ impl<'a> Lock<'a> {
     fn flaps(&self, level: u8, held: &Mask, hair: &Mask) -> (Grid<f64>, Mask) {
         let cells = &self.cells;
         let (face, fine) = (cells.painter.draft.face, cells.painter.draft.fine);
-        let cover = cells.mask(|at| hair[at] || cells.veil(level, at) > 0.5);
+        let cover = cells.own.like(|at| hair[at] || cells.veil(level, at) > 0.5);
         let cover = morph::close(&cover, &morph::square(3), 1);
         let mut border = Edging {
             cells: self.border.cells.and(held),
@@ -716,13 +699,13 @@ impl<'a> Lock<'a> {
         let flap = border.flap(&cover, &cells.gap, &cells.near);
         let flap = hair.zip(&flap, |&on, &deep| if on { deep } else { 0.0 });
         if level == TOP {
-            return (flap, cells.mask(|_| false));
+            return (flap, cells.own.like(|_| false));
         }
         border.most = flap.map(|_| HIDE * face);
         border.widens = WIDENS[1];
         let slim = border.flap(&cover, &cells.gap, &cells.near);
         let hidden = self.hidden(level);
-        let hidden = cells.mask(|at| {
+        let hidden = cells.own.like(|at| {
             let close = self.onward[at] || cells.gap[at] <= SEAM * fine;
             hidden[at] && (slim[at] > 0.0 || close)
         });
@@ -734,7 +717,9 @@ impl<'a> Lock<'a> {
     fn joint(&self, level: u8, own: &Mask) -> Mask {
         let cells = &self.cells;
         let face = cells.painter.draft.face;
-        let deeper = cells.mask(|at| cells.own[at] && cells.level[at] > level && !self.apart[at]);
+        let deeper = cells
+            .own
+            .like(|at| cells.own[at] && cells.level[at] > level && !self.apart[at]);
         let far = (LAPPING * face, face);
         let joint = run_on(own, &deeper, &cells.flow, far, |_, _| false);
         // Not strand by strand.
@@ -746,8 +731,7 @@ impl<'a> Lock<'a> {
     fn paint(&self, level: u8) -> Option<Paint> {
         let pass = Pass::of(self, level)?;
         let cells = &self.cells;
-        let texels = Grid::from_fn(cells.own.h(), cells.own.w(), |y, x| {
-            let at = (y, x);
+        let texels = cells.own.like(|at| {
             if cells.own[at] {
                 pass.held(at)
             } else if pass.on[at] {
@@ -884,18 +868,22 @@ impl<'a> Pass<'a> {
         let cells = &lock.cells;
         let (painter, window) = (cells.painter, cells.window);
         let face = painter.draft.face;
-        let own = cells.mask(|at| cells.own[at] && cells.level[at] == level);
-        let solid = cells.mask(|at| own[at] && cells.alpha[at] > 0.9);
+        let own = cells
+            .own
+            .like(|at| cells.own[at] && cells.level[at] == level);
+        let solid = cells.own.like(|at| own[at] && cells.alpha[at] > 0.9);
         // What a lock over neck and clothes hides beneath the face or, where
         // these cut it off, beneath them too.
-        let rear = cells.mask(|at| cells.own[at] && cells.level[at] == REAR);
+        let rear = cells
+            .own
+            .like(|at| cells.own[at] && cells.level[at] == REAR);
         let rest = level == BOTTOM && rear.any();
         if !own.any() && !rest {
             return None;
         }
         let held = if rest { &own.or(&rear) } else { &own };
         let here = |at| cells.nearest[at] == level;
-        let hair = cells.mask(|at| {
+        let hair = cells.own.like(|at| {
             let covered = cells.over(level, at) && cells.firm[at] > 0.5 || cells.roof[at];
             here(at) && !cells.own[at] && covered
         });
@@ -910,7 +898,8 @@ impl<'a> Pass<'a> {
         let (on, seen) = lock.outlined(&on, &flap, room, clear);
         let soft = (0.007 * face).max(1.2);
         let lower = cells
-            .mask(|at| here(at) && cells.other[at] && !cells.cap[at] && !cells.over(level, at));
+            .own
+            .like(|at| here(at) && cells.other[at] && !cells.cap[at] && !cells.over(level, at));
         Some(Self {
             lock,
             level,
@@ -1087,7 +1076,9 @@ impl<'a> Pass<'a> {
     fn close_holes(&self, paint: &mut Paint) {
         let cells = &self.lock.cells;
         let ((h, w), drawn) = (self.own.shape(), &self.drawn);
-        let open = cells.mask(|at| paint.keep[at] * drawn[at] + paint.add[at] < 0.95);
+        let open = cells
+            .own
+            .like(|at| paint.keep[at] * drawn[at] + paint.add[at] < 0.95);
         let holes = label(&open, false);
         let areas = holes.areas();
         let most = PI * (0.5 * WEB * cells.painter.draft.face).powi(2);
@@ -1125,16 +1116,12 @@ fn spill(
     let crossing = |at: (usize, usize)| into(at).dot(flow[at]).abs();
     // The same for the hair near each other, or a single strand would leave a
     // gap that widens with the distance.
-    let sum = Grid::par_from_fn(own.h(), own.w(), |y, x| {
-        let at = (y, x);
-        if edge[at] { crossing(at) as f32 } else { 0.0 }
-    });
+    let sum = own.par_like(|at| if edge[at] { crossing(at) as f32 } else { 0.0 });
     let count = edge.map(|&on| f32::from(u8::from(on)));
     let [sum, count] = [sum, count].map(|of| blur(&of, 0.03 * face));
     // How far, and the way in for a strand that goes right through.
     let border = own.and(&grown(&own.not(), 1));
-    let spills = Grid::par_from_fn(own.h(), own.w(), |y, x| {
-        let at = (y, x);
+    let spills = own.par_like(|at| {
         if !border[at] {
             return (0.0, None);
         }
@@ -1154,7 +1141,7 @@ fn spill(
         let along = 1.0 - smoothstep((through - 0.35) / 0.4);
         (along * far, (through > 0.5).then(|| into(at)))
     });
-    Grid::par_from_fn(own.h(), own.w(), |y, x| {
+    own.par_like(|(y, x)| {
         let (gap, from) = (gap[(y, x)], near[(y, x)]);
         if gap == 0.0 || gap > HIDE * face {
             return 0.0;

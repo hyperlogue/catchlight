@@ -84,8 +84,7 @@ pub fn nose_cut(layers: &mut Layers) {
         return;
     };
     let filled = nc_fill(&rgb, &inside.and_not(&under), spread);
-    let part = Grid::from_fn(window.h(), window.w(), |y, x| {
-        let i = (window.y0 + y, window.x0 + x);
+    let part = window.each(|i| {
         let a = alpha[i].max(1e-3);
         let [r, g, b] = std::array::from_fn(|c| {
             let own = (rgb[i][c] - (1.0 - a) * filled[i][c]) / a;

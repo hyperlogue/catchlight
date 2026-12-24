@@ -18,7 +18,7 @@ use crate::ops::cv;
 use crate::ops::filter::{blur, gaussian_rgb};
 use crate::ops::label::largest;
 use crate::ops::math::{
-    Polynomial, interp, linspace, median_f32, median_rgb, quantile_f32, smoothstep,
+    Polynomial, interp, linspace, median_f32, median_rgb, quantile_f32, range, smoothstep,
 };
 use crate::ops::mesh::KdTree;
 use crate::ops::{morph, sample as distances};
@@ -88,7 +88,7 @@ fn colours(rgba: &Paint) -> Rgb {
 
 fn fill(rgb: &Rgb, valid: &Mask, sigma: f64, alpha: impl Fn(usize, usize) -> f64) -> Paint {
     let filled = nc_fill(rgb, valid, sigma.max(2.0));
-    Grid::from_fn(rgb.h(), rgb.w(), |y, x| {
+    rgb.like(|(y, x)| {
         let [r, g, b] = filled[(y, x)];
         [r, g, b, alpha(y, x) as f32]
     })
@@ -239,7 +239,7 @@ fn tongue_paint(rgb: &Rgb, tongue: &Mask, feather: f64, sigma: f64) -> Paint {
     let run = (tops.len() / 16).max(2).min(last);
     let fall = |end: usize, near: usize| ((tops[end] - tops[near]) / run as f64).max(1.0);
     let (left, right) = (fall(0, run), fall(last, last - run));
-    let under = Mask::from_fn(rgb.h(), rgb.w(), |y, x| {
+    let under = rgb.like(|(y, x)| {
         let top = match x.checked_sub(first) {
             None => tops[0] + left * (first - x) as f64,
             Some(x) if x > last => tops[last] + right * (x - last) as f64,
@@ -251,8 +251,7 @@ fn tongue_paint(rgb: &Rgb, tongue: &Mask, feather: f64, sigma: f64) -> Paint {
     let sharp = 2.0 * feather * TAU.sqrt();
     let (near, far) = (nc_fill(rgb, &own, feather), nc_fill(rgb, &own, sigma));
     let beyond = distances::distance(&own.not());
-    Grid::from_fn(rgb.h(), rgb.w(), |y, x| {
-        let at = (y, x);
+    rgb.like(|at| {
         let far = [0, 1, 2].map(|c| far[at][c] - near[at][c]);
         let fade = smoothstep(beyond[at] / sigma) as f32;
         let [r, g, b] = [0, 1, 2].map(|c| near[at][c] + fade * far[c]);
@@ -348,7 +347,7 @@ impl<'a> Sheet<'a> {
         let deep = teeth.zip(&within, |&tooth, &within| !tooth && within > least);
         let pink = deep.zip(&self.rgb, |&deep, &[r, g, _]| deep && r > 0.58 && g > 0.27);
         let pink = largest(&pink);
-        let back = Mask::from_fn(deep.h(), deep.w(), |y, x| {
+        let back = deep.like(|(y, x)| {
             let Column { upper, lower, .. } = self.columns[x];
             deep[(y, x)] && (y as f64) < (upper + lower) / 2.0
         });
@@ -379,7 +378,7 @@ impl<'a> Sheet<'a> {
     /// The line of the lips against `inner`, above or `under` it.
     fn line_against(&self, inner: &Mask, under: bool) -> Option<Ink> {
         let spans = column_span(inner);
-        let near = Mask::from_fn(inner.h(), inner.w(), |y, x| {
+        let near = inner.like(|(y, x)| {
             let beyond = |(top, bottom)| if under { y > bottom } else { y < top };
             self.deep[(y, x)].abs() < self.art.line_width + feather(self.art)
                 && spans[x].is_some_and(beyond)
@@ -406,7 +405,7 @@ impl<'a> Sheet<'a> {
         let (feather, line_width) = (feather(self.art), self.art.line_width);
         let texel = 1.5 / self.line.run.x;
         [false, true].map(|lower| {
-            Grid::from_fn(self.inside.h(), self.inside.w(), |y, x| {
+            self.inside.like(|(y, x)| {
                 let column = &self.columns[x];
                 let side = (2.0 * column.u - 1.0).abs();
                 let below = y as f64 > (column.upper + column.lower) / 2.0;
@@ -777,22 +776,15 @@ fn rest_lips(
         .map(|&p| closed_lip(p, hole, 0.0, Lip::Upper))
         .collect();
     let mut neutral = guides.mouth_pose(&closed, hole, 0.0, 0.0, 0.0, Some(Lip::Upper));
-    let (left, right) = lip
-        .solid_points(SOLID)
-        .into_iter()
-        .map(|p| roll.to_aligned(p).x)
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
-            (lo.min(x), hi.max(x))
-        });
+    let ink = lip.solid_points(SOLID).into_iter();
+    let (left, right) = range(ink.map(|p| roll.to_aligned(p).x));
     let ink = right - left;
     if ink > 0.0 && ink < hole.span() {
         for p in &mut neutral {
             p.x = f64::midpoint(left, right) + (p.x - hole.centre()) * ink / hole.span();
         }
     }
-    let at = Grid::from_fn(points.h(), points.w(), |y, x| {
-        lip.to_texel(roll.to_canvas(neutral[y * points.w() + x])) - 0.5
-    });
+    let at = points.like(|(y, x)| lip.to_texel(roll.to_canvas(neutral[y * points.w() + x])) - 0.5);
     sample(&unit(&lip.image), &at)
 }
 
@@ -836,10 +828,9 @@ fn repainted(layer: &Layer, place: Place, image: Rgba8) -> Layer {
 }
 
 fn rejoined_lashes(upper: &Layer, lower: &Layer) -> Rgba8 {
-    let at = Grid::from_fn(upper.image.h(), upper.image.w(), |y, x| {
-        let canvas = upper.centre(y, x);
-        lower.to_texel(canvas) - 0.5
-    });
+    let at = upper
+        .image
+        .like(|(y, x)| lower.to_texel(upper.centre(y, x)) - 0.5);
     let below = sample(&unit(&lower.image), &at);
     unit(&upper.image).zip(&below, |top, under| {
         let show = under[3] * (1.0 - top[3]);
