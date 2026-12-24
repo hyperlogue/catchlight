@@ -14,6 +14,9 @@ use crate::ops::{filter, morph, sample};
 pub const OVER: u8 = 1;
 /// Behind it.
 pub const BEHIND: u8 = 2;
+/// Hair ends beside what lies this near.
+const CELL: f64 = FACE / 128.0;
+const NEAR: f64 = 2.3 * CELL;
 /// What a guess costs where only clothes, or nothing, say where hair hangs.
 const CLOTH: f64 = 100.0;
 const GUESS: f64 = 140.0;
@@ -165,205 +168,291 @@ impl Zones {
     /// less, as hair from behind the head may well fall over a shoulder,
     /// unless the cut along them is long.
     pub fn read(sheet: &Sheet, strokes: &Strokes, places: &Grid<DVec2>, cover: &Cover) -> Self {
-        let solid = sheet.solid();
-        let hair = sheet.alpha.map(|&a| a > 0.5);
-        let [skin, neck, body] =
-            [&cover.skin, &cover.neck, &cover.body].map(|grid| grid.map(|&a| a > 0.5));
-        let over = skin.or(&body);
-        let cell = FACE / 128.0;
-        let near = 2.3 * cell;
-        let edge = far_from(&over.or(&neck).and_not(&hair));
-        let jaw = far_from(&skin.and_not(&hair));
-        let ears = cover.ears.map(|&a| a > 0.5);
-        let cheek = far_from(&skin.and_not(&ears).and_not(&hair));
-        let [in_skin, in_body] = [&skin, &body].map(sample::distance);
-        let (h, w) = hair.shape();
-        let front = Mask::from_fn(h, w, |y, x| {
-            let at = (y, x);
-            hair[at] && (places[at].y < -0.35 || skin[at] && in_skin[at] > 5.0 * cell)
-        });
-        // A strand that crosses an outline is not cut off along it.
-        let crosses = |(y, x): (usize, usize), there: &Mask| {
-            let way = strokes.flow[(y, x)];
-            [-1.0, 1.0].iter().any(|side| {
-                let steps = 1..(3.0 * near) as usize;
-                let on = steps.filter(|&step| {
-                    let p = DVec2::new(x as f64, y as f64) + side * step as f64 * way;
-                    let at = (p.y.round().max(0.0) as usize, p.x.round().max(0.0) as usize);
-                    at.0 < h && at.1 < w && there[at] && hair[at]
-                });
-                on.count() as f64 > near
-            })
+        let around = Around::read(sheet, strokes, places, cover);
+        let beside = around.beside();
+        let along = beside.zip(&around.to_skin, |&on, &far| on && far <= NEAR);
+        let cheek = far_from(&around.skin.and_not(&around.ears).and_not(&around.hair));
+        let unread = Self {
+            cut: around.mask(|at| along[at] && around.no_ear[around.side(at)]),
+            cheek: along.zip(&cheek, |&on, &far| on && far <= NEAR),
+            along,
+            ..Self::all_over(&around.solid)
         };
-        // Where no ear is drawn, the hair has to be what hides it.
-        let mut seen = [0; 2];
-        let side = |at: (usize, usize)| usize::from(places[at].x > 0.0);
-        for at in ears.and_not(&hair).points() {
-            seen[side(at)] += 1;
+        let stretches = around.cut_off(&beside);
+        if !stretches.on.any() {
+            return unread;
         }
-        let bare_side = seen.map(|area| f64::from(area) < EAR * FACE * FACE);
-        let hides_ear = |at, low: f64| bare_side[side(at)] && places[at].y < low;
-        let beside = Mask::from_fn(h, w, |y, x| {
-            let at = (y, x);
-            let bare = hair[at] && !front[at] && !over[at] && !neck[at];
-            bare && edge[at] <= near && places[at].y > -0.05 && !crosses(at, &skin)
-        });
-        let behind = Mask::from_fn(h, w, |y, x| beside[(y, x)] && !hides_ear((y, x), LOBE));
-        let hides_ear = Mask::from_fn(h, w, |y, x| beside[(y, x)] && hides_ear((y, x), CONCHA));
-        // Hair from behind the head may fall over a shoulder, but not where the
-        // clothes cut off what lies beside it.
-        let falls = Mask::from_fn(h, w, |y, x| behind[(y, x)] && crosses((y, x), &body));
-        let stretches = label(&behind, true);
-        let (areas, over_body) = (stretches.areas(), stretches.counts(&falls));
-        let strays = stretches.mask_where(|i| 2 * over_body[i - 1] < areas[i - 1]);
-        let behind = behind.and_not(&strays.and(&falls));
-        let stretches = label(&behind, true);
-        let areas = stretches.areas();
-        let area = |at| match stretches.map[at] {
-            0 => 0.0,
-            name => areas[name as usize - 1] as f64,
+        let long = around.weights(&stretches);
+        let signs = around.signs(&stretches.on, &beside);
+        let clothed = |at| signs[at] == Sign::Clothed;
+        let mut map = around.spread(&signs, |_| CLOTH);
+        // Hair may pass behind a shoulder and still be one lock with what
+        // lies in front. That only decides what is drawn over it.
+        let under = if around.mask(|at| clothed(at) && long[at] > 0.2).any() {
+            let far = around.spread(&signs, |at| CLOTH * (1.0 - 0.85 * long[at]));
+            far.zip(&map, |&far, &zone| far == BEHIND && zone != BEHIND)
+        } else {
+            unread.under
         };
-        let behind = Mask::from_fn(h, w, |y, x| {
-            behind[(y, x)] && area((y, x)) >= 0.045 * FACE * near
-        });
-        let along = beside.zip(&jaw, |&on, &far| on && far <= near);
-        let cut_off = Mask::from_fn(h, w, |y, x| along[(y, x)] && bare_side[side((y, x))]);
-        let cheek = along.zip(&cheek, |&on, &far| on && far <= near);
-        if !behind.any() {
-            return Self {
-                along,
-                cut: cut_off,
-                cheek,
-                ..Self::all_over(&solid)
-            };
-        }
-        let seeds = Grid::from_fn(h, w, |y, x| {
+        around.lay_laps(&mut map);
+        close_windows(&mut map, &around.solid);
+        let votes = Grid::from_fn(map.h(), map.w(), |y, x| {
             let at = (y, x);
-            let guessed = body[at] && in_body[at] > 2.0 * cell;
-            let guessed = hair[at] && !front[at] && !behind[at] && guessed;
-            if behind[at] {
-                u32::from(BEHIND)
-            } else {
-                u32::from(front[at] || hides_ear[at] || guessed)
-            }
-        });
-        // A strand that runs straight into the outline of the clothes goes on
-        // beneath them.
-        let (_, cover) = sample::nearest(&over.or(&neck).not());
-        let mut runs = vec![0.0; stretches.count];
-        for (y, x, &name) in stretches.map.cells().filter(|(.., name)| **name > 0) {
-            let to = cover[(y, x)];
-            let way = DVec2::new(to.1 as f64 - x as f64, to.0 as f64 - y as f64);
-            let way = way.normalize_or_zero();
-            // Right at the outline its own line hides how the hair runs.
-            let p = DVec2::new(x as f64, y as f64) - 0.06 * FACE * way;
-            let at = (p.y.round().max(0.0) as usize, p.x.round().max(0.0) as usize);
-            if at.0 < h && at.1 < w && hair[at] {
-                runs[name as usize - 1] += strokes.flow[at].dot(way).abs();
-            }
-        }
-        let blunt = |at| match stretches.map[at] {
-            0 => false,
-            name => runs[name as usize - 1] > BLUNT * area(at),
-        };
-        let long = |at| {
-            if blunt(at) {
-                1.0
-            } else {
-                smoothstep((area(at) / near / FACE - 0.15) / 0.2)
-            }
-        };
-        let clothed = |at| behind[at] && jaw[at] > near;
-        let mut votes = Grid::from_fn(h, w, |y, x| {
-            let at = (y, x);
-            if behind[at] && jaw[at] <= near {
+            if signs[at] == Sign::Behind || unread.cut[at] && map[at] == BEHIND {
                 -1.0
-            } else if front[at] && places[at].y > -0.35 {
+            } else if around.front[at] && places[at].y > -0.35 {
                 0.35
             } else {
                 0.0
             }
         });
-        let lightest = filter::minimum(&strokes.ink, (HATCH, HATCH));
-        let line = strokes
-            .ink
-            .zip(&lightest, |&ink, &light| SLIPS * (ink - light));
-        let ground = Ground {
-            free: &solid,
-            flow: &strokes.flow,
-            sure: &strokes.sure,
-            ink: &strokes.ink,
-            line: Some(&line),
-            skull: None,
-        };
-        let spread = |cloth: &dyn Fn((usize, usize)) -> f64| {
-            let start = |at: usize| {
-                let at = (at / w, at % w);
-                if clothed(at) {
-                    cloth(at)
-                } else if seeds[at] == u32::from(OVER) && !front[at] && !hides_ear[at] {
-                    GUESS
-                } else {
-                    0.0
-                }
-            };
-            let fares = Fares {
-                length: 0.15,
-                across: ACROSS,
-                ink: INK,
-                outward: 0.0,
-                down: 0.0,
-            };
-            let (map, _) = grow(&ground, &seeds, start, &fares);
-            let mut map = map.zip(&solid, |&zone, &on| if on { zone.max(1) as u8 } else { 0 });
-            for (one, other) in [(BEHIND, OVER), (OVER, BEHIND)] {
-                absorb_crumbs(&mut map, one, other);
-            }
-            map
-        };
-        let mut map = spread(&|_| CLOTH);
-        // Hair may pass behind a shoulder and still be one lock with what
-        // lies in front. That only decides what is drawn over it.
-        let cut = Mask::from_fn(h, w, |y, x| clothed((y, x)) && long((y, x)) > 0.2);
-        let under = if cut.any() {
-            let map2 = spread(&|at| CLOTH * (1.0 - 0.85 * long(at)));
-            map2.zip(&map, |&a, &b| a == BEHIND && b != BEHIND)
-        } else {
-            Mask::new(h, w, false)
-        };
-        let lapping = Mask::from_fn(h, w, |y, x| {
-            map[(y, x)] == BEHIND && skin[(y, x)] && hair[(y, x)]
-        });
-        let beside = grown(&map.map(|&zone| zone == OVER), 1);
-        let laps = label(&lapping, true);
-        let touched = laps.counts(&beside);
-        overwrite(&mut map, &laps, |lap| touched[lap - 1] > 0);
-        close_windows(&mut map, &solid);
-        votes.zip_apply(
-            &cut_off.zip(&map, |&cut, &zone| cut && zone == BEHIND),
-            |vote, &behind| {
-                if behind {
-                    *vote = -1.0;
-                }
-            },
-        );
-        let on_skin = hair.zip(&in_skin, |&hair, &deep| hair && deep > 2.0 * cell);
+        let on_skin = around.mask(|at| around.hair[at] && around.in_skin[at] > 2.0 * CELL);
         let mut low = [f64::NEG_INFINITY; 2];
         for at in on_skin.points() {
-            let low = &mut low[side(at)];
+            let low = &mut low[around.side(at)];
             *low = places[at].y.max(*low);
         }
         Self {
             map,
             votes,
             under,
-            along,
-            cut: cut_off,
-            cheek,
             on_skin,
             low,
-            tapered: Mask::new(h, w, false),
+            ..unread
         }
+    }
+}
+
+/// What a cell of hair says about its zone by itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sign {
+    None,
+    /// Over the head, for sure or only as clothes lie under it.
+    Over,
+    Guess,
+    /// Cut off along skin or along clothes.
+    Behind,
+    Clothed,
+}
+
+/// Hair cut off along an outline, in unbroken stretches.
+struct Stretches {
+    on: Mask,
+    found: Labels,
+    areas: Vec<f64>,
+}
+
+/// The hair of a front layer and what lies under and beside it.
+struct Around<'a> {
+    strokes: &'a Strokes,
+    places: &'a Grid<DVec2>,
+    solid: Mask,
+    hair: Mask,
+    skin: Mask,
+    ears: Mask,
+    body: Mask,
+    /// Skin, neck and clothes.
+    cover: Mask,
+    /// How deep in skin each cell lies, and how far from skin in view.
+    in_skin: Grid<f64>,
+    to_skin: Grid<f64>,
+    /// Hair that lies over the head for sure.
+    front: Mask,
+    /// The sides where no ear is drawn, so that the hair has to hide it.
+    no_ear: [bool; 2],
+    /// What going along a line costs.
+    line: Grid<f64>,
+}
+
+impl<'a> Around<'a> {
+    fn read(sheet: &Sheet, strokes: &'a Strokes, places: &'a Grid<DVec2>, cover: &Cover) -> Self {
+        let hair = sheet.alpha.map(|&a| a > 0.5);
+        let [skin, ears, neck, body] =
+            [&cover.skin, &cover.ears, &cover.neck, &cover.body].map(|grid| grid.map(|&a| a > 0.5));
+        let in_skin = sample::distance(&skin);
+        let lightest = filter::minimum(&strokes.ink, (HATCH, HATCH));
+        let mut around = Self {
+            strokes,
+            places,
+            solid: sheet.solid(),
+            cover: skin.or(&body).or(&neck),
+            to_skin: far_from(&skin.and_not(&hair)),
+            front: Mask::from_fn(hair.h(), hair.w(), |y, x| {
+                let at = (y, x);
+                hair[at] && (places[at].y < -0.35 || skin[at] && in_skin[at] > 5.0 * CELL)
+            }),
+            no_ear: [true; 2],
+            line: strokes
+                .ink
+                .zip(&lightest, |&ink, &light| SLIPS * (ink - light)),
+            in_skin,
+            hair,
+            skin,
+            ears,
+            body,
+        };
+        let mut seen = [0; 2];
+        for at in around.ears.and_not(&around.hair).points() {
+            seen[around.side(at)] += 1;
+        }
+        around.no_ear = seen.map(|area| f64::from(area) < EAR * FACE * FACE);
+        around
+    }
+
+    fn mask(&self, fits: impl Fn((usize, usize)) -> bool) -> Mask {
+        Mask::from_fn(self.hair.h(), self.hair.w(), |y, x| fits((y, x)))
+    }
+
+    fn side(&self, at: (usize, usize)) -> usize {
+        usize::from(self.places[at].x > 0.0)
+    }
+
+    /// The cell of hair at a place, if there is one.
+    fn hair_at(&self, p: DVec2) -> Option<(usize, usize)> {
+        let at = (p.y.round().max(0.0) as usize, p.x.round().max(0.0) as usize);
+        (at.0 < self.hair.h() && at.1 < self.hair.w() && self.hair[at]).then_some(at)
+    }
+
+    /// Whether a strand goes on over what is `there`. It is not cut off along
+    /// an outline that it crosses.
+    fn crosses(&self, (y, x): (usize, usize), there: &Mask) -> bool {
+        let way = self.strokes.flow[(y, x)];
+        [-1.0, 1.0].iter().any(|side| {
+            let steps = 1..(3.0 * NEAR) as usize;
+            let on = steps.filter(|&step| {
+                let p = DVec2::new(x as f64, y as f64) + side * step as f64 * way;
+                self.hair_at(p).is_some_and(|at| there[at])
+            });
+            on.count() as f64 > NEAR
+        })
+    }
+
+    /// Hair that ends right beside skin, neck or clothes.
+    fn beside(&self) -> Mask {
+        let edge = far_from(&self.cover.and_not(&self.hair));
+        self.mask(|at| {
+            let bare = self.hair[at] && !self.front[at] && !self.cover[at];
+            bare && edge[at] <= NEAR && self.places[at].y > -0.05 && !self.crosses(at, &self.skin)
+        })
+    }
+
+    /// Whether hair there hides the ear, whose lowest part lies at `low`.
+    fn hides_ear(&self, at: (usize, usize), low: f64) -> bool {
+        self.no_ear[self.side(at)] && self.places[at].y < low
+    }
+
+    /// Which of the hair `beside` what it could lie on is cut off by it.
+    fn cut_off(&self, beside: &Mask) -> Stretches {
+        let behind = self.mask(|at| beside[at] && !self.hides_ear(at, LOBE));
+        // Hair from behind the head may fall over a shoulder, but not where the
+        // clothes cut off what lies beside it.
+        let falls = self.mask(|at| behind[at] && self.crosses(at, &self.body));
+        let found = label(&behind, true);
+        let (areas, over_body) = (found.areas(), found.counts(&falls));
+        let strays = found.mask_where(|i| 2 * over_body[i - 1] < areas[i - 1]);
+        let found = label(&behind.and_not(&strays.and(&falls)), true);
+        let areas: Vec<_> = found.areas().into_iter().map(|area| area as f64).collect();
+        Stretches {
+            on: found.mask_where(|i| areas[i - 1] >= 0.045 * FACE * NEAR),
+            found,
+            areas,
+        }
+    }
+
+    /// How much each stretch counts where clothes cut it off. It does in full
+    /// if its strands run straight into their outline, as they go on beneath.
+    fn weights(&self, stretches: &Stretches) -> Grid<f64> {
+        let Stretches { found, areas, .. } = stretches;
+        let (_, cover) = sample::nearest(&self.cover.not());
+        let mut runs = vec![0.0; found.count];
+        for (y, x, &name) in found.map.cells().filter(|(.., name)| **name > 0) {
+            let to = cover[(y, x)];
+            let way = DVec2::new(to.1 as f64 - x as f64, to.0 as f64 - y as f64);
+            let way = way.normalize_or_zero();
+            // Right at the outline its own line hides how the hair runs.
+            let p = DVec2::new(x as f64, y as f64) - 0.06 * FACE * way;
+            if let Some(at) = self.hair_at(p) {
+                runs[name as usize - 1] += self.strokes.flow[at].dot(way).abs();
+            }
+        }
+        let weights = runs.iter().zip(areas).map(|(&runs, &area)| {
+            if runs > BLUNT * area {
+                1.0
+            } else {
+                smoothstep((area / NEAR / FACE - 0.15) / 0.2)
+            }
+        });
+        let weights: Vec<_> = weights.collect();
+        let weight = |&name: &u32| (name > 0).then(|| weights[name as usize - 1]);
+        found.map.map(|name| weight(name).unwrap_or(0.0))
+    }
+
+    fn signs(&self, behind: &Mask, beside: &Mask) -> Grid<Sign> {
+        let in_body = sample::distance(&self.body);
+        Grid::from_fn(behind.h(), behind.w(), |y, x| {
+            let at = (y, x);
+            if behind[at] {
+                if self.to_skin[at] <= NEAR {
+                    Sign::Behind
+                } else {
+                    Sign::Clothed
+                }
+            } else if self.front[at] || beside[at] && self.hides_ear(at, CONCHA) {
+                Sign::Over
+            } else if self.hair[at] && self.body[at] && in_body[at] > 2.0 * CELL {
+                Sign::Guess
+            } else {
+                Sign::None
+            }
+        })
+    }
+
+    /// Lets the `signs` spread along the hair. `cloth` is what those of clothes
+    /// cost.
+    fn spread(&self, signs: &Grid<Sign>, cloth: impl Fn((usize, usize)) -> f64) -> Grid<u8> {
+        let ground = Ground {
+            free: &self.solid,
+            flow: &self.strokes.flow,
+            sure: &self.strokes.sure,
+            ink: &self.strokes.ink,
+            line: Some(&self.line),
+            skull: None,
+        };
+        let seeds = signs.map(|sign| match sign {
+            Sign::None => 0,
+            Sign::Over | Sign::Guess => u32::from(OVER),
+            Sign::Behind | Sign::Clothed => u32::from(BEHIND),
+        });
+        let start = |at: usize| match signs.data()[at] {
+            Sign::Clothed => cloth((at / signs.w(), at % signs.w())),
+            Sign::Guess => GUESS,
+            _ => 0.0,
+        };
+        let fares = Fares {
+            length: 0.15,
+            across: ACROSS,
+            ink: INK,
+            outward: 0.0,
+            down: 0.0,
+        };
+        let (map, _) = grow(&ground, &seeds, start, &fares);
+        let mut map = map.zip(
+            &self.solid,
+            |&zone, &on| if on { zone.max(1) as u8 } else { 0 },
+        );
+        for (one, other) in [(BEHIND, OVER), (OVER, BEHIND)] {
+            absorb_crumbs(&mut map, one, other);
+        }
+        map
+    }
+
+    /// Hair on skin beside hair over the head is part of that.
+    fn lay_laps(&self, map: &mut Grid<u8>) {
+        let lapping = self.mask(|at| map[at] == BEHIND && self.skin[at] && self.hair[at]);
+        let beside = grown(&map.map(|&zone| zone == OVER), 1);
+        let laps = label(&lapping, true);
+        let touched = laps.counts(&beside);
+        overwrite(map, &laps, |lap| touched[lap - 1] > 0);
     }
 }
 
