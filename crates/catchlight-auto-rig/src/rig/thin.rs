@@ -17,7 +17,7 @@ use glam::{DAffine2, DVec2, Vec2, dvec2};
 use self::collapse::{Sheet, Source, Surface, Thinned, thinned};
 use self::fit::Fit;
 use super::layers::Rect;
-use super::mouth_follow;
+use super::mouth_lead;
 use super::parts::PartMesh;
 use crate::error::Result;
 use crate::grid::Mask;
@@ -639,7 +639,7 @@ pub fn meshes(model: &mut Model) -> Result<()> {
     // Grids must reach the outlines as they are now.
     let order: Vec<usize> = (0..meshes.len()).collect();
     // The mouth can still be tuned to lead the turn by more.
-    let lead = mouth_follow::MAX_FACE_SHARE * Rect::of(&face.shape.verts).w();
+    let lead = mouth_lead::MAX_FACE_SHARE * Rect::of(&face.shape.verts).w();
     let travels = par::map(&order, |&i| {
         let (id, rest) = (&meshes[i].id, &meshes[i].shape.verts);
         let mut out = match &thin[i] {
@@ -655,7 +655,7 @@ pub fn meshes(model: &mut Model) -> Result<()> {
         } else {
             0.0
         };
-        let lead = if id.as_str() == mouth_follow::MOUTH {
+        let lead = if id.as_str() == mouth_lead::MOUTH {
             lead
         } else {
             0.0

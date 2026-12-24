@@ -414,9 +414,12 @@ pub mod tests {
     use super::*;
     use crate::grid::Grid;
     use crate::layers::Place;
+    use crate::ops::mesh::Triangle;
     use crate::rig::expression_guides::ClosedEye;
     use crate::rig::frame::tests::portrait;
     use crate::rig::frame::{SIDES, measure};
+    use crate::rig::material::bind;
+    use crate::rigmeasure::{geometry, mesh};
 
     pub fn ellipse(name: &str, place: Place, colour: [u8; 3]) -> Layer {
         let (h, w) = (place[3] as usize, place[2] as usize);
@@ -452,6 +455,40 @@ pub mod tests {
             solid("thigh-r", [110.0, 320.0, 40.0, 70.0]),
         ]);
         Stack::new(portrait().world, layers)
+    }
+
+    /// The model of a rig, to follow places of the drawing through poses.
+    pub struct Posed {
+        model: Loaded,
+        middle: DVec2,
+    }
+
+    impl Posed {
+        pub fn of(rig: &Rig) -> Self {
+            Self {
+                model: Loaded::from_clm_file(&document(rig).unwrap()).unwrap(),
+                middle: 0.5 * rig.stack.world,
+            }
+        }
+
+        pub fn shape(&self, part: &str, pose: &[(&str, f64)]) -> (Vec<Triangle>, Vec<DVec2>) {
+            let id = NodeId::new(part.replace(' ', "-")).unwrap();
+            let pose: Vec<_> = pose
+                .iter()
+                .map(|&(name, value)| (ParamId::new(name).unwrap(), value))
+                .collect();
+            let pose: Vec<_> = pose.iter().map(|(name, value)| (name, *value)).collect();
+            let mut shapes = geometry(&self.model, &pose, [&id]).unwrap();
+            let verts = shapes.remove(&id).unwrap().into_iter();
+            let verts = verts.map(|p| self.middle + dvec2(p.x, -p.y));
+            (mesh(&self.model, &id).unwrap().tris, verts.collect())
+        }
+
+        /// Where `pose` takes the place `at` of a part.
+        pub fn place(&self, pose: &[(&str, f64)], part: &str, at: DVec2) -> DVec2 {
+            let (tris, rest) = self.shape(part, &[]);
+            bind(&rest, &tris, &[at]).evaluate(&self.shape(part, pose).1)[0].unwrap()
+        }
     }
 
     impl Rig {

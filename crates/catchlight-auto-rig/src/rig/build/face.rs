@@ -72,13 +72,15 @@ impl Rig {
 
 impl<'a> Builder<'a> {
     fn mouth(&mut self) -> Option<Group<'a>> {
-        self.a.mouth?;
+        let bounds = self.a.mouth?;
         let members = self.take_where(Detail::Feature, is_mouth);
         let children = match &self.rig.mouth {
             Some(mouth) => vec![mouth.rig(members).into()],
             None => nodes(members),
         };
-        Some(self.feature_group(On::Feature, "Mouth", (4, 3), children))
+        let turned =
+            self.turned(move |rig, look| rig.skull.turned_flat(&bounds, look, On::Feature));
+        Some(Group::new("Mouth", [turned], Group::TRIANGLE, children))
     }
 
     pub(super) fn features(&mut self, skin: &mut [Node<'a>]) -> Result<Vec<Group<'a>>> {
@@ -249,10 +251,43 @@ mod tests {
 
     use super::*;
     use crate::rig::build::document;
-    use crate::rig::build::tests::{character, solid};
+    use crate::rig::build::tests::{Posed, character, solid};
+    use crate::rig::build::{Given, Tuning};
     use crate::rig::expression_guides::ExpressionGuides;
+    use crate::rig::frame::measure;
     use crate::rig::frame::tests::portrait;
     use crate::rig::layers::Stack;
+
+    /// The fixture as if its drawing had the head turned by `yaw` degrees.
+    fn facing(yaw: f64) -> Rig {
+        let stack = character();
+        let mut anchors = measure(&stack).unwrap();
+        anchors.facing = yaw.to_radians();
+        Rig::measured(&stack, anchors, Tuning::default(), &Given::default()).unwrap()
+    }
+
+    #[test]
+    fn a_turn_keeps_the_mouth_at_its_place_on_the_face() {
+        for drawn in [0.0, 20.0] {
+            let posed = Posed::of(&facing(drawn));
+            let mouth = |pose: &[_]| {
+                let verts = posed.shape("mouth-contact-stroke", pose).1;
+                verts.iter().sum::<DVec2>() / verts.len() as f64
+            };
+            let rest = mouth(&[]);
+            for yaw in [-30.0, -15.0, 15.0, 30.0] {
+                for pitch in [-30.0, 0.0, 30.0] {
+                    let pose = [("head_yaw", yaw), ("head_pitch", pitch)];
+                    let face = posed.place(&pose, "face", rest);
+                    let off = mouth(&pose).distance(face);
+                    assert!(
+                        face.distance(rest) > 6.0 && off < 0.2,
+                        "{drawn} {pose:?} {off}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_inner_cheek_stroke_releases_before_the_first_half_turn() {

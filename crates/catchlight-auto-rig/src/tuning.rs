@@ -11,7 +11,7 @@ use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
 use crate::ops::pil;
 use crate::repair::Clothing;
-use crate::rig::{arm_front, compact, mouth_follow};
+use crate::rig::{arm_front, compact, mouth_lead};
 
 fn clothes(model: &Model, clothing: &Clothing) -> Result<Option<TuningDefinition>> {
     let mut targets = Vec::new();
@@ -202,7 +202,7 @@ fn hair(model: &Model) -> Result<Option<TuningDefinition>> {
 }
 
 fn mouth(model: &Model) -> Result<Option<TuningDefinition>> {
-    let Some(range) = mouth_follow::lead_range(model)? else {
+    let Some(range) = mouth_lead::lead_range(model)? else {
         return Ok(None);
     };
     let mut keys = vec![range.min, range.default, range.max];
@@ -212,7 +212,7 @@ fn mouth(model: &Model) -> Result<Option<TuningDefinition>> {
         patches.push(if lead == range.default {
             ModelPatch::default()
         } else {
-            changes(model, &mouth_follow::with_lead(model, lead)?)?
+            changes(model, &mouth_lead::with_lead(model, lead)?)?
         });
     }
     let targets = samples(model, patches)?;

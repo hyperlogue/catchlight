@@ -23,7 +23,7 @@ std::fs::write("portrait.clm", portrait.model.to_clm_bytes()?)?;
 Save the result with `catchlight_project::Project::create` and a
 `catchlight_project_file::ClpFile`, or run
 `catchlight-editor rig portrait.layers -o portrait.clp`. Project builds bake
-hair swings, calibrated mouth offsets and matched garment images into
+hair swings, mouth offsets and matched garment images into
 the model’s `catchlight.tuning` controls where available. Inspect them with
 `catchlight_project::tuning::read`, change one with `select`, or restore its
 default with `reset`. Playback exports contain only the resulting pose and art.
@@ -45,7 +45,6 @@ for piece in rig.pieces_mut() {
     }
 }
 let mut model = rig.model()?;
-finish::mouth_follow(&mut model)?;
 finish::controls(&mut model, &rig)?;
 finish::thin(&mut model)?;
 std::fs::write("portrait.clm", model.to_clm_bytes()?)?;

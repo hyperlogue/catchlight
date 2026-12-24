@@ -32,7 +32,7 @@ mod meshing;
 mod mouth;
 mod mouth_art;
 mod mouth_draw;
-pub mod mouth_follow;
+pub mod mouth_lead;
 mod mouth_ribbon;
 mod neck;
 pub mod parts;

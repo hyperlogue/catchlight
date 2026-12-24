@@ -353,11 +353,10 @@ impl Character {
         let rig = self.rig(guides)?;
         let mut model = rig.model()?;
         let mut timing = crate::Timings::start();
-        finish::mouth_follow(&mut model)?;
         if !left_out.has(Step::Visemes) {
             finish::visemes(&mut model, &rig)?;
         }
-        timing.stage("mouth fit");
+        timing.stage("speech");
         finish::controls(&mut model, &rig)?;
         if !left_out.has(Step::Emotions) {
             finish::emotions(&mut model)?;
@@ -889,7 +888,6 @@ mod tests {
         let guides = character.guides(&art).unwrap();
         let rig = character.rig(&guides).unwrap();
         let mut before = rig.model().unwrap();
-        finish::mouth_follow(&mut before).unwrap();
         finish::visemes(&mut before, &rig).unwrap();
         crate::standard::map_controls(&mut before).unwrap();
         finish::emotions(&mut before).unwrap();

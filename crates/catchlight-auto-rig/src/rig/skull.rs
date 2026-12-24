@@ -402,6 +402,28 @@ impl Skull {
         p + self.step(self.seen_at(at, look, on) - self.seen_at(at, self.rest, on))
     }
 
+    /// The same for what lies within `bounds` of the aligned frame and keeps
+    /// flat, so that grids inside it can be as coarse as they like.
+    pub fn turned_flat(
+        &self,
+        bounds: &Rect,
+        look: Look,
+        on: On,
+    ) -> impl Fn(DVec2) -> DVec2 + use<> {
+        let middle = dvec2(bounds.cx(), bounds.cy());
+        let halves = [dvec2(bounds.w(), 0.0), dvec2(0.0, bounds.h())].map(|size| 0.5 * size);
+        let turned = |p| self.turned(self.roll.to_canvas(p), look, on);
+        let [right, down] = halves.map(|half| {
+            let across = turned(middle + half) - turned(middle - half);
+            across / (2.0 * half.length().max(1e-9))
+        });
+        let (roll, to) = (self.roll, turned(middle));
+        move |p| {
+            let by = roll.to_aligned(p) - middle;
+            to + right * by.x + down * by.y
+        }
+    }
+
     /// The same for an eye or a brow with its middle at `middle`.
     pub fn turned_eye(&self, p: DVec2, middle: DVec2, look: Look, on: On) -> DVec2 {
         let [p, at] = [p, middle].map(|p| self.turned(p, look, on));

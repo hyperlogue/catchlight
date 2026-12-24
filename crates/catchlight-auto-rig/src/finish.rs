@@ -6,15 +6,8 @@
 use catchlight_core::Model;
 use catchlight_project::ProjectModel;
 
-use crate::rig::{mouth_follow as follow, speech, thin as meshes};
+use crate::rig::{speech, thin as meshes};
 use crate::{Result, Rig, standard, tuning as choices};
-
-/// Moves the mouth in a turn of the head as far as it should go against the
-/// eyes.
-pub fn mouth_follow(model: &mut Model) -> Result<()> {
-    follow::calibrate(model)?;
-    Ok(())
-}
 
 /// Writes the shapes a mouth speaks with, if the rig has art for them.
 pub fn visemes(model: &mut Model, rig: &Rig) -> Result<()> {
