@@ -84,6 +84,12 @@ tip. White, black, gray and transparent tell nothing. The rig joins what it
 parted within one colour. It never cuts along the borders of the map, so they
 may lie a few pixels off.
 
+A drawing darkens the skin and the clothes next to the hair. The rig finds
+that shade by comparing the drawing with its layers and lays it back as
+`hair-shadow` pieces that go with the strand casting them. A layer of your
+own tagged `hair-shadow` moves the same way and stands in for what the rig
+would find.
+
 To hold hair to the head, set `hair_sway` on a hair layer in `layers.json` to
 the key of a grayscale RGBA PNG, or call `Character::with_hair_sway`. The map
 covers the layer's `place` and may have any resolution. Black is held to the

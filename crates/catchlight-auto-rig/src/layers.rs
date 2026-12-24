@@ -12,6 +12,22 @@ pub enum Blend {
     ColorBurn,
 }
 
+impl Blend {
+    /// What the renderer makes of `under` where `paint` goes over it with
+    /// `alpha`. Both are linear light, and `paint` is already times its alpha.
+    #[must_use]
+    pub fn over(self, paint: f32, alpha: f32, under: f32) -> f32 {
+        match self {
+            Self::Normal => under * (1.0 - alpha) + paint,
+            Self::Multiply => under * (1.0 - alpha + paint),
+            Self::ColorBurn => {
+                let burnt = 1.0 - (1.0 - under) * alpha / paint.max(1e-4 * alpha);
+                under * (1.0 - alpha) + burnt.max(0.0) * alpha
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
     Head,

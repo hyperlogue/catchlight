@@ -29,10 +29,10 @@ use super::parts::{Detail, PartMesh, mesh, painted_grid};
 use super::posture::{self, Posture};
 use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Model, Node, Param, Part, flatten};
-use super::{arm_front, compact, expression_art, limbs, mouth_draw};
+use super::{arm_front, compact, expression_art, hair_shadow, limbs, mouth_draw};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
-use crate::grid::Rgba8;
+use crate::grid::{Rgb8, Rgba8};
 use crate::ops::par;
 use crate::repair::Clothing;
 use crate::step::{LeftOut, Step};
@@ -64,11 +64,14 @@ pub struct Rig {
     posture: Option<Posture>,
     pub(crate) cloth: Cloth,
     pub(crate) clothing: Clothing,
+    left_out: LeftOut,
 }
 
 /// What a caller gives beside the artwork.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Given<'a> {
+    /// The drawing that the layers were cut from.
+    pub picture: Option<&'a Rgb8>,
     pub guides: Option<&'a ExpressionGuides>,
     pub tuning: &'a [Override],
     pub body_parts: Option<&'a Rgba8>,
@@ -123,6 +126,10 @@ impl Rig {
         if let Some(guides) = guides {
             guides.check()?;
         }
+        let picture = given
+            .picture
+            .filter(|_| !given.left_out.has(Step::HairShadow));
+        let shades = picture.map(|picture| hair_shadow::find(stack, picture, &anchors));
         let (stack, outline) = mouth_draw::draw(stack, &anchors, guide)?;
         let refused = |message: &str| Err(RigError::Expression(message.to_owned()));
         if guide.is_some() && outline.is_none() {
@@ -180,6 +187,7 @@ impl Rig {
         let cloth = sway.map_or_else(Cloth::default, |maps| {
             cloth::cut(&mut stack, maps, torn.as_slice(), &anchors, moves)
         });
+        hair_shadow::lay(&mut stack, shades.unwrap_or_default());
         Ok(Self {
             body,
             mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
@@ -201,6 +209,7 @@ impl Rig {
             posture,
             cloth,
             clothing: Clothing::new(),
+            left_out: given.left_out,
         })
     }
 
@@ -276,6 +285,7 @@ impl<'a> Builder<'a> {
         let mut children: Vec<Node<'a>> = Vec::new();
         children.extend(self.headback().map(Node::from));
         children.extend(self.hair().into_iter().map(Node::from));
+        children.extend(self.hair_light().into_iter().map(Node::from));
         children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();
         let features = self.features(&mut face.children)?;

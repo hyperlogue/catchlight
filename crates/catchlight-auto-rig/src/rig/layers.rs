@@ -3,6 +3,7 @@ use glam::{DVec2, dvec2};
 use crate::facepaint::one_colour;
 use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{Blend, Layers, Place};
+use crate::ops::color::linear_u8;
 use crate::ops::cv::{self, Texel};
 use crate::ops::math::{self, smoothstep};
 use crate::ops::{morph, sample};
@@ -316,6 +317,49 @@ impl Layer {
         let a = self.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
         let b = self.to_canvas(dvec2(window.x1 as f64, window.y1 as f64));
         Some(Rect::new(a.x, a.y, b.x, b.y))
+    }
+
+    /// Its paint in linear light, times its alpha, on a grid of `(h, w)` cells
+    /// over `to`, and the part of that grid it reaches.
+    pub(crate) fn light(
+        &self,
+        to: Place,
+        (h, w): (usize, usize),
+    ) -> Option<(Window, Grid<[f32; 4]>)> {
+        let (corner, step) = (
+            dvec2(to[0], to[1]),
+            dvec2(to[2] / w as f64, to[3] / h as f64),
+        );
+        let [x, y, width, height] = self.place;
+        let from = ((dvec2(x, y) - corner) / step).floor().max(DVec2::ZERO);
+        let end = ((dvec2(x + width, y + height) - corner) / step).ceil();
+        let end = end.min(dvec2(w as f64, h as f64));
+        if !from.cmplt(end).all() {
+            return None;
+        }
+        let window = Window {
+            y0: from.y as usize,
+            y1: end.y as usize,
+            x0: from.x as usize,
+            x1: end.x as usize,
+        };
+        let (corner, size) = (corner + from * step, (end - from) * step);
+        let part = [corner.x, corner.y, size.x, size.y];
+        let (texels, place) = self.window(part)?;
+        let paint = self.image.crop(texels).par_map(|&[r, g, b, a]| {
+            let alpha = f64::from(a) / 255.0;
+            let [r, g, b] = [r, g, b].map(|v| (linear_u8(v) * alpha) as f32);
+            [r, g, b, alpha as f32]
+        });
+        // A finer drawing is averaged down to the cells first.
+        let cells = [place[3] / step.y, place[2] / step.x];
+        let [rows, columns] = cells.map(|n| n.round().max(1.0) as usize);
+        let paint = if rows < paint.h() {
+            cv::shrink(&paint, (rows, columns))
+        } else {
+            paint
+        };
+        Some((window, onto(&paint, place, part, (window.h(), window.w()))))
     }
 
     #[must_use]

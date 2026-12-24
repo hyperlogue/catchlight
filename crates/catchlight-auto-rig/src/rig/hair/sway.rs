@@ -194,7 +194,8 @@ impl Swing {
         }
     }
 
-    fn bend_param(&self, joint: usize) -> Param {
+    /// What bends it at `joint`, counted from its root.
+    pub fn bend_param(&self, joint: usize) -> Param {
         let limit = self.feel.limit / self.joints() as f64;
         self.param(&format!("bend_{}", joint + 1), limit)
     }

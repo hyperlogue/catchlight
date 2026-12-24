@@ -4,7 +4,9 @@ use std::path::Path;
 
 use catchlight_auto_rig::grid::Rgb8;
 use catchlight_auto_rig::images;
-use catchlight_auto_rig::{Character, Clothing, Options, Result, RigError, Stack, with_clothing};
+use catchlight_auto_rig::{
+    Character, Clothing, Options, Result, RigError, Stack, Step, with_clothing,
+};
 use serde_json::json;
 
 use super::{SeeThrough, attachments, garments};
@@ -86,7 +88,12 @@ impl SeeThrough {
 
     pub(crate) fn character(&self, options: Options) -> Result<Character> {
         let (stack, picture, clothing) = self.prepared(options)?;
-        Ok(Character::from_stack(stack, picture)?.with_clothing(clothing))
+        let character = Character::from_stack(stack, picture)?.with_clothing(clothing);
+        Ok(if options.hair_shadow {
+            character
+        } else {
+            character.without(Step::HairShadow)
+        })
     }
 
     pub fn write_stack(&self, dir: &Path) -> Result<()> {

@@ -375,6 +375,7 @@ impl Character {
     pub fn rig(self, guides: &ExpressionGuides) -> Result<Rig> {
         let mut timing = crate::Timings::start();
         let given = Given {
+            picture: Some(&self.picture),
             guides: Some(guides),
             tuning: &self.tuning,
             body_parts: self.body_parts.as_ref(),

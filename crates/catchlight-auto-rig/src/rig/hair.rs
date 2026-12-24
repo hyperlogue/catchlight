@@ -28,6 +28,7 @@ use glam::{DVec2, dvec2};
 
 pub use fill::FILL;
 pub use ribbon::Line;
+pub(super) use sheet::opacity;
 pub use sway::{Feel, Followed, Share, Swing, Tilt};
 pub use touch::Touch;
 
