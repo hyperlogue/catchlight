@@ -16,7 +16,6 @@ pub enum JobUnit {
     Face,
     MouthSheet,
     ClosedEyes,
-    HeadGraph,
 }
 
 /// The rig settings, prompts and unit choices a job keeps. Each absent
@@ -42,7 +41,7 @@ pub struct JobSettings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompts: Vec<JobPromptChoice>,
     /// The units a run of the whole job asks for, when they still lack
-    /// their files; all five until set.
+    /// their files; all of them until set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units: Option<Vec<JobUnit>>,
 }
@@ -139,8 +138,8 @@ pub enum JobFileState {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct JobFileInfo {
-    /// `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet`,
-    /// `closed_eyes` or `head_graph`.
+    /// `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet` or
+    /// `closed_eyes`.
     pub key: String,
     pub state: JobFileState,
     pub optional: bool,

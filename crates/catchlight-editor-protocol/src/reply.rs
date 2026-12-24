@@ -369,9 +369,6 @@ pub enum ResponseBody {
     CharacterJobRigged {
         /// The job's name.
         name: String,
-        /// What did not stop the rig but went unused, such as a head graph
-        /// that could not be read.
-        warnings: Vec<String>,
         /// What was edited by hand since the last rig and set again on this
         /// one, by Id or name.
         #[serde(default)]

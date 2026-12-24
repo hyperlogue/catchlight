@@ -82,7 +82,7 @@ export type Command =
     prompts?: Array<JobPromptChoice>,
     /**
      * The units a run of the whole job asks for, when they still lack
-     * their files; all five until set.
+     * their files; all of them until set.
      */
     units?: Array<JobUnit> | null,
   }
@@ -1847,8 +1847,7 @@ export type RigOptions = {
  */
 export type ExpressionArtKind =
   | "mouth_sheet"
-  | "closed_eyes"
-  | "head_graph";
+  | "closed_eyes";
 
 export type ModelFormat = "clm";
 
@@ -3730,11 +3729,6 @@ export type ResponseBody =
      */
     name: string,
     /**
-     * What did not stop the rig but went unused, such as a head graph
-     * that could not be read.
-     */
-    warnings: Array<string>,
-    /**
      * What was edited by hand since the last rig and set again on this
      * one, by Id or name.
      */
@@ -4413,8 +4407,7 @@ export type JobUnit =
   | "body"
   | "face"
   | "mouth_sheet"
-  | "closed_eyes"
-  | "head_graph";
+  | "closed_eyes";
 
 /**
  * A tuning value in place of the rig's own; `None` is the rig's own again.
@@ -4462,7 +4455,7 @@ export type JobSettings = {
   prompts?: Array<JobPromptChoice>,
   /**
    * The units a run of the whole job asks for, when they still lack
-   * their files; all five until set.
+   * their files; all of them until set.
    */
   units?: Array<JobUnit> | null,
 };
@@ -4528,8 +4521,8 @@ export type JobFileState =
 
 export type JobFileInfo = {
   /**
-   * `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet`,
-   * `closed_eyes` or `head_graph`.
+   * `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet` or
+   * `closed_eyes`.
    */
   key: string,
   state: JobFileState,
@@ -5132,7 +5125,6 @@ export const COMMAND_BYTES: Record<
       { kind: "family", name: "blink" },
       { kind: "optional", name: "mouth_sheet" },
       { kind: "optional", name: "closed_eyes" },
-      { kind: "optional", name: "head_graph" },
       { kind: "family", name: "texture" },
       { kind: "family", name: "extension" },
     ],
@@ -5165,7 +5157,6 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "head" },
       { kind: "optional", name: "mouth_sheet" },
       { kind: "optional", name: "closed_eyes" },
-      { kind: "optional", name: "head_graph" },
       { kind: "family", name: "folder" },
     ],
     payload: false,
@@ -5181,7 +5172,6 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "head" },
       { kind: "optional", name: "mouth_sheet" },
       { kind: "optional", name: "closed_eyes" },
-      { kind: "optional", name: "head_graph" },
       { kind: "family", name: "folder" },
     ],
     payload: false,

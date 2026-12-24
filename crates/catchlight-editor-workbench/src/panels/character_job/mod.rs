@@ -65,7 +65,7 @@ const DRAFT_RIG: &str = "Rigging needs layers.";
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Target {
     /// A file by its key: `drawing`, `layers/info`, `layers/<tag>`, `head`,
-    /// `mouth_sheet`, `closed_eyes` or `head_graph`.
+    /// `mouth_sheet` or `closed_eyes`.
     File(String),
     /// The `layers` folder: the layer sets.
     Layers,
@@ -822,7 +822,7 @@ pub struct JobPanel {
     pictures: Pictures,
     /// The service the person chose for each picture, by [`Unit::ALL`]'s
     /// order; unchosen, [`JobPanel::default_service`].
-    picture_services: [Option<ImageService>; 3],
+    picture_services: [Option<ImageService>; 2],
     prompt: Option<PromptDraft>,
     run: Option<Run>,
     ran: Option<Ran>,
@@ -870,7 +870,7 @@ impl Default for JobPanel {
             ticks_touched: false,
             dropped: None,
             pictures: Pictures::default(),
-            picture_services: [None; 3],
+            picture_services: [None; 2],
             prompt: None,
             run: None,
             ran: None,
@@ -893,7 +893,6 @@ const fn picture_slot(unit: Unit) -> Option<usize> {
     match unit {
         Unit::MouthSheet => Some(0),
         Unit::ClosedEyes => Some(1),
-        Unit::HeadGraph => Some(2),
         Unit::Body | Unit::Face => None,
     }
 }
@@ -1065,7 +1064,6 @@ fn read_layers(paths: &[PathBuf]) -> Result<GivenLayers, String> {
         let name = match kind {
             ExpressionArtKind::MouthSheet => "mouth_sheet",
             ExpressionArtKind::ClosedEyes => "closed_eyes",
-            ExpressionArtKind::HeadGraph => "head_graph",
         };
         files.push((name.to_owned(), bytes.to_vec()));
     }
@@ -2579,7 +2577,6 @@ impl Workbench {
                     body:
                         ResponseBody::CharacterJobRigged {
                             name,
-                            warnings,
                             kept,
                             not_kept,
                             notes,
@@ -2591,7 +2588,6 @@ impl Workbench {
                     id,
                     Box::new(Rigged {
                         name,
-                        warnings,
                         kept,
                         not_kept,
                         notes,
@@ -2644,14 +2640,6 @@ impl Workbench {
     }
 
     fn character_rigged(&mut self, session: SessionId, rigged: Rigged) {
-        for warning in rigged.warnings {
-            let text = if words::about_head(&warning) {
-                words::HEAD_UNREAD.to_owned()
-            } else {
-                warning
-            };
-            self.notify(NoticeLevel::Warning, Some(session), text);
-        }
         if !rigged.kept.is_empty() {
             self.notify(NoticeLevel::Info, Some(session), words::kept(&rigged.kept));
         }

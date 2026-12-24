@@ -56,8 +56,6 @@ std::fs::write("portrait.clm", model.to_clm_bytes()?)?;
 To test changes without building the desktop editor, run
 `cargo run --release -p catchlight-auto-rig --example catchlight-auto-rig -- portrait.layers -o portrait.clp`.
 The example accepts repeated `--tune name=value` and `--without step` options.
-For `--head-graph` set `CATCHLIGHT_HRNETV2` to a local copy of the face landmark
-weights.
 
 The rig infers hair depth from the outline of each layer. To give it the
 depth instead, set `hair_depth` on a hair or headwear layer in `layers.json`

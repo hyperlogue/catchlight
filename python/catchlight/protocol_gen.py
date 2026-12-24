@@ -411,10 +411,9 @@ class CharacterJobCreate:
     a `drawing`; or layers: `psd`, `info` with each layer as
     `texture:<layer>`, or a layer folder's `layers.json` as `layers` with
     each file it names as `texture:<file>`, with any of `drawing`,
-    `head`, `mouth_sheet`, `closed_eyes` and `head_graph`; or each file of
-    a folder of layers as `folder:<folder>/<file>`, which the editor
-    sorts. Nothing attached starts an empty job. `file_name` is where
-    they came from.
+    `head`, `mouth_sheet` and `closed_eyes`; or each file of a folder of
+    layers as `folder:<folder>/<file>`, which the editor sorts. Nothing
+    attached starts an empty job. `file_name` is where they came from.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -452,7 +451,7 @@ class CharacterJobSettingsSet:
     services: list[JobServiceChoice] = field(default_factory=list)
     prompts: list[JobPromptChoice] = field(default_factory=list)
     # The units a run of the whole job asks for, when they still lack
-    # their files; all five until set.
+    # their files; all of them until set.
     units: list[JobUnit] | None = None
 
     def to_wire(self) -> dict[str, Any]:
@@ -3777,7 +3776,6 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.FAMILY, "blink"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
             Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
-            Attachment(AttachmentKind.OPTIONAL, "head_graph"),
             Attachment(AttachmentKind.FAMILY, "texture"),
             Attachment(AttachmentKind.FAMILY, "extension"),
         ),
@@ -3810,7 +3808,6 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "head"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
             Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
-            Attachment(AttachmentKind.OPTIONAL, "head_graph"),
             Attachment(AttachmentKind.FAMILY, "folder"),
         ),
         False,
@@ -3826,7 +3823,6 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "head"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
             Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
-            Attachment(AttachmentKind.OPTIONAL, "head_graph"),
             Attachment(AttachmentKind.FAMILY, "folder"),
         ),
         False,
@@ -5099,10 +5095,7 @@ class SessionSourceLayerStack:
 class SessionSourceSeeThrough:
     """Rigs the layers See-through split a drawing into: `psd`, or `info` with
     each layer as `texture:<name>`. The other pictures are optional. The
-    separate mouth and blink pictures work as for `LayerStack`. The
-    head's turn and nod are fitted to `head_graph` where the editor can
-    read one; where it cannot, the head keeps its usual motion and the
-    reply's warnings say why.
+    separate mouth and blink pictures work as for `LayerStack`.
     """
 
     TAG_FIELD: ClassVar[str] = "format"
@@ -5241,9 +5234,6 @@ class ExpressionArtKind(StrEnum):
     # Nine mouth shapes, which also give the model its visemes.
     MOUTH_SHEET = "mouth_sheet"
     CLOSED_EYES = "closed_eyes"
-    # The bald head turned left, ahead and right, looking up, level and
-    # down, three by three, which fits how far the head turns and nods.
-    HEAD_GRAPH = "head_graph"
 
 
 class ModelFormat(StrEnum):
@@ -7844,9 +7834,6 @@ class ResponseBodyCharacterJobRigged:
 
     # The job's name.
     name: str
-    # What did not stop the rig but went unused, such as a head graph
-    # that could not be read.
-    warnings: list[str]
     # What was edited by hand since the last rig and set again on this
     # one, by Id or name.
     kept: list[HandEdit] = field(default_factory=list)
@@ -9207,7 +9194,6 @@ class JobUnit(StrEnum):
     FACE = "face"
     MOUTH_SHEET = "mouth_sheet"
     CLOSED_EYES = "closed_eyes"
-    HEAD_GRAPH = "head_graph"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -9254,7 +9240,7 @@ class JobSettings:
     services: list[JobServiceChoice] = field(default_factory=list)
     prompts: list[JobPromptChoice] = field(default_factory=list)
     # The units a run of the whole job asks for, when they still lack
-    # their files; all five until set.
+    # their files; all of them until set.
     units: list[JobUnit] | None = None
 
 
@@ -9303,8 +9289,8 @@ class JobFileState(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class JobFileInfo:
-    # `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet`,
-    # `closed_eyes` or `head_graph`.
+    # `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet` or
+    # `closed_eyes`.
     key: str
     state: JobFileState
     optional: bool

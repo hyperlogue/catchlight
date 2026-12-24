@@ -116,12 +116,9 @@ yours.
 
 Layers are enough. Without a mouth sheet the rig parts the drawn mouth line
 into lips with a cavity, teeth and tongue; without closed eyes it closes
-the drawn lids. For drawn art, run the paid units `mouth_sheet`,
-`closed_eyes` and `head_graph` (the head's turn and nod fitted to a drawn
-grid of head poses), or give pictures the person has: `character-job give
-mouth_sheet=mouths.png`. Fitting a head graph needs a 39 MB face landmark
-model: the editor asks the person before downloading it, so an unattended
-run needs it cached, or a local copy named by `CATCHLIGHT_HRNETV2`.
+the drawn lids. For drawn art, run the paid units `mouth_sheet` and
+`closed_eyes`, or give pictures the person has: `character-job give
+mouth_sheet=mouths.png`.
 
 ## Rig settings
 
@@ -130,8 +127,7 @@ run needs it cached, or a local copy named by `CATCHLIGHT_HRNETV2`.
 `--tune KEY=VALUE` (`KEY=default` drops one). `get --tuning` lists
 every tuning key with its range and what it does. The ones playbooks.md
 uses: `brow_scale`, `gaze_x`, `gaze_y`, `turn_degrees`, `nod_degrees`,
-`roll_degrees`, `body_turn_degrees`, `body_roll_degrees` and
-`headwear_follow`.
+`roll_degrees`, `body_turn_degrees` and `body_roll_degrees`.
 
 ## Rig
 

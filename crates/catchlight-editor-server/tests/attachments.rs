@@ -692,12 +692,9 @@ fn each_drawing_asks_for_its_own_picture() {
     let requests =
         |attachments| catchlight_editor_server::expression_art_requests(with(attachments));
     let found = requests(see_through_export()).unwrap();
-    let [(mouth_kind, mouth), (eyes_kind, eyes), (graph_kind, graph)] =
-        <[_; 3]>::try_from(found).unwrap();
+    let [(mouth_kind, mouth), (eyes_kind, eyes)] = <[_; 2]>::try_from(found).unwrap();
     assert_eq!(mouth_kind, ExpressionArtKind::MouthSheet);
     assert_eq!(eyes_kind, ExpressionArtKind::ClosedEyes);
-    assert_eq!(graph_kind, ExpressionArtKind::HeadGraph);
-    assert!(graph.unwrap().png().unwrap().starts_with(b"\x89PNG"));
     let (mouth, eyes) = (mouth.unwrap(), eyes.unwrap());
     assert_ne!(mouth.prompt, eyes.prompt);
     assert_eq!(eyes.picture.shape(), (eyes.size.1, eyes.size.0));
@@ -779,22 +776,6 @@ fn each_image_service_takes_only_its_own_key() {
     };
     assert_ne!(model, "a-gemini-model");
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn a_head_graph_that_cannot_be_read_still_rigs_and_warns() {
-    let mut attachments = see_through_export();
-    attachments.push(("head_graph", b"not a picture".to_vec()));
-    let (ed, reply) = rig(attachments);
-    let ResponseBody::Session { session, warnings } = ok(reply) else {
-        panic!("expected a session");
-    };
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("head graph"), "{warnings:?}");
-    ed.with_model(session, |model| {
-        assert!(model.param_ids().iter().any(|id| id.as_str() == "head_yaw"));
-    })
-    .unwrap();
 }
 
 #[test]

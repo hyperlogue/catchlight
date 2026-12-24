@@ -18,8 +18,7 @@ pub struct Layers {
     pub artwork: Vec<(String, Arc<[u8]>)>,
 }
 
-/// What reading found: the layers, and the expression pictures and head
-/// graph beside them.
+/// What reading found: the layers, and the expression pictures beside them.
 #[derive(Debug)]
 pub struct Found {
     pub layers: Layers,
@@ -77,7 +76,6 @@ pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
         match attachment.as_str() {
             "mouth_sheet" => beside.push((ExpressionArtKind::MouthSheet, bytes, file())),
             "closed_eyes" => beside.push((ExpressionArtKind::ClosedEyes, bytes, file())),
-            "head_graph" => beside.push((ExpressionArtKind::HeadGraph, bytes, file())),
             _ => layers.artwork.push((attachment, bytes)),
         }
     }

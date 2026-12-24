@@ -76,7 +76,7 @@ pub enum JobCmd {
         units: Option<String>,
     },
     /// Start a run of UNITs and those they need (`body`, `face`,
-    /// `mouth_sheet`, `closed_eyes`, `head_graph`), or of the whole job; each request is
+    /// `mouth_sheet`, `closed_eyes`), or of the whole job; each request is
     /// paid. Answers at once unless `--wait`.
     Run {
         #[arg(value_parser = parse_unit)]
@@ -174,9 +174,9 @@ pub enum JobCmd {
         #[arg(long)]
         model: Option<String>,
     },
-    /// Draw one picture, `mouth_sheet`, `closed_eyes` or `head_graph`, from
-    /// See-through artwork outside any job, to `--out`. A paid image edit;
-    /// a job's `run` draws the same pictures and keeps them.
+    /// Draw one picture, `mouth_sheet` or `closed_eyes`, from See-through
+    /// artwork outside any job, to `--out`. A paid image edit; a job's `run`
+    /// draws the same pictures and keeps them.
     Draw {
         #[arg(value_parser = parse_art)]
         art: ExpressionArtKind,
@@ -536,7 +536,6 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
                     JobUnit::Face,
                     JobUnit::MouthSheet,
                     JobUnit::ClosedEyes,
-                    JobUnit::HeadGraph,
                 ]),
                 Some(list) => Some(
                     list.split(',')
@@ -787,7 +786,6 @@ const fn unit_name(unit: JobUnit) -> &'static str {
         JobUnit::Face => "face",
         JobUnit::MouthSheet => "mouth_sheet",
         JobUnit::ClosedEyes => "closed_eyes",
-        JobUnit::HeadGraph => "head_graph",
     }
 }
 
@@ -1118,7 +1116,6 @@ pub fn describe(body: &ResponseBody) -> String {
         ),
         ResponseBody::CharacterJobRigged {
             name,
-            warnings,
             kept,
             not_kept,
             notes,
@@ -1140,9 +1137,6 @@ pub fn describe(body: &ResponseBody) -> String {
                 "not kept",
                 &not_kept.iter().collect::<Vec<_>>(),
             ));
-            for warning in warnings {
-                let _ = writeln!(out, "warning: {warning}");
-            }
             for note in notes {
                 let _ = writeln!(out, "note: {note}");
             }
@@ -1199,7 +1193,6 @@ mod tests {
                 },
                 Command::CharacterJobRig { .. } => ResponseBody::CharacterJobRigged {
                     name: "c3".to_owned(),
-                    warnings: Vec::new(),
                     kept: Vec::new(),
                     not_kept: Vec::new(),
                     notes: Vec::new(),
@@ -1259,7 +1252,6 @@ mod tests {
                 }
                 Command::CharacterJobRig { .. } => ResponseBody::CharacterJobRigged {
                     name: "c3".to_owned(),
-                    warnings: Vec::new(),
                     kept: Vec::new(),
                     not_kept: Vec::new(),
                     notes: Vec::new(),

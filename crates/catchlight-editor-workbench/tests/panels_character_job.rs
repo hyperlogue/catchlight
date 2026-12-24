@@ -10,9 +10,9 @@
 //! run keeping what was paid, layers given from a folder, versions and
 //! layer sets, rigging into the job's own tab, and the recent projects.
 //!
-//! No test reaches a real image model, the face landmark weights or the
-//! person's own projects: every bench keeps its projects and recent list in
-//! a temporary folder and generates through [`Services`].
+//! No test reaches a real image model or the person's own projects: every
+//! bench keeps its projects and recent list in a temporary folder and
+//! generates through [`Services`].
 
 mod common;
 
@@ -1061,7 +1061,7 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
     let view = panel.generate_view();
     assert!(view.rows.iter().all(|row| row.ticked && row.enabled));
     assert!(
-        view.total.starts_with("5 requests to Gemini"),
+        view.total.starts_with("4 requests to Gemini"),
         "{}",
         view.total
     );
@@ -1135,10 +1135,10 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
     panel.wb().tick_all_job_units();
     let view = panel.generate_view();
     assert!(view.rows.iter().all(|row| row.ticked));
-    assert!(view.total.starts_with("5 requests"), "{}", view.total);
+    assert!(view.total.starts_with("4 requests"), "{}", view.total);
     panel
         .wb()
-        .set_job_unit_service(Unit::HeadGraph, ImageService::Gemini)
+        .set_job_unit_service(Unit::ClosedEyes, ImageService::Gemini)
         .unwrap();
     assert!(
         panel
@@ -1231,7 +1231,7 @@ fn a_failed_face_keeps_the_paid_body_and_trying_again_pays_only_the_face() {
         .collect();
     assert_eq!(
         ticked,
-        [Unit::MouthSheet, Unit::ClosedEyes, Unit::HeadGraph],
+        [Unit::MouthSheet, Unit::ClosedEyes],
         "every missing picture"
     );
     panel.only(&[Unit::ClosedEyes]);

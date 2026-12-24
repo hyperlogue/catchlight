@@ -58,15 +58,15 @@ Face tracking and lip sync process camera and microphone input in your browser.
 
 Drag an illustration into the Editor, or choose **File › New Character from
 Drawing…**. Nano Banana 3 splits the artwork into layers and generates reference
-shapes for mouths, closed eyes, and head turns. Catchlight then builds the
-meshes, head and body motion, hair physics, blinks, eye catchlights, and 21
-lip-sync visemes. You'll see a cost estimate upfront before anything is charged,
+shapes for mouths and closed eyes. Catchlight then builds the meshes, head and
+body motion, hair physics, blinks, eye catchlights, and 21 lip-sync visemes.
+You'll see a cost estimate upfront before anything is charged,
 and every layer stays editable afterward. Already have layered art, like a
 [See-through](https://github.com/shitagaki-lab/see-through) PSD? You can open it
 in the same wizard.
 
 Prefer the command line? With your own Gemini API key, the following
-commands send two paid image requests to split the drawing and up to three more
+commands send two paid image requests to split the drawing and up to two more
 to generate the reference art. The result is a standalone `.clm` model.
 
 ```sh

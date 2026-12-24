@@ -4,16 +4,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use catchlight_auto_rig::Override;
 use catchlight_auto_rig::image_edit::Reading;
 use catchlight_editor_protocol::{ImageService, ReviewAuthor, RigOptions};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
-use super::{CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
+use super::{CLOSED_EYES, DRAWING, HEAD, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
 
 /// Raised whenever a record changes in a way an older editor would misread.
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 /// The oldest format this editor still reads. Format 3 knows no layer
-/// folders, which 4 adds as [`Set::stack`].
+/// folders, which 4 adds as [`Set::stack`], and up to 5 a record may hold a
+/// head graph, see [`drop_head_graph`].
 pub const OLDEST: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,7 +33,6 @@ pub struct Record {
     pub head: Track,
     pub mouth_sheet: Track,
     pub closed_eyes: Track,
-    pub head_graph: Track,
     /// Every paid response, oldest first.
     pub responses: Vec<Response>,
     pub sets: Vec<Set>,
@@ -208,6 +210,7 @@ pub struct RigSettings {
     #[serde(deserialize_with = "kept_options")]
     pub options: RigOptions,
     /// Tuning values that replace the rig's own, by key.
+    #[serde(deserialize_with = "kept_tuning")]
     pub tuning: Vec<(String, f64)>,
 }
 
@@ -225,6 +228,30 @@ fn kept_options<'de, D: Deserializer<'de>>(d: D) -> Result<RigOptions, D::Error>
         hair_shadow: kept.hair_shadow,
         clothing_shadows: kept.clothing_shadows,
     })
+}
+
+/// Earlier records also hold keys that are gone and values out of range now.
+fn kept_tuning<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, f64)>, D::Error> {
+    let mut tuning = Vec::<(String, f64)>::deserialize(d)?;
+    tuning.retain(|(key, value)| Override::of(key, *value).is_ok());
+    Ok(tuning)
+}
+
+/// Takes the picture of the head's poses, which the rig once read, out of an
+/// earlier record, with all that was kept about it.
+pub fn drop_head_graph(record: &mut Value) {
+    const GONE: &str = "head_graph";
+    for of in ["/prompts", "/services", "/rigged/files"] {
+        if let Some(Value::Object(kept)) = record.pointer_mut(of) {
+            kept.remove(GONE);
+        }
+    }
+    if let Some(Value::Array(units)) = record.get_mut("units") {
+        units.retain(|unit| unit != GONE);
+    }
+    if let Some(Value::Array(responses)) = record.get_mut("responses") {
+        responses.retain(|response| response["unit"] != GONE);
+    }
 }
 
 impl Default for RigSettings {
@@ -332,7 +359,6 @@ impl Record {
             head: Track::default(),
             mouth_sheet: Track::default(),
             closed_eyes: Track::default(),
-            head_graph: Track::default(),
             responses: Vec::new(),
             sets: Vec::new(),
             current_set: None,
@@ -352,7 +378,6 @@ impl Record {
             &self.head,
             &self.mouth_sheet,
             &self.closed_eyes,
-            &self.head_graph,
         ];
         let sets = self.sets.iter().flat_map(|set| {
             std::iter::once(&set.info).chain(set.layers.iter().map(|layer| &layer.track))
@@ -398,7 +423,6 @@ impl Record {
             HEAD => &self.head,
             MOUTH_SHEET => &self.mouth_sheet,
             CLOSED_EYES => &self.closed_eyes,
-            HEAD_GRAPH => &self.head_graph,
             _ => return self.current_set()?.track(key),
         })
     }
@@ -409,7 +433,6 @@ impl Record {
             HEAD => &mut self.head,
             MOUTH_SHEET => &mut self.mouth_sheet,
             CLOSED_EYES => &mut self.closed_eyes,
-            HEAD_GRAPH => &mut self.head_graph,
             _ => {
                 let current = self.current_set?;
                 let set = self.sets.iter_mut().find(|set| set.id == current)?;
@@ -492,7 +515,6 @@ impl Record {
             (HEAD, &self.head),
             (MOUTH_SHEET, &self.mouth_sheet),
             (CLOSED_EYES, &self.closed_eyes),
-            (HEAD_GRAPH, &self.head_graph),
         ]
         .into_iter()
         .filter_map(|(key, track)| Some((key.to_owned(), track.current?)))
@@ -510,13 +532,11 @@ impl Record {
             || set.and_then(Set::fingerprint).as_ref() != Some(&rigged.set)
             || set.is_some_and(|set| self.set_outdated(set))
             || self.rig_files() != rigged.files
-            || [MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH]
-                .into_iter()
-                .any(|key| {
-                    self.track(key)
-                        .and_then(Track::current)
-                        .is_some_and(|version| self.picture_outdated(version))
-                })
+            || [MOUTH_SHEET, CLOSED_EYES].into_iter().any(|key| {
+                self.track(key)
+                    .and_then(Track::current)
+                    .is_some_and(|version| self.picture_outdated(version))
+            })
     }
 
     /// Whether `unit` can run now, with the units it brings into a run;

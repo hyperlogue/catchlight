@@ -43,8 +43,6 @@ pollster.workspace = true
 # Compresses the textures of an export.
 rayon = "1.12.0"
 webp.workspace = true
-# Fetches the face landmark weights a head graph is read with.
-ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # WebSocket framing for the browser transport. Default features carry the
 # handshake helpers (`derive_accept_key`); no TLS -- this listens on loopback.
 tungstenite = "0.30"

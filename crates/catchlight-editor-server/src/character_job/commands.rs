@@ -4,7 +4,7 @@
 use catchlight_editor_protocol::{Command, ResponseBody, SessionId};
 
 use super::{
-    CLOSED_EYES, CharacterJobs, DRAWING, GivenLayers, HEAD, HEAD_GRAPH, LAYERS, MOUTH_SHEET, bad,
+    CLOSED_EYES, CharacterJobs, DRAWING, GivenLayers, HEAD, HandEdits, LAYERS, MOUTH_SHEET, bad,
 };
 use crate::editor::{Attachments, Payload};
 use crate::session::Captured;
@@ -16,7 +16,7 @@ fn is_layers(key: &str) -> bool {
 }
 
 /// The pictures that may come with layers, by their attachments' names.
-const PICTURES: [&str; 5] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH];
+const PICTURES: [&str; 4] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES];
 
 /// The layers attached: `psd`, `info` and each `texture:<layer>`, or a
 /// layer folder's `layers.json` as `layers` and each `texture:<file>`,
@@ -184,11 +184,15 @@ impl CharacterJobs<'_> {
                 session,
                 replace_hand_edits,
             } => {
-                let rigged = self.rig_as_asked(session, replace_hand_edits)?;
+                let hand = if replace_hand_edits {
+                    HandEdits::Replace
+                } else {
+                    HandEdits::Carry
+                };
+                let rigged = self.rig(session, hand)?;
                 return Ok(Captured {
                     value: ResponseBody::CharacterJobRigged {
                         name: rigged.name,
-                        warnings: rigged.warnings,
                         kept: rigged.kept,
                         not_kept: rigged.not_kept,
                         notes: rigged.notes,

@@ -47,9 +47,9 @@
 
 ### 一张立绘，自动生成可动角色
 
-把一张立绘拖进编辑器，或选择 **File › New Character from Drawing…**。Nano Banana 3 会自动拆分图层，并生成口型、闭眼和转头参考；随后 Catchlight 自动构建网格、头身转动、头发物理摆动、眨眼、眼神高光以及 21 种口型同步形态。调用前会先给出预估费用，生成后的每个图层依然可以自由编辑。如果你手头已有分层素材（例如 [See-through](https://github.com/shitagaki-lab/see-through) 导出的 PSD），也可以直接在同一个向导里导入。
+把一张立绘拖进编辑器，或选择 **File › New Character from Drawing…**。Nano Banana 3 会自动拆分图层，并生成口型和闭眼参考；随后 Catchlight 自动构建网格、头身转动、头发物理摆动、眨眼、眼神高光以及 21 种口型同步形态。调用前会先给出预估费用，生成后的每个图层依然可以自由编辑。如果你手头已有分层素材（例如 [See-through](https://github.com/shitagaki-lab/see-through) 导出的 PSD），也可以直接在同一个向导里导入。
 
-使用自己的 Gemini API 密钥运行以下命令时，拆分图层会发出两次付费请求，生成参考图最多还会发出三次。输出为独立的 `.clm` 模型。
+使用自己的 Gemini API 密钥运行以下命令时，拆分图层会发出两次付费请求，生成参考图最多还会发出两次。输出为独立的 `.clm` 模型。
 
 ```sh
 catchlight-editor config set-key --gemini

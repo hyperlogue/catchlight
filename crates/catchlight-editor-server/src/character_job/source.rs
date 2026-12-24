@@ -10,9 +10,7 @@ use catchlight_auto_rig::{Character, Options};
 use serde::Deserialize;
 
 use super::record::{Record, Set, StackFiles};
-use super::{
-    CLOSED_EYES, DRAWING, GivenLayers, HEAD, HEAD_GRAPH, MOUTH_SHEET, Unit, bad, content, layer_key,
-};
+use super::{CLOSED_EYES, DRAWING, GivenLayers, HEAD, MOUTH_SHEET, Unit, bad, content, layer_key};
 use crate::EditorError;
 use crate::kept::KeptFiles;
 use crate::see_through::refused;
@@ -225,7 +223,6 @@ impl GivenSet {
                 HEAD => pictures.push((HEAD, bytes)),
                 MOUTH_SHEET => pictures.push((MOUTH_SHEET, bytes)),
                 CLOSED_EYES => pictures.push((CLOSED_EYES, bytes)),
-                HEAD_GRAPH => pictures.push((HEAD_GRAPH, bytes)),
                 name => match name.strip_prefix("texture:") {
                     Some(layer) => drop(images.insert(layer.to_owned(), bytes)),
                     None => return Err(bad(format!("unexpected layer file {name:?}"))),

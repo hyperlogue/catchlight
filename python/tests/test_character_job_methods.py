@@ -40,12 +40,12 @@ class Recording:
 
 
 def test_a_drawing_of_expression_art_sends_the_artwork(tmp_path: Path) -> None:
-    recording = Recording({"result": "expression_art", "art": "head_graph"})
+    recording = Recording({"result": "expression_art", "art": "closed_eyes"})
     info = tmp_path / "info.json"
     info.write_text("{}")
-    out = tmp_path / "graph.png"
+    out = tmp_path / "eyes.png"
     drawn = Client(recording).expression_art_draw(
-        ExpressionArtKind.HEAD_GRAPH,
+        ExpressionArtKind.CLOSED_EYES,
         info=info,
         textures={"hair": b"hair-png"},
         service=ImageService.GEMINI,
@@ -53,7 +53,7 @@ def test_a_drawing_of_expression_art_sends_the_artwork(tmp_path: Path) -> None:
     )
     assert drawn == out.read_bytes() == b"drawn"
     ((wire, attachments),) = recording.sent
-    assert wire == {"cmd": "expression_art_draw", "art": "head_graph", "service": "gemini"}
+    assert wire == {"cmd": "expression_art_draw", "art": "closed_eyes", "service": "gemini"}
     assert attachments == {"info": b"{}", "texture:hair": b"hair-png"}
 
 
@@ -72,8 +72,8 @@ def test_a_run_asks_for_its_units_and_services() -> None:
     recording = Recording({"result": "character_job_run", "run": run, "plan": plan})
     started = Client(recording).character_job_run(
         3,
-        [JobUnit.HEAD_GRAPH],
-        services=[JobServiceChoice(unit=JobUnit.HEAD_GRAPH, service=ImageService.OPENAI)],
+        [JobUnit.CLOSED_EYES],
+        services=[JobServiceChoice(unit=JobUnit.CLOSED_EYES, service=ImageService.OPENAI)],
         if_revision=7,
     )
     assert started.run.going
@@ -81,8 +81,8 @@ def test_a_run_asks_for_its_units_and_services() -> None:
     assert wire == {
         "cmd": "character_job_run",
         "session": 3,
-        "units": ["head_graph"],
-        "services": [{"unit": "head_graph", "service": "openai"}],
+        "units": ["closed_eyes"],
+        "services": [{"unit": "closed_eyes", "service": "openai"}],
         "if_revision": 7,
     }
 

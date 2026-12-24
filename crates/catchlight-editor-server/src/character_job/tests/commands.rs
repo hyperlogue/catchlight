@@ -288,7 +288,7 @@ fn a_job_starts_from_a_drawing_and_tells_its_files_units_plan_and_settings() {
     );
     assert_eq!(file(&job, LAYER_INFO).state, JobFileState::ReadyToGenerate);
     assert!(file(&job, HEAD).optional);
-    assert_eq!(job.units.len(), 5);
+    assert_eq!(job.units.len(), 4);
     assert!(job.units.iter().all(|u| u.unavailable.is_none()));
     assert!(job.units.iter().all(|u| u.state == JobUnitState::Idle));
     let body = unit(&job, JobUnit::Body);
@@ -303,12 +303,11 @@ fn a_job_starts_from_a_drawing_and_tells_its_files_units_plan_and_settings() {
             JobUnit::Body,
             JobUnit::Face,
             JobUnit::MouthSheet,
-            JobUnit::ClosedEyes,
-            JobUnit::HeadGraph
+            JobUnit::ClosedEyes
         ]
     );
-    assert_eq!(job.whole.requests, 5);
-    assert!((job.whole.usd - (2.0 * 0.48 + 3.0 * 0.08)).abs() < 1e-9);
+    assert_eq!(job.whole.requests, 4);
+    assert!((job.whole.usd - (2.0 * 0.48 + 2.0 * 0.08)).abs() < 1e-9);
     assert_eq!(job.whole.seconds, 135 + 70 + 45);
     assert_eq!(
         job.rig.unavailable.as_deref(),
@@ -424,12 +423,7 @@ fn a_run_answers_at_once_and_its_progress_and_spending_are_read_back() {
     let planned: Vec<_> = job.whole.units.iter().map(|p| p.unit).collect();
     assert_eq!(
         planned,
-        [
-            JobUnit::Face,
-            JobUnit::MouthSheet,
-            JobUnit::ClosedEyes,
-            JobUnit::HeadGraph
-        ]
+        [JobUnit::Face, JobUnit::MouthSheet, JobUnit::ClosedEyes]
     );
     agent.run(session, &[]);
     let ended = agent.ended(session);
@@ -440,11 +434,11 @@ fn a_run_answers_at_once_and_its_progress_and_spending_are_read_back() {
             .all(|(_, _, state)| matches!(state, UnitState::Done { .. }))
     );
     let job = agent.job(session);
-    for key in [LAYER_INFO, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH] {
+    for key in [LAYER_INFO, MOUTH_SHEET, CLOSED_EYES] {
         assert_eq!(file(&job, key).state, JobFileState::Generated, "{key}");
     }
-    assert_eq!(job.spent.requests, 5);
-    assert!((job.spent.usd - (2.0 * 0.48 + 3.0 * 0.08)).abs() < 1e-9);
+    assert_eq!(job.spent.requests, 4);
+    assert!((job.spent.usd - (2.0 * 0.48 + 2.0 * 0.08)).abs() < 1e-9);
     assert_eq!(
         job.whole.unavailable.as_deref(),
         Some(info::NOTHING_MISSING)
@@ -791,7 +785,7 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
         .collect();
     assert_eq!(layers, names, "each layer by its name, in paint order");
     assert_eq!(file(&job, DRAWING).state, JobFileState::Given);
-    for picture in [JobUnit::MouthSheet, JobUnit::ClosedEyes, JobUnit::HeadGraph] {
+    for picture in [JobUnit::MouthSheet, JobUnit::ClosedEyes] {
         assert_eq!(unit(&job, picture).unavailable, None, "{picture:?}");
     }
     let set = agent.jobs_record(session).current_set().unwrap().id;

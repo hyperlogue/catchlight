@@ -44,7 +44,7 @@ fn unit_name(unit: Unit) -> String {
 
 /// Each setting `record` holds other than the default, by the name
 /// [`catchlight_editor_protocol::JobSettingBy`] gives it, with its value.
-fn held(record: &Record) -> BTreeMap<String, String> {
+pub fn held(record: &Record) -> BTreeMap<String, String> {
     let mut held = BTreeMap::new();
     let options = record.rig.options;
     let default = RigSettings::default().options;

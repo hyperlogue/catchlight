@@ -561,12 +561,8 @@ impl Jobs {
         self.jobs().set_rig_settings(*id, settings)
     }
 
-    fn rig_with(
-        &self,
-        id: &SessionId,
-        landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-    ) -> Result<Rigged, EditorError> {
-        self.jobs().rig_with(*id, landmarker)
+    fn rig(&self, id: &SessionId) -> Result<Rigged, EditorError> {
+        self.jobs().rig(*id, HandEdits::Carry)
     }
 
     fn units(&self, job: &CharacterJob) -> Availability {
@@ -784,7 +780,7 @@ fn a_job_with_its_layers_and_model_outlasts_its_project_file() {
     assert!(outcome.units.iter().all(|(_, end)| *end == UnitEnd::Done));
     jobs.give_layers(&id, &given_face()).unwrap();
     give_lans_pictures(&jobs, &id);
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
 
     let record = jobs.file(&id, RECORD);
     let held = contents(&jobs, &id);
@@ -888,7 +884,7 @@ fn a_rig_setting_outdates_only_the_model_and_a_drawing_only_what_was_made_from_i
     let id = jobs.create_from_layers(&given_face_with_drawing()).unwrap();
     jobs.give(&id, HEAD, &head(), "head.png").unwrap();
     give_lans_pictures(&jobs, &id);
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     assert!(outdated(&jobs.open(&id).unwrap()).is_empty());
 
     let services = Services::default();
@@ -899,7 +895,7 @@ fn a_rig_setting_outdates_only_the_model_and_a_drawing_only_what_was_made_from_i
     jobs.set_rig_settings(&id, settings).unwrap();
     assert_eq!(outdated(&jobs.open(&id).unwrap()), ["model"]);
     let sets = jobs.open(&id).unwrap().layer_sets().len();
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     let job = jobs.open(&id).unwrap();
     assert!(outdated(&job).is_empty());
     assert_eq!(job.layer_sets().len(), sets, "nothing was split again");
@@ -908,7 +904,7 @@ fn a_rig_setting_outdates_only_the_model_and_a_drawing_only_what_was_made_from_i
     run(&jobs, &id, &[Unit::MouthSheet], &services);
     assert_eq!((services.splits(), services.drawings()), (0, 1));
     assert_eq!(outdated(&jobs.open(&id).unwrap()), ["model"]);
-    jobs.rig_with(&id, no_weights).ok();
+    jobs.rig(&id).ok();
     jobs.give(&id, DRAWING, &drawing(200), "again.png").unwrap();
     let job = jobs.open(&id).unwrap();
     let mut expected: Vec<String> = job
@@ -984,7 +980,7 @@ fn a_rig_over_hand_edits_saves_a_version_that_brings_back_model_and_job() {
     let id = jobs.create_from_layers(&given_face()).unwrap();
     give_lans_pictures(&jobs, &id);
     assert!(!jobs.jobs().hand_edited(id).unwrap(), "an empty model");
-    let first = jobs.rig_with(&id, no_weights).unwrap();
+    let first = jobs.rig(&id).unwrap();
     assert!(first.saved.is_none());
     assert!(jobs.versions(&id).is_empty());
 
@@ -1041,7 +1037,7 @@ fn a_rig_over_hand_edits_saves_a_version_that_brings_back_model_and_job() {
     };
     jobs.set_rig_settings(&id, settings.clone()).unwrap();
     let kept_settings = jobs.file(&id, RECORD);
-    let again = jobs.rig_with(&id, no_weights).unwrap();
+    let again = jobs.rig(&id).unwrap();
     let saved = again.saved.unwrap();
     assert_eq!(saved.label.as_deref(), Some(BEFORE_RERIG));
     assert_eq!(jobs.versions(&id).len(), 1);
@@ -1104,7 +1100,7 @@ fn an_exported_model_holds_nothing_of_its_job_and_the_project_stays_whole() {
     let (dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
     give_lans_pictures(&jobs, &id);
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     jobs.ok(Command::ExportClm {
         session: id,
         path: "girl.clm".to_owned(),
@@ -1231,6 +1227,90 @@ fn a_record_of_format_3_is_read_and_written_back_as_this_editors() {
     assert!(error.contains("older Catchlight"), "{error}");
 }
 
+/// Closes and opens the job's project again, with its record in between as
+/// `change` makes it.
+fn saved_before(
+    dir: &Path,
+    jobs: Jobs,
+    id: &SessionId,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> (Jobs, SessionId) {
+    let mut record: serde_json::Value = serde_json::from_slice(&jobs.file(id, RECORD)).unwrap();
+    record["format"] = 5.into();
+    change(&mut record);
+    jobs.write_file(id, RECORD, &serde_json::to_vec(&record).unwrap());
+    let key = jobs.key(id);
+    jobs.close(id);
+    drop(jobs);
+    Jobs::reopen(dir, &key)
+}
+
+#[test]
+fn a_job_saved_with_a_head_graph_opens_without_it() {
+    let (dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    run(&jobs, &id, &[Unit::ClosedEyes], &Services::default());
+    give_lans_pictures(&jobs, &id);
+    jobs.rig(&id).unwrap();
+    let before = jobs.open(&id).unwrap();
+
+    let (jobs, id) = saved_before(dir.path(), jobs, &id, |record| {
+        let mut drawn = record["closed_eyes"]["versions"][0].clone();
+        drawn["id"] = 98.into();
+        drawn["origin"]["generated"]["responses"] = serde_json::json!([99]);
+        record["head_graph"] = serde_json::json!({ "versions": [drawn], "current": 98 });
+        let mut paid = record["responses"][0].clone();
+        paid["id"] = 99.into();
+        paid["unit"] = "head_graph".into();
+        record["responses"].as_array_mut().unwrap().push(paid);
+        record["rigged"]["files"]["head_graph"] = 98.into();
+        record["prompts"] = serde_json::json!({ "head_graph": "Turn her head." });
+        record["services"] = serde_json::json!({ "head_graph": "openai" });
+        record["units"] = serde_json::json!(["body", "face", "mouth_sheet", "head_graph"]);
+        let person = serde_json::json!({ "role": "human" });
+        record["set_by"] = serde_json::json!({
+            "prompt:head_graph": person,
+            "service:head_graph": person,
+            "units": person,
+        });
+    });
+    let job = jobs.open(&id).unwrap();
+    assert_eq!(job.files(), before.files());
+    assert_eq!(job.responses(), before.responses());
+    assert!(!job.model_outdated());
+    assert_eq!(job.set_by().keys().collect::<Vec<_>>(), ["units"]);
+    assert!(job.included(Unit::MouthSheet) && !job.included(Unit::ClosedEyes));
+
+    let settings = RigSettings {
+        tuning: vec![("gaze_x".to_owned(), 0.3)],
+        ..RigSettings::default()
+    };
+    jobs.set_rig_settings(&id, settings).unwrap();
+    jobs.rig(&id).unwrap();
+    let text = String::from_utf8(jobs.file(&id, RECORD)).unwrap();
+    assert!(!text.contains("head_graph"), "{text}");
+}
+
+#[test]
+fn a_job_saved_with_a_tuning_key_that_is_gone_opens_without_it() {
+    let (dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    jobs.rig(&id).unwrap();
+    let (jobs, id) = saved_before(dir.path(), jobs, &id, |record| {
+        let tuning = serde_json::json!([["headwear_follow", 0.8], ["gaze_x", 0.3]]);
+        record["rig"]["tuning"] = tuning.clone();
+        record["rigged"]["settings"]["tuning"] = tuning;
+        let person = serde_json::json!({ "role": "human" });
+        record["set_by"] =
+            serde_json::json!({ "tuning:headwear_follow": person, "tuning:gaze_x": person });
+    });
+    let job = jobs.open(&id).unwrap();
+    assert_eq!(job.rig_settings().tuning, [("gaze_x".to_owned(), 0.3)]);
+    assert_eq!(job.set_by().keys().collect::<Vec<_>>(), ["tuning:gaze_x"]);
+    assert!(!job.model_outdated());
+    jobs.rig(&id).unwrap();
+}
+
 fn store() -> (tempfile::TempDir, Jobs) {
     let dir = tempfile::tempdir().unwrap();
     let jobs = Jobs::new(dir.path());
@@ -1263,10 +1343,6 @@ fn plan(jobs: &Jobs, id: &SessionId, units: &[Unit]) -> RunPlan {
 
 fn state(job: &CharacterJob, key: &str) -> FileState {
     job.file_of(key).unwrap().state
-}
-
-fn no_weights() -> Result<FaceLandmarker, RigError> {
-    Err(RigError::Source("no weights in a test".to_owned()))
 }
 
 #[test]
@@ -1373,8 +1449,8 @@ fn units_say_why_they_cannot_run_and_bring_what_they_need() {
     let job = jobs.open(&id).unwrap();
     assert!(job.units().iter().all(|(_, available)| available.is_ok()));
     assert_eq!(
-        job.closure(&[Unit::HeadGraph]),
-        [Unit::Body, Unit::Face, Unit::HeadGraph]
+        job.closure(&[Unit::ClosedEyes]),
+        [Unit::Body, Unit::Face, Unit::ClosedEyes]
     );
     assert_eq!(job.closure(&[Unit::Face]), [Unit::Body, Unit::Face]);
     assert_eq!(Unit::making("layers/front hair"), [Unit::Body, Unit::Face]);
@@ -1614,16 +1690,9 @@ fn a_job_is_rigged_from_its_current_files_with_its_settings() {
         ..RigSettings::default()
     };
     jobs.set_rig_settings(&id, settings.clone()).unwrap();
-    let graph = png(&image::RgbaImage::from_pixel(64, 64, image::Rgba([255; 4])));
-    jobs.give(&id, HEAD_GRAPH, &graph, "graph.png").unwrap();
 
-    let rigged = jobs.rig_with(&id, no_weights).unwrap();
+    let rigged = jobs.rig(&id).unwrap();
     assert_eq!(rigged.name, "face");
-    assert!(
-        rigged.warnings[0].contains("no weights"),
-        "{:?}",
-        rigged.warnings
-    );
     let job = jobs.open(&id).unwrap();
     assert_eq!(job.rig_settings(), &settings);
     assert!(job.rigged().is_some() && !job.model_outdated());
@@ -1870,7 +1939,7 @@ fn a_run_refuses_a_plan_its_job_no_longer_gives() {
     assert_eq!(shown.paid(), 1);
 
     // Another change that leaves the plan as it was does not refuse it.
-    jobs.set_prompt(&id, Unit::HeadGraph, Some("Turn."))
+    jobs.set_prompt(&id, Unit::ClosedEyes, Some("Shut."))
         .unwrap();
     assert!(jobs.open(&id).unwrap().revision() > shown.revision);
     let (outcome, _) = run(&jobs, &id, &[Unit::Face], &Services::default());
@@ -2158,16 +2227,16 @@ fn a_run_sends_the_jobs_own_prompts_and_each_reply_keeps_its_prompt() {
 fn a_record_written_before_prompts_loads_with_the_defaults() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
-    jobs.set_prompt(&id, Unit::HeadGraph, Some("Turn her head."))
+    jobs.set_prompt(&id, Unit::ClosedEyes, Some("Shut her eyes."))
         .unwrap();
     let mut record: serde_json::Value = serde_json::from_slice(&jobs.file(&id, RECORD)).unwrap();
     assert!(record.as_object_mut().unwrap().remove("prompts").is_some());
     jobs.write_file(&id, RECORD, &serde_json::to_vec(&record).unwrap());
     let job = jobs.open(&id).unwrap();
-    assert!(!job.prompt_edited(Unit::HeadGraph));
+    assert!(!job.prompt_edited(Unit::ClosedEyes));
     assert_eq!(
-        job.prompt(Unit::HeadGraph),
-        Unit::HeadGraph.default_prompt()
+        job.prompt(Unit::ClosedEyes),
+        Unit::ClosedEyes.default_prompt()
     );
 }
 
@@ -2206,7 +2275,7 @@ fn a_rerig_keeps_only_what_nothing_else_keeps_as_whoever_asked_for_it() {
     let rig = || {
         jobs.jobs()
             .stamped(&stamp)
-            .rig_with(id, no_weights)
+            .rig(id, HandEdits::Carry)
             .unwrap()
     };
     assert!(rig().saved.is_none(), "an empty model");
@@ -2228,7 +2297,7 @@ fn a_job_rigs_from_its_layers_alone() {
     let id = jobs.create_from_layers(&given_face()).unwrap();
     let job = jobs.open(&id).unwrap();
     assert!(job.record.mouth_sheet.current.is_none() && job.record.closed_eyes.current.is_none());
-    let rigged = jobs.rig_with(&id, no_weights).unwrap();
+    let rigged = jobs.rig(&id).unwrap();
     assert!(rigged.saved.is_none());
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();
     assert!(
@@ -2243,7 +2312,7 @@ fn a_rerig_keeps_a_texture_given_by_hand_where_the_rig_draws_the_part_as_before(
     use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();
     let part = model
         .node_ids()
@@ -2274,7 +2343,7 @@ fn a_rerig_keeps_a_texture_given_by_hand_where_the_rig_draws_the_part_as_before(
         model.texture(&texture).unwrap().data.to_vec()
     };
     for _ in 0..2 {
-        let again = jobs.rig_with(&id, no_weights).unwrap();
+        let again = jobs.rig(&id).unwrap();
         assert!(
             again
                 .kept
@@ -2316,7 +2385,7 @@ fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
 
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();
     let (control, mapping) = {
         let humanoid = model.extension::<Humanoid>().unwrap();
@@ -2383,7 +2452,7 @@ fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
 
     jobs.give_layers(&id, &given_face_with_a_new_mouth())
         .unwrap();
-    let again = jobs.rig_with(&id, no_weights).unwrap();
+    let again = jobs.rig(&id).unwrap();
     for (kind, target) in [
         (HandEditKind::Control, control.as_str()),
         (HandEditKind::Zone, "head"),
@@ -2415,7 +2484,7 @@ fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
     let expressions = model.extension::<Expressions>().unwrap();
     assert!(expressions.get(Group::Expression, "smirk").is_some());
 
-    let third = jobs.rig_with(&id, no_weights).unwrap();
+    let third = jobs.rig(&id).unwrap();
     assert!(third.saved.is_none(), "nothing changed since the last rig");
     assert!(
         has(&third.kept, HandEditKind::Expression, "smirk"),
@@ -2431,10 +2500,7 @@ fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
             .is_some()
     );
 
-    let clean = jobs
-        .jobs()
-        .rig_from(id, no_weights, HandEdits::Replace)
-        .unwrap();
+    let clean = jobs.jobs().rig(id, HandEdits::Replace).unwrap();
     assert!(clean.kept.is_empty() && clean.not_kept.is_empty());
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();
     assert!(
@@ -2481,7 +2547,7 @@ fn a_copy_the_rig_cut_from_a_texture_is_rebuilt_from_the_one_given_by_hand() {
 fn a_diff_across_a_rerig_sums_it_up_and_any_saved_version_can_be_diffed() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     let save = |label: &str| match jobs.ok(Command::VersionSave {
         session: id,
         label: Some(label.to_owned()),
@@ -2498,7 +2564,7 @@ fn a_diff_across_a_rerig_sums_it_up_and_any_saved_version_can_be_diffed() {
     let first = save("Round 1");
     jobs.give_layers(&id, &given_face_with_a_new_mouth())
         .unwrap();
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     let second = save("Round 2");
     let diff = |from: u64, to: Option<u64>| match jobs.ok(Command::ModelDiff {
         session: id,
@@ -2711,7 +2777,7 @@ fn edit_the_face_by_hand(
 fn rigging_again_with_nothing_changed_leaves_the_model_as_it_was() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     edit_the_face_by_hand(&jobs, &id);
     let bytes = || {
         jobs.editor
@@ -2719,7 +2785,7 @@ fn rigging_again_with_nothing_changed_leaves_the_model_as_it_was() {
             .unwrap()
     };
     let before = bytes();
-    let again = jobs.rig_with(&id, no_weights).unwrap();
+    let again = jobs.rig(&id).unwrap();
     assert!(again.not_kept.is_empty(), "{:?}", again.not_kept);
     assert_eq!(bytes(), before, "byte for byte");
     for kind in [
@@ -2737,13 +2803,13 @@ fn rigging_again_with_nothing_changed_leaves_the_model_as_it_was() {
 fn a_rerig_over_a_new_layer_keeps_each_hand_edit_by_id_and_replacing_drops_them() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
-    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.rig(&id).unwrap();
     let (white, face, copy) = edit_the_face_by_hand(&jobs, &id);
     let live = jobs.editor.with_model(id, Clone::clone).unwrap();
 
     jobs.give_layers(&id, &given_face_with_a_new_mouth())
         .unwrap();
-    let again = jobs.rig_with(&id, no_weights).unwrap();
+    let again = jobs.rig(&id).unwrap();
     assert!(again.not_kept.is_empty(), "{:?}", again.not_kept);
     for (kind, target) in [
         (HandEditKind::DrawOrder, white.as_str()),
@@ -2768,10 +2834,7 @@ fn a_rerig_over_a_new_layer_keeps_each_hand_edit_by_id_and_replacing_drops_them(
     assert_eq!(bound(&model), bound(&live), "the copy with its bindings");
     assert!(bound(&model) > 0);
 
-    let clean = jobs
-        .jobs()
-        .rig_from(id, no_weights, HandEdits::Replace)
-        .unwrap();
+    let clean = jobs.jobs().rig(id, HandEdits::Replace).unwrap();
     assert!(clean.kept.is_empty() && clean.not_kept.is_empty());
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();
     assert!(

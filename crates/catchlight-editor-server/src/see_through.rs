@@ -1,11 +1,9 @@
 //! Rigging See-through layers, and drawing their expression art.
 
 use crate::split::{Export, SeeThrough};
-use catchlight_auto_rig::face_landmarks::FaceLandmarker;
-use catchlight_auto_rig::images;
 use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, ExpressionArt, ExpressionPictures, HeadFit, Options, Override,
-    RigError, ServiceFailure,
+    ArtRequest, Character, Drawing, ExpressionArt, ExpressionPictures, Options, RigError,
+    ServiceFailure,
 };
 use catchlight_editor_protocol::*;
 use catchlight_project::ProjectModel;
@@ -40,62 +38,34 @@ fn layers(attachments: &mut Attachments) -> Result<SeeThrough, EditorError> {
     })
 }
 
-/// Fits the head to `graph`, fetching the landmarker only for a graph that
-/// decodes.
-fn fit_head(
-    character: &mut Character,
-    graph: &[u8],
-    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<HeadFit, RigError> {
-    images::read_on_white(graph, "head graph")?;
-    character.fit_head(graph, &landmarker()?)
-}
-
-#[cfg(target_arch = "wasm32")]
-impl crate::Editor {
-    pub(crate) fn user_face_landmarker(&self) -> Result<FaceLandmarker, RigError> {
-        Err(RigError::Expression(
-            "a head graph is only read by an editor on a computer".to_owned(),
-        ))
-    }
-}
-
-/// The rigged model, and why a head graph given with the layers went
-/// unused: it never fails the rig.
 pub fn rig_see_through(
     options: Option<RigOptions>,
     attachments: &mut Attachments,
-    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(ProjectModel, Vec<String>), EditorError> {
+) -> Result<ProjectModel, EditorError> {
     let source = layers(attachments)?;
     let options = options.map_or_else(Options::default, rig_options);
     let character = source.character(options).map_err(|error| refused(&error))?;
-    rig_attachments(character, attachments, landmarker)
+    rig_attachments(character, attachments)
 }
 
-pub fn rig_layer_stack(
-    attachments: &mut Attachments,
-    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(ProjectModel, Vec<String>), EditorError> {
+pub fn rig_layer_stack(attachments: &mut Attachments) -> Result<ProjectModel, EditorError> {
     let character = Character::from_layer_stack(
         &required_attachment(attachments, "layers")?,
         &attachments.take_family("texture").into_iter().collect(),
         &required_attachment(attachments, "drawing")?,
     )
     .map_err(|error| refused(&error))?;
-    rig_attachments(character, attachments, landmarker)
+    rig_attachments(character, attachments)
 }
 
 fn rig_attachments(
     character: Character,
     attachments: &mut Attachments,
-    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(ProjectModel, Vec<String>), EditorError> {
+) -> Result<ProjectModel, EditorError> {
     let art = ExpressionArt {
         mouth_sheet: attachments.take("mouth_sheet"),
         closed_eyes: attachments.take("closed_eyes"),
     };
-    let graph = attachments.take("head_graph");
     let mut pictures = ExpressionPictures::default();
     for (name, bytes) in attachments.take_family("mouth") {
         let shape = serde_json::from_value(serde_json::Value::String(name.clone()))
@@ -103,7 +73,7 @@ fn rig_attachments(
         pictures.mouths.insert(shape, bytes);
     }
     pictures.blinks = ["blink:l", "blink:r"].map(|name| attachments.take(name));
-    rig_character(character, &art, &pictures, graph.as_deref(), landmarker)
+    rig_character(character, &art, &pictures)
 }
 
 pub const fn rig_options(options: RigOptions) -> Options {
@@ -114,51 +84,17 @@ pub const fn rig_options(options: RigOptions) -> Options {
     }
 }
 
-/// The model rigged from `character`, and why `graph` went unused: it
-/// never fails the rig.
-pub fn rig_source(
+pub fn rig_character(
     character: Character,
     art: &ExpressionArt,
-    graph: Option<&[u8]>,
-    tuning: Vec<Override>,
-    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(ProjectModel, Vec<String>), EditorError> {
-    rig_character(
-        character.with_tuning(tuning),
-        art,
-        &ExpressionPictures::default(),
-        graph,
-        landmarker,
-    )
-}
-
-fn rig_character(
-    mut character: Character,
-    art: &ExpressionArt,
     pictures: &ExpressionPictures,
-    graph: Option<&[u8]>,
-    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(ProjectModel, Vec<String>), EditorError> {
-    let mut warnings = Vec::new();
-    if let Some(graph) = graph {
-        match fit_head(&mut character, graph, landmarker) {
-            Ok(fit) => warnings.extend(
-                fit.misdrawn()
-                    .into_iter()
-                    .map(|line| format!("The head graph's {line}.")),
-            ),
-            Err(error) => warnings.push(format!(
-                "The head graph was not used, so the head keeps its usual motion: {error}"
-            )),
-        }
-    }
+) -> Result<ProjectModel, EditorError> {
     let guides = character
         .guides_with_pictures(art, pictures)
         .map_err(|error| refused(&error))?;
-    let model = character
+    character
         .build_project_with_guides("Character", &guides)
-        .map_err(|error| refused(&error))?;
-    Ok((model, warnings))
+        .map_err(|error| refused(&error))
 }
 
 pub type ArtRequests = Vec<(ExpressionArtKind, Result<ArtRequest, EditorError>)>;
@@ -200,10 +136,6 @@ pub fn art_requests_of(character: &Character) -> ArtRequests {
         (
             ExpressionArtKind::ClosedEyes,
             request(Drawing::ClosedEyes, "open eye"),
-        ),
-        (
-            ExpressionArtKind::HeadGraph,
-            request(Drawing::HeadGraph, "head"),
         ),
     ]
 }
@@ -251,7 +183,8 @@ pub fn split_drawing_with(
     step: &mut dyn FnMut(SplitStep) -> bool,
 ) -> Result<Option<NamedBytes>, EditorError> {
     use crate::split;
-    let drawing = images::read_on_white(drawing, "drawing").map_err(|e| refused(&e))?;
+    let drawing = catchlight_auto_rig::images::read_on_white(drawing, "drawing");
+    let drawing = drawing.map_err(|e| refused(&e))?;
     let body = match kept.take() {
         Some(body) => body,
         None => {
@@ -406,72 +339,6 @@ mod tests {
         out.into_inner()
     }
 
-    /// A face, its eyes and mouth, as See-through's layer folder.
-    fn export() -> Attachments {
-        let ellipse = |[cx, cy, rx, ry]: [f32; 4]| {
-            move |x: f32, y: f32| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
-        };
-        let both = |at: [f32; 4]| {
-            let (a, b) = (ellipse(at), ellipse([300.0 - at[0], at[1], at[2], at[3]]));
-            move |x, y| a(x, y) || b(x, y)
-        };
-        let (outer, inner) = (
-            both([95.0, 108.0, 29.0, 14.0]),
-            both([95.0, 110.0, 27.0, 12.0]),
-        );
-        type Shape = Box<dyn Fn(f32, f32) -> bool>;
-        let parts: [(&str, [u8; 3], Shape); 5] = [
-            (
-                "face",
-                [250, 226, 214],
-                Box::new(ellipse([150.0, 130.0, 130.0, 115.0])),
-            ),
-            (
-                "eyewhite",
-                [246, 244, 242],
-                Box::new(both([95.0, 108.0, 28.0, 12.0])),
-            ),
-            (
-                "irides",
-                [40, 95, 195],
-                Box::new(both([95.0, 108.0, 10.0, 11.0])),
-            ),
-            (
-                "eyelash",
-                [70, 30, 30],
-                Box::new(move |x, y| y < 108.0 && outer(x, y) && !inner(x, y)),
-            ),
-            (
-                "mouth",
-                [70, 30, 30],
-                Box::new(ellipse([150.0, 175.0, 22.0, 2.0])),
-            ),
-        ];
-        let mut attachments = Attachments::none();
-        let mut listed = Vec::new();
-        for (index, (name, [r, g, b], covers)) in parts.into_iter().enumerate() {
-            let image = image::RgbaImage::from_fn(300, 260, |x, y| {
-                let alpha = if covers(x as f32, y as f32) { 255 } else { 0 };
-                image::Rgba([r, g, b, alpha])
-            });
-            attachments.insert(format!("texture:{name}"), png(&image));
-            let depth = 1.0 - index as f32 / 10.0;
-            listed.push(format!(
-                r#""{name}": {{"xyxy": [0, 0, 300, 260], "depth_median": {depth}}}"#
-            ));
-        }
-        let info = format!(
-            r#"{{"parts": {{{}}}, "frame_size": [260, 300]}}"#,
-            listed.join(", ")
-        );
-        attachments.insert("info", info.into_bytes());
-        attachments
-    }
-
-    fn no_weights() -> Result<FaceLandmarker, RigError> {
-        Err(RigError::Source("no weights in a test".to_owned()))
-    }
-
     #[test]
     fn a_refusal_keeps_its_kind_and_the_services_words() {
         for (failure, code) in [
@@ -494,27 +361,6 @@ mod tests {
             error.to_string(),
             "the image edit failed: no drawing (status 400)"
         );
-    }
-
-    #[test]
-    fn a_head_graph_that_cannot_be_read_only_warns() {
-        let graph = png(&image::RgbaImage::from_pixel(64, 64, image::Rgba([255; 4])));
-        let mut attachments = export();
-        attachments.insert("head_graph", graph);
-        let (_, warnings) = rig_see_through(None, &mut attachments, no_weights).unwrap();
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("no weights in a test"), "{warnings:?}");
-
-        let mut attachments = export();
-        attachments.insert("head_graph", b"not a picture".to_vec());
-        let never = || -> Result<FaceLandmarker, RigError> {
-            panic!("weights are fetched for a graph that does not decode")
-        };
-        let (_, warnings) = rig_see_through(None, &mut attachments, never).unwrap();
-        assert!(warnings[0].contains("usual motion"), "{warnings:?}");
-
-        let (_, warnings) = rig_see_through(None, &mut export(), never).unwrap();
-        assert!(warnings.is_empty());
     }
 
     /// Draws every layer as a block, the head's where the face request

@@ -22,8 +22,6 @@ mod error;
 #[cfg(not(target_arch = "wasm32"))]
 mod export_textures;
 #[cfg(not(target_arch = "wasm32"))]
-mod face_weights;
-#[cfg(not(target_arch = "wasm32"))]
 mod http;
 #[cfg(not(target_arch = "wasm32"))]
 mod image_model;
@@ -64,8 +62,6 @@ pub use catchlight_editor_protocol::ImageService;
 pub use character_job::{CharacterJob, CharacterJobs, Unit};
 pub use editor::{Attachments, Editor, Observer, Payload, Subscription};
 pub use error::EditorError;
-#[cfg(not(target_arch = "wasm32"))]
-pub use face_weights::{LOCAL_FACE_WEIGHTS, face_landmarker};
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::{HttpOptions, HttpServer, OnLaunch, bind_http, serve_http};
 #[cfg(not(target_arch = "wasm32"))]

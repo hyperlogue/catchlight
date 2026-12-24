@@ -8,8 +8,8 @@ use catchlight_editor_protocol::{ApiKeySource, ImageService};
 use catchlight_editor_server::Unit;
 pub use catchlight_editor_server::character_job::FileState;
 use catchlight_editor_server::character_job::{
-    CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, JobFile, LAYER_INFO, LAYERS, MOUTH_SHEET, Progress,
-    seconds_left, tuning_keys,
+    CLOSED_EYES, DRAWING, HEAD, JobFile, LAYER_INFO, LAYERS, MOUTH_SHEET, Progress, seconds_left,
+    tuning_keys,
 };
 
 use super::words::{self, Problem, plural, service_name, unit_title};
@@ -628,23 +628,16 @@ const fn row_badge(state: FileState, optional: bool) -> Option<&'static str> {
 
 /// A new character's files, which wait for one.
 fn draft_files() -> Vec<JobFile> {
-    [
-        DRAWING,
-        LAYER_INFO,
-        HEAD,
-        MOUTH_SHEET,
-        CLOSED_EYES,
-        HEAD_GRAPH,
-    ]
-    .into_iter()
-    .map(|key| JobFile {
-        key: key.to_owned(),
-        state: FileState::AwaitingFile,
-        optional: matches!(key, HEAD | HEAD_GRAPH),
-        versions: Vec::new(),
-        current: None,
-    })
-    .collect()
+    [DRAWING, LAYER_INFO, HEAD, MOUTH_SHEET, CLOSED_EYES]
+        .into_iter()
+        .map(|key| JobFile {
+            key: key.to_owned(),
+            state: FileState::AwaitingFile,
+            optional: key == HEAD,
+            versions: Vec::new(),
+            current: None,
+        })
+        .collect()
 }
 
 /// "12 s", "2 min 5 s".
@@ -1634,17 +1627,13 @@ impl JobPanel {
             given: layers > 0,
             picture: self.job_picture(|pictures| pictures.summary.clone()),
         }];
-        for (key, missing) in [
-            (MOUTH_SHEET, "Not given yet"),
-            (CLOSED_EYES, "Not given yet"),
-            (HEAD_GRAPH, "Not given: the head keeps its usual motion"),
-        ] {
+        for key in [MOUTH_SHEET, CLOSED_EYES] {
             let file = files.iter().find(|f| f.key == key);
             let state = file.filter(|f| f.current.is_some()).map(|f| f.state);
             inputs.push(RigInput {
                 target: Target::file(key),
                 label: words::file_title(key),
-                state: state.map_or(missing, badge).to_owned(),
+                state: state.map_or("Not given yet", badge).to_owned(),
                 given: state.is_some(),
                 picture: None,
             });

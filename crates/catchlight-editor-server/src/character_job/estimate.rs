@@ -28,7 +28,7 @@ pub const fn expected(unit: Unit) -> Duration {
     Duration::from_secs(match unit {
         Unit::Body => 135,
         Unit::Face => 70,
-        Unit::MouthSheet | Unit::ClosedEyes | Unit::HeadGraph => 45,
+        Unit::MouthSheet | Unit::ClosedEyes => 45,
     })
 }
 

@@ -31,9 +31,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::split;
 use catchlight_auto_rig::Drawing;
-use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use catchlight_auto_rig::images;
-use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
+use catchlight_auto_rig::{Override, Tuning, TuningKey};
 use catchlight_core::Model;
 use catchlight_editor_protocol::{
     EditStamp, Event, ExpressionArtKind, HandEdit, HandEditKind, ImageService, JobUnit,
@@ -61,7 +60,6 @@ pub const DRAWING: &str = "drawing";
 pub const HEAD: &str = "head";
 pub const MOUTH_SHEET: &str = "mouth_sheet";
 pub const CLOSED_EYES: &str = "closed_eyes";
-pub const HEAD_GRAPH: &str = "head_graph";
 pub const LAYER_INFO: &str = "layers/info";
 /// The prefix of a layer's key, `layers/<tag>`.
 pub const LAYERS: &str = "layers/";
@@ -97,18 +95,11 @@ pub enum Unit {
     Face,
     MouthSheet,
     ClosedEyes,
-    HeadGraph,
 }
 
 impl Unit {
     /// In the order a run goes through them.
-    pub const ALL: [Self; 5] = [
-        Self::Body,
-        Self::Face,
-        Self::MouthSheet,
-        Self::ClosedEyes,
-        Self::HeadGraph,
-    ];
+    pub const ALL: [Self; 4] = [Self::Body, Self::Face, Self::MouthSheet, Self::ClosedEyes];
 
     #[must_use]
     pub const fn picture(self) -> Option<ExpressionArtKind> {
@@ -116,7 +107,6 @@ impl Unit {
             Self::Body | Self::Face => None,
             Self::MouthSheet => Some(ExpressionArtKind::MouthSheet),
             Self::ClosedEyes => Some(ExpressionArtKind::ClosedEyes),
-            Self::HeadGraph => Some(ExpressionArtKind::HeadGraph),
         }
     }
 
@@ -125,7 +115,6 @@ impl Unit {
         match kind {
             ExpressionArtKind::MouthSheet => Self::MouthSheet,
             ExpressionArtKind::ClosedEyes => Self::ClosedEyes,
-            ExpressionArtKind::HeadGraph => Self::HeadGraph,
         }
     }
 
@@ -136,7 +125,6 @@ impl Unit {
             Self::Body | Self::Face => None,
             Self::MouthSheet => Some(MOUTH_SHEET),
             Self::ClosedEyes => Some(CLOSED_EYES),
-            Self::HeadGraph => Some(HEAD_GRAPH),
         }
     }
 
@@ -149,7 +137,6 @@ impl Unit {
             Self::Face => split::FACE_PROMPT,
             Self::MouthSheet => Drawing::MouthSheet.prompt(),
             Self::ClosedEyes => Drawing::ClosedEyes.prompt(),
-            Self::HeadGraph => Drawing::HeadGraph.prompt(),
         }
     }
 
@@ -173,7 +160,6 @@ impl From<JobUnit> for Unit {
             JobUnit::Face => Self::Face,
             JobUnit::MouthSheet => Self::MouthSheet,
             JobUnit::ClosedEyes => Self::ClosedEyes,
-            JobUnit::HeadGraph => Self::HeadGraph,
         }
     }
 }
@@ -185,7 +171,6 @@ impl From<Unit> for JobUnit {
             Unit::Face => Self::Face,
             Unit::MouthSheet => Self::MouthSheet,
             Unit::ClosedEyes => Self::ClosedEyes,
-            Unit::HeadGraph => Self::HeadGraph,
         }
     }
 }
@@ -278,9 +263,6 @@ pub struct ResponseInfo {
 pub struct Rigged {
     /// The job's name, the model's name.
     pub name: String,
-    /// What did not stop the rig but went unused, such as a head graph that
-    /// could not be read.
-    pub warnings: Vec<String>,
     /// What was edited by hand since the last rig and set again on this one.
     pub kept: Vec<HandEdit>,
     /// What was edited by hand since the last rig that this one could not
@@ -297,8 +279,8 @@ pub struct Rigged {
 /// Layers the person gives, named as
 /// [`crate::split::folder_attachments`] names them: `psd`, `info` and each
 /// `texture:<layer>`, or a layer folder's `layers` and each
-/// `texture:<file>`, then any of `drawing`, `head`, `mouth_sheet`,
-/// `closed_eyes` and `head_graph`.
+/// `texture:<file>`, then any of `drawing`, `head`, `mouth_sheet` and
+/// `closed_eyes`.
 #[derive(Debug, Clone, Default)]
 pub struct GivenLayers {
     /// The PSD's file name or the folder's, recorded as where the layers
@@ -329,19 +311,26 @@ enum Unreadable {
 /// A record read from `bytes`, refused when another Catchlight's format.
 /// One of an older format this editor reads is raised to its own.
 fn parse_record(bytes: &[u8]) -> Result<Record, Unreadable> {
-    let format = serde_json::from_slice::<serde_json::Value>(bytes)
-        .ok()
-        .and_then(|value| value.get("format")?.as_u64());
-    match format {
-        Some(format) if format > u64::from(record::FORMAT) => Err(Unreadable::Newer(format)),
-        Some(format) if format < u64::from(record::OLDEST) => Err(Unreadable::Older(format)),
-        _ => {
-            let mut record: Record =
-                serde_json::from_slice(bytes).map_err(|e| Unreadable::Damaged(e.to_string()))?;
-            record.format = record::FORMAT;
-            Ok(record)
+    let damaged = |error: serde_json::Error| Unreadable::Damaged(error.to_string());
+    let mut kept: serde_json::Value = serde_json::from_slice(bytes).map_err(damaged)?;
+    match kept.get("format").and_then(serde_json::Value::as_u64) {
+        Some(format) if format > u64::from(record::FORMAT) => {
+            return Err(Unreadable::Newer(format));
         }
+        Some(format) if format < u64::from(record::OLDEST) => {
+            return Err(Unreadable::Older(format));
+        }
+        _ => record::drop_head_graph(&mut kept),
     }
+    let mut record: Record = serde_json::from_value(kept).map_err(damaged)?;
+    record.format = record::FORMAT;
+    // Without a unit that is gone, the others may be all there are.
+    record.units = record.units.filter(|units| units.len() < Unit::ALL.len());
+    let held = settings::held(&record);
+    record
+        .set_by
+        .retain(|setting, _| held.contains_key(setting));
+    Ok(record)
 }
 
 fn bad(message: impl Into<String>) -> EditorError {
@@ -444,7 +433,7 @@ pub(crate) fn restore_record(files: &mut KeptFiles, bytes: &[u8]) -> Result<(), 
     }
 }
 
-const PLAIN: [&str; 5] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH];
+const PLAIN: [&str; 4] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES];
 
 /// The job's drawing version or layer set `version` names under `key`,
 /// `drawing` or `layers/`, else its current one, with the name it was
@@ -639,7 +628,7 @@ impl CharacterJob {
             None => files.push(self.file(LAYER_INFO, None, false, false)),
         }
         let supplied = |unit| record.current_set().is_some_and(|set| set.supplies(unit));
-        for key in [HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH] {
+        for key in [HEAD, MOUTH_SHEET, CLOSED_EYES] {
             let optional = match key {
                 MOUTH_SHEET => supplied(Unit::MouthSheet),
                 CLOSED_EYES => supplied(Unit::ClosedEyes),
@@ -1510,51 +1499,14 @@ impl<'a> CharacterJobs<'a> {
     }
 
     /// Rigs the job's current files with its rig settings and installs the
-    /// model in the job's session, carrying what was set by hand; see
-    /// [`Self::rig_from`].
-    pub fn rig(&self, session: SessionId) -> Result<Rigged, EditorError> {
-        self.rig_with(session, || self.editor.user_face_landmarker())
-    }
-
-    /// [`Self::rig`], starting clean when `replace_hand_edits`: nothing set
-    /// by hand since the last rig is carried.
-    pub fn rig_as_asked(
-        &self,
-        session: SessionId,
-        replace_hand_edits: bool,
-    ) -> Result<Rigged, EditorError> {
-        let hand = if replace_hand_edits {
-            HandEdits::Replace
-        } else {
-            HandEdits::Carry
-        };
-        self.rig_from(session, || self.editor.user_face_landmarker(), hand)
-    }
-
-    /// [`Self::rig_from`], carrying what was set by hand.
-    pub fn rig_with(
-        &self,
-        session: SessionId,
-        landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-    ) -> Result<Rigged, EditorError> {
-        self.rig_from(session, landmarker, HandEdits::Carry)
-    }
-
-    /// Rigs the job's current files, reading a head graph with the
-    /// landmarker `landmarker` makes; it is only made for a head graph that
-    /// decodes. The session's model is replaced as restoring a version
-    /// replaces it, after it is saved as an automatic version named
-    /// [`BEFORE_RERIG`], by whoever asked for the rig, unless it is empty,
-    /// the last rig's model unchanged, or a version already. With
-    /// [`HandEdits::Carry`], what was set by hand since the last rig is set
-    /// again on the new one where it still has what it names. The session
-    /// is not locked while the rig is built.
-    pub fn rig_from(
-        &self,
-        session: SessionId,
-        landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-        hand: HandEdits,
-    ) -> Result<Rigged, EditorError> {
+    /// model in the job's session. The session's model is replaced as
+    /// restoring a version replaces it, after it is saved as an automatic
+    /// version named [`BEFORE_RERIG`], by whoever asked for the rig, unless
+    /// it is empty, the last rig's model unchanged, or a version already.
+    /// With [`HandEdits::Carry`], what was set by hand since the last rig is
+    /// set again on the new one where it still has what it names. The
+    /// session is not locked while the rig is built.
+    pub fn rig(&self, session: SessionId, hand: HandEdits) -> Result<Rigged, EditorError> {
         let tracker = self
             .editor
             .progress
@@ -1576,14 +1528,13 @@ impl<'a> CharacterJobs<'a> {
             mouth_sheet: read(&record.mouth_sheet)?,
             closed_eyes: read(&record.closed_eyes)?,
         };
-        let graph = read(&record.head_graph)?;
         let tuning = tuning_overrides(&record.rig.tuning).map_err(bad)?;
         let options = crate::see_through::rig_options(record.rig.options);
         tracker.stage("rigging the layers");
-        let character = source.character(options)?;
+        let character = source.character(options)?.with_tuning(tuning);
         let mut notes = character.notes();
-        let (model, warnings) =
-            crate::see_through::rig_source(character, &art, graph.as_deref(), tuning, landmarker)?;
+        let pictures = catchlight_auto_rig::ExpressionPictures::default();
+        let model = crate::see_through::rig_character(character, &art, &pictures)?;
         let rigging = Rigging {
             at: self.now(),
             set,
@@ -1600,7 +1551,6 @@ impl<'a> CharacterJobs<'a> {
         self.editor.notify(Event::CharacterJobChanged { session });
         Ok(Rigged {
             name: job.name,
-            warnings,
             kept: carried.kept,
             not_kept: carried.not_kept,
             notes,
@@ -1745,9 +1695,9 @@ impl<'a> CharacterJobs<'a> {
     }
 
     /// [`CharacterJob::units`], with each picture checked against the
-    /// character the current layers make: whether it has the mouth, the
-    /// open eyes and the head the picture is drawn from. The first check of
-    /// a set of layers builds the character, which takes a moment.
+    /// character the current layers make: whether it has the mouth or the
+    /// open eyes the picture is drawn from. The first check of a set of
+    /// layers builds the character, which takes a moment.
     pub fn units(&self, job: &CharacterJob) -> Availability {
         let mut units = job.units();
         let Some(fingerprint) = job.record.current_set().and_then(record::Set::fingerprint) else {

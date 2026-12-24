@@ -8,7 +8,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_server::Unit;
 use catchlight_editor_server::character_job::{
-    CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, VersionOrigin,
+    CLOSED_EYES, DRAWING, HEAD, LAYER_INFO, LAYERS, MOUTH_SHEET, VersionOrigin,
 };
 pub use catchlight_editor_server::character_job::{
     PICTURE_PRICE, PROMPT_WHILE_GENERATING, SPLIT_REQUEST_PRICE,
@@ -30,7 +30,6 @@ pub const fn picture_title(kind: ExpressionArtKind) -> &'static str {
     match kind {
         ExpressionArtKind::MouthSheet => "Mouth shapes",
         ExpressionArtKind::ClosedEyes => "Closed eyes",
-        ExpressionArtKind::HeadGraph => "Head turns",
     }
 }
 
@@ -40,7 +39,6 @@ pub const fn unit_title(unit: Unit) -> &'static str {
         Unit::Face => "Face layers",
         Unit::MouthSheet => picture_title(ExpressionArtKind::MouthSheet),
         Unit::ClosedEyes => picture_title(ExpressionArtKind::ClosedEyes),
-        Unit::HeadGraph => picture_title(ExpressionArtKind::HeadGraph),
     }
 }
 
@@ -53,9 +51,6 @@ pub const fn unit_makes(unit: Unit) -> &'static str {
         }
         Unit::MouthSheet => "Nine mouths, so the character can talk and smile.",
         Unit::ClosedEyes => "So the character can blink.",
-        Unit::HeadGraph => {
-            "The head drawn from nine angles, so turning and nodding match your art."
-        }
     }
 }
 
@@ -87,7 +82,6 @@ pub fn file_title(key: &str) -> String {
         HEAD => "Head cut-out".to_owned(),
         MOUTH_SHEET => picture_title(ExpressionArtKind::MouthSheet).to_owned(),
         CLOSED_EYES => picture_title(ExpressionArtKind::ClosedEyes).to_owned(),
-        HEAD_GRAPH => picture_title(ExpressionArtKind::HeadGraph).to_owned(),
         key => key.strip_prefix(LAYERS).unwrap_or(key).to_owned(),
     }
 }
@@ -100,7 +94,6 @@ pub fn save_name(key: &str) -> String {
         HEAD => "head.png".to_owned(),
         MOUTH_SHEET => "mouth-shapes.png".to_owned(),
         CLOSED_EYES => "closed-eyes.png".to_owned(),
-        HEAD_GRAPH => "head-turns.png".to_owned(),
         key => format!("{}.png", key.strip_prefix(LAYERS).unwrap_or(key)),
     }
 }
@@ -112,7 +105,7 @@ pub fn accepts(key: &str) -> &'static str {
         LAYERS => "A colour PSD, or a folder of PNGs with info.json or layers.json",
         LAYER_INFO => "See-through's info.json, on the layers' canvas",
         HEAD => "See-through's head.png",
-        MOUTH_SHEET | CLOSED_EYES | HEAD_GRAPH => "PNG, JPG or WebP",
+        MOUTH_SHEET | CLOSED_EYES => "PNG, JPG or WebP",
         _ => "A PNG as large as the canvas, or as the layer's own box",
     }
 }
@@ -120,7 +113,7 @@ pub fn accepts(key: &str) -> &'static str {
 pub fn extensions(key: &str) -> &'static [&'static str] {
     match key {
         LAYER_INFO => JSON,
-        DRAWING | MOUTH_SHEET | CLOSED_EYES | HEAD_GRAPH => IMAGES,
+        DRAWING | MOUTH_SHEET | CLOSED_EYES => IMAGES,
         _ => PNG,
     }
 }
@@ -341,13 +334,6 @@ pub fn redact(message: &str, secret: &str) -> String {
         message.replace(secret, "…")
     }
 }
-
-/// The rig's warning when the head turns could not be read.
-pub fn about_head(warning: &str) -> bool {
-    warning.contains("head graph")
-}
-
-pub const HEAD_UNREAD: &str = "The head turns could not be read, so the head uses standard motion.";
 
 /// The prompt affordance on a unit's row, as the job sends the default or
 /// its own.
