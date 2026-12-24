@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use glam::{DVec2, dvec2};
+use glam::DVec2;
 
 use super::frame::SIDES;
 use super::layers::{Layer, SOLID, Stack};
@@ -291,7 +291,7 @@ fn cut(whole: &Layer, limb: &Limb, count: usize, drawn: [Option<DVec2>; 3]) -> O
     let length: f64 = bones.iter().map(|[a, b]| a.distance(*b)).sum();
     let (h, w) = whole.alpha.shape();
     let nearest: Grid<(usize, f64)> = Grid::from_fn(h, w, |y, x| {
-        let p = whole.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let p = whole.centre(y, x);
         let mut best = (0, to_bone(p, bones[0]));
         for (i, &bone) in bones.iter().enumerate().skip(1) {
             let away = to_bone(p, bone);
@@ -331,6 +331,8 @@ fn cut(whole: &Layer, limb: &Limb, count: usize, drawn: [Option<DVec2>; 3]) -> O
 }
 #[cfg(test)]
 mod tests {
+    use glam::dvec2;
+
     use super::*;
     use crate::grid::Rgba8;
 

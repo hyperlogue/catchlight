@@ -382,12 +382,9 @@ pub fn prepare(
             masks.push(cavity.name.clone());
         }
         Layer {
-            place: sheet.place,
-            alpha: image.alpha_unit(),
-            image,
             opacity: if hidden { 0.0 } else { layer.opacity },
             masks,
-            ..layer.clone()
+            ..layer.showing(sheet.place, image)
         }
     };
     let mut out: Vec<Layer> = stack.layers.iter().map(paint).collect();

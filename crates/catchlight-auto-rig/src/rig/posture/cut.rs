@@ -1,8 +1,6 @@
 //! Takes the arms and what they hold out of the body's drawing, and carries
 //! on the paint beneath them.
 
-use glam::dvec2;
-
 use super::outline::Hidden;
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::ops::color::luma;
@@ -71,25 +69,16 @@ pub fn cut(
     });
     let cut = names.iter().zip(images).enumerate();
     cut.filter_map(|(i, (&(_, name), image))| {
-        let whole = Layer {
-            name: name.to_owned(),
-            alpha: image.alpha_unit(),
-            image,
-            ..layer.clone()
+        let (place, image) = if i == 0 {
+            (layer.place, image)
+        } else {
+            let window = image.bounds_where(|pixel| pixel[3] > 0)?;
+            let window = window.grown(2, image.shape());
+            (layer.place_of(window), image.crop(window))
         };
-        if i == 0 {
-            return Some(whole);
-        }
-        let window = whole.image.bounds_where(|pixel| pixel[3] > 0)?;
-        let window = window.grown(2, whole.image.shape());
-        let image = whole.image.crop(window);
-        let corner = layer.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
-        let size = dvec2(window.w() as f64, window.h() as f64) / layer.texels_per_unit();
         Some(Layer {
-            place: [corner.x, corner.y, size.x, size.y],
-            alpha: image.alpha_unit(),
-            image,
-            ..whole
+            name: name.to_owned(),
+            ..layer.showing(place, image)
         })
     })
     .collect()

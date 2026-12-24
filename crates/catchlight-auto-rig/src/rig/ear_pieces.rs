@@ -7,7 +7,6 @@ use glam::dvec2;
 
 use super::layers::{Layer, Rect, onto, premultiplied};
 use crate::grid::{Gray, Grid, Mask, Window};
-use crate::layer_stack::plain;
 use crate::layers::Place;
 use crate::ops::color::luma;
 use crate::ops::cv;
@@ -123,7 +122,7 @@ impl Skin {
 /// Moves what each ear has in the face and the neck to its own layer, and
 /// takes the neck and the face out of it.
 pub fn gather(layers: &mut [Layer]) {
-    let find = |tag: &str| layers.iter().position(|l| l.tag == tag && plain(l));
+    let find = |tag: &str| layers.iter().position(|l| l.tag == tag && l.plain());
     let (Some(neck), Some(face)) = (find("neck"), find("face")) else {
         return;
     };
@@ -155,7 +154,7 @@ pub fn gather(layers: &mut [Layer]) {
         changed: Mask::new(h, w, false),
     };
     let above = |at: usize, but: &[usize]| -> Gray {
-        let above = (at + 1..layers.len()).filter(|at| plain(&layers[*at]) && !but.contains(at));
+        let above = (at + 1..layers.len()).filter(|at| layers[*at].plain() && !but.contains(at));
         let above: Vec<_> = above.map(|at| &layers[at]).collect();
         let above = par::map(&above, |l| onto(&l.alpha, l.place, place, (h, w)));
         Grid::par_from_fn(h, w, |y, x| {

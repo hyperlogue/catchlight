@@ -103,8 +103,7 @@ pub fn tuck(stack: &mut Stack, shoulder: impl Fn(&str) -> Option<DVec2>, [face, 
         })
         .collect();
     for (rank, image) in cleared {
-        stack.layers[rank].alpha = image.alpha_unit();
-        stack.layers[rank].image = image;
+        stack.layers[rank].repaint(image);
     }
 }
 
@@ -252,7 +251,7 @@ fn parts(piece: &Layer, between: &[Layer], sewn: Option<&Seam>) -> [Layer; 3] {
         .filter(|layer| layer.blend == Blend::Normal && layer.arm_side().is_none())
         .collect();
     let (h, w) = (piece.image.h(), piece.image.w());
-    let at = |y: usize, x: usize| piece.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+    let at = |y: usize, x: usize| piece.centre(y, x);
     // A cover's soft edge must keep drawing over the arm, so the split is
     // hard. The other parts also paint the solid arm under the visible part,
     // so however a small render filters the cut, nothing shows through it.

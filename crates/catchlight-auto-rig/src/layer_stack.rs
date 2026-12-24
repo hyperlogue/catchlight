@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use glam::dvec2;
+use glam::{DVec2, dvec2};
 use serde::Deserialize;
 
 use crate::grid::{Rgb8, Rgba8};
@@ -96,108 +96,15 @@ impl Character {
         if picture.shape() != (h, w) {
             return Err(RigError::Source("drawing and layer canvases differ".into()));
         }
-        let mut names = BTreeSet::new();
-        let mut pixels = 0;
-        let mut files = Vec::new();
-        for piece in &layout.layers {
-            let name = &piece.name;
-            if name.trim().is_empty() || !names.insert(name) {
-                return Err(RigError::Source(format!(
-                    "empty or duplicate layer name {name:?}"
-                )));
-            }
-            let [x, y, width, height] = piece.place;
-            let opacity = piece.opacity.unwrap_or(1.0);
-            let limit = MAX_SIDE as f64;
-            if ![x, y].iter().all(|v| v.abs() <= limit)
-                || ![width, height].iter().all(|v| *v > 0.0 && *v <= limit)
-                || !(0.0..=1.0).contains(&opacity)
-            {
-                return Err(RigError::Source(format!(
-                    "invalid placement or opacity for {name}"
-                )));
-            }
-            for key in std::iter::once(&piece.file).chain(&piece.drawn) {
-                let data = read(key)?;
-                let (rows, cols) = pil::shape(&data)?;
-                if rows > MAX_SIDE || cols > MAX_SIDE || pixels + rows * cols > MAX_PIXELS {
-                    return Err(RigError::Source("the layers are too large".into()));
-                }
-                pixels += rows * cols;
-                files.push(data);
-            }
-        }
-        let textures: Vec<Rgba8> = par::map(&files, |data| pil::decode_rgba(data))
-            .into_iter()
-            .collect::<Result<_>>()?;
-        let mut textures = textures.into_iter();
-        let mut layers = Vec::new();
-        let mut originals = BTreeMap::new();
-        let mut depths = Vec::new();
-        let mut sways = Vec::new();
-        let mut body_parts = None;
-        let mut cloths = Vec::new();
-        for piece in layout.layers {
-            let name = piece.name;
-            let image = textures.next().unwrap_or_default();
-            if let Some(key) = piece.hair_depth {
-                depths.push((name.clone(), key));
-            }
-            if let Some(key) = piece.hair_sway {
-                sways.push((name.clone(), key));
-            }
-            if let Some(key) = piece.cloth_sway {
-                cloths.push((name.clone(), key));
-            }
-            if let Some(key) = piece.body_parts {
-                if name != "torso" {
-                    return Err(RigError::Source(format!(
-                        "body parts go with the torso, not with {name}"
-                    )));
-                }
-                body_parts = Some(key);
-            }
-            let mut layer = Layer::new(name, piece.place, image);
-            if let Some(tag) = piece.tag {
-                layer.tag = tag;
-            }
-            layer.opacity = piece.opacity.unwrap_or(1.0);
-            layer.blend = piece.blend.unwrap_or(Blend::Normal);
-            layer.masks = piece.masks;
-            if let Some(key) = piece.drawn {
-                let drawn = textures.next().unwrap_or_default();
-                if drawn.alpha() != layer.image.alpha() {
-                    return Err(RigError::Source(format!(
-                        "drawn texture {key} must keep the silhouette of {}",
-                        layer.name
-                    )));
-                }
-                let original = Layer {
-                    image: drawn,
-                    ..layer.clone()
-                };
-                originals.insert(layer.name.clone(), original);
-            }
-            layers.push(layer);
-        }
+        layout.check()?;
+        let (mut layers, mut originals) = layout.read_layers(&read)?;
         parts::check(&layers)?;
-        let mut joints = BTreeMap::new();
-        for (joint, [x, y]) in layout.joints {
-            if !(0.0..=w as f64).contains(&x) || !(0.0..=h as f64).contains(&y) {
-                return Err(RigError::Source(format!("joint {joint} outside drawing")));
-            }
-            joints.insert(joint, dvec2(x, y));
-        }
+        let joints = layout.joints()?;
         whole_limb::separate(&mut layers, &mut originals, &joints)?;
-        for (joint, at) in joints {
-            let layer = crate::rig::limbs::piece(&joint)
-                .and_then(|name| layers.iter_mut().find(|l| l.name == name))
-                .ok_or_else(|| RigError::Source(format!("no matching layer for joint {joint}")))?;
-            layer.pivot = Some(at);
-        }
+        pin(&mut layers, joints)?;
         // The head's cast never shows past the neck that receives it.
         if layers.iter().any(|layer| layer.name == "neck")
-            && let Some(cast) = layers.iter_mut().find(|layer| layer.name == "neck-shadow")
+            && let Some(cast) = layers.iter_mut().find(|layer| layer.name == CAST)
             && cast.masks.is_empty()
         {
             cast.masks.push("neck".to_owned());
@@ -224,41 +131,160 @@ impl Character {
         let mut character =
             Self::from_whole_ears(Stack::new(dvec2(w as f64, h as f64), layers), picture)?;
         character.drawn_neck = drawn_neck;
-        character.pictures = ExpressionPictures {
-            mouths: layout
-                .mouths
-                .into_iter()
-                .map(|(shape, key)| Ok((shape, read(&key)?.into_owned())))
-                .collect::<Result<_>>()?,
-            blinks: {
-                let picture = |key: Option<String>| -> Result<_> {
-                    key.map(|key| Ok(read(&key)?.into_owned())).transpose()
-                };
-                let [l, r] = layout.blinks;
-                [picture(l)?, picture(r)?]
-            },
-        };
+        character.pictures = layout.pictures(&read)?;
         timing.stage("layer import");
-        for (name, key) in depths {
-            character = character.with_hair_depth(&name, &read(&key)?)?;
+        Ok(character.with_maps(&layout, &read)?.with_clothing(clothing))
+    }
+
+    /// Lays the maps of `layout` over its layers.
+    fn with_maps<'a>(
+        mut self,
+        layout: &Layout,
+        read: &impl Fn(&str) -> Result<Cow<'a, [u8]>>,
+    ) -> Result<Self> {
+        let mut timing = crate::Timings::start();
+        let maps = |of: fn(&Piece) -> Option<&String>| {
+            let pieces = layout.layers.iter();
+            pieces.filter_map(move |piece| Some((piece.name.as_str(), of(piece)?)))
+        };
+        for (name, key) in maps(|piece| piece.hair_depth.as_ref()) {
+            self = self.with_hair_depth(name, &read(key)?)?;
         }
         timing.stage("hair depth maps");
-        for (name, key) in sways {
-            character = character.with_hair_sway(&name, &read(&key)?)?;
+        for (name, key) in maps(|piece| piece.hair_sway.as_ref()) {
+            self = self.with_hair_sway(name, &read(key)?)?;
         }
         timing.stage("hair sway maps");
-        if let Some(key) = layout.hair_strands {
-            character = character.with_hair_strands(&read(&key)?)?;
+        if let Some(key) = &layout.hair_strands {
+            self = self.with_hair_strands(&read(key)?)?;
         }
-        if let Some(key) = body_parts {
-            character = character.with_body_parts(&read(&key)?)?;
+        for (_, key) in maps(|piece| piece.body_parts.as_ref()) {
+            self = self.with_body_parts(&read(key)?)?;
         }
-        for (name, key) in cloths {
-            character = character.with_cloth_sway(&name, &read(&key)?)?;
+        for (name, key) in maps(|piece| piece.cloth_sway.as_ref()) {
+            self = self.with_cloth_sway(name, &read(key)?)?;
         }
         timing.stage("body maps");
-        Ok(character.with_clothing(clothing))
+        Ok(self)
     }
+}
+
+impl Layout {
+    fn check(&self) -> Result<()> {
+        let refused = |message: String| Err(RigError::Source(message));
+        let mut names = BTreeSet::new();
+        for piece in &self.layers {
+            let name = &piece.name;
+            if name.trim().is_empty() || !names.insert(name) {
+                return refused(format!("empty or duplicate layer name {name:?}"));
+            }
+            let [x, y, width, height] = piece.place;
+            let limit = MAX_SIDE as f64;
+            if ![x, y].iter().all(|v| v.abs() <= limit)
+                || ![width, height].iter().all(|v| *v > 0.0 && *v <= limit)
+                || !(0.0..=1.0).contains(&piece.opacity.unwrap_or(1.0))
+            {
+                return refused(format!("invalid placement or opacity for {name}"));
+            }
+            if piece.body_parts.is_some() && name != "torso" {
+                return refused(format!("body parts go with the torso, not with {name}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The layers, and by their names what the artwork gave as the originals
+    /// of some.
+    fn read_layers<'a>(
+        &self,
+        read: &impl Fn(&str) -> Result<Cow<'a, [u8]>>,
+    ) -> Result<(Vec<Layer>, BTreeMap<String, Layer>)> {
+        let mut pixels = 0;
+        let mut files = Vec::new();
+        for key in self
+            .layers
+            .iter()
+            .flat_map(|piece| std::iter::once(&piece.file).chain(&piece.drawn))
+        {
+            let data = read(key)?;
+            let (rows, cols) = pil::shape(&data)?;
+            if rows > MAX_SIDE || cols > MAX_SIDE || pixels + rows * cols > MAX_PIXELS {
+                return Err(RigError::Source("the layers are too large".into()));
+            }
+            pixels += rows * cols;
+            files.push(data);
+        }
+        let textures = par::map(&files, |data| pil::decode_rgba(data));
+        let mut textures = textures
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?
+            .into_iter();
+        let mut layers = Vec::new();
+        let mut originals = BTreeMap::new();
+        for piece in &self.layers {
+            let image = textures.next().unwrap_or_default();
+            let mut layer = Layer::new(piece.name.clone(), piece.place, image);
+            if let Some(tag) = &piece.tag {
+                layer.tag.clone_from(tag);
+            }
+            layer.opacity = piece.opacity.unwrap_or(1.0);
+            layer.blend = piece.blend.unwrap_or(Blend::Normal);
+            layer.masks.clone_from(&piece.masks);
+            if let Some(key) = &piece.drawn {
+                let drawn = textures.next().unwrap_or_default();
+                if drawn.alpha() != layer.image.alpha() {
+                    return Err(RigError::Source(format!(
+                        "drawn texture {key} must keep the silhouette of {}",
+                        layer.name
+                    )));
+                }
+                originals.insert(layer.name.clone(), layer.showing(layer.place, drawn));
+            }
+            layers.push(layer);
+        }
+        Ok((layers, originals))
+    }
+
+    fn joints(&self) -> Result<BTreeMap<String, DVec2>> {
+        let [w, h] = self.world.map(|side| side as f64);
+        let joints = self.joints.iter().map(|(joint, &[x, y])| {
+            if (0.0..=w).contains(&x) && (0.0..=h).contains(&y) {
+                Ok((joint.clone(), dvec2(x, y)))
+            } else {
+                Err(RigError::Source(format!("joint {joint} outside drawing")))
+            }
+        });
+        joints.collect()
+    }
+
+    fn pictures<'a>(
+        &self,
+        read: &impl Fn(&str) -> Result<Cow<'a, [u8]>>,
+    ) -> Result<ExpressionPictures> {
+        let read = |key: &String| Ok::<_, RigError>(read(key)?.into_owned());
+        let mouths = self.mouths.iter();
+        let [l, r] = &self.blinks;
+        Ok(ExpressionPictures {
+            mouths: mouths
+                .map(|(&shape, key)| Ok((shape, read(key)?)))
+                .collect::<Result<_>>()?,
+            blinks: [
+                l.as_ref().map(read).transpose()?,
+                r.as_ref().map(read).transpose()?,
+            ],
+        })
+    }
+}
+
+/// Lets the pieces of the limbs turn about the joints they were given.
+fn pin(layers: &mut [Layer], joints: BTreeMap<String, DVec2>) -> Result<()> {
+    for (joint, at) in joints {
+        let layer = crate::rig::limbs::piece(&joint)
+            .and_then(|name| layers.iter_mut().find(|l| l.name == name))
+            .ok_or_else(|| RigError::Source(format!("no matching layer for joint {joint}")))?;
+        layer.pivot = Some(at);
+    }
+    Ok(())
 }
 
 /// The neck before [`split_cast`] took the shadow off it.
@@ -298,7 +324,7 @@ fn split_cast(
     {
         return None;
     }
-    let at = layers.iter().position(|l| l.name == "neck" && plain(l))?;
+    let at = layers.iter().position(|l| l.name == "neck" && l.plain())?;
     let face = layers.iter().position(|l| l.tag == "face")?;
     let [x, y, w, h] = layers[at].place;
     let meets = |[left, top, width, height]: Place| {
@@ -313,7 +339,7 @@ fn split_cast(
         head: None,
     };
     for (i, layer) in layers.iter().enumerate() {
-        if i != at && i != face && (i < at || !plain(layer) || !meets(layer.place)) {
+        if i != at && i != face && (i < at || !layer.plain() || !meets(layer.place)) {
             continue;
         }
         let name = if i == face { "face" } else { &layer.name };
@@ -343,14 +369,10 @@ fn split_cast(
     Some(drawn)
 }
 
-pub fn plain(layer: &Layer) -> bool {
-    layer.opacity == 1.0 && layer.masks.is_empty() && layer.blend == Blend::Normal
-}
-
 // A nearly opaque cutout over a second cutout darkens just the overlap.
 // Keep soft outlines, but make the interiors solid.
 fn solidify(layer: &mut Layer) {
-    if !plain(layer) {
+    if !layer.plain() {
         return;
     }
     for pixel in layer.image.data_mut() {
@@ -364,7 +386,7 @@ fn solidify(layer: &mut Layer) {
 // Detached paint from an adjacent cut moves with the wrong part. Judge
 // overlap by opacity because a resampled edge can extend a few texels.
 fn drop_scraps(layer: &mut Layer, neighbours: &[&Layer], fraction: f64) {
-    if !plain(layer) || neighbours.is_empty() {
+    if !layer.plain() || neighbours.is_empty() {
         return;
     }
     let labels = label(&layer.image.map(|pixel| pixel[3] > 0), true);
@@ -378,7 +400,7 @@ fn drop_scraps(layer: &mut Layer, neighbours: &[&Layer], fraction: f64) {
         if id == 0 || areas[id as usize - 1] == largest {
             continue;
         }
-        let at = layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let at = layer.centre(y, x);
         let (paint, covered) = &mut mass[id as usize];
         let alpha = u64::from(layer.image[(y, x)][3]);
         *paint += alpha;
@@ -410,7 +432,7 @@ fn under_shirt(sleeve: &mut Layer, shirt: &Layer) {
     let extra = (shirt.place[2] * 0.015 * scale)
         .ceil()
         .min(sleeve.image.w() as f64 * 0.25) as usize;
-    if extra == 0 || !plain(shirt) || !plain(sleeve) {
+    if extra == 0 || !shirt.plain() || !sleeve.plain() {
         return;
     }
     let right = sleeve.place[0] + sleeve.place[2] * 0.5 < shirt.place[0] + shirt.place[2] * 0.5;
@@ -487,14 +509,13 @@ fn under_shirt(sleeve: &mut Layer, shirt: &Layer) {
     }
     sleeve.place[0] -= left as f64 / scale;
     sleeve.place[2] += extra as f64 / scale;
-    sleeve.alpha = padded.alpha_unit();
-    sleeve.image = padded;
+    sleeve.repaint(padded);
 }
 
 // Filtering two abutting textures mixes the background into the seam.
 // Extend the hidden piece only where the upper one is opaque.
 fn under_joint(lower: &mut Layer, upper: &Layer) {
-    if !plain(lower) || !plain(upper) {
+    if !lower.plain() || !upper.plain() {
         return;
     }
     let rows = (lower.place[2] * 0.025 * lower.texels_per_unit().y)
@@ -505,7 +526,7 @@ fn under_joint(lower: &mut Layer, upper: &Layer) {
             continue;
         };
         for y in (start.saturating_sub(rows)..start).rev() {
-            let at = lower.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+            let at = lower.centre(y, x);
             if upper.sample(at) < 0.99 {
                 break;
             }
@@ -557,7 +578,7 @@ fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) 
         let (behind, front) = layers.split_at_mut(at + 1);
         let head: Vec<_> = front
             .iter()
-            .filter(|l| plain(l) && matches!(l.tag.as_str(), "face" | "ears-l" | "ears-r"))
+            .filter(|l| l.plain() && matches!(l.tag.as_str(), "face" | "ears-l" | "ears-r"))
             .collect();
         drop_scraps(&mut behind[at], &head, 0.8);
         if let Some(original) = originals.get_mut("neck") {
@@ -1120,8 +1141,8 @@ mod tests {
             )
             .unwrap();
             // The model is centred and Y-up. Both off-centre pivots must travel with the arm.
-            let turn = |p: glam::DVec2, anchor: glam::DVec2, degrees: f64| {
-                anchor + glam::DVec2::from_angle(degrees.to_radians()).rotate(p - anchor)
+            let turn = |p: DVec2, anchor: DVec2, degrees: f64| {
+                anchor + DVec2::from_angle(degrees.to_radians()).rotate(p - anchor)
             };
             let hand = &ids[2];
             for (&p, &q) in rest[hand].iter().zip(&arm[hand]) {

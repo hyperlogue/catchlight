@@ -5,7 +5,6 @@
 use glam::dvec2;
 
 use crate::grid::{Gray, Grid, Mask, Rgb8};
-use crate::layer_stack::plain;
 use crate::ops::cv::{self, Border};
 use crate::ops::label::label;
 use crate::ops::morph::{dilate, erode, square};
@@ -68,7 +67,10 @@ impl Fit {
 
 /// `layers` go from back to front.
 pub fn trim(layers: &mut [Layer], drawing: &Rgb8) {
-    let Some(at) = layers.iter().position(|l| l.tag == "back hair" && plain(l)) else {
+    let Some(at) = layers
+        .iter()
+        .position(|l| l.tag == "back hair" && l.plain())
+    else {
         return;
     };
     let (height, width) = drawing.shape();
@@ -83,7 +85,7 @@ pub fn trim(layers: &mut [Layer], drawing: &Rgb8) {
     }
     let place = [x0 as f64, y0 as f64, columns as f64, rows as f64];
     let size = (rows, columns);
-    let mut covers: Vec<&Layer> = layers[at + 1..].iter().filter(|l| plain(l)).collect();
+    let mut covers: Vec<&Layer> = layers[at + 1..].iter().filter(|l| l.plain()).collect();
     covers.retain(|layer| {
         let [left, top, w, h] = layer.place;
         left < x1 as f64 && left + w > x0 as f64 && top < y1 as f64 && top + h > y0 as f64
@@ -151,7 +153,7 @@ pub fn trim(layers: &mut [Layer], drawing: &Rgb8) {
     let gone = loose.and_not(&grown(&drawn, 2 * APART as usize));
     // A little more, for the soft edges.
     let soft = cover.map(|&cover| cover < 0.98);
-    let face = layers.iter().find(|l| l.tag == "face" && plain(l));
+    let face = layers.iter().find(|l| l.tag == "face" && l.plain());
     let face = face
         .and_then(|face| face.bbox(SOLID))
         .map_or(0.0, |face| face.w());
@@ -167,7 +169,7 @@ pub fn trim(layers: &mut [Layer], drawing: &Rgb8) {
         if pixel[3] == 0 {
             continue;
         }
-        let p = back.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let p = back.centre(y, x);
         let p = p - dvec2(x0 as f64, y0 as f64) - 0.5;
         let keep = 1.0 - cv::bilinear(&gone, p.x, p.y);
         pixel[3] = (f32::from(pixel[3]) * keep).round() as u8;

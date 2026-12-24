@@ -346,10 +346,8 @@ impl<'a> Painter<'a> {
             let [r, g, b] = rgb;
             [r, g, b, 255.0 * alpha].map(|v| (v + 0.5).clamp(0.0, 255.0) as u8)
         });
-        let corner = self.layer.to_canvas(dvec2(x0 as f64, y0 as f64));
-        let size = dvec2(w as f64, h as f64) / self.layer.texels_per_unit();
         Some(Patch {
-            place: [corner.x, corner.y, size.x, size.y],
+            place: self.layer.place_of(Window { y0, y1, x0, x1 }),
             image: out,
         })
     }

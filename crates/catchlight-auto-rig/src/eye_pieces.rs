@@ -8,7 +8,6 @@ use glam::{DVec2, dvec2};
 
 use crate::grid::{Mask, Rgba8, Window};
 use crate::lashsplit::eyelash_split;
-use crate::layer_stack::plain;
 use crate::layers::{Layers, Part};
 use crate::ops::label::label;
 use crate::ops::math::{median_rgb, smoothstep};
@@ -53,14 +52,14 @@ fn corner(layers: &mut Vec<Layer>, side: &str) {
     let Some(eye) = Rect::union_all(bounds) else {
         return;
     };
-    let Some(at) = layers.iter().position(|l| l.tag == "nose" && plain(l)) else {
+    let Some(at) = layers.iter().position(|l| l.tag == "nose" && l.plain()) else {
         return;
     };
     let nose = &mut layers[at];
     let pieces = label(&nose.image.map(|pixel| pixel[3] > 4), true);
     let mut paint = vec![[0.0; 2]; pieces.count];
     for (y, x, &piece) in pieces.map.cells().filter(|cell| *cell.2 > 0) {
-        let p = nose.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let p = nose.centre(y, x);
         let alpha = f64::from(nose.image[(y, x)][3]);
         let [whole, inside] = &mut paint[piece as usize - 1];
         *whole += alpha;
@@ -90,7 +89,7 @@ fn corner(layers: &mut Vec<Layer>, side: &str) {
 fn open(layers: &mut Vec<Layer>, side: &str) {
     let aperture = format!("eye-aperture-{side}");
     let white = format!("eyewhite-{side}");
-    let Some(at) = layers.iter().position(|l| l.tag == white && plain(l)) else {
+    let Some(at) = layers.iter().position(|l| l.tag == white && l.plain()) else {
         return;
     };
     if layers.iter().any(|l| l.tag == aperture) {
@@ -138,7 +137,7 @@ fn rim(layers: &mut Vec<Layer>, side: &str) {
     let (Some(opening), Some(white), Some(at)) = (
         find(format!("eye-aperture-{side}")),
         find(format!("eyewhite-{side}")),
-        layers.iter().position(|l| l.tag == "face" && plain(l)),
+        layers.iter().position(|l| l.tag == "face" && l.plain()),
     ) else {
         return;
     };
@@ -215,13 +214,7 @@ fn rim(layers: &mut Vec<Layer>, side: &str) {
     if lifted.data().iter().all(|pixel| pixel[3] == 0) {
         return;
     }
-    let corner = face.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
-    let size = dvec2(window.w() as f64, window.h() as f64) / face.texels_per_unit();
-    let mut rim = Layer::new(
-        format!("eye-rim-{side}"),
-        [corner.x, corner.y, size.x, size.y],
-        lifted,
-    );
+    let mut rim = Layer::new(format!("eye-rim-{side}"), face.place_of(window), lifted);
     rim.tag = format!("eye-corner-{side}");
     layers[at].image.paste(window.y0, window.x0, &left);
     layers.insert(at + 1, rim);
@@ -252,7 +245,7 @@ fn split_lashes(layers: &mut Vec<Layer>) {
     };
     for layer in layers.iter() {
         let socket = layer.tag == "face" || layer.tag.starts_with("eye-aperture-");
-        if socket || (lashes.contains(&layer.tag) && plain(layer)) {
+        if socket || (lashes.contains(&layer.tag) && layer.plain()) {
             near.parts
                 .push(Part::new(&layer.tag, layer.place, layer.image.clone()));
         }
@@ -260,7 +253,7 @@ fn split_lashes(layers: &mut Vec<Layer>) {
     eyelash_split(&mut near);
     lid_crease(&mut near);
     for lash in lashes {
-        let Some(at) = layers.iter().position(|l| l.tag == lash && plain(l)) else {
+        let Some(at) = layers.iter().position(|l| l.tag == lash && l.plain()) else {
             continue;
         };
         let Some(upper) = near.get(&lash) else {

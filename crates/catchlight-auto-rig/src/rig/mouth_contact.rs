@@ -81,12 +81,7 @@ impl Contact {
                 image[(y, x)][3] = (255.0 * share).round() as u8;
             }
         }
-        Layer {
-            place: source.place,
-            alpha: image.alpha_unit(),
-            image,
-            ..template.clone()
-        }
+        template.showing(source.place, image)
     }
 }
 

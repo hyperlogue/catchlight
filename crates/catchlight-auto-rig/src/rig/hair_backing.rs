@@ -12,7 +12,7 @@ use glam::{DVec2, dvec2};
 use super::frame::Anchors;
 use super::layers::{HairPiece, Layer, Rect, Stack, onto};
 use crate::grid::{Grid, Mask, Rgba8, Window};
-use crate::layers::{Blend, MAX_SIDE, Place};
+use crate::layers::{MAX_SIDE, Place};
 use crate::ops::color::luma;
 use crate::ops::filter::Edge;
 use crate::ops::label::label;
@@ -56,7 +56,7 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
         return;
     };
     let back = &stack.layers[index];
-    let Some(frame) = Frame::of(back, stack.world, a).filter(|_| plain(back)) else {
+    let Some(frame) = Frame::of(back, stack.world, a).filter(|_| back.plain()) else {
         return;
     };
     let maps = Maps::read(stack, index, frame.place, a);
@@ -82,10 +82,9 @@ pub fn fit(stack: &mut Stack, a: &Anchors) {
     }
     if let Some(painted) = painted {
         let back = &mut stack.layers[index];
-        back.image = frame.padded(&back.image);
-        back.image
-            .paste(window.texels.y0, window.texels.x0, &painted);
-        back.alpha = back.image.alpha_unit();
+        let mut image = frame.padded(&back.image);
+        image.paste(window.texels.y0, window.texels.x0, &painted);
+        back.repaint(image);
         back.place = frame.place;
     }
 }
@@ -186,15 +185,11 @@ pub fn lies_below(stack: &Stack, a: &Anchors) -> Option<f64> {
         if back.sample(p) > 0.5 {
             found += 1;
             let covers = stack.layers.iter().filter(|l| l.rank > back.rank);
-            let mut covers = covers.filter(|l| plain(l));
+            let mut covers = covers.filter(|l| l.plain());
             shown += usize::from(!covers.any(|l| l.sample(p) > 0.5));
         }
     }
     (found > 0 && 25 * shown < found).then_some(from)
-}
-
-fn plain(layer: &Layer) -> bool {
-    layer.opacity == 1.0 && layer.blend == Blend::Normal && layer.masks.is_empty()
 }
 
 fn hair_in_front(layer: &Layer) -> bool {
@@ -217,7 +212,7 @@ fn over(stack: &Stack, index: usize) -> impl Iterator<Item = &Layer> {
     stack
         .layers
         .iter()
-        .filter(move |layer| layer.rank > rank && plain(layer))
+        .filter(move |layer| layer.rank > rank && layer.plain())
 }
 
 /// The back hair's frame, grown to span the head and the neck.
@@ -616,7 +611,7 @@ pub fn tuck(stack: &mut Stack, index: usize, a: &Anchors) -> Grid<f32> {
     // Room to see how far the outline is.
     let pad = ((TUCK + 2.0 * SLIT) * CELLS).ceil() as usize;
     let shape = [h, w].map(|side| (side * scale).ceil().max(1.0) as usize + 2 * pad);
-    let layers: Vec<_> = stack.layers.iter().filter(|layer| plain(layer)).collect();
+    let layers: Vec<_> = stack.layers.iter().filter(|layer| layer.plain()).collect();
     let masks = par::map(&layers, |layer| {
         Mask::from_fn(shape[0], shape[1], |y, x| {
             let cell = dvec2(x as f64 + 0.5, y as f64 + 0.5) - pad as f64;
@@ -639,7 +634,7 @@ pub fn tuck(stack: &mut Stack, index: usize, a: &Anchors) -> Grid<f32> {
         if face.image[(y, x)][3] == 0 {
             return 1.0;
         }
-        let p = face.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let p = face.centre(y, x);
         let cell = (p - origin) * scale + pad as f64 - 0.5;
         let [deep, aside] =
             [&depth, &shown].map(|far| sample::at(far, cell.y, cell.x, Edge::Nearest) / CELLS);
@@ -751,7 +746,7 @@ fn tones(stack: &Stack, index: usize, maps: &Maps) -> Option<Grid<[f64; 3]>> {
             if alpha < 230 {
                 continue;
             }
-            let p = layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+            let p = layer.centre(y, x);
             let cell = (p - maps.origin) * maps.scale;
             let at = (cell.y as usize, cell.x as usize);
             if cell.min_element() < 0.0 || at.0 >= h || at.1 >= w || !wanted[at] {
@@ -822,6 +817,7 @@ fn spread(sums: &Grid<[f64; 4]>) -> Grid<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layers::Blend;
     use crate::rig::frame;
 
     const REAR: [u8; 4] = [90, 50, 40, 255];

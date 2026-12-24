@@ -130,7 +130,7 @@ pub fn parted(mut stack: Stack) -> Stack {
             let (mut stray, mut own) = (0.0, 0.0);
             for (y, x, &alpha) in layer.alpha.cells() {
                 own += f64::from(alpha);
-                if !mine(layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5))) {
+                if !mine(layer.centre(y, x)) {
                     stray += f64::from(alpha);
                 }
             }
@@ -217,7 +217,7 @@ fn handed(own: &Layer, other: &Layer, mine: impl Fn(DVec2) -> bool) -> Layer {
     let [x0, y0, w, h] = own.place;
     let (mut low, mut high) = (dvec2(x0, y0), dvec2(x0 + w, y0 + h));
     for (y, x, &alpha) in other.alpha.cells() {
-        let point = other.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let point = other.centre(y, x);
         if alpha > 0.0 && mine(point) {
             low = low.min(other.to_canvas(dvec2(x as f64, y as f64)));
             high = high.max(other.to_canvas(dvec2(x as f64 + 1.0, y as f64 + 1.0)));
@@ -368,12 +368,7 @@ fn extended(layer: &Layer, above: &[Layer]) -> Layer {
         return layer.clone();
     }
     let size = dvec2(w as f64, h as f64) / scale;
-    Layer {
-        place: [corner.x, corner.y, size.x, size.y],
-        alpha: image.alpha_unit(),
-        image,
-        ..layer.clone()
-    }
+    layer.showing([corner.x, corner.y, size.x, size.y], image)
 }
 
 fn ink_span(layer: &Layer, y: f64) -> Option<[f64; 2]> {

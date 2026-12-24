@@ -183,6 +183,25 @@ impl Layer {
         self.image = image;
     }
 
+    /// The same layer with another picture.
+    #[must_use]
+    pub(crate) fn showing(&self, place: Place, image: Rgba8) -> Self {
+        Self {
+            name: self.name.clone(),
+            tag: self.tag.clone(),
+            masks: self.masks.clone(),
+            place,
+            alpha: image.alpha_unit(),
+            image,
+            ..*self
+        }
+    }
+
+    /// Whether it simply covers what is below it.
+    pub(crate) fn plain(&self) -> bool {
+        self.opacity == 1.0 && self.masks.is_empty() && self.blend == Blend::Normal
+    }
+
     /// Which pixels hold enough paint to count as the piece.
     #[must_use]
     pub fn solid(&self) -> Mask {
@@ -199,15 +218,10 @@ impl Layer {
                 pixel[3] = 0;
             }
         });
-        let corner = self.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
-        let size = dvec2(window.w() as f64, window.h() as f64) / self.texels_per_unit();
         Some(Self {
             name: name.to_owned(),
             tag: name.to_owned(),
-            place: [corner.x, corner.y, size.x, size.y],
-            alpha: image.alpha_unit(),
-            image,
-            ..self.clone()
+            ..self.showing(self.place_of(window), image)
         })
     }
 
@@ -240,6 +254,17 @@ impl Layer {
     #[must_use]
     pub fn to_canvas(&self, texel: DVec2) -> DVec2 {
         dvec2(self.place[0], self.place[1]) + texel / self.texels_per_unit()
+    }
+
+    /// Where the middle of a texel lies on the canvas.
+    pub(crate) fn centre(&self, y: usize, x: usize) -> DVec2 {
+        self.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5))
+    }
+
+    pub(crate) fn place_of(&self, texels: Window) -> Place {
+        let corner = self.to_canvas(dvec2(texels.x0 as f64, texels.y0 as f64));
+        let size = dvec2(texels.w() as f64, texels.h() as f64) / self.texels_per_unit();
+        [corner.x, corner.y, size.x, size.y]
     }
 
     #[must_use]
@@ -280,7 +305,7 @@ impl Layer {
         for y in 0..self.alpha.h() {
             for (x, &alpha) in self.alpha.row(y).iter().enumerate() {
                 if alpha >= threshold {
-                    points.push(self.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)));
+                    points.push(self.centre(y, x));
                 }
             }
         }
@@ -718,9 +743,7 @@ pub fn floats(image: &Rgba8) -> Grid<[f32; 4]> {
 #[must_use]
 pub fn with_chest_shadow_join(mut stack: Stack) -> Stack {
     if let Some((index, image)) = joined_chest(&stack) {
-        let chest = &mut stack.layers[index];
-        chest.alpha = image.alpha_unit();
-        chest.image = image;
+        stack.layers[index].repaint(image);
     }
     stack
 }
@@ -829,13 +852,13 @@ impl Outline {
     fn across(&self, inward: f64) -> [f64; 4] {
         let t = (inward + OUTSIDE).clamp(0.0, self.across.len() as f64 - 1.0);
         let low = (t as usize).min(self.across.len().saturating_sub(2));
-        let f = t - low as f64;
-        let (a, b) = (
-            self.across[low],
-            self.across[(low + 1).min(self.across.len() - 1)],
-        );
-        std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f)
+        let next = self.across[(low + 1).min(self.across.len() - 1)];
+        mixed(self.across[low], next, t - low as f64)
     }
+}
+
+fn mixed(a: [f64; 4], b: [f64; 4], share: f64) -> [f64; 4] {
+    std::array::from_fn(|c| a[c] * (1.0 - share) + b[c] * share)
 }
 
 /// The side outline met first going `inward` (+1 from the left, −1 from the
@@ -911,7 +934,6 @@ fn side_outline(
 fn sample_row(image: &Grid<[f32; 4]>, y: usize, x: f64) -> [f64; 4] {
     let t = (x - 0.5).clamp(-1.0, image.w() as f64);
     let low = t.floor();
-    let f = t - low;
     let pixel = |i: f64| {
         if i < 0.0 || i >= image.w() as f64 {
             [0.0; 4]
@@ -919,8 +941,7 @@ fn sample_row(image: &Grid<[f32; 4]>, y: usize, x: f64) -> [f64; 4] {
             image[(y, i as usize)].map(f64::from)
         }
     };
-    let (a, b) = (pixel(low), pixel(low + 1.0));
-    std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f)
+    mixed(pixel(low), pixel(low + 1.0), t - low)
 }
 
 // The short edge behind an ear is often part of the jaw or an ear
@@ -1023,14 +1044,7 @@ fn neck_cap(neck: &Layer, face: &Layer, head: Rect) -> Option<Layer> {
             }
         }
     }
-    let [x, y, w, h] = neck.place;
-    let grown = extra as f64 / texels.y;
-    Some(Layer {
-        place: [x, y - grown, w, h + grown],
-        image: out.map(|pixel| pixel.map(|v| v as u8)),
-        alpha: out.map(|pixel| pixel[3] / 255.0),
-        ..neck.clone()
-    })
+    Some(taller(neck, extra, &out))
 }
 
 /// `capped` where the head hides the neck, easing back to the drawn neck
@@ -1045,7 +1059,7 @@ fn shown_as_drawn(stack: &Stack, neck: &Layer, mut capped: Layer, height: f64) -
         .filter(|l| l.masks.is_empty())
         .collect();
     let hidden = Mask::from_fn(h, w, |y, x| {
-        let p = capped.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let p = capped.centre(y, x);
         over.iter().any(|layer| layer.sample(p) > 0.95)
     });
     if !hidden.not().any() {
@@ -1080,97 +1094,105 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let index = stack.position("neck")?;
     let (neck, face) = (&stack.layers[index], stack.get("face")?);
     neck.bbox(SOLID)?;
-    let bounds = face.bbox(SOLID)?;
-    if let Some(capped) = neck_cap(neck, face, bounds) {
-        return Some((index, shown_as_drawn(stack, neck, capped, bounds.h())));
-    }
+    let head = face.bbox(SOLID)?;
     // A small or interrupted layer may lack a reliable throat section.
     // Follow only the outlines that are present in that case.
-    let target = bounds.y0 + 0.55 * bounds.h();
-    let texels = neck.texels_per_unit();
-    let extra = (((neck.place[1] - target) * texels.y).ceil() + 2.0).max(0.0) as usize;
-    let mut out = floats(&neck.image).pad(extra, 0, 0, 0, [0.0; 4]);
-    let h = out.h();
-    // The neck's tone is read a little inside its drawn edges: its top may
-    // be ink, a soft edge or the jaw's shadow line, and its sides are
-    // outlined, none of which should be carried up as lines.
-    let inside = ((0.02 * bounds.h() * texels.y).round() as usize).max(3);
+    let neck = match neck_cap(neck, face, head) {
+        Some(capped) => shown_as_drawn(stack, neck, capped, head.h()),
+        None => neck_along_outlines(neck, face, head)?,
+    };
+    Some((index, neck))
+}
 
-    let found: Vec<Option<(usize, [f32; 4], bool)>> = (0..out.w())
-        .map(|x| {
-            let column = out.column(x);
+/// The columns in which a neck goes on up behind the face, and not the
+/// shoulders its layer widens into below.
+struct Throat {
+    first: usize,
+    /// Read a little inside the drawn edges. The top may be ink, a soft edge or
+    /// the jaw's shadow line, and the sides are outlined, none of which should
+    /// be carried up as lines.
+    tones: Vec<[f64; 4]>,
+    /// The row where the highest of them starts, and about where they all do.
+    highest: usize,
+    top: f64,
+    /// The row where the paint of each column of the layer starts.
+    starts: Vec<usize>,
+}
+
+impl Throat {
+    /// The run of columns around the highest that start within `near` rows of
+    /// it. Their tones are read `inside` rows below that.
+    fn of(image: &Grid<[f32; 4]>, inside: usize, near: f64) -> Option<Self> {
+        let h = image.h();
+        let read = |x| {
+            let column = image.column(x);
             let most = column.iter().map(|pixel| pixel[3]).fold(0.0, f32::max);
             let top = column.iter().position(|pixel| pixel[3] >= 0.5 * most)?;
-            if most == 0.0 {
-                return None;
-            }
             let from = (top + inside).min(h - 1);
-            let band = &column[from..(from + inside).min(h)];
-            Some((top, math::median_rgb(band), most >= (SOLID * 255.0) as f32))
+            let tone = math::median_rgb(&column[from..(from + inside).min(h)]);
+            (most > 0.0).then(|| (top, tone.map(f64::from), most >= (SOLID * 255.0) as f32))
+        };
+        let columns: Vec<Option<(usize, [f64; 4], bool)>> = (0..image.w()).map(read).collect();
+        let solid = |x: usize| Some(columns[x].filter(|column| column.2)?.0);
+        let tops = (0..columns.len()).filter_map(|x| Some((solid(x)?, x)));
+        let (highest, seed) = tops.min_by_key(|&(top, _)| top)?;
+        let near =
+            |x: &usize| columns[*x].is_some_and(|(top, ..)| top as f64 <= highest as f64 + near);
+        let first = (0..seed).rev().take_while(near).last().unwrap_or(seed);
+        let last = (seed..columns.len()).take_while(near).last();
+        let throat = first..=last.unwrap_or(seed);
+        let tops: Vec<_> = throat.clone().filter_map(solid).collect();
+        let tops: Vec<_> = tops.into_iter().map(|top| top as f64).collect();
+        let throat = columns[throat].iter().flatten();
+        let starts = columns.iter().map(|column| Some(column.as_ref()?.0 + 2));
+        Some(Self {
+            first,
+            tones: throat.map(|&(_, tone, _)| tone).collect(),
+            highest,
+            top: math::median(&tops) + 2.0,
+            starts: starts.map(|start| start.unwrap_or(h)).collect(),
         })
-        .collect();
-    // Only the neck itself grows: the run of columns whose drawn top lies
-    // near its highest, between its side outlines, not the shoulders the
-    // layer widens into below.
-    let (seed, highest) = found
-        .iter()
-        .enumerate()
-        .filter_map(|(x, column)| column.filter(|c| c.2).map(|c| (x, c.0)))
-        .min_by_key(|&(_, top)| top)?;
-    let near = |x: usize| {
-        found[x].is_some_and(|(top, ..)| top as f64 <= highest as f64 + 0.1 * bounds.h() * texels.y)
-    };
-    let low = (0..seed)
-        .rev()
-        .take_while(|&x| near(x))
-        .last()
-        .unwrap_or(seed);
-    let high = (seed..found.len())
-        .take_while(|&x| near(x))
-        .last()
-        .unwrap_or(seed);
-    let solid_tops: Vec<f64> = (low..=high)
-        .filter_map(|x| found[x].filter(|c| c.2).map(|c| c.0 as f64))
-        .collect();
-    let mut columns: Vec<Option<(usize, [f32; 4])>> = found
-        .iter()
-        .enumerate()
-        .map(|(x, column)| {
-            column
-                .filter(|_| (low..=high).contains(&x))
-                .map(|(top, colour, _)| (top, colour))
-        })
-        .collect();
-    let first = columns.iter().position(Option::is_some)?;
-    columns.drain(..first);
-    while columns.last()?.is_none() {
-        columns.pop();
     }
-    let count = columns.len();
-    let half = count as f64 / 2.0;
-    let middle = first as f64 + (count - 1) as f64 / 2.0;
-    let neck_top = math::median(&solid_tops) + 2.0;
-    let target_row = (target - neck.place[1]) * texels.y + extra as f64;
-    let own: Vec<usize> = found
-        .iter()
-        .map(|column| column.map_or(h, |(top, ..)| top + 2))
-        .collect();
-    let colour = |i: usize| columns[i].map_or([0.0; 4], |(_, colour)| colour.map(f64::from));
+
+    /// Its tone from -1 at the left to 1 at the right, that many columns away
+    /// from its sides.
+    fn tone(&self, across: f64, inside: usize) -> [f64; 4] {
+        let count = self.tones.len();
+        let middle = self.first as f64 + (count - 1) as f64 / 2.0;
+        let side = inside.min(count.saturating_sub(1) / 2) as f64;
+        let at = middle + across.clamp(-1.0, 1.0) * (count as f64 / 2.0);
+        let at = (at - 0.5 - self.first as f64).clamp(side, (count - 1) as f64 - side);
+        let low = (at as usize).min(count.saturating_sub(2));
+        let next = self.tones[(low + 1).min(count - 1)];
+        mixed(self.tones[low], next, at - low as f64)
+    }
+}
+
+fn neck_along_outlines(neck: &Layer, face: &Layer, head: Rect) -> Option<Layer> {
+    let texels = neck.texels_per_unit();
+    let end = head.y0 + 0.55 * head.h();
+    let extra = (((neck.place[1] - end) * texels.y).ceil() + 2.0).max(0.0) as usize;
+    let mut out = floats(&neck.image).pad(extra, 0, 0, 0, [0.0; 4]);
+    let h = out.h();
+    let inside = ((0.02 * head.h() * texels.y).round() as usize).max(3);
+    let throat = Throat::of(&out, inside, 0.1 * head.h() * texels.y)?;
+    let columns = throat.first..throat.first + throat.tones.len();
     let reach = (
-        first.saturating_sub(inside),
-        (first + count + inside).min(out.w()),
+        columns.start.saturating_sub(inside),
+        (columns.end + inside).min(out.w()),
     );
-    let fit = (highest + inside).min(h)..(highest + 4 * inside).min(h);
+    let fit = (throat.highest + inside).min(h)..(throat.highest + 4 * inside).min(h);
     // The grown sides leave along the drawn lines' direction where they
     // start, not their whole run's, and only begin to narrow above there.
     let left = side_outline(&out, fit.clone(), reach, 1.0, 2 * inside, inside)?;
     let right = side_outline(&out, fit, reach, -1.0, 2 * inside, inside)?;
-    let neck_top = neck_top.min(left.top).min(right.top);
-    let rise = (neck_top - target_row).max(1.0);
+    let top = throat.top.min(left.top).min(right.top);
+    let end = (end - neck.place[1]) * texels.y + extra as f64;
+    let rise = (top - end).max(1.0);
 
-    let start = own[first..first + count].iter().copied().max()?.min(h - 1);
-    for row in (target_row.max(0.0) as usize..start).rev() {
-        let up = neck_top - row as f64;
+    let start = throat.starts[columns].iter().copied().max()?.min(h - 1);
+    for row in (end.max(0.0) as usize..start).rev() {
+        let up = top - row as f64;
         let narrowing = if up > 0.0 {
             (1.0 - (up / rise).powi(2)).max(0.0).sqrt()
         } else {
@@ -1188,11 +1210,12 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
             let point = neck.to_canvas(dvec2(x as f64 + 0.5, row as f64 - extra as f64 + 0.5));
             let support = (x.saturating_sub(1)..(x + 2).min(out.w()))
                 .any(|beside| out[(row + 1, beside)][3] > 0.0);
-            if row >= own[x] || !support || face.sample(point) < 0.95 {
+            let own = throat.starts[x];
+            if row >= own || !support || face.sample(point) < 0.95 {
                 continue;
             }
-            let u = (x as f64 + 0.5 - centre) / width;
-            let (inward, outline) = if u < 0.0 {
+            let across = (x as f64 + 0.5 - centre) / width;
+            let (inward, outline) = if across < 0.0 {
                 (x as f64 + 0.5 - (centre - width), &left)
             } else {
                 (centre + width - x as f64 - 0.5, &right)
@@ -1200,36 +1223,30 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
             if inward < -OUTSIDE {
                 continue;
             }
-            let side = inside.min(count.saturating_sub(1) / 2) as f64;
-            let source = (middle + u.clamp(-1.0, 1.0) * half - 0.5 - first as f64)
-                .clamp(side, (count - 1) as f64 - side);
-            let low = (source as usize).min(count.saturating_sub(2));
-            let f = source - low as f64;
-            let (a, b) = (colour(low), colour((low + 1).min(count - 1)));
-            let body: [f64; 4] = std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f);
-            let ink = outline.across(inward);
-            let k = smoothstep(inward / outline.depth() * 2.0 - 1.0);
-            let mut paint: [f64; 4] = std::array::from_fn(|c| ink[c] * (1.0 - k) + body[c] * k);
-            let under = f64::from(out[(row, x)][3]);
-            paint[3] = under.max(paint[3]);
+            let deep = smoothstep(inward / outline.depth() * 2.0 - 1.0);
+            let mut paint = mixed(outline.across(inward), throat.tone(across, inside), deep);
+            paint[3] = paint[3].max(f64::from(out[(row, x)][3]));
             out[(row, x)] = paint.map(|v| v as f32);
-            if row + 1 == own[x] {
-                for edge in own[x]..(own[x] + 2).min(h) {
+            if row + 1 == own {
+                for edge in own..(own + 2).min(h) {
                     let alpha = &mut out[(edge, x)][3];
                     *alpha = alpha.max(paint[3] as f32);
                 }
             }
         }
     }
-    let [x, y, w, height] = neck.place;
-    let grown = extra as f64 / texels.y;
-    let neck = Layer {
-        place: [x, y - grown, w, height + grown],
-        image: out.map(|pixel| pixel.map(|v| v as u8)),
-        alpha: out.map(|pixel| pixel[3] / 255.0),
-        ..neck.clone()
-    };
-    Some((index, neck))
+    Some(taller(neck, extra, &out))
+}
+
+/// `neck` with that many `rows` more at its top.
+fn taller(neck: &Layer, rows: usize, image: &Grid<[f32; 4]>) -> Layer {
+    let [x, y, w, h] = neck.place;
+    let grown = rows as f64 / neck.texels_per_unit().y;
+    let place = [x, y - grown, w, h + grown];
+    Layer {
+        alpha: image.map(|pixel| pixel[3] / 255.0),
+        ..neck.showing(place, image.map(|pixel| pixel.map(|v| v as u8)))
+    }
 }
 
 #[cfg(test)]

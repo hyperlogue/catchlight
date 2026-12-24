@@ -93,7 +93,7 @@ fn facing(neck: &Layer, shirt: &Layer, cx: f64) -> Option<Layer> {
                     let texel = shirt.to_texel(p) - 0.5;
                     let rgba = sample::at_rgb(&shirt.image, texel.y, texel.x, Edge::Constant);
                     // Keep the outer antialiasing of the character at rest.
-                    let here = neck.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+                    let here = neck.centre(y, x);
                     let covered = f64::from(neck.alpha[(y, x)]).max(shirt.sample(here));
                     let alpha = rgba[3] * smoothstep((covered - 0.3) / 0.65);
                     paint[(y, x)] = [rgba[0], rgba[1], rgba[2], alpha].map(|v| v.round() as u8);
@@ -102,13 +102,7 @@ fn facing(neck: &Layer, shirt: &Layer, cx: f64) -> Option<Layer> {
         }
     }
     let bounds = paint.bounds_where(|p| p[3] > 0)?;
-    let origin = neck.to_canvas(dvec2(bounds.x0 as f64, bounds.y0 as f64));
-    let place = [
-        origin.x,
-        origin.y,
-        bounds.w() as f64 / scale.x,
-        bounds.h() as f64 / scale.y,
-    ];
+    let place = neck.place_of(bounds);
     Some(Layer::new(FACING, place, paint.crop(bounds)))
 }
 

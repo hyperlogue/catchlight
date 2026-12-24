@@ -176,12 +176,8 @@ fn thinned(layer: &Layer) -> Layer {
         [r / share, g / share, b / share, a].map(|v| (v + 0.5) as u8)
     });
     Layer {
-        alpha: image.alpha_unit(),
-        image,
-        name: layer.name.clone(),
-        tag: layer.tag.clone(),
         masks: Vec::new(),
-        ..*layer
+        ..layer.showing(layer.place, image)
     }
 }
 

@@ -239,12 +239,7 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         });
         [rgb[0], rgb[1], rgb[2], (cover * 255.0).round() as u8]
     });
-    Some(Layer {
-        place,
-        alpha: image.alpha_unit(),
-        image,
-        ..ear.clone()
-    })
+    Some(ear.showing(place, image))
 }
 
 #[cfg(test)]

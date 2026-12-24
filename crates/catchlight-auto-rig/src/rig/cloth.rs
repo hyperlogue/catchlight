@@ -14,7 +14,7 @@ use super::layers::{Layer, Rect, Stack};
 use super::parts::PartMesh;
 use super::posture::{cut, map};
 use crate::grid::{Gray, Grid, Mask, Rgba8};
-use crate::layers::{Blend, Place};
+use crate::layers::Place;
 use crate::ops::cv::{self, Border};
 use crate::ops::{filter, par, sample};
 
@@ -172,7 +172,7 @@ impl<'a> View<'a> {
         let layers: Vec<_> = layers[above..]
             .iter()
             .rev()
-            .filter(|(_, layer)| plain(layer) && !layer.tag.contains("hair"))
+            .filter(|(_, layer)| layer.plain() && !layer.tag.contains("hair"))
             .filter(|(_, layer)| !arm_front::reaches(&layer.name))
             .collect();
         let none = garments.len() as u8;
@@ -265,7 +265,7 @@ pub fn cut(
         }
     };
     let garments = stack.layers.iter().enumerate().filter_map(|(at, layer)| {
-        let map = maps.get(&source(layer)).filter(|_| plain(layer));
+        let map = maps.get(&source(layer)).filter(|_| layer.plain());
         Some((at, map?))
     });
     let garments: Vec<_> = garments.collect();
@@ -383,7 +383,7 @@ fn drawn(
     // Paint under something else has no lines to tell the pieces apart, so the
     // borders are found without it.
     let drawn = Grid::par_from_fn(h, w, |y, x| {
-        let p = layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let p = layer.centre(y, x);
         let cell = view.cell(p).filter(|_| paint((y, x)));
         let seen = cell.filter(|&cell| view.shown[cell] == own);
         seen.map_or(0, |cell| label(cell).unwrap_or(map::REST))
@@ -410,24 +410,20 @@ fn drawn(
 fn given_way(rest: &Layer, drawn: &Grid<u8>, below: &[&Layer]) -> Layer {
     let (h, w) = drawn.shape();
     let image = Rgba8::par_from_fn(h, w, |y, x| {
-        let p = rest.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let p = rest.centre(y, x);
         let guessed = drawn[(y, x)] > map::REST;
         let [r, g, b, a] = rest.image[(y, x)];
         let bare = guessed && below.iter().any(|below| painted(below, p));
         [r, g, b, if bare { 0 } else { a }]
     });
-    Layer {
-        alpha: image.alpha_unit(),
-        image,
-        ..rest.clone()
-    }
+    rest.showing(rest.place, image)
 }
 
 /// Whether loose pieces can be cut out of `layer`: a garment that goes along
 /// with the trunk.
 pub fn swings(layer: &Layer) -> bool {
     let worn = matches!(layer.motion_tag(), "topwear" | "bottomwear" | "neckwear");
-    worn && layer.arm_side().is_none() && plain(layer)
+    worn && layer.arm_side().is_none() && layer.plain()
 }
 
 /// Whether `layer` shows paint at `p`. The copies of an arm keep the shape of
@@ -437,10 +433,6 @@ fn painted(layer: &Layer, p: DVec2) -> bool {
     let (h, w) = layer.image.shape();
     let inside = at.min_element() >= 0.0 && at.x < w as f64 && at.y < h as f64;
     inside && layer.image[(at.y as usize, at.x as usize)][3] > 127
-}
-
-fn plain(layer: &Layer) -> bool {
-    layer.blend == Blend::Normal && layer.opacity >= 1.0 && layer.masks.is_empty()
 }
 
 /// Every free end that is bright enough, with the line that leads up to it.
@@ -717,7 +709,7 @@ pub mod tests {
             assert!(r > 150 && g < 110 && a == 255, "{r} {g} {a}");
         }
         for (y, x, pixel) in torso.image.cells() {
-            let p = torso.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+            let p = torso.centre(y, x);
             assert_eq!(top(&stack, "torso", p).as_ref(), Some(pixel), "{p}");
         }
     }

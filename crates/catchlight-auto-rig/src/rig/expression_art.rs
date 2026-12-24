@@ -830,17 +830,14 @@ pub fn eye_layer(
 
 fn repainted(layer: &Layer, place: Place, image: Rgba8) -> Layer {
     Layer {
-        place,
         opacity: 1.0,
-        alpha: image.alpha_unit(),
-        image,
-        ..layer.clone()
+        ..layer.showing(place, image)
     }
 }
 
 fn rejoined_lashes(upper: &Layer, lower: &Layer) -> Rgba8 {
     let at = Grid::from_fn(upper.image.h(), upper.image.w(), |y, x| {
-        let canvas = upper.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        let canvas = upper.centre(y, x);
         lower.to_texel(canvas) - 0.5
     });
     let below = sample(&unit(&lower.image), &at);
