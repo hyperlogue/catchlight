@@ -183,11 +183,6 @@ pub trait ImageEditor: std::fmt::Debug {
     /// Asks for the picture `prompt` describes of `reference`, `size` wide
     /// and high, and returns the reply as sent. Every call may cost money.
     fn ask(&self, reference: &Rgb8, prompt: &str, size: (usize, usize)) -> Result<Reply>;
-
-    /// [`Self::ask`], read as the picture.
-    fn edit(&self, reference: &Rgb8, prompt: &str, size: (usize, usize)) -> Result<Rgb8> {
-        self.ask(reference, prompt, size)?.picture()
-    }
 }
 
 /// An image model that takes a picture apart into registered layers.
@@ -197,12 +192,6 @@ pub trait LayerSplitter: std::fmt::Debug {
     /// width and height the pictures are sent at. Returns the reply as sent;
     /// every call may cost money.
     fn ask_layers(&self, pictures: &[&Rgb8], prompt: &str, size: (usize, usize)) -> Result<Reply>;
-
-    /// [`Self::ask_layers`], read as layers: all one shape, as large as the
-    /// model drew them, covering what was sent.
-    fn layers(&self, pictures: &[&Rgb8], prompt: &str, size: (usize, usize)) -> Result<Vec<Rgba8>> {
-        self.ask_layers(pictures, prompt, size)?.layers()
-    }
 }
 
 #[must_use]

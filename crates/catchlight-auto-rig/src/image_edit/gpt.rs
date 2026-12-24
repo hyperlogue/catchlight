@@ -196,7 +196,9 @@ mod tests {
 
     fn refusal(status: &'static str, reply: &str) -> RigError {
         let (address, server) = serve(status, reply.to_owned());
-        let edited = editor(&address).edit(&reference(), "draw", (16, 32));
+        let edited = editor(&address)
+            .ask(&reference(), "draw", (16, 32))
+            .and_then(|reply| reply.picture());
         server.join().unwrap();
         let error = edited.unwrap_err();
         assert!(!format!("{error} {error:?}").contains(KEY));
@@ -214,7 +216,10 @@ mod tests {
             let reply = pictured(&pil::encode_png(&answer).unwrap());
             let (address, server) = serve("200 OK", reply);
             let editor = editor(&(address + end));
-            let edited = editor.edit(&reference(), "draw \"it\"", (16, 32)).unwrap();
+            let edited = editor
+                .ask(&reference(), "draw \"it\"", (16, 32))
+                .and_then(|reply| reply.picture())
+                .unwrap();
             assert_eq!(edited.data(), [[200, 0, 100], [255; 3]]);
 
             let seen = server.join().unwrap();
@@ -325,7 +330,10 @@ mod tests {
             format!("{editor:?}"),
             r#"GptEditor { model: "a-model", .. }"#
         );
-        let error = editor.edit(&reference(), "draw", (16, 32)).unwrap_err();
+        let error = editor
+            .ask(&reference(), "draw", (16, 32))
+            .and_then(|reply| reply.picture())
+            .unwrap_err();
         assert!(error.to_string().contains("is not usable"), "{error}");
     }
 
@@ -356,7 +364,10 @@ mod tests {
             _ => None,
         };
         let editor = GptEditor::from_vars("a-model".to_owned(), None, vars).unwrap();
-        let error = editor.edit(&reference(), "draw", (16, 32)).unwrap_err();
+        let error = editor
+            .ask(&reference(), "draw", (16, 32))
+            .and_then(|reply| reply.picture())
+            .unwrap_err();
         let shown = format!("{error} {error:?}");
         assert!(
             !shown.contains("Zq7X") && !shown.contains("w9Kv"),

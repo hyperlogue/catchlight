@@ -137,16 +137,6 @@ impl Override {
         }
         Ok(Self { key, value })
     }
-
-    #[must_use]
-    pub const fn key(&self) -> &'static str {
-        self.key
-    }
-
-    #[must_use]
-    pub const fn value(&self) -> f64 {
-        self.value
-    }
 }
 
 impl Tuning {

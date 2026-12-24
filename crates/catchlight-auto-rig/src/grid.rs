@@ -462,15 +462,4 @@ impl Rgb {
     pub fn channel(&self, c: usize) -> Gray {
         self.map(|p| p[c])
     }
-
-    #[must_use]
-    pub fn from_channels(channels: &[Gray; 3]) -> Self {
-        Self::from_fn(channels[0].h, channels[0].w, |y, x| {
-            [
-                channels[0][(y, x)],
-                channels[1][(y, x)],
-                channels[2][(y, x)],
-            ]
-        })
-    }
 }

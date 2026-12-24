@@ -339,7 +339,9 @@ mod tests {
     fn refusal(status: &'static str, reply: &str) -> RigError {
         let (address, server) = serve(status, reply.to_owned());
         let reference = Rgb8::new(2, 3, [9; 3]);
-        let edited = editor(&address).edit(&reference, "draw", (16, 32));
+        let edited = editor(&address)
+            .ask(&reference, "draw", (16, 32))
+            .and_then(|reply| reply.picture());
         server.join().unwrap();
         let error = edited.unwrap_err();
         assert!(!format!("{error} {error:?}").contains(KEY));
@@ -376,7 +378,10 @@ mod tests {
         for end in ["", "/"] {
             let (address, server) = serve("200 OK", steps(&output(&picture(&answer))));
             let editor = editor(&(address + end));
-            let edited = editor.edit(&reference, "draw \"it\"", (4, 10)).unwrap();
+            let edited = editor
+                .ask(&reference, "draw \"it\"", (4, 10))
+                .and_then(|reply| reply.picture())
+                .unwrap();
             assert_eq!(edited.shape(), (10, 4));
             assert_eq!(
                 edited.row(3),
@@ -425,7 +430,10 @@ mod tests {
             output(&answer),
         ));
         let (address, server) = serve("200 OK", reply);
-        let edited = editor(&address).edit(&reference, "draw", (16, 32)).unwrap();
+        let edited = editor(&address)
+            .ask(&reference, "draw", (16, 32))
+            .and_then(|reply| reply.picture())
+            .unwrap();
         assert_eq!(edited.shape(), (32, 16));
         assert!(edited.data().iter().all(|&pixel| pixel == [200, 0, 100]));
 
@@ -450,7 +458,8 @@ mod tests {
         let (address, server) = serve("200 OK", reply);
         let editor = editor(&address);
         let layers = editor
-            .layers(&[&drawing, &reference], "take it apart", (4, 10))
+            .ask_layers(&[&drawing, &reference], "take it apart", (4, 10))
+            .and_then(|reply| reply.layers())
             .unwrap();
         assert_eq!(layers.len(), 2);
         for (layer, shade) in layers.iter().zip([1, 2]) {
@@ -478,7 +487,9 @@ mod tests {
         let (address, server) = serve("200 OK", steps(""));
         let drawing = Rgb8::new(4, 2, [9; 3]);
         // 9:16 is the nearest ratio, on a page of 5.8 million pixels.
-        let asked = editor(&address).layers(&[&drawing], "split", (1250, 3200));
+        let asked = editor(&address)
+            .ask_layers(&[&drawing], "split", (1250, 3200))
+            .and_then(|reply| reply.layers());
         assert!(asked.is_err());
         let (_, body) = sent(&server.join().unwrap());
         assert_eq!(body["response_format"]["image_size"], "2K");
@@ -490,7 +501,9 @@ mod tests {
         let reply = steps(&format!("{},{}", output(&layer(4)), output(&layer(8))));
         let (address, server) = serve("200 OK", reply);
         let drawing = Rgb8::new(4, 4, [9; 3]);
-        let error = editor(&address).layers(&[&drawing], "split", (4, 4));
+        let error = editor(&address)
+            .ask_layers(&[&drawing], "split", (4, 4))
+            .and_then(|reply| reply.layers());
         server.join().unwrap();
         assert!(error.unwrap_err().to_string().contains("not all one size"));
     }
@@ -547,7 +560,9 @@ mod tests {
             format!("{editor:?}"),
             r#"GeminiEditor { model: "a-model", .. }"#
         );
-        let error = editor.edit(&Rgb8::new(2, 3, [9; 3]), "draw", (16, 32));
+        let error = editor
+            .ask(&Rgb8::new(2, 3, [9; 3]), "draw", (16, 32))
+            .and_then(|reply| reply.picture());
         let error = error.unwrap_err().to_string();
         assert!(error.contains("GOOGLE_GEMINI_BASE_URL"), "{error}");
     }
