@@ -195,6 +195,19 @@ impl Layer {
         }
     }
 
+    /// The same on more texels, if it needs them to cover `place`.
+    #[must_use]
+    pub(crate) fn covering(&self, [x, y, w, h]: Place) -> Self {
+        let from = self.to_texel(dvec2(x, y));
+        let to = self.to_texel(dvec2(x + w, y + h)) - self.size();
+        let more = |v: f64| if v > 0.01 { v.ceil() as usize } else { 0 };
+        let [left, top, right, bottom] = [-from.x, -from.y, to.x, to.y].map(more);
+        let image = self.image.pad(top, bottom, left, right, [0; 4]);
+        let corner = self.to_canvas(-dvec2(left as f64, top as f64));
+        let size = dvec2(image.w() as f64, image.h() as f64) / self.texels_per_unit();
+        self.showing([corner.x, corner.y, size.x, size.y], image)
+    }
+
     /// Whether it simply covers what is below it.
     pub(crate) fn plain(&self) -> bool {
         self.opacity == 1.0 && self.masks.is_empty() && self.blend == Blend::Normal

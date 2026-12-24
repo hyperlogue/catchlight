@@ -5,6 +5,7 @@ pub mod cloth;
 mod collar;
 pub mod compact;
 mod ear;
+mod ear_cut;
 pub mod ear_pieces;
 pub mod expr;
 pub mod expression_art;

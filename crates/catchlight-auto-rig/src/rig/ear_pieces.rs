@@ -34,7 +34,7 @@ const TORN: f64 = 0.0005;
 /// may stick out from the ear, and half of the width of a stray line.
 const LOBE: f64 = 0.035;
 const AROUND: f64 = 0.12;
-const LINE: f64 = 0.012;
+pub(super) const LINE: f64 = 0.012;
 /// The most of the face that is found in an ear, in square face widths, and
 /// over how many face widths the skin beside it fades out.
 const NOTCH: f64 = 0.01;
@@ -42,9 +42,9 @@ const FADE: f64 = 0.05;
 /// How much darker than its surroundings an outline is.
 const DARK: f64 = 0.12;
 
-type Paint = Grid<[f32; 4]>;
+pub(super) type Paint = Grid<[f32; 4]>;
 
-fn over(top: [f32; 4], below: [f32; 4]) -> [f32; 4] {
+pub(super) fn over(top: [f32; 4], below: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|c| top[c] + below[c] * (1.0 - top[3]))
 }
 
@@ -121,7 +121,8 @@ impl Skin {
 
 /// Moves what each ear has in the face and the neck to its own layer, and
 /// takes the neck and the face out of it.
-pub fn gather(layers: &mut [Layer]) {
+pub fn gather(layers: &mut Vec<Layer>) {
+    super::ear_cut::cut(layers);
     let find = |tag: &str| layers.iter().position(|l| l.tag == tag && l.plain());
     let (Some(neck), Some(face)) = (find("neck"), find("face")) else {
         return;
@@ -260,7 +261,7 @@ fn shed(ear: &mut Skin, neck: &mut Skin, lobe: usize, line: usize) {
 
 /// How much darker each cell is than what surrounds it, in lines up to twice
 /// as wide as `line`.
-fn lines(paint: &Paint, line: usize) -> Grid<f64> {
+pub(super) fn lines(paint: &Paint, line: usize) -> Grid<f64> {
     let light = paint.map(|&[r, g, b, a]| f64::from(luma([r, g, b].map(|v| v + 1.0 - a))));
     let clear = grey_closing(&light, &ellipse(line));
     clear.zip(&light, |clear, light| clear - light)
@@ -450,31 +451,15 @@ fn tidy(neck: &mut Skin, hidden: &Gray, line: usize) {
 
 /// Puts the changed cells back, on more texels if need be.
 fn write(layer: &mut Layer, skin: &Skin, place: Place, fine: f64) {
-    let texels = layer.texels_per_unit();
     let filled = skin
         .changed
         .zip(&skin.paint, |&on, pixel| on && pixel[3] > 0.0);
     if let Some(filled) = filled.bounds() {
-        let corner = |x: usize, y: usize| {
-            layer.to_texel(dvec2(place[0], place[1]) + dvec2(x as f64, y as f64) / fine)
-        };
-        let (from, to) = (corner(filled.x0, filled.y0), corner(filled.x1, filled.y1));
-        let more = |v: f64| if v > 0.01 { v.ceil() as usize } else { 0 };
-        let size = layer.size();
-        let (left, top) = (more(-from.x), more(-from.y));
-        let (right, bottom) = (more(to.x - size.x), more(to.y - size.y));
-        if left + top + right + bottom > 0 {
-            let image = layer.image.pad(top, bottom, left, right, [0; 4]);
-            let [x, y, ..] = layer.place;
-            layer.place = [
-                x - left as f64 / texels.x,
-                y - top as f64 / texels.y,
-                image.w() as f64 / texels.x,
-                image.h() as f64 / texels.y,
-            ];
-            layer.image = image;
-        }
+        let corner = dvec2(place[0], place[1]) + dvec2(filled.x0 as f64, filled.y0 as f64) / fine;
+        let size = dvec2(filled.w() as f64, filled.h() as f64) / fine;
+        *layer = layer.covering([corner.x, corner.y, size.x, size.y]);
     }
+    let texels = layer.texels_per_unit();
     let (h, w) = skin.paint.shape();
     let corner = dvec2(layer.place[0] - place[0], layer.place[1] - place[1]);
     for (y, x, pixel) in layer.image.cells_mut() {
@@ -652,7 +637,7 @@ mod tests {
             let tip = within(y, x, [141, 60, 164, 75]).then_some(EAR);
             tip.or_else(|| (own[3] > 0).then_some(own).filter(|_| x < 140))
         });
-        let mut layers = [neck, ear, face];
+        let mut layers = vec![neck, ear, face];
         gather(&mut layers);
         for y in 62..88 {
             assert!(layers[1].sample(dvec2(152.0, f64::from(y))) > 0.97, "{y}");

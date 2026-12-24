@@ -219,6 +219,13 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
     let (h, w) = ear.image.shape();
     let pad = (drawn.columns(0.14).ceil() as usize).min(w.div_ceil(2));
     let rows = drawn.straight_side().filter(|_| pad > 0)?;
+    // One that fades out goes on beneath the cheek already.
+    let fades = rows
+        .iter()
+        .filter(|&&(y, x)| x + 4 < w && drawn.pixel(y, x + 4)[3] > 25);
+    if 2 * fades.count() > rows.len() {
+        return None;
+    }
     // A detached accessory or a complete ear can also have a straight side.
     // A cut root runs into the face along most of its height.
     let inward = if drawn.left {
@@ -235,6 +242,18 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
     }
 
     let skin = drawn.skin()?;
+    let cheek = |y: usize, x: usize| -> Option<[u8; 4]> {
+        let x = if drawn.left {
+            x as f64
+        } else {
+            w as f64 - 1.0 - x as f64
+        };
+        let at = face.to_texel(ear.to_canvas(dvec2(x + 0.5, y as f64 + 0.5)));
+        let (h, w) = face.image.shape();
+        let within = at.min_element() >= 0.0 && at.y < h as f64 && at.x < w as f64;
+        let pixel = within.then(|| face.image[(at.y as usize, at.x as usize)]);
+        pixel.filter(|pixel| pixel[3] > 250)
+    };
     let image = Rgba8::from_fn(h, w + pad, |y, column| {
         let x = if drawn.left {
             column
@@ -252,8 +271,8 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         // Let the added skin meet the cheek gradually. The helix and lobe
         // still need a solid backing where their outlines meet the air.
         let middle = smoothstep((t.min(1.0 - t) - 0.16) / 0.14);
-        let along = (x - end) as f64 / reach.max(1.0);
-        let alpha = edge * (1.0 - middle * smoothstep(along));
+        let along = smoothstep((x - end) as f64 / reach.max(1.0));
+        let alpha = edge * (1.0 - middle * along);
         let weight = skin[3][y];
         if alpha == 0.0 || weight <= f64::EPSILON {
             return old;
@@ -261,8 +280,11 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         let top = f64::from(old[3]) / 255.0;
         let under = (1.0 - top) * alpha;
         let cover = top + under;
+        let cheek = cheek(y, x);
         let [r, g, b] = [0, 1, 2].map(|c| {
-            ((top * f64::from(old[c]) + under * skin[c][y] / weight) / cover).round() as u8
+            let own = skin[c][y] / weight;
+            let own = cheek.map_or(own, |cheek| own + along * (f64::from(cheek[c]) - own));
+            ((top * f64::from(old[c]) + under * own) / cover).round() as u8
         });
         [r, g, b, (cover * 255.0).round() as u8]
     });
@@ -316,6 +338,11 @@ mod tests {
         (ear, face)
     }
 
+    /// Whether a pixel is no darker than the skin.
+    fn light([r, g, b, _]: [u8; 4]) -> bool {
+        r >= 227 && g >= 177 && b >= 156
+    }
+
     #[test]
     fn a_cut_ear_grows_only_under_the_cheek() {
         for on_right in [false, true] {
@@ -328,13 +355,30 @@ mod tests {
             }
             let beyond = if on_right { origin } else { 15 };
             let [r, g, b, a] = grown.image[(18, beyond)];
-            assert_eq!([r, g, b], [227, 177, 156]);
-            assert!((1..255).contains(&a));
+            // It goes over into the colour of the cheek.
+            let middle = [227, 177, 156].map(|own| u8::midpoint(own, 240));
+            assert!((227..middle[0]).contains(&r) && (177..middle[1]).contains(&g));
+            assert!((156..middle[2]).contains(&b) && (1..255).contains(&a));
             assert_eq!(
                 grown.to_canvas(dvec2(origin as f64, 0.0)),
                 ear.to_canvas(glam::DVec2::ZERO)
             );
         }
+    }
+
+    #[test]
+    fn an_ear_that_fades_out_beneath_the_cheek_does_not_grow() {
+        let (ear, face) = sample(false, false);
+        let faded = |to: usize| {
+            let image = Rgba8::from_fn(36, 26, |y, x| {
+                let [r, g, b, a] = ear.image[(y, x.min(13))];
+                let left = 1.0 - (x.max(13) - 13) as f64 / to as f64;
+                [r, g, b, (f64::from(a) * left.max(0.0)) as u8]
+            });
+            ear.showing([12.0, 12.0, 26.0, 36.0], image)
+        };
+        assert!(underlap(&faded(1), &face).is_some());
+        assert!(underlap(&faded(12), &face).is_none());
     }
 
     #[test]
@@ -345,7 +389,7 @@ mod tests {
         }
         let grown = underlap(&ear, &face).unwrap();
         assert_eq!(grown.image[(18, 13)], [36, 15, 20, 255]);
-        assert_eq!(grown.image[(18, 15)][..3], [227, 177, 156]);
+        assert!(light(grown.image[(18, 15)]));
     }
 
     #[test]
@@ -358,7 +402,7 @@ mod tests {
         }
         let grown = underlap(&ear, &face).unwrap();
         assert_eq!(grown.image[(17, 13)], [174, 103, 78, 255]);
-        assert_eq!(grown.image[(17, 15)][..3], [227, 177, 156]);
+        assert!(light(grown.image[(17, 15)]));
         assert!(grown.image[(17, 14)][3] > grown.image[(17, 15)][3]);
     }
 
