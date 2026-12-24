@@ -7,7 +7,7 @@ use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
 use super::hair::{FACE, Sheet, Strokes};
-use super::layers::{HairPiece, Layer, Rect, SOLID, Stack};
+use super::layers::{HairPiece, Layer, Rect, SOLID, Stack, onto};
 use crate::grid::{Grid, Mask, Rgb};
 use crate::layers::{Blend, Place};
 use crate::ops::color::{linear, linear_u8, luminance, srgb_u8};
@@ -43,9 +43,10 @@ const SPREADS: f64 = 0.21;
 /// How far past the edge of the gloss its light goes on, and fades there.
 const SPILLS: f64 = 0.02;
 const FADES: f64 = 0.03;
-/// How wide the edge of the hair is, where a drawing puts a line and light from
-/// behind. Both stay there.
+/// How wide the edge of the head is, where a drawing puts light from behind,
+/// and the edge of the hair within it, where it puts a line. Both stay there.
 const EDGE: f64 = 0.03;
+const LINE: f64 = 0.006;
 /// How wide a patch of strands agrees on a tone.
 const PATCH: f64 = 0.05;
 /// How far past the middle of the head either half of the ring fades.
@@ -97,7 +98,11 @@ pub(super) fn find(stack: &Stack, a: &Anchors) -> Option<Ring> {
     if !gloss.any() {
         return None;
     }
-    let (away, inside) = (sample::distance(&gloss.not()), sample::distance(&hair));
+    let away = sample::distance(&gloss.not());
+    let within = [
+        sample::distance(&hair),
+        sample::distance(&drawn(stack, &sheet)),
+    ];
     // Past the hair, its tone goes on as the nearest has it.
     let nearest = sample::nearest(&plain.map(Option::is_none)).1;
     let level = |v: f32| srgb_u8(f64::from(v));
@@ -109,8 +114,8 @@ pub(super) fn find(stack: &Stack, a: &Anchors) -> Option<Ring> {
         under: tone.like(|at| {
             let [r, g, b] = tone[at].map(|v| linear_u8(v) as f32);
             let near = 1.0 - smoothstep((away[at] / FACE - SPILLS) / FADES);
-            let goes = near * smoothstep((inside[at] / FACE - EDGE) / EDGE);
-            [r, g, b, goes as f32]
+            let past = |i: usize, edge: f64| smoothstep((within[i][at] / FACE - edge) / edge);
+            [r, g, b, (near * past(0, LINE) * past(1, EDGE)) as f32]
         }),
     })
 }
@@ -139,6 +144,19 @@ fn above_the_eyes(hair: &[&Layer], a: &Anchors) -> Option<Layer> {
         [r, g, b, (255.0 * alpha).round() as u8]
     });
     Some(Layer::new(TAG, place, image))
+}
+
+/// Where anything at all is drawn on the cells of `sheet`.
+fn drawn(stack: &Stack, sheet: &Sheet) -> Mask {
+    let (h, w) = sheet.alpha.shape();
+    let size = dvec2(w as f64, h as f64) / sheet.scale;
+    let place = [sheet.origin.x, sheet.origin.y, size.x, size.y];
+    let mut drawn = Mask::new(h, w, false);
+    for layer in stack.layers.iter().filter(|layer| layer.plain()) {
+        let alpha = onto(&layer.alpha, layer.place, place, (h, w));
+        drawn.zip_apply(&alpha, |drawn, &alpha| *drawn |= alpha > 0.6);
+    }
+    drawn
 }
 
 /// The light of the hair at `start` without gloss: that of its strand above or

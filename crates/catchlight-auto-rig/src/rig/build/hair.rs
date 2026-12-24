@@ -443,6 +443,35 @@ mod tests {
     }
 
     #[test]
+    fn gloss_goes_right_up_to_a_gap_but_light_stays_at_the_outline_of_the_head() {
+        // What a row of the hair loses with its gloss, beside a gap that shows
+        // the face and at the side of the fringe.
+        let lost = |stack: Stack| {
+            let mut stack = Stack::new(stack.world, stack.layers);
+            let fringe = stack.position("front hair").unwrap();
+            let mut image = stack.layers[fringe].image.clone();
+            for at in (26..46).flat_map(|y| (78..83).map(move |x| (y, x))) {
+                image[at] = [0; 4];
+            }
+            stack.layers[fringe].repaint(image);
+            let mut rig = rigged(&stack, &[Step::HairShadow]);
+            rig.stack.layers.retain(|layer| !hair_gloss::is(layer));
+            let [whole, dull] = [&stack, &rig.stack].map(|stack| drawn(stack, |_, _| 1.0));
+            [174, 92].map(|x| whole[(49, x)][0] - dull[(49, x)][0])
+        };
+        let mut wide = glossy();
+        let behind = wide.position("back hair").unwrap();
+        wide.layers[behind] = solid("back hair", [60.0, 20.0, 180.0, 160.0]);
+        let mut bare = glossy();
+        bare.layers.remove(behind);
+        let ([gap, side], [_, outline]) = (lost(wide), lost(bare));
+        assert!(
+            gap > 60 && side > 60 && outline < 6,
+            "{gap} {side} {outline}"
+        );
+    }
+
+    #[test]
     fn shade_goes_with_the_lock_that_casts_it() {
         let rig = rigged(&glossy(), &[]);
         let lock = lock(&rig, 83.5);
