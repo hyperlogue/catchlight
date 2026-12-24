@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use glam::{DVec2, dvec2};
 
-use super::{BODY_ROLL, Builder, HEAD_ROLL, HEAD_YAW, Rig};
+use super::{BODY_ROLL, Builder, HEAD_ROLL, HEAD_YAW, ROLL_KEYS, Rig};
 use crate::ops::par;
 use crate::rig::body::{Lean, Role};
 use crate::rig::hair::Strand;
 use crate::rig::hair_ride::{self, Ride, Slide};
 use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::painted_grid;
-use crate::rig::tree::{Axis, Deform, Fade, Part};
+use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Part};
 use crate::rig::{fields, hair, hair_backing, hair_gloss, hair_shadow};
 use crate::step::Step;
 
@@ -46,14 +46,14 @@ impl Rig {
 
 impl<'a> Builder<'a> {
     /// Each layer of hair, which turns with the head, and the strands, which
-    /// also swing.
-    pub(super) fn hair(&mut self) -> Vec<Part<'a>> {
+    /// also swing: those behind the head, and the others.
+    pub(super) fn hair(&mut self) -> (Vec<Part<'a>>, Vec<Part<'a>>) {
         let layers = self.stack.layers.iter();
         let layers = layers.filter(|layer| HairPiece::of(layer).is_some());
         let layers: Vec<_> = layers.filter(|layer| !self.rig.rides(layer)).collect();
         self.claimed.extend(layers.iter().map(|layer| &*layer.name));
         let tilts = self.tilts(Role::Head);
-        par::map(&layers, |&layer| {
+        let parts = par::map(&layers, |&layer| {
             let cells = layer.place[2].max(layer.place[3]) / (HAIR_CELL * self.a.face.w());
             let strand = self.rig.strand_of(layer);
             let mesh = strand.and_then(|strand| strand.mesh(layer));
@@ -64,7 +64,32 @@ impl<'a> Builder<'a> {
                 deforms,
                 ..Part::new(layer, mesh)
             }
-        })
+        });
+        let behind = |part: &Part<'a>| {
+            let front = HairPiece::of(part.layer).is_some_and(HairPiece::front);
+            let swing = self
+                .rig
+                .strand_of(part.layer)
+                .and_then(|strand| strand.swing.as_ref());
+            !front || part.layer.name == hair::FILL || swing.is_some_and(|swing| swing.tucked)
+        };
+        parts.into_iter().partition(behind)
+    }
+
+    /// Hair behind the head tilts with it, but for what the body hides.
+    pub(super) fn hair_behind(&self, parts: Vec<Part<'a>>) -> Option<Group<'a>> {
+        if parts.is_empty() {
+            return None;
+        }
+        let layers: Vec<_> = parts.iter().map(|part| part.layer).collect();
+        let tuck = hair_backing::Tuck::of(&layers, self.stack, self.a);
+        let roll = self.head_roll();
+        let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
+            let held = tuck.as_ref().map_or(0.0, |tuck| tuck.share(p));
+            roll(p, v[0] / 30.0).lerp(p, held)
+        });
+        let parts = parts.into_iter().map(Node::from).collect();
+        Some(Group::new("Hair Behind", [tilted], (12, 24), parts))
     }
 
     /// How a layer of hair turns with the head, and a name for all the hair that
@@ -274,7 +299,7 @@ impl<'a> Builder<'a> {
 mod tests {
     use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
 
-    use super::super::tests::{character, solid};
+    use super::super::tests::{Posed, character, solid};
     use super::super::{Given, Tuning, document};
     use super::*;
     use crate::grid::{Grid, Rgb8, Rgba8, Window};
@@ -282,9 +307,7 @@ mod tests {
     use crate::ops::color::srgb_u8;
     use crate::rig::frame::measure;
     use crate::rig::layers::Stack;
-    use crate::rig::material::bind;
     use crate::rig::rest_view::RestView;
-    use crate::rigmeasure::{geometry, mesh};
 
     /// The fixture with a fringe of three locks down to the brows and gloss
     /// across them.
@@ -356,25 +379,16 @@ mod tests {
         rig.pieces().iter().rfind(shows).unwrap()
     }
 
-    /// How far `param` takes the pixel at `(150, y)` of each part, with y up.
+    /// How far `param` takes the pixel at `(150, y)` of each part.
     fn moved<const N: usize>(
-        rig: &Rig,
+        rig: &Posed,
         parts: [(&str, f64); N],
         param: &str,
         value: f64,
     ) -> [DVec2; N] {
-        let model = Loaded::from_clm_file(&document(rig).unwrap()).unwrap();
-        let param = ParamId::new(param).unwrap();
         parts.map(|(part, y)| {
-            let id = NodeId::new(part.replace(' ', "-")).unwrap();
-            let shape = |pose: &[_]| geometry(&model, pose, [&id]).unwrap().remove(&id).unwrap();
-            let (rest, posed) = (shape(&[]), shape(&[(&param, value)]));
-            let track = bind(
-                &rest,
-                &mesh(&model, &id).unwrap().tris,
-                &[dvec2(0.0, 200.0 - y)],
-            );
-            track.evaluate(&posed)[0].unwrap() - track.evaluate(&rest)[0].unwrap()
+            let at = dvec2(150.0, y);
+            rig.place(&[(param, value)], part, at) - at
         })
     }
 
@@ -422,6 +436,7 @@ mod tests {
         let lock = lock(&rig, 83.5);
         let swing = rig.strand_of(lock).unwrap().swing.as_ref();
         let bend = swing.unwrap().bend_param(0);
+        let posed = Posed::of(&rig);
         for (param, value) in [
             ("head_yaw", 30.0),
             ("head_yaw", -30.0),
@@ -432,7 +447,7 @@ mod tests {
                 (&lock.name, 83.5),
                 ("face", 87.5),
             ];
-            let [shade, hair, face] = moved(&rig, spots, param, value);
+            let [shade, hair, face] = moved(&posed, spots, param, value);
             let (off, slid) = (shade.distance(hair), shade.distance(face));
             assert!(
                 off < 0.3 * slid && slid > 1.0,
@@ -444,10 +459,11 @@ mod tests {
     #[test]
     fn gloss_slides_against_a_nod_and_shines_on_the_near_side() {
         let rig = rigged(&glossy(), &[]);
-        for (nod, up) in [(-30.0, 1.0), (30.0, -1.0)] {
+        let posed = Posed::of(&rig);
+        for (nod, down) in [(-30.0, -1.0), (30.0, 1.0)] {
             let spots = [("front-hair-gloss-l", 49.0), (&lock(&rig, 49.0).name, 49.0)];
-            let [gloss, hair] = moved(&rig, spots, "head_pitch", nod);
-            let slid = up * (gloss - hair).y;
+            let [gloss, hair] = moved(&posed, spots, "head_pitch", nod);
+            let slid = down * (gloss - hair).y;
             assert!((3.0..9.0).contains(&slid), "{nod} {slid}");
         }
         let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
@@ -483,11 +499,38 @@ mod tests {
         let stack = Stack::new(stack.world, stack.layers);
         let rig = rigged(&stack, &[]);
         assert_eq!(sheets(&rig), ["hair-shadow", "front-hair-gloss"]);
+        let posed = Posed::of(&rig);
         let spots = [("hair-shadow", 87.5), (&lock(&rig, 83.5).name, 83.5)];
-        let [shade, hair] = moved(&rig, spots, "head_yaw", 30.0);
+        let [shade, hair] = moved(&posed, spots, "head_yaw", 30.0);
         assert!(shade.distance(hair) < 1.0, "{shade} {hair}");
         let spots = [("front-hair-gloss", 49.0), (&lock(&rig, 49.0).name, 49.0)];
-        let [gloss, hair] = moved(&rig, spots, "head_pitch", -30.0);
-        assert!((gloss - hair).y > 3.0, "{gloss} {hair}");
+        let [gloss, hair] = moved(&posed, spots, "head_pitch", -30.0);
+        assert!((gloss - hair).y < -3.0, "{gloss} {hair}");
+    }
+
+    #[test]
+    fn hair_behind_the_clothes_stays_there_as_the_head_tilts() {
+        let mut layers = character().layers;
+        layers.retain(|layer| layer.tag != "back hair");
+        layers.insert(0, solid("back hair", [85.0, 20.0, 130.0, 230.0]));
+        layers.push(solid("headwear", [130.0, 15.0, 40.0, 20.0]));
+        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        let posed = Posed::of(&rig);
+        for tilt in [-30.0, 30.0] {
+            let pose = [("head_roll", tilt)];
+            let hair = |x, y| {
+                let shows =
+                    |piece: &&Layer| piece.tag == "back hair" && piece.sample(dvec2(x, y)) > 0.5;
+                let piece = rig.pieces().iter().rfind(shows).unwrap();
+                posed.place(&pose, &piece.name, dvec2(x, y))
+            };
+            for (x, y) in [(110.0, 200.0), (150.0, 215.0), (190.0, 240.0)] {
+                assert!(hair(x, y).distance(dvec2(x, y)) < 3.0, "{tilt} {x} {y}");
+            }
+            for (x, y) in [(110.0, 60.0), (150.0, 75.0), (190.0, 90.0)] {
+                let head = posed.place(&pose, "face", dvec2(x, y));
+                assert!(hair(x, y).distance(head) < 0.1, "{tilt} {x} {y}");
+            }
+        }
     }
 }

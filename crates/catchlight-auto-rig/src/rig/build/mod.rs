@@ -284,10 +284,12 @@ impl<'a> Builder<'a> {
         self.take_where(detail, |layer| tags.iter().any(|t| t == layer.motion_tag()))
     }
 
-    fn head(&mut self) -> Result<Group<'a>> {
+    /// The head with its hair, and the hair that hangs behind the body.
+    fn head(&mut self) -> Result<Vec<Node<'a>>> {
         let mut children: Vec<Node<'a>> = Vec::new();
         children.extend(self.headback().map(Node::from));
-        children.extend(self.hair().into_iter().map(Node::from));
+        let (behind, hair) = self.hair();
+        children.extend(nodes(hair));
         children.extend(self.hair_light().into_iter().map(Node::from));
         children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();
@@ -320,10 +322,16 @@ impl<'a> Builder<'a> {
         // have to follow how that grows.
         let (chin, reach) = (self.rig.chin().y, self.roll_reach());
         let rows = [0.0, 0.25, 0.5, 0.75, 1.0].map(|down| chin + down * reach);
-        Ok(Group {
+        let head = Group {
             guide_rows: rows.to_vec(),
             ..Group::new("Head", [tilted], (6, 10), children)
-        })
+        };
+        let behind = self.hair_behind(behind);
+        Ok([Some(head), behind]
+            .into_iter()
+            .flatten()
+            .map(Node::from)
+            .collect())
     }
 }
 

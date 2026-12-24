@@ -297,6 +297,14 @@ impl Under {
     }
 }
 
+/// The body below the neck, with what it wears.
+pub fn body(stack: &Stack) -> Vec<&Layer> {
+    let layers = stack.layers.iter();
+    layers
+        .filter(|layer| Under::of(layer) == Some(Under::Body))
+        .collect()
+}
+
 /// How opaque the chosen layers are together at each cell of a grid laid on
 /// the canvas from `origin` with `step` between its cells.
 pub fn opacity<'a>(

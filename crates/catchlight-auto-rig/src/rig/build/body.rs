@@ -76,11 +76,7 @@ impl<'a> Builder<'a> {
         let motion = &self.rig.body;
         let mut groups = vec![
             self.carried("Torso", Carrier::Body(Role::Torso), sorted.torso),
-            self.carried(
-                "Head Carriage",
-                Carrier::Body(Role::Head),
-                vec![head.into()],
-            ),
+            self.carried("Head Carriage", Carrier::Body(Role::Head), head),
         ];
         let arm_name = |piece: &str| {
             if piece.ends_with('l') {

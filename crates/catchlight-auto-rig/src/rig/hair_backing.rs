@@ -10,8 +10,8 @@ use std::collections::VecDeque;
 use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
-use super::hair_shadow;
-use super::layers::{HairPiece, Layer, Rect, Stack, onto};
+use super::layers::{HairPiece, Layer, Rect, SOLID, Stack, onto};
+use super::{hair, hair_shadow};
 use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{MAX_SIDE, Place};
 use crate::ops::color::luma;
@@ -49,6 +49,10 @@ const ROOT: f64 = 0.15;
 const LAP: f64 = 0.08;
 /// The same for the locks of long hair, which come out again below.
 const LAP_LONG: f64 = 0.4;
+/// How far above the body the hair behind it moves freely again, in face
+/// heights, and how much sooner to the side, where it ends free.
+const GIVE: f64 = 0.5;
+const ASIDE: f64 = 2.0;
 /// Half the width of the cracks a cut can leave between hair and body.
 const CRACK: f64 = 0.008;
 
@@ -167,6 +171,45 @@ pub fn rests_on_body(stack: &Stack, a: &Anchors) -> bool {
                 .is_some_and(|l| hair(&l))
         })
     })
+}
+
+/// How firmly the body holds the hair behind it. What it hides stays there,
+/// and above that the hair gives way.
+pub struct Tuck {
+    origin: DVec2,
+    cell: DVec2,
+    held: Grid<f64>,
+}
+
+impl Tuck {
+    #[must_use]
+    pub fn of(hair: &[&Layer], stack: &Stack, a: &Anchors) -> Option<Self> {
+        let body = hair::body(stack);
+        let place = Rect::union_all(hair.iter().map(|layer| layer.bbox(SOLID)))?;
+        let give = GIVE * a.face.h();
+        let step = a.face.h() / CELLS;
+        let cell = dvec2(step / ASIDE, step);
+        let origin = dvec2(place.x0, place.y0) - give;
+        let size = (dvec2(place.w(), place.h()) + 2.0 * give) / cell;
+        let hidden = Mask::from_fn(size.y.ceil() as usize, size.x.ceil() as usize, |y, x| {
+            let p = origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * cell;
+            let over = |rank| body.iter().any(|l| l.rank > rank && l.sample(p) > 0.5);
+            hair.iter().any(|l| l.sample(p) > 0.5 && over(l.rank))
+        });
+        if !hidden.any() {
+            return None;
+        }
+        let far = sample::distance(&hidden.not());
+        let held = far.map(|far| 1.0 - smoothstep(far * step / give));
+        Some(Self { origin, cell, held })
+    }
+
+    /// From 0 where hair goes along with the head to 1 where it stays.
+    #[must_use]
+    pub fn share(&self, p: DVec2) -> f64 {
+        let at = (p - self.origin) / self.cell - 0.5;
+        sample::at(&self.held, at.y, at.x, Edge::Nearest)
+    }
 }
 
 fn hair_in_front(layer: &Layer) -> bool {

@@ -28,7 +28,7 @@ use glam::{DVec2, dvec2};
 
 pub use fill::FILL;
 pub use ribbon::Line;
-pub(super) use sheet::{FACE, Sheet, Strokes, opacity};
+pub(super) use sheet::{FACE, Sheet, Strokes, body, opacity};
 pub use sway::{Feel, Followed, Share, Swing, Tilt};
 pub use touch::Touch;
 
@@ -36,7 +36,7 @@ use self::draft::{BOTTOM, Draft, REAR, TOP};
 use self::given::Given;
 use self::paint::{Painter, Patch};
 use self::shade::Shade;
-use self::sheet::{Cover, Head, Under};
+use self::sheet::{Cover, Head};
 use self::split::Split;
 use self::stacking::Hang;
 use self::sway::Hold;
@@ -299,13 +299,9 @@ impl Hair {
             paint_skin(stack, part.rank, paints);
         }
 
-        let clothes = stack.layers.iter();
-        let clothes: Vec<_> = clothes
-            .filter(|l| Under::of(l) == Some(Under::Body))
-            .collect();
         let hangs: Vec<_> = self.parts.iter().map(|part| &part.hangs).collect();
         let ties = Ties::read(&hangs, &drafts, face);
-        let (mut strands, names) = named(&self.parts, &ties, &clothes, a);
+        let (mut strands, names) = named(&self.parts, &ties, &body(stack), a);
         let hair = self.parts.iter().zip(&drafts).zip(&names);
         let hair: Vec<_> = hair
             .map(|((part, draft), names)| (&part.layer, draft, names))
