@@ -2,9 +2,9 @@ use crate::grid::{Grid, Mask, Real, Rgb, Rgba8, Window};
 use crate::layers::{Layers, Order};
 use crate::ops::color::{delta_e, srgb_to_lab_grid};
 use crate::ops::filter::{gaussian, grey_closing, grey_closing_1d};
-use crate::ops::label::{label, largest, touching};
-use crate::ops::math::{interp, median_rgb, pad_odd, percentile, range};
-use crate::ops::morph::{close, dilate, dilate_1d, disk, erode, fill_holes, rect};
+use crate::ops::label::{largest, touching};
+use crate::ops::math::{median_rgb, pad_odd};
+use crate::ops::morph::{close, dilate, disk, erode, fill_holes, rect};
 use crate::ops::sample::distance;
 use crate::paint::{column_span, corner_line, nc_fill};
 
@@ -19,8 +19,6 @@ const LINE_THIN: f64 = 4.0;
 const APERTURE_MIN_AREA: f64 = 0.05;
 const APERTURE_MIN_WIDTH: f64 = 1.0 / 3.0;
 const TEETH_SAT: f32 = 0.30;
-const LINE_GAP_L: f64 = 12.0;
-const LINE_GAP_PAD: usize = 2;
 const TEETH_WIDTH: f64 = 0.686;
 const TEETH_RISE: f64 = 0.5;
 const TEETH_FADE: f64 = 0.2;
@@ -28,16 +26,6 @@ const RIM_BAND: f64 = 0.035;
 const RIM_DE: f32 = 10.0;
 const LIP_LINE_CAP: f64 = 0.35;
 const LIP_SEAM: f64 = 0.02;
-const LIP_PAD_PINK: f32 = 1.5;
-const LIP_PAD_LIT: f32 = 4.0;
-const LIP_PAD_DARK: f32 = 8.0;
-const LIP_PAD_GROW: f64 = 0.03;
-const LIP_PAD_MIN: f64 = 0.0005;
-const LIP_PAD_SIGMA: f64 = 0.10;
-const LIP_GLOSS_DEPTH: f64 = 0.26;
-const LIP_GLOSS: f64 = 1.0;
-const LIP_GLOSS_FEATHER: f64 = 0.12;
-const LIP_SHEEN_ALPHA: f64 = 0.30;
 const CAVITY_MARGIN: f64 = 0.30;
 const CAVITY_SEAM: f64 = 0.22;
 const CAVITY_SEAM_X: usize = 3;
@@ -90,12 +78,6 @@ fn down_to_line(aperture: &Mask, ink: &Mask, lightness: &Grid<f32>) -> Mask {
     })
 }
 
-fn pieces_over(mask: &Mask, smallest: f64) -> Mask {
-    let labels = label(mask, false);
-    let areas = labels.areas();
-    labels.mask_where(|label| areas[label - 1] as f64 >= smallest)
-}
-
 fn feathered<T: Real>(cover: &Grid<T>) -> Grid<u8> {
     cover.zip(&gaussian(cover, 0.8), |cover, soft| {
         let cover = T::from_f64(cover.to_f64().max(soft.to_f64()) * 255.0);
@@ -122,7 +104,6 @@ struct Drawn {
     lab: Rgb,
     lightness: Grid<f32>,
     ink: Mask,
-    skin: [f32; 3],
     aperture: Mask,
     window: Window,
     /// The aperture's first and last row in each column.
@@ -173,7 +154,6 @@ impl Drawn {
             lab,
             lightness,
             ink,
-            skin,
             aperture,
             window,
         })
@@ -223,132 +203,21 @@ impl Drawn {
         }
     }
 
-    /// How much of each pixel `below` the aperture is paint of the lower lip,
-    /// if any is. `skin` is the colour beside it.
-    fn lip_paint(&self, below: &Mask, skin: [f32; 3]) -> Option<Grid<f32>> {
-        let height = self.window.h() as f64;
-        let (h, w) = below.shape();
-        let lab = &self.lab;
-        let dark = |i| -> bool { lab[i][0] <= skin[0] - LIP_PAD_DARK };
-        let pads = self.ink.like(|i| {
-            let pink = lab[i][1] - skin[1] > LIP_PAD_PINK;
-            below[i] && (lab[i][0] > skin[0] + LIP_PAD_LIT || (!dark(i) && pink))
-        });
-        let core = pieces_over(&pads, LIP_PAD_MIN * height * height);
-        if !core.any() {
-            return None;
-        }
-        let grow = (LIP_PAD_GROW * height).max(1.0);
-        let near = dilate(&core, &disk(grow as usize), 1);
-        let cover = Grid::from_fn(h, w, |y, x| {
-            let i = (y, x);
-            if !near[i] || !below[i] {
-                return 0.0;
-            }
-            let pink = ((lab[i][1] - skin[1]) / LIP_PAD_PINK).clamp(0.0, 1.0);
-            let lit = ((lab[i][0] - skin[0]) / LIP_PAD_LIT).clamp(0.0, 1.0);
-            if dark(i) { lit } else { pink.max(lit) }
-        });
-        let soft = gaussian(&cover, grow);
-        Some(Grid::from_fn(h, w, |y, x| {
-            let i = (y, x);
-            if below[i] { cover[i].max(soft[i]) } else { 0.0 }
-        }))
-    }
-
-    /// The drawing with the paint of the lower lip spread out evenly from the
-    /// aperture down, and a sheen on it.
-    fn glossed(&self) -> Rgba8 {
-        let mut image = self.image.clone();
-        let (rgb, ink, spans) = (&self.rgb, &self.ink, &self.spans);
-        let below = self
-            .ink
-            .like(|(y, x)| ink[(y, x)] && spans[x].is_some_and(|(_, bottom)| y > bottom));
-        if !below.any() {
-            return image;
-        }
-        let skin = ink.and_not(&below).and_not(&self.aperture);
-        let base = median_rgb(&self.lab.select(&skin));
-        let Some(cover) = self.lip_paint(&below, base) else {
-            return image;
-        };
-        let pad = rgb.select(&cover.map(|&cover| cover > 0.5));
-        let plain = median_rgb(&rgb.select(&skin));
-        let lift = [0, 1, 2].map(|c| {
-            let sum: f64 = pad.iter().map(|p| f64::from(p[c])).sum();
-            f64::from((sum / pad.len() as f64) as f32 - plain[c])
-        });
-        let (width, height) = (self.window.w() as f64, self.window.h() as f64);
-        let bare = self.ink.like(|i| {
-            let light = self.lab[i][0] > base[0] - LIP_PAD_DARK;
-            ink[i] && !self.aperture[i] && cover[i] < 0.02 && light
-        });
-        let fill = nc_fill(rgb, &bare, LIP_PAD_SIGMA * height);
-
-        let edges: f64 = spans.iter().flatten().map(|span| span.1 as f64 + 1.0).sum();
-        let columns = spans.iter().flatten().count() as f64;
-        let (left, right) = (self.window.x0 as f64, self.window.x1 as f64 - 1.0);
-        let (cx, cy) = (f64::midpoint(left, right), edges / columns);
-        let fade = (LIP_GLOSS_FEATHER * width).max(1.0);
-        let rx = 0.2 * width;
-        let ry = 0.25 * LIP_GLOSS_DEPTH * height;
-        for (y, x, &cover) in cover.cells() {
-            let i = (y, x);
-            let mut colour = [0, 1, 2]
-                .map(|c| rgb[i][c] * (1.0 - cover) + fill[i][c] * cover)
-                .map(f64::from);
-            if let Some((top, bottom)) = spans[x].filter(|&(_, bottom)| ink[i] && y > bottom) {
-                let (row, column) = (y as f64, x as f64);
-                let taper = ((bottom - top + 1) as f64 / height).clamp(0.0, 1.0).sqrt();
-                let depth = (LIP_GLOSS_DEPTH * height * taper).max(1e-6);
-                let under = (y - bottom - 1) as f64;
-                let profile = (1.0 - under / depth).clamp(0.0, 1.0);
-                let ends = ((column - left).min(right - column) / fade).clamp(0.0, 1.0);
-                let weight = profile * ends * LIP_GLOSS;
-                let r2 = ((column - cx) / rx).powi(2) + ((row - cy - ry) / ry).powi(2);
-                let sheen = (-2.0 * r2).exp() * LIP_SHEEN_ALPHA;
-                for c in 0..3 {
-                    let lit = colour[c] + weight * lift[c];
-                    colour[c] = lit * (1.0 - sheen) + 255.0 * sheen;
-                }
-            }
-            for c in 0..3 {
-                image[i][c] = colour[c].clamp(0.0, 255.0) as u8;
-            }
-        }
-        image
-    }
-
-    /// The lips with their line drawn across its gaps, and what opens between
-    /// them.
+    /// The lips, and what opens between them.
     fn lips(&self) -> (Rgba8, Mask) {
         let keep = |span: &Span| {
             let height = span.map_or(0.0, |(top, bottom)| (bottom - top + 1) as f64);
             (LIP_LINE_CAP * height).min(self.band + 1.0)
         };
         let keep: Vec<f64> = self.spans.iter().map(keep).collect();
-        let mut lined = self.image.clone();
-        line_across_gaps(
-            &mut lined,
-            &self.lightness,
-            self.skin[0],
-            &self.spans,
-            &keep,
-        );
         let opens = self.ink.like(|(y, x)| {
             let (row, keep) = (y as f64, keep[x]);
             let within = |(top, bottom)| row >= top as f64 + keep && row <= bottom as f64 - keep;
             self.spans[x].is_some_and(within) && self.aperture[(y, x)]
         });
-        let mut lips = self.glossed();
-        for (y, x, pixel) in lips.cells_mut() {
-            let at = (y, x);
-            if lined[at] != self.image[at] {
-                *pixel = lined[at];
-            }
-            if opens[at] {
-                pixel[3] = 0;
-            }
+        let mut lips = self.image.clone();
+        for at in opens.points() {
+            lips[at][3] = 0;
         }
         (lips, opens)
     }
@@ -466,56 +335,6 @@ pub fn mouth_split(layers: &mut Layers) {
     layers.parts[index].opacity = 0.0;
 }
 
-fn line_across_gaps(
-    image: &mut Rgba8,
-    lightness: &Grid<f32>,
-    skin: f32,
-    spans: &[Span],
-    keep: &[f64],
-) {
-    let tops: Vec<(usize, usize)> = spans
-        .iter()
-        .enumerate()
-        .filter_map(|(x, span)| Some((x, span.as_ref()?.0)))
-        .collect();
-    let depth = keep.iter().copied().fold(0.0, f64::max) as usize;
-    if depth == 0 {
-        return;
-    }
-    let (darkest, brightest): (Vec<f64>, Vec<f64>) = tops
-        .iter()
-        .map(|&(x, top)| {
-            let line = (0..depth).filter(|&d| (d as f64) < keep[x]);
-            range(line.map(|d| f64::from(lightness[(top + d, x)])))
-        })
-        .unzip();
-    let dark = percentile(&darkest, 25.0) + LINE_GAP_L;
-    let bright = f64::from(skin) - LINE_GAP_L;
-    let mut broken = vec![false; spans.len()];
-    for (&(x, _), (&low, &high)) in tops.iter().zip(darkest.iter().zip(&brightest)) {
-        broken[x] = low > dark || high >= bright;
-    }
-    let broken = dilate_1d(&broken, LINE_GAP_PAD);
-    let (gaps, sources): (Vec<_>, Vec<_>) = tops.into_iter().partition(|&(x, _)| broken[x]);
-    if sources.is_empty() {
-        return;
-    }
-    let xs: Vec<f64> = sources.iter().map(|&(x, _)| x as f64).collect();
-    for d in 0..depth {
-        let drawn: Vec<[u8; 4]> = sources
-            .iter()
-            .map(|&(x, top)| image[((top + d).min(image.h() - 1), x)])
-            .collect();
-        for c in 0..3 {
-            let values: Vec<f64> = drawn.iter().map(|p| f64::from(p[c])).collect();
-            for &(x, top) in gaps.iter().filter(|&&(x, _)| (d as f64) < keep[x]) {
-                let value = interp(x as f64, &xs, &values);
-                image[(top + d, x)][c] = value.round_ties_even() as u8;
-            }
-        }
-    }
-}
-
 fn bright_from(values: Vec<f32>) -> f64 {
     let mut values: Vec<f64> = values.into_iter().map(f64::from).collect();
     values.sort_by(f64::total_cmp);
@@ -564,13 +383,13 @@ mod tests {
         let mut layers = layers([("mouth", [10.0, 10.0, 140.0, 90.0], mouth)]);
         super::mouth_split(&mut layers);
         for (name, sums) in [
-            ("mouth", [2_727_999, 2_168_762, 1_989_973, 1_687_335]),
+            ("mouth", [2_731_742, 2_162_490, 1_988_043, 1_687_335]),
             ("mouth-cavity", [1_367_660, 486_802, 524_575, 1_472_370]),
             ("mouth-rim", [2_731_742, 2_162_490, 1_988_043, 13_668]),
             ("mouth-tongue", [2_832_679, 1_402_976, 1_446_516, 382_225]),
             ("mouth-teeth", [3_084_412, 3_086_559, 3_021_402, 93_914]),
-            ("mouth-lower", [2_727_999, 2_168_762, 1_989_973, 990_930]),
-            ("mouth-upper", [2_727_999, 2_168_762, 1_989_973, 731_595]),
+            ("mouth-lower", [2_731_742, 2_162_490, 1_988_043, 990_930]),
+            ("mouth-upper", [2_731_742, 2_162_490, 1_988_043, 731_595]),
         ] {
             assert_sums(&layers, name, sums);
         }

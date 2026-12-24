@@ -27,12 +27,10 @@ mod legwear_deshadow;
 mod lid_crease;
 mod mouth_split;
 mod mouth_underpaint;
-mod neck_join_clean;
 mod neck_join_contour;
 mod neck_shadow_split;
 mod neckline_repair;
 mod nose_cut;
-mod nose_matte;
 mod sclera_clean;
 pub mod shadows;
 mod silhouette_refine;
@@ -67,14 +65,12 @@ const AFTER_BLUSH: &[Repair] = &[
     mouth_underpaint::mouth_underpaint,
     face_rebuild::face_rebuild,
     skin_tone::skin_tone,
-    nose_matte::refine,
     mouth_split::mouth_split,
     legwear_deshadow::legwear_deshadow,
     collar_cut::collar_cut,
     neck_shadow_split,
     shadows::shadows,
     garment_project::garment_project,
-    neck_join_clean::neck_join_clean,
     neck_join_contour::neck_join_contour,
     unclaimed_adopt::unclaimed_adopt,
     hair_underlay::hair_underlay,

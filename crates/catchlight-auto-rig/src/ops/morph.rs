@@ -78,11 +78,6 @@ pub fn close(mask: &Mask, structure: &Mask, iterations: usize) -> Mask {
 }
 
 #[must_use]
-pub fn dilate_1d(mask: &[bool], iterations: usize) -> Vec<bool> {
-    dilate(&filter::line(mask), &rect(1, 3), iterations).into_data()
-}
-
-#[must_use]
 pub fn open_1d(mask: &[bool], size: usize) -> Vec<bool> {
     open(&filter::line(mask), &rect(1, size), 1).into_data()
 }
@@ -179,7 +174,6 @@ mod tests {
     #[test]
     fn lines() {
         let line = mask(&[".##.####..#"]).into_data();
-        assert_eq!(dilate_1d(&line, 2), vec![true; 11]);
         assert_eq!(open_1d(&line, 4), mask(&["....####..."]).into_data());
         assert_eq!(close_1d(&line, 4), mask(&["..########."]).into_data());
     }
