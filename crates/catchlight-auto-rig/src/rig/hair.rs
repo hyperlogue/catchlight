@@ -329,6 +329,7 @@ impl Places {
         let lowest = |fits: fn(&str) -> bool| stack.layers.iter().position(|l| fits(&l.tag));
         let head = lowest(|tag| tag == "face" || tag == HEADBACK || tag.starts_with("ears"));
         let neck = lowest(|tag| tag == "neck" || tag == "collar-back");
+        let neck = neck.or_else(|| body(stack).first().map(|clothes| clothes.rank));
         let head = head.unwrap_or(0);
         Self {
             head,
@@ -1195,6 +1196,10 @@ mod tests {
             stack.layers.insert(stack.position("face").unwrap(), torso);
             let cut = cutting(Stack::new(stack.world, stack.layers), None);
             let parts = &cut.strand([200.0, 140.0]).parts;
+            // The figure has no neck.
+            let under = parts.iter().find(|part| part.ends_with("under"));
+            let ranks = [under.unwrap(), "torso"].map(|name| cut.layer(name).rank);
+            assert!(ranks[0] < ranks[1]);
             parts.iter().any(|part| part.ends_with("behind"))
         };
         assert!(lies_over(30.0));
