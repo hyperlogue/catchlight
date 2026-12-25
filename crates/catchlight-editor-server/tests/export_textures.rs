@@ -317,18 +317,22 @@ fn save_version(editor: &Editor, session: SessionId) {
 }
 
 /// The smallest texture of the committed character that is still a real
-/// piece of drawing.
+/// piece of drawing, as a PNG.
 fn lan_texture() -> ModelTexture {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm");
     let model = Model::from_clm_bytes(&std::fs::read(path).unwrap()).unwrap();
-    model
+    let drawn = model
         .texture_ids()
         .iter()
         .map(|id| model.texture(id).unwrap())
         .filter(|texture| texture.data.len() > 100_000)
         .min_by_key(|texture| texture.data.len())
-        .unwrap()
-        .clone()
+        .unwrap();
+    ModelTexture {
+        encoding: TextureEncoding::Png,
+        data: png(&image::load_from_memory(&drawn.data).unwrap()).into(),
+        ..drawn.clone()
+    }
 }
 
 #[test]

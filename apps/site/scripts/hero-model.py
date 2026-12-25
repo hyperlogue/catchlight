@@ -93,7 +93,7 @@ def main():
         walk(send(cl.NodeTree(session=session)).root, None)
 
         send(cl.ExportManifest(session=session, path=str(Path(work) / 'lan.json')))
-        files = {hashlib.sha256(path.read_bytes()).hexdigest(): path for path in Path(work).glob('*.png')}
+        files = {hashlib.sha256(path.read_bytes()).hexdigest(): path for path in Path(work).glob('tex*')}
         textures = {t.id: t for t in send(cl.TextureList(session=session)).textures}
 
         for node in [n for n in nodes if n.startswith(GONE) and nodes[n]['kind'] == cl.NodeKind.PART]:
@@ -192,7 +192,7 @@ def main():
 
         for warning in client.extension_warnings(session):
             print('warning:', warning)
-        client.export_to(session, OUT)
+        client.export_to(session, OUT, textures=cl.ExportTexturesWebpAuto())
 
     for node, before, after, was, now in sorted(report, key=lambda row: (-row[2], row[0])):
         print(f'{node:26s} {before:6.2f} -> {after:5.2f} texels per unit   {was[0]}x{was[1]} -> {now[0]}x{now[1]}')
