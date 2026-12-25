@@ -11,6 +11,8 @@ use crate::ops::math::interp;
 use crate::ops::par;
 
 pub const SIDES: [&str; 2] = ["l", "r"];
+/// The fewest texels across a face that can be rigged.
+const LEAST: f64 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Roll {
@@ -314,6 +316,10 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         .or_else(|| stack.get("head"))
         .ok_or_else(missing)?;
     let face0 = face_layer.bbox(SOLID).ok_or_else(missing)?;
+    let texels = dvec2(face0.w(), face0.h()) * face_layer.texels_per_unit();
+    if texels.min_element() < LEAST {
+        return Err(RigError::Rig("the face is too small to rig".to_owned()));
+    }
 
     let mut angle = 0.0;
     let centre = |layer: Option<&Layer>| {
@@ -599,6 +605,16 @@ pub mod tests {
                 let posed = body.turn(&row, yaw, Role::Torso);
                 assert!(posed.windows(2).all(|w| w[0].x < w[1].x));
             }
+        }
+    }
+
+    #[test]
+    fn a_face_of_a_few_texels_is_refused() {
+        for place in [[150.0, 90.0, 1.0, 1.0], [100.0, 90.0, 100.0, 3.0]] {
+            let mut layers = portrait().layers;
+            layers[1] = layer("face", place);
+            let stack = Stack::new(dvec2(300.0, 400.0), layers);
+            assert!(measure(&stack).is_err(), "{place:?}");
         }
     }
 
