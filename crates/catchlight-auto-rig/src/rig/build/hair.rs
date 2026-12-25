@@ -150,10 +150,13 @@ impl<'a> Builder<'a> {
     /// How a layer of hair turns with the head, and a name for all the hair that
     /// turns the same way.
     fn turn_of(&self, layer: &'a Layer) -> (&'a str, Deform<'a>) {
-        let piece = HairPiece::of(layer).unwrap_or(HairPiece::Front);
         let strand = self.rig.strand_of(layer);
+        let piece = strand.map(|strand| strand.piece);
+        let piece = piece.or_else(|| HairPiece::of(layer));
+        let piece = piece.unwrap_or(HairPiece::Front);
+        let source = strand.map_or_else(|| layer.source(), Strand::source);
         let fill = layer.name == hair::FILL;
-        let touch = self.rig.touch.as_ref();
+        let touch = self.rig.touch();
         let hangs = strand.is_some_and(|strand| strand.ends != [0.0; 2]);
         let behind = move |p| match touch {
             Some(touch) if fill || hangs => touch.rear(strand, p),
@@ -161,12 +164,12 @@ impl<'a> Builder<'a> {
             _ if strand.is_none() && !piece.front() => 1.0,
             _ => 0.0,
         };
-        let depth = self.rig.hair_depth.get(layer.source());
+        let depth = self.rig.hair_depth.get(source);
         // Hair in front that hangs behind the head has no skin under it.
         let fore = piece.front() && !fill && strand.is_none_or(|s| s.ends[0] < 1.0);
-        let held = self.rig.hair_sway.get(layer.source()).filter(|_| fore);
+        let held = self.rig.hair_sway.get(source).filter(|_| fore);
         let alike = if piece.front() && !fill && !hangs {
-            layer.source()
+            source
         } else {
             &layer.name
         };
@@ -181,7 +184,7 @@ impl<'a> Builder<'a> {
         };
         let strand = self.rig.strand_of(layer);
         let free = layer.name == hair::FILL || strand.is_some_and(|s| s.swing.is_some());
-        let touch = self.rig.touch.as_ref().filter(|_| free);
+        let touch = self.rig.touch().filter(|_| free);
         let name = strand.map(|strand| strand.name.as_str());
         touch.map_or_else(Vec::new, |touch| touch.deforms(name, tilts, sway, points))
     }

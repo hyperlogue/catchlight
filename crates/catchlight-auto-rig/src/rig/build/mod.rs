@@ -20,7 +20,7 @@ use super::cloth::{Cloth, Maps};
 use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{Override, Tuning};
 use super::frame::Anchors;
-use super::hair::{Strand, Touch};
+use super::hair::{Strand, Touch, linked, touching};
 use super::hair_gloss::{self, Ring};
 use super::hair_shadow::{self, Shade};
 use super::layers::{HairPiece, Layer, Stack};
@@ -87,6 +87,8 @@ struct Known {
     /// What the head tilts about, and how far below the chin hair stops
     /// tilting with it.
     tilt: OnceLock<(DVec2, f64)>,
+    /// How strands that a caller cut take each other along.
+    touch: OnceLock<Option<Arc<Touch>>>,
 }
 
 /// What a caller gives beside the artwork.
@@ -115,11 +117,11 @@ impl Rig {
 
     /// Lets `cut` change the pieces. The rig it gets is without them.
     pub(crate) fn recut<T>(&mut self, cut: impl FnOnce(&mut Stack, &Self) -> T) -> T {
-        self.known = Known::default();
         let none = Stack::new(self.stack.world, Vec::new());
         let mut stack = std::mem::replace(&mut self.stack, none);
         let made = cut(&mut stack, self);
         self.stack = stack;
+        self.known = Known::default();
         made
     }
 
@@ -135,6 +137,23 @@ impl Rig {
         &self.strands
     }
 
+    /// Hair that a caller cut on its own, in the place of what
+    /// [`cut::hair`](crate::cut::hair) finds. What holds a strand comes before
+    /// it. Its pieces go in with [`edit_pieces`](Self::edit_pieces), before
+    /// this or after it.
+    pub fn set_strands(&mut self, strands: Vec<Strand>) {
+        self.strands = linked(strands);
+        self.touch = None;
+        self.known = Known::default();
+    }
+
+    /// How the strands take each other along, as their cut found it or else by
+    /// what shows of a caller's pieces.
+    fn touch(&self) -> Option<&Arc<Touch>> {
+        let own = || self.known.touch.get()?.as_ref();
+        self.touch.as_ref().or_else(own)
+    }
+
     /// The garments as they were drawn and as they were cleaned.
     #[must_use]
     pub const fn clothing(&self) -> &Clothing {
@@ -144,6 +163,10 @@ impl Rig {
     /// What moves the pieces. Change it, and go on with [`Motion::model`].
     pub fn motion(&self) -> Result<Motion<'_>> {
         let mut timing = crate::Timings::start();
+        if self.touch.is_none() && self.known.touch.get().is_none() {
+            let touch = touching(&self.strands, &self.stack, self.anchors.face.w())?;
+            self.known.touch.get_or_init(|| touch);
+        }
         let builder = Builder {
             rig: self,
             a: &self.anchors,

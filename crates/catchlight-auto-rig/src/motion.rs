@@ -226,6 +226,9 @@ fn check<'s>(
     stack: &Stack,
     params: &mut BTreeMap<&'s str, &'s Param>,
 ) -> Result<()> {
+    if group.mesh.as_ref().is_some_and(|mesh| mesh.0.is_empty()) {
+        return Err(refused(&group.name, "has no vertices"));
+    }
     let deforms = group.deforms.iter().map(|deform| &*deform.axes);
     check_axes(&group.name, deforms, params)?;
     for child in &group.children {
@@ -236,6 +239,9 @@ fn check<'s>(
                 let own = stack.layers.get(part.layer.rank);
                 if own.is_none_or(|own| own.name != *name) {
                     return Err(refused(name, "is no piece of the rig"));
+                }
+                if part.mesh.verts.is_empty() {
+                    return Err(refused(name, "has no vertices"));
                 }
                 let deforms = part.deforms.iter().map(|deform| &*deform.axes);
                 let fades = part.fades.iter().map(|fade| &*fade.axes);

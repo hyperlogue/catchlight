@@ -283,6 +283,14 @@ impl Layer {
         (point - dvec2(self.place[0], self.place[1])) * self.texels_per_unit()
     }
 
+    /// What is painted at `point`, if that lies within the picture.
+    pub(crate) fn pixel(&self, point: DVec2) -> Option<[u8; 4]> {
+        let at = self.to_texel(point);
+        let (h, w) = self.image.shape();
+        let inside = at.min_element() >= 0.0 && at.x < w as f64 && at.y < h as f64;
+        inside.then(|| self.image[(at.y as usize, at.x as usize)])
+    }
+
     #[must_use]
     pub fn uv(&self, point: DVec2) -> DVec2 {
         self.to_texel(point) / self.size()

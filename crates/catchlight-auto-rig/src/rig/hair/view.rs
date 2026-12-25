@@ -1,7 +1,5 @@
 //! What shows of the hair, on a coarse grid over all of it.
 
-use std::collections::BTreeMap;
-
 use glam::{DVec2, dvec2};
 
 use super::Strand;
@@ -21,19 +19,15 @@ pub const BLEND: f64 = 0.06;
 /// How far inside the figure's outline the sheet behind the strands stays.
 pub const MARGIN: f64 = 0.08;
 /// How much of the way a drawn line parts two strands.
-const LINED: f64 = 0.5;
+pub const LINED: f64 = 0.5;
 /// How far from a border its line may run, and how strong a line parts hair.
 const REACH: f64 = 0.012;
 const LINE: [f64; 2] = [0.1, 0.4];
 /// The cells around a place that tell which way a border runs.
 const SQUARE: usize = 3;
 
-/// The layers of hair with the locks cut from them, and the place of each
-/// lock among the strands.
-pub type Hair<'a> = [(&'a Layer, &'a Draft, &'a BTreeMap<u32, usize>)];
-
-/// The layer, the lock and the colour that show at a place.
-type Found = Option<(usize, i32, [f32; 3])>;
+/// The layer, the strand and the colour that show at a place.
+type Found = Option<(usize, Option<usize>, [f32; 3])>;
 
 pub struct View {
     pub origin: DVec2,
@@ -59,8 +53,18 @@ pub struct View {
 }
 
 impl View {
-    pub fn of(stack: &Stack, hair: &Hair, strands: &[Strand], face: f64) -> Option<Self> {
-        let bounds = hair.iter().map(|(layer, ..)| {
+    /// `hair` are its layers from back to front. `shows` tells the strand and
+    /// the colour of the hair that one of them has at a place, and `parts` how
+    /// far a border there parts it from what lies that way.
+    pub fn of(
+        stack: &Stack,
+        hair: &[&Layer],
+        strands: &[Strand],
+        face: f64,
+        shows: impl Fn(usize, DVec2) -> Option<(Option<usize>, [f32; 3])> + Sync,
+        parts: impl Fn(usize, DVec2, DVec2) -> f64 + Sync,
+    ) -> Option<Self> {
+        let bounds = hair.iter().map(|layer| {
             let [x, y, w, h] = layer.place;
             Rect::new(x, y, x + w, y + h)
         });
@@ -83,7 +87,7 @@ impl View {
         let plain = |l: &&Layer| l.opacity >= 1.0 && l.blend == Blend::Normal && l.masks.is_empty();
         let on = |layers: Vec<&Layer>| opacity(layers, origin, DVec2::splat(step), shape);
         let (own, other) = par::join(
-            || on(hair.iter().map(|(layer, ..)| *layer).collect()),
+            || on(hair.to_vec()),
             || {
                 let layers = stack.layers.iter().filter(plain);
                 on(layers.filter(|l| HairPiece::of(l).is_none()).collect())
@@ -92,31 +96,26 @@ impl View {
         let inside = sample::inset(&own.zip(&other, |&own, &other| own.max(other) > 0.95));
 
         let found: Grid<Found> = Grid::par_from_fn(shape.0, shape.1, |y, x| {
-            let mut layers = hair.iter().enumerate().rev();
-            layers.find_map(|(at, (_, draft, _))| {
-                let (name, rgb) = draft.paint_at(place(y, x))?;
-                Some((at, name, rgb))
+            (0..hair.len()).rev().find_map(|at| {
+                let (strand, rgb) = shows(at, place(y, x))?;
+                Some((at, strand, rgb))
             })
         });
         let (_, nearest) = sample::nearest(&found.map(Option::is_none));
-        let owner = nearest.map(|&at| {
-            let (at, name, _) = found[at]?;
-            let name = u32::try_from(name).ok()?;
-            hair[at].2.get(&name).copied()
-        });
+        let owner = nearest.map(|&at| found[at]?.1);
         let rear = Grid::par_from_fn(shape.0, shape.1, |y, x| {
             let Some((at, ..)) = found[nearest[(y, x)]] else {
                 return 0.0;
             };
-            let front = HairPiece::of(hair[at].0).is_some_and(HairPiece::front);
+            let front = HairPiece::of(hair[at]).is_some_and(HairPiece::front);
             let rests = f64::from(u8::from(!front));
             owner[(y, x)].map_or(rests, |i| strands[i].rear(place(y, x))) as f32
         });
         let bare = Mask::par_from_fn(shape.0, shape.1, |y, x| {
             let at = (y, x);
-            let lower = &hair[..found[at].map_or(0, |(layer, ..)| layer)];
-            let under = |(_, draft, _): &(_, &Draft, _)| draft.paint_at(place(y, x)).is_some();
-            other[at] < 0.5 && inside[at] < MARGIN * CELLS && !lower.iter().any(under)
+            let mut lower = 0..found[at].map_or(0, |(layer, ..)| layer);
+            let under = |at| shows(at, place(y, x)).is_some();
+            other[at] < 0.5 && inside[at] < MARGIN * CELLS && !lower.any(under)
         });
         let parts = |edge: &Edge| {
             let (y, x) = edge.at;
@@ -127,13 +126,8 @@ impl View {
             if bare[edge.at] {
                 return 0.0;
             }
-            let draft = hair[layer].1;
             let p = origin + dvec2(x as f64 + 1.0, y as f64 + 1.0) * step;
-            let line = f64::from(draft.line_near(p, REACH));
-            // Hair that runs right through a border was cut off there.
-            let through = edge.out.dot(draft.flow_at(p)).abs();
-            let whole = smoothstep((through - 0.35) / 0.4);
-            LINED * smoothstep((line - LINE[0]) / (LINE[1] - LINE[0])) * (1.0 - whole)
+            parts(layer, p, edge.out)
         };
         let parted = parting(&owner, parts);
         Some(Self {
@@ -150,6 +144,16 @@ impl View {
             parted,
         })
     }
+}
+
+/// How far a line drawn at `p` parts the hair there from what lies `out` from
+/// it.
+pub fn lined(draft: &Draft, p: DVec2, out: DVec2) -> f64 {
+    let line = f64::from(draft.line_near(p, REACH));
+    // Hair that runs right through a border was cut off there.
+    let through = out.dot(draft.flow_at(p)).abs();
+    let whole = smoothstep((through - 0.35) / 0.4);
+    LINED * smoothstep((line - LINE[0]) / (LINE[1] - LINE[0])) * (1.0 - whole)
 }
 
 /// Where a place on the canvas lies on the grid.

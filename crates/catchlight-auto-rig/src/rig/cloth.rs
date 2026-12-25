@@ -421,10 +421,7 @@ pub fn swings(layer: &Layer) -> bool {
 /// Whether `layer` shows paint at `p`. The copies of an arm keep the shape of
 /// the whole arm in `alpha`.
 fn painted(layer: &Layer, p: DVec2) -> bool {
-    let at = layer.to_texel(p);
-    let (h, w) = layer.image.shape();
-    let inside = at.min_element() >= 0.0 && at.x < w as f64 && at.y < h as f64;
-    inside && layer.image[(at.y as usize, at.x as usize)][3] > 127
+    layer.pixel(p).is_some_and(|pixel| pixel[3] > 127)
 }
 
 /// Every free end that is bright enough, with the line that leads up to it.

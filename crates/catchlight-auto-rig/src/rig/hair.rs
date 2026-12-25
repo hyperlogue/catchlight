@@ -47,6 +47,7 @@ use super::layers::{
     FACE_LINE, HAIR_TIPS, HEADBACK, HairPiece, Layer, STRAND, Stack, onto, premultiplied,
 };
 use super::parts::PartMesh;
+use crate::error::{Result, RigError};
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::{Blend, Place};
 use crate::ops::math::smoothstep;
@@ -99,6 +100,9 @@ fn line_lengths(points: &[DVec2]) -> Vec<f64> {
 #[derive(Debug, Clone)]
 pub struct Strand {
     pub(super) name: String,
+    /// The kind of hair it was cut from, and its number there.
+    pub(super) piece: HairPiece,
+    number: usize,
     pub(super) parts: Vec<String>,
     /// Along all of it.
     line: Line,
@@ -110,9 +114,62 @@ pub struct Strand {
 }
 
 impl Strand {
+    /// Hair of `layer` that was painted on the pieces called `parts`, front to
+    /// back, along `guide` from its root to its tip. The pieces have the tag of
+    /// `layer`, and no other strand of that kind of hair has `number`. It rests
+    /// on the head until it is told to [swing](Self::swinging).
+    #[must_use]
+    pub fn new(layer: &Layer, number: usize, parts: Vec<String>, guide: &[DVec2]) -> Self {
+        let piece = HairPiece::of(layer).unwrap_or(HairPiece::Front);
+        let behind = f64::from(u8::from(!piece.front()));
+        Self {
+            name: format!("{}{STRAND}{number}", layer.name),
+            piece,
+            number,
+            parts,
+            line: Line::new(guide),
+            ends: [behind; 2],
+            swing: None,
+        }
+    }
+
+    /// How far its upper and its lower end turn with the hair behind the head,
+    /// from 0 to 1. Back hair does so in full, unless told otherwise.
+    #[must_use]
+    pub const fn behind(mut self, ends: [f64; 2]) -> Self {
+        self.ends = ends;
+        self
+    }
+
+    /// Lets it swing by springs of its own, as readily as `feel` says. Hair that
+    /// hangs [behind](Self::behind) the head is held down to the nape, so say
+    /// that first.
+    #[must_use]
+    pub fn swinging(mut self, a: &Anchors, feel: Feel) -> Self {
+        let behind = self.ends.iter().any(|&end| end > 0.5);
+        let swing = self.hanging(self.line.points(), behind, a, feel);
+        self.swing = Some(Arc::new(swing));
+        self
+    }
+
+    /// What it swings by along its `guide`.
+    fn hanging(&self, guide: &[DVec2], behind: bool, a: &Anchors, feel: Feel) -> Swing {
+        let held = self.piece == HairPiece::Back || self.piece.front() && behind;
+        let from = if held { leaves(guide, a) } else { 0 };
+        let key = format!("{}_strand_{}", self.piece.key(), self.number);
+        Swing::new(key, self.number, &guide[from..], a, feel)
+    }
+
+    /// Such as `front hair strand 2`, after the layer it was cut from.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The name of that layer.
+    pub(super) fn source(&self) -> &str {
+        let name = self.name.split_once(STRAND);
+        name.map_or(&self.name, |(layer, _)| layer)
     }
 
     /// The names of its pieces, from front to back.
@@ -133,6 +190,37 @@ impl Strand {
         self.swing.is_some()
     }
 
+    /// What it swings by, if it does.
+    #[must_use]
+    pub fn swing(&self) -> Option<&Swing> {
+        self.swing.as_deref()
+    }
+
+    /// The same, to change how it hangs.
+    pub fn swing_mut(&mut self) -> Option<&mut Swing> {
+        self.swing.as_mut().map(Arc::make_mut)
+    }
+
+    /// Refuses one that has nothing in `stack` to swing.
+    fn check(&self, stack: &Stack) -> Result<()> {
+        let refused = |why: &str| Err(RigError::Rig(format!("{} has no {why}", self.name)));
+        if !self.length().is_normal() {
+            return refused("length");
+        }
+        if self.parts.is_empty() {
+            return refused("pieces");
+        }
+        let shows = |layer: &Layer| {
+            HairPiece::of(layer).is_some() && layer.image.data().iter().any(|pixel| pixel[3] > 0)
+        };
+        for part in &self.parts {
+            if !stack.piece(part).is_some_and(shows) {
+                return refused(&format!("painted piece of hair called {part}"));
+            }
+        }
+        Ok(())
+    }
+
     /// How far `p` turns with the hair behind the head.
     pub(super) fn rear(&self, p: DVec2) -> f64 {
         let [upper, lower] = self.ends;
@@ -147,6 +235,45 @@ impl Strand {
         let swing = self.swing.as_ref()?;
         Some(ribbon::mesh(layer, &self.line, swing.face))
     }
+}
+
+/// Lets each strand hang from those before it as they are now. One that is not
+/// there holds nothing.
+pub fn linked(mut strands: Vec<Strand>) -> Vec<Strand> {
+    for at in 0..strands.len() {
+        let (before, own) = strands.split_at_mut(at);
+        let now = |hold: Option<Hold>| {
+            let Hold { from, at } = hold?;
+            let mut swings = before.iter().filter_map(|strand| strand.swing.as_ref());
+            let from = Arc::clone(swings.find(|swing| swing.key == from.key)?);
+            Some(Hold { from, at })
+        };
+        if let Some(swing) = own[0].swing_mut() {
+            swing.trunk = now(swing.trunk.take());
+            swing.caught = now(swing.caught.take());
+        }
+    }
+    strands
+}
+
+/// How strands take each other along that [`Hair::cut`] did not make, from where
+/// their pieces show.
+pub fn touching(strands: &[Strand], stack: &Stack, face: f64) -> Result<Option<Arc<Touch>>> {
+    if strands.is_empty() {
+        return Ok(None);
+    }
+    strands.iter().try_for_each(|strand| strand.check(stack))?;
+    let hair = stack.layers.iter();
+    let hair: Vec<_> = hair.filter(|l| is_strands(l) && l.name != FILL).collect();
+    let strand = |layer: &&Layer| strands.iter().position(|s| s.parts.contains(&layer.name));
+    let owners: Vec<_> = hair.iter().map(strand).collect();
+    let shows = |at: usize, p: DVec2| {
+        let [r, g, b, a] = hair[at].pixel(p)?;
+        (a > 127).then(|| (owners[at], [r, g, b].map(|v| f32::from(v) / 255.0)))
+    };
+    // Where a caller cut the hair counts as a drawn line.
+    let view = View::of(stack, &hair, strands, face, shows, |_, _, _| view::LINED);
+    Ok(view.map(|view| Arc::new(Touch::of(&view, strands, face))))
 }
 
 /// The mesh of something narrow that swings.
@@ -319,11 +446,14 @@ impl Hair {
         let hangs: Vec<_> = self.parts.iter().map(|part| &part.hangs).collect();
         let ties = Ties::read(&hangs, &drafts, face);
         let (mut strands, names) = named(&self.parts, &ties, &body(stack), a);
-        let hair = self.parts.iter().zip(&drafts).zip(&names);
-        let hair: Vec<_> = hair
-            .map(|((part, draft), names)| (&part.layer, draft, names))
-            .collect();
-        let view = View::of(stack, &hair, &strands, face);
+        let hair: Vec<_> = self.parts.iter().map(|part| &part.layer).collect();
+        let shows = |at: usize, p: DVec2| {
+            let (lock, rgb) = drafts[at].paint_at(p)?;
+            let lock = u32::try_from(lock).ok();
+            Some((lock.and_then(|lock| names[at].get(&lock).copied()), rgb))
+        };
+        let parts = |at: usize, p: DVec2, out: DVec2| view::lined(&drafts[at], p, out);
+        let view = View::of(stack, &hair, &strands, face, shows, parts);
         let (touch, sheet) = view.map_or((None, None), |view| {
             let (touch, sheet) = par::join(
                 || Touch::of(&view, &strands, face),
@@ -592,26 +722,23 @@ fn named(
             });
             // An end that lies on another strand stays with it.
             let below = strand(ties.catches.get(&lock)).map(|by| by.rear(end));
-            let back = piece == HairPiece::Back;
-            let back = back || piece.front() && (hang.behind || hang.ends_behind);
-            let held_to = if back { leaves(&hang.guide, a) } else { 0 };
-            let key = format!("{}_strand_{number}", piece.key());
+            let layer = &parts[lock.0].layer;
+            let strand = Strand::new(layer, number, Vec::new(), &hang.guide);
+            let behind = hang.behind || hang.ends_behind;
             let swing = Swing {
                 rests: rests(hang),
                 tucked: hang.tucked,
                 trunk: held(trunk, first),
                 caught: held(ties.catches.get(&lock), end),
-                ..Swing::new(key, number, &hang.guide[held_to..], a, Feel::HAIR)
+                ..strand.hanging(&hang.guide, behind, a, Feel::HAIR)
             };
             let strand = Strand {
-                name: format!("{}{STRAND}{number}", parts[lock.0].layer.name),
-                parts: Vec::new(),
-                line: Line::new(&hang.guide),
                 ends: [
                     above.unwrap_or_else(|| share(!piece.front() || hang.behind)),
                     below.unwrap_or_else(|| share(!piece.front() || hang.ends_behind)),
                 ],
                 swing: (!hang.still).then(|| Arc::new(swing)),
+                ..strand
             };
             names[lock.0].insert(lock.1, strands.len());
             strands.push(strand);
@@ -1140,6 +1267,25 @@ mod tests {
         // A long strand from the eyes on, a shorter one from above the mouth,
         // and one that ends there as a whole.
         assert_eq!([220, 150, 105].map(from), [95.0, 121.0, 60.0]);
+    }
+
+    #[test]
+    fn a_strand_hangs_from_what_holds_it_as_that_is_now() {
+        let a = frame::measure(&portrait()).unwrap();
+        let hair = fringe().get("front hair").unwrap().clone();
+        let strand = |number, x| {
+            let guide = [dvec2(x, 30.0), dvec2(x, 90.0)];
+            Strand::new(&hair, number, Vec::new(), &guide).swinging(&a, Feel::HAIR)
+        };
+        let [mut trunk, mut branch] = [strand(1, 100.0), strand(2, 110.0)];
+        let from = Arc::clone(trunk.swing.as_ref().unwrap());
+        branch.swing_mut().unwrap().trunk = Some(Hold::new(from, dvec2(100.0, 50.0)));
+        trunk.swing_mut().unwrap().feel.limit = 0.1;
+        let alone = linked(vec![branch.clone()]);
+        assert!(alone[0].swing().unwrap().trunk.is_none());
+        let both = linked(vec![trunk, branch]);
+        let held = both[1].swing().unwrap().trunk.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&held.from, both[0].swing.as_ref().unwrap()));
     }
 
     static RIG: LazyLock<build::Rig> = LazyLock::new(|| build::Rig::new(&fringe(), None).unwrap());

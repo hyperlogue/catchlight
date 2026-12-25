@@ -5,9 +5,13 @@
 
 use std::sync::Arc;
 
-use catchlight_auto_rig::grid::{Rgb8, Rgba8};
-use catchlight_auto_rig::motion::{Axis, Deform, Feel, HEAD_ROLL, Spring, Swing};
-use catchlight_auto_rig::{Character, ExpressionArt, Layer, Rig, Stack, cut, finish, images};
+use catchlight_auto_rig::grid::{Mask, Rgb8, Rgba8};
+use catchlight_auto_rig::motion::{
+    Axis, Deform, Feel, HEAD_ROLL, Motion, Param, PartMesh, Spring, Swing,
+};
+use catchlight_auto_rig::{
+    Character, ExpressionArt, Layer, Rig, Stack, Strand, cut, finish, images,
+};
 use catchlight_core::geometry::EvaluatedGeometry;
 use catchlight_core::{Model, ModelNode, ModelNodeKind, NodeId, ParamId, Puppet};
 use glam::{DVec2, dvec2};
@@ -160,6 +164,59 @@ fn the_steps_by_hand_build_the_same_model() {
     );
 }
 
+/// The front hair cut down its middle into two strands.
+fn halves(rig: &Rig) -> (Vec<Layer>, Vec<Strand>) {
+    let hair = &rig.pieces()[place(rig.pieces(), "front hair")];
+    let (h, w) = hair.image.shape();
+    let half = |(number, name): (usize, &str)| {
+        let side = Mask::from_fn(h, w, |_, x| (x < w / 2) == (name == "left lock"));
+        let mut lock = hair.cut_out(&side, name).unwrap();
+        lock.tag.clone_from(&hair.tag);
+        let [x, y, w, h] = lock.place;
+        let guide = [dvec2(150.0, 30.0), dvec2(x + w / 2.0, y + h)];
+        let strand = Strand::new(hair, number, vec![name.to_owned()], &guide);
+        (lock, strand.swinging(rig.anchors(), Feel::HAIR))
+    };
+    let halves = [(7, "left lock"), (8, "right lock")];
+    halves.map(half).into_iter().unzip()
+}
+
+#[test]
+fn strands_that_a_caller_cut_swing_in_the_place_of_the_default_ones() {
+    let character = character();
+    let guides = character.guides(&ExpressionArt::default()).unwrap();
+    let mut rig = character.uncut(&guides).unwrap();
+    let (locks, strands) = halves(&rig);
+    let lay = |rig: &mut Rig| {
+        rig.edit_pieces(|pieces| {
+            let hair = place(pieces, "front hair");
+            pieces.splice(hair..=hair, locks.clone());
+        });
+    };
+    let mut other = rig.clone();
+    lay(&mut rig);
+    rig.set_strands(strands.clone());
+
+    // The other way round, they have no pieces for a while.
+    other.set_strands(strands);
+    let error = other.motion().unwrap_err().to_string();
+    let names = ["front hair strand 7", "left lock"];
+    assert!(names.iter().all(|name| error.contains(name)), "{error}");
+    lay(&mut other);
+
+    let [model, other] = [rig, other].map(|rig| rig.model().unwrap());
+    assert_eq!(model.to_clm_bytes().unwrap(), other.to_clm_bytes().unwrap());
+    for (lock, number) in [("left lock", 7), ("right lock", 8)] {
+        let bend = format!("front_hair_strand_{number}_bend_1");
+        assert!(swung(&model, &bend).abs() > 0.01, "{lock}");
+        let far = moved(&model, lock, &bend, 0.1).into_iter();
+        assert!(far.map(DVec2::length).fold(0.0, f64::max) > 1.0, "{lock}");
+    }
+    let strands = model.param_ids().iter().map(ParamId::as_str);
+    let mut strands = strands.filter(|id| id.contains("_strand_"));
+    assert!(strands.all(|id| id.contains("_strand_7_") || id.contains("_strand_8_")));
+}
+
 #[test]
 fn a_corrected_anchor_outlasts_what_is_measured_after_it() {
     let mut character = character();
@@ -225,6 +282,30 @@ fn a_part_goes_with_the_group_a_caller_puts_it_in() {
     torso.children.push(hat);
     let (worn, dropped) = (rig.model().unwrap(), motion.model().unwrap());
     assert!(far(&worn) > 5.0 && far(&dropped) < 0.01);
+}
+
+#[test]
+fn what_no_model_can_hold_is_refused_by_name() {
+    let rig = rigged(character());
+    let nods = |motion: &mut Motion<'_>, param: &Param, keys: [f64; 2]| {
+        let still = Deform::each([Axis::new(param, keys)], |p, _| p);
+        motion.part("nose").unwrap().deforms.push(still);
+    };
+    let refused = |name: &str, change: &dyn Fn(&mut Motion<'_>)| {
+        let mut motion = rig.motion().unwrap();
+        change(&mut motion);
+        let error = motion.model().unwrap_err().to_string();
+        assert!(error.contains(name), "{error}");
+    };
+    refused("nose", &|motion| nods(motion, &HEAD_ROLL, [30.0, -30.0]));
+    let wider = Param::new("head_roll", -60.0, 60.0, 0.0);
+    refused("head_roll", &|motion| nods(motion, &wider, [-60.0, 60.0]));
+    refused("nose", &|motion| {
+        motion.part("nose").unwrap().mesh = PartMesh::default();
+    });
+    refused("horn", &|motion| {
+        motion.springs[0].parts = vec!["horn".to_owned()];
+    });
 }
 
 #[test]

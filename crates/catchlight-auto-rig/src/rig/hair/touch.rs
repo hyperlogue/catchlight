@@ -13,7 +13,6 @@ use crate::grid::{Gray, Grid, Mask, Window};
 use crate::ops::cv::{self, Border};
 use crate::ops::math::{smoothstep, smoothstep_f32};
 use crate::ops::{filter::Edge, par, sample};
-use crate::rig::layers::STRAND;
 use crate::rig::tree::Deform;
 
 /// The least that is worth a binding: the share of a place, and how far it
@@ -59,12 +58,6 @@ pub struct Touch {
     fore: Gray,
 }
 
-/// The name of the layer that a strand was cut from.
-fn source(strand: &Strand) -> &str {
-    let name = strand.name.split_once(STRAND);
-    name.map_or(&strand.name, |(layer, _)| layer)
-}
-
 impl Touch {
     pub fn of(view: &View, strands: &[Strand], face: f64) -> Self {
         let sigma = BLEND * CELLS;
@@ -85,7 +78,7 @@ impl Touch {
             let own = own.crop(window);
             Some(Near {
                 name: strand.name.clone(),
-                layer: source(strand).to_owned(),
+                layer: strand.source().to_owned(),
                 swing,
                 window,
                 share: blur(&own),
@@ -93,9 +86,9 @@ impl Touch {
             })
         });
         let mut layers = BTreeMap::new();
-        for layer in strands.iter().map(source) {
+        for layer in strands.iter().map(Strand::source) {
             layers.entry(layer.to_owned()).or_insert_with(|| {
-                let own = |i: usize| source(&strands[i]) == layer;
+                let own = |i: usize| strands[i].source() == layer;
                 blur(&view.owner.map(|owner| owner.is_some_and(own)))
             });
         }
@@ -290,6 +283,7 @@ mod tests {
     use super::super::ribbon::Line;
     use super::super::sway::Feel;
     use super::*;
+    use crate::rig::layers::HairPiece;
 
     /// A strand on a face 100 pixels wide that hangs straight down.
     fn hanging(name: &str, root: DVec2, length: f64) -> Strand {
@@ -309,6 +303,8 @@ mod tests {
         };
         Strand {
             name: name.to_owned(),
+            piece: HairPiece::Front,
+            number: 1,
             parts: Vec::new(),
             line,
             ends: [0.0; 2],

@@ -134,7 +134,11 @@ impl<'a> Deform<'a> {
 
     /// The points at every combination of keys.
     fn poses(&self, points: &[DVec2]) -> Vec<Vec<DVec2>> {
-        par::map(&combos(&self.axes), |values| (self.field)(points, values))
+        par::map(&combos(&self.axes), |values| {
+            let posed = (self.field)(points, values);
+            assert_eq!(posed.len(), points.len(), "a deform places every point");
+            posed
+        })
     }
 
     fn offsets(&self, points: &[DVec2]) -> Vec<Vec<DVec2>> {
