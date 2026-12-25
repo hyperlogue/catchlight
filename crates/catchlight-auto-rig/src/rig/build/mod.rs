@@ -15,19 +15,21 @@ use glam::{DVec2, dvec2};
 
 use self::masks::masks;
 use self::turn::Travel;
-use super::body::{Body, Lean, Role};
-use super::cloth::{self, Cloth};
+use super::body::Body;
+use super::cloth::{Cloth, Maps};
 use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{Override, Tuning};
 use super::frame::Anchors;
-use super::hair::{Cutting, Hair, Strand};
+use super::hair::{Strand, Touch};
+use super::hair_gloss::{self, Ring};
+use super::hair_shadow::{self, Shade};
 use super::layers::{HairPiece, Layer, Stack};
 use super::mouth::Mouth;
 use super::parts::{Detail, PartMesh, mesh, painted_grid};
-use super::posture::{self, Posture};
+use super::posture::Posture;
 use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Model, Node, Param, Part, flatten};
-use super::{arm_front, compact, expression_art, hair_gloss, hair_shadow, limbs, mouth_draw};
+use super::{arm_front, compact, expression_art, limbs, mouth_draw};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb8, Rgba8};
@@ -43,7 +45,9 @@ pub(super) const ROLL_KEYS: [f64; 3] = [-30.0, 0.0, 30.0];
 const UNIT: [f64; 2] = [0.0, 1.0];
 const ENDS: [f64; 3] = [-1.0, 0.0, 1.0];
 
-/// A character cut into its final pieces, and what moves each of them.
+/// A character in pieces, and what moves each of them.
+/// [`Character::uncut`](crate::Character::uncut) paints it whole, and the steps
+/// in [`cut`](crate::cut) take it apart.
 #[derive(Debug, Clone)]
 pub struct Rig {
     pub(crate) stack: Stack,
@@ -51,16 +55,22 @@ pub struct Rig {
     pub(crate) body: Body,
     pub(crate) mouth: Option<Mouth>,
     closed_eyes: BTreeMap<&'static str, Contour>,
-    pub(super) tuning: Tuning,
+    pub(crate) tuning: Tuning,
     pub(super) skull: Skull,
     travel: Travel,
     pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
     pub(crate) hair_sway: BTreeMap<String, super::hair_sway::Map>,
+    /// Colours the locks of hair that must not be cut apart.
+    pub(crate) hair_strands: Option<Rgba8>,
     pub(crate) strands: Vec<Strand>,
-    touch: Option<Arc<super::hair::Touch>>,
-    arms: arm_front::Split,
-    posture: Option<Posture>,
+    pub(crate) touch: Option<Arc<Touch>>,
+    pub(crate) arms: arm_front::Split,
+    pub(crate) posture: Option<Posture>,
+    pub(crate) cloth_sway: Maps,
     pub(crate) cloth: Cloth,
+    /// The light on the hair and off it, as they were found before it is cut.
+    pub(crate) ring: Option<Ring>,
+    pub(crate) shades: Vec<Shade>,
     pub(crate) clothing: Clothing,
     left_out: LeftOut,
 }
@@ -73,8 +83,6 @@ pub struct Given<'a> {
     pub guides: Option<&'a ExpressionGuides>,
     pub tuning: &'a [Override],
     pub body_parts: Option<&'a Rgba8>,
-    pub cloth_sway: Option<&'a BTreeMap<String, cloth::Map>>,
-    pub hair_strands: Option<&'a Rgba8>,
     pub left_out: LeftOut,
 }
 
@@ -112,7 +120,8 @@ impl Rig {
         Ok(model)
     }
 
-    pub(crate) fn measured(
+    /// Every piece whole, down to the paint that a cut or a pose brings out.
+    pub(crate) fn uncut(
         stack: &Stack,
         anchors: Anchors,
         mut tuning: Tuning,
@@ -147,7 +156,7 @@ impl Rig {
         }
         let skull = Skull::of(&stack, &anchors).with_features(&stack, lips.as_ref(), &anchors);
         let travel = Travel::of(anchors.facing, &tuning);
-        let stack = super::legs::underpaint(super::legs::parted(stack));
+        let mut stack = super::legs::underpaint(super::legs::parted(stack));
         let posture = given
             .body_parts
             .zip(stack.piece("torso"))
@@ -155,42 +164,9 @@ impl Rig {
             .map(|(map, torso)| Posture::read(torso, map, &anchors));
         let spine = posture.as_ref().map(|posture| posture.spine);
         let body = Body::posed_as(&anchors, &stack, &tuning, spine);
-        let mut stack = stack;
         let shoulder = |side: &str| body.arms.get(side).map(|arm| arm.root);
         let sizes = [anchors.face.h(), anchors.waist_y];
         arm_front::tuck(&mut stack, shoulder, sizes);
-        let (stack, arms) = if given.left_out.has(Step::ArmOrder) {
-            (stack, arm_front::Split::default())
-        } else {
-            arm_front::split(stack, |side| {
-                body.arms.get(side).and_then(|arm| arm.seam.as_ref())
-            })
-        };
-        let mut stack = stack;
-        let Cutting { strands, touch } = if given.left_out.has(Step::HairStrands) {
-            Cutting::default()
-        } else {
-            Hair::read(&stack, &anchors, given.hair_strands).cut(&mut stack, &anchors)
-        };
-        if let Some(posture) = &posture {
-            posture.cut(&mut stack);
-        }
-        let torn = posture.as_ref().map(|_| posture::CAPE_OVER);
-        let lean = Lean {
-            roll: tuning.body_roll_degrees,
-            ..Lean::default()
-        };
-        let moves = |p| body.posed(&[p], lean, Role::Torso)[0].distance(p);
-        let sway = given
-            .cloth_sway
-            .filter(|_| !given.left_out.has(Step::Cloth));
-        let cloth = sway.map_or_else(Cloth::default, |maps| {
-            cloth::cut(&mut stack, maps, torn.as_slice(), &anchors, moves)
-        });
-        if let Some(ring) = ring.flatten() {
-            ring.lift(&mut stack, &anchors);
-        }
-        hair_shadow::lay(&mut stack, shades.unwrap_or_default());
         Ok(Self {
             body,
             mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
@@ -199,8 +175,6 @@ impl Rig {
                 .flatten()
                 .map(|(&side, eye)| (side, eye.samples))
                 .collect(),
-            strands,
-            touch,
             stack,
             anchors,
             tuning,
@@ -208,9 +182,15 @@ impl Rig {
             travel,
             hair_depth: BTreeMap::new(),
             hair_sway: BTreeMap::new(),
-            arms,
+            hair_strands: None,
+            strands: Vec::new(),
+            touch: None,
+            arms: arm_front::Split::default(),
             posture,
-            cloth,
+            cloth_sway: Maps::new(),
+            cloth: Cloth::default(),
+            ring: ring.flatten(),
+            shades: shades.unwrap_or_default(),
             clothing: Clothing::new(),
             left_out: given.left_out,
         })
@@ -419,6 +399,7 @@ pub mod tests {
     use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
 
     use super::*;
+    use crate::cut;
     use crate::grid::Grid;
     use crate::layers::Place;
     use crate::ops::mesh::Triangle;
@@ -521,6 +502,18 @@ pub mod tests {
                 ..Given::default()
             };
             Self::measured(stack, anchors, Tuning::default(), &given)
+        }
+
+        /// Taken through every step that was not left out.
+        pub fn measured(
+            stack: &Stack,
+            anchors: Anchors,
+            tuning: Tuning,
+            given: &Given<'_>,
+        ) -> Result<Self> {
+            let mut rig = Self::uncut(stack, anchors, tuning, given)?;
+            cut::all(&mut rig, given.left_out);
+            Ok(rig)
         }
     }
 

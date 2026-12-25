@@ -1,5 +1,5 @@
 pub mod arm_front;
-mod body;
+pub mod body;
 pub mod build;
 pub mod cloth;
 mod collar;
@@ -24,7 +24,7 @@ pub mod hair_depth;
 pub mod hair_gloss;
 mod hair_ride;
 pub mod hair_scraps;
-mod hair_shadow;
+pub mod hair_shadow;
 pub mod hair_sway;
 pub mod jaw_shadow;
 pub mod layers;

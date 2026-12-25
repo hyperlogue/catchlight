@@ -16,7 +16,7 @@ use crate::rig::neck_up::with_neck_under_face;
 use crate::rig::side_face::with_side_face;
 use crate::rig::{cloth, far_ear, hair_sway};
 use crate::step::{LeftOut, Step};
-use crate::{ExpressionPictures, finish, images};
+use crate::{ExpressionPictures, cut, finish, images};
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -34,7 +34,7 @@ pub struct Character {
     pub(crate) hair_sway: std::collections::BTreeMap<String, hair_sway::Map>,
     body_parts: Option<Rgba8>,
     pub(crate) hair_strands: Option<Rgba8>,
-    pub(crate) cloth_sway: std::collections::BTreeMap<String, cloth::Map>,
+    pub(crate) cloth_sway: cloth::Maps,
     pub(crate) pictures: ExpressionPictures,
     clothing: crate::Clothing,
     /// The neck as it was drawn, once its shadow has been lifted off it.
@@ -374,9 +374,22 @@ impl Character {
     }
 
     /// Cuts the character into the pieces the model draws and finds what moves
-    /// them. The build methods go on from here with [`Rig::model`] and the
-    /// steps in [`finish`]. `guides` are measured against this character.
-    pub fn rig(mut self, guides: &ExpressionGuides) -> Result<Rig> {
+    /// them: [`uncut`](Self::uncut) and then each step in [`cut`] that was not
+    /// left out, in order. The build methods go on from here with
+    /// [`Rig::model`] and the steps in [`finish`].
+    pub fn rig(self, guides: &ExpressionGuides) -> Result<Rig> {
+        let left_out = self.left_out;
+        let mut rig = self.uncut(guides)?;
+        let mut timing = crate::Timings::start();
+        cut::all(&mut rig, left_out);
+        timing.stage("cuts");
+        Ok(rig)
+    }
+
+    /// The character measured and painted whole, with nothing cut yet. Go on
+    /// with the steps in [`cut`]. `guides` are measured against this
+    /// character.
+    pub fn uncut(mut self, guides: &ExpressionGuides) -> Result<Rig> {
         let mut timing = crate::Timings::start();
         if !self.left_out.has(Step::FarEar) {
             far_ear::paint(&mut self.stack, &mut self.anchors, &self.picture);
@@ -386,8 +399,6 @@ impl Character {
             guides: Some(guides),
             tuning: &self.tuning,
             body_parts: self.body_parts.as_ref(),
-            cloth_sway: Some(&self.cloth_sway),
-            hair_strands: self.hair_strands.as_ref(),
             left_out: self.left_out,
         };
         let backed = !self.left_out.has(Step::BackHair);
@@ -396,9 +407,11 @@ impl Character {
         let stack = with_chest_cast(with_neck_under_face(stack, &self.anchors));
         // The painted skull says nothing of how the face was drawn.
         let anchors = frame::measure(&stack)?.facing_as(&self.anchors);
-        let mut rig = Rig::measured(&stack, anchors, Tuning::default(), &given)?;
+        let mut rig = Rig::uncut(&stack, anchors, Tuning::default(), &given)?;
         rig.hair_depth = self.hair_depth;
         rig.hair_sway = self.hair_sway;
+        rig.hair_strands = self.hair_strands;
+        rig.cloth_sway = self.cloth_sway;
         rig.clothing = self.clothing;
         timing.stage("preparation");
         Ok(rig)

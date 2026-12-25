@@ -43,14 +43,15 @@ const LACKING: f64 = 0.06;
 const LEAST: usize = 40;
 
 /// The shade on one thing.
-pub(super) struct Shade {
+#[derive(Debug, Clone)]
+pub struct Shade {
     on: Under,
     sheet: Layer,
 }
 
 /// The shade that hair casts in `picture`, if no layer holds it already. The
 /// hair in `stack` is not yet cut.
-pub(super) fn find(stack: &Stack, picture: &Rgb8, a: &Anchors) -> Vec<Shade> {
+pub fn find(stack: &Stack, picture: &Rgb8, a: &Anchors) -> Vec<Shade> {
     let layers = &stack.layers;
     let hair = layers.iter().filter(|layer| HairPiece::of(layer).is_some());
     let bounds = Rect::union_all(hair.map(|layer| layer.bbox(SOLID)));
@@ -75,7 +76,7 @@ pub(super) fn find(stack: &Stack, picture: &Rgb8, a: &Anchors) -> Vec<Shade> {
 }
 
 /// Lays each shade over what it falls on, and lets it show nowhere else.
-pub(super) fn lay(stack: &mut Stack, shades: Vec<Shade>) {
+pub fn lay(stack: &mut Stack, shades: Vec<Shade>) {
     for Shade { on, mut sheet } in shades {
         let Some(at) = last(&stack.layers, on) else {
             continue;

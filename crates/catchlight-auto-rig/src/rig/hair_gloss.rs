@@ -70,7 +70,8 @@ fn brightness(light: [f32; 3]) -> f32 {
 }
 
 /// The ring of gloss.
-pub(super) struct Ring {
+#[derive(Debug, Clone)]
+pub struct Ring {
     origin: DVec2,
     /// Cells per pixel of the drawing.
     scale: f64,
@@ -80,7 +81,7 @@ pub(super) struct Ring {
 
 /// The gloss on the front hair, if no layer holds it already. The hair in
 /// `stack` is not yet cut.
-pub(super) fn find(stack: &Stack, a: &Anchors) -> Option<Ring> {
+pub fn find(stack: &Stack, a: &Anchors) -> Option<Ring> {
     if stack.layers.iter().any(is) {
         return None;
     }
@@ -222,7 +223,7 @@ fn ring(light: &Rgb, plain: &Grid<Option<[f32; 3]>>, sheet: &Sheet, a: &Anchors)
 
 impl Ring {
     /// Takes the gloss off the hair in `stack` and lays it over the hair.
-    pub(super) fn lift(&self, stack: &mut Stack, a: &Anchors) {
+    pub fn lift(&self, stack: &mut Stack, a: &Anchors) {
         let front = in_front(stack);
         let hair = stack.layers.iter().filter(|layer| front(layer));
         let finest = hair.max_by(|a, b| a.texels_per_unit().x.total_cmp(&b.texels_per_unit().x));

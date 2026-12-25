@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod clm;
+pub mod cut;
 mod drawn_mouth;
 mod error;
 mod expressions;

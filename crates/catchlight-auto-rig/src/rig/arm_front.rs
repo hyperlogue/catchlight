@@ -67,7 +67,7 @@ pub fn reaches(name: &str) -> bool {
     name.ends_with(REACH)
 }
 
-/// A stack whose arms are split around the body.
+/// What a stack holds since its arms were split around the body.
 #[derive(Debug, Clone, Default)]
 pub struct Split {
     /// Each shadow cast again over one side's visible arm, by name. The body
@@ -168,13 +168,12 @@ fn clear(
     changed.then_some(image)
 }
 
-/// `stack` with each arm piece split around the body above it. `seam` gives
-/// a side's sewn sleeve, whose sewn part stays behind the body.
-#[must_use]
-pub fn split<'s>(stack: Stack, seam: impl Fn(&str) -> Option<&'s Seam>) -> (Stack, Split) {
+/// Splits each arm piece of `stack` around the body above it. `seam` gives a
+/// side's sewn sleeve, whose sewn part stays behind the body.
+pub fn split<'s>(stack: &mut Stack, seam: impl Fn(&str) -> Option<&'s Seam>) -> Split {
     let trunk = stack.layers.iter().filter(|layer| is_trunk(layer));
     let Some(top) = trunk.map(|layer| layer.rank).max() else {
-        return (stack, Split::default());
+        return Split::default();
     };
     let mut replacements = Vec::new();
     let mut above = Vec::new();
@@ -202,7 +201,7 @@ pub fn split<'s>(stack: Stack, seam: impl Fn(&str) -> Option<&'s Seam>) -> (Stac
         above.push((layer.rank, [reach, front]));
     }
     if above.is_empty() {
-        return (stack, Split::default());
+        return Split::default();
     }
     above.sort_by_key(|(rank, _)| *rank);
     shades.sort_by_key(|(rank, side, _)| (*rank, *side));
@@ -221,12 +220,13 @@ pub fn split<'s>(stack: Stack, seam: impl Fn(&str) -> Option<&'s Seam>) -> (Stac
         })
         .collect();
     let above = above.into_iter().flat_map(|(_, copies)| copies);
-    let mut layers = stack.layers;
+    let mut layers = std::mem::take(&mut stack.layers);
     for (rank, behind) in replacements {
         layers[rank] = behind;
     }
     layers.splice(top + 1..top + 1, above.chain(recast));
-    (Stack::new(stack.world, layers), split)
+    *stack = Stack::new(stack.world, layers);
+    split
 }
 
 fn is_trunk(layer: &Layer) -> bool {
@@ -318,10 +318,10 @@ mod tests {
         };
         let torso = layer("torso", [10.0, 0.0, 20.0, 10.0], [50, 50, 50, 255]);
         let hair = layer("front hair", [0.0, 0.0, 30.0, 4.0], [20, 20, 20, 255]);
-        let stack = Stack::new(dvec2(40.0, 20.0), vec![arm, shadow, torso, hair]);
-        let (split, made) = split(stack, |_| None);
+        let mut stack = Stack::new(dvec2(40.0, 20.0), vec![arm, shadow, torso, hair]);
+        let made = split(&mut stack, |_| None);
 
-        let names: Vec<&str> = split.layers.iter().map(|l| l.name.as_str()).collect();
+        let names: Vec<&str> = stack.layers.iter().map(|l| l.name.as_str()).collect();
         let order = ["forearm-l", "topwear-cast-shadow", "torso"];
         let above = [
             "forearm-l-reach",
@@ -330,14 +330,14 @@ mod tests {
         ];
         assert_eq!(names, [&order[..], &above, &["front hair"]].concat());
         assert_eq!(made.recast, [(above[2].to_owned(), "l")]);
-        let recast = split.piece(above[2]).unwrap();
+        let recast = stack.piece(above[2]).unwrap();
         assert_eq!(recast.masks, ["forearm-l-front"]);
         assert_eq!(
             recast.image,
-            split.piece("topwear-cast-shadow").unwrap().image
+            stack.piece("topwear-cast-shadow").unwrap().image
         );
         let [behind, front, reach] =
-            ["forearm-l", "forearm-l-front", "forearm-l-reach"].map(|n| split.piece(n).unwrap());
+            ["forearm-l", "forearm-l-front", "forearm-l-reach"].map(|n| stack.piece(n).unwrap());
         let piece = &behind.alpha;
         assert!(front.alpha == *piece && reach.alpha == *piece);
         for x in 0..20 {
@@ -379,6 +379,8 @@ mod tests {
         let torso = layer("torso", [10.0, 0.0, 20.0, 10.0], [50, 50, 50, 255]);
         let arm = layer("forearm-l", [0.0, 0.0, 20.0, 10.0], [200, 150, 100, 255]);
         let stack = Stack::new(dvec2(40.0, 20.0), vec![torso, arm]);
-        assert_eq!(split(stack.clone(), |_| None).0, stack);
+        let mut same = stack.clone();
+        split(&mut same, |_| None);
+        assert_eq!(same, stack);
     }
 }
