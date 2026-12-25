@@ -1036,6 +1036,29 @@ mod tests {
     }
 
     #[test]
+    fn hair_on_the_skin_goes_on_under_the_lock_it_is_parted_from() {
+        let stack = cut_along_the_cheek();
+        let anchors = frame::measure(&stack).unwrap();
+        let mut hair = Hair::read(&stack, &anchors, None);
+        let (mut drafts, _) = hair.drafts(&stack, &Places::of(&stack));
+        let at = hair.parts.iter().position(|part| is_front(&part.layer));
+        let (part, draft) = (&hair.parts[at.unwrap()], &mut drafts[at.unwrap()]);
+        // What lies below 100 is on the skin.
+        let (h, w) = draft.laps.shape();
+        let low = Mask::from_fn(h, w, |y, x| {
+            let p = draft.middle((y, x));
+            (90.0..95.0).contains(&p.x) && p.y > 100.0
+        });
+        draft.laps = low;
+        let laps = Painter::new(draft, &part.layer, None).laps().unwrap();
+        let laps = Layer::new("", laps.place, laps.image);
+        for (cells, painted) in [(-5.0, 1.0), (1.0, 1.0), (5.0, 0.0)] {
+            let p = dvec2(92.5, 100.0 - cells * draft.step.y);
+            assert_eq!(laps.sample(p), painted, "{cells}");
+        }
+    }
+
+    #[test]
     fn hair_beside_an_ear_that_the_cheek_hides_lies_over_its_top_only() {
         let before = |ear: Option<[f64; 4]>, high, low| {
             let mut stack = cut_along_the_cheek();

@@ -67,6 +67,8 @@ const LAPPING: f64 = 0.06;
 const LINE: f64 = 0.009;
 /// Fainter than any texel can show.
 const NOTHING: f32 = 0.004;
+/// How many cells hair that is painted on the skin goes on under other hair.
+const UNDER: usize = 2;
 /// Cells that still share the paint of the lock beside them, and over which
 /// its edge fades out.
 const SEAM: f64 = 2.6;
@@ -220,10 +222,11 @@ impl<'a> Painter<'a> {
         })
     }
 
-    /// The hair to paint on what it lies on.
+    /// The hair to paint on what it lies on. It goes on under the lock that it is
+    /// parted from, so that nothing shows between the two.
     pub fn laps(&self) -> Option<Patch> {
-        let laps = &self.draft.laps;
-        let window = around(laps, 1.0)?;
+        let laps = morph::dilate(&self.draft.laps, &morph::cross(), UNDER);
+        let window = around(&laps, 1.0)?;
         let own = laps.crop(window);
         let drawn = self.draft.drawn.crop(window);
         let alpha = own.zip(&drawn, |&own, &a| if own { a } else { 0.0 });
