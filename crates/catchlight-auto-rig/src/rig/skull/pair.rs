@@ -154,9 +154,12 @@ impl Eye {
     /// Whether both can have one shape. Hair or a patch leaves some eyes with
     /// little paint.
     fn matches(&self, other: &Self) -> bool {
-        let sizes = |eye: &Self| [eye.width(), eye.size.x, eye.size.y];
-        let mut sizes = sizes(self).into_iter().zip(sizes(other));
-        sizes.all(|(a, b)| a.max(b) < 2.0 * a.min(b))
+        let alike = |a: f64, b: f64, most: f64| a.max(b) < most * a.min(b);
+        // The skull puts the ends of an eye in their place, but a flat iris on it
+        // comes out wider the more it is drawn turned.
+        alike(self.width(), other.width(), 1.3)
+            && alike(self.size.x, other.size.x, 2.0)
+            && alike(self.size.y, other.size.y, 2.0)
     }
 
     fn place(&self, share: f64) -> f64 {
@@ -488,6 +491,8 @@ mod tests {
             assert!(cut("irides-l", from).is_none(), "{from}");
             assert!(cut("eyebrow-l", from).is_some(), "{from}");
         }
+        // Hair leaves more than half of it in view.
+        assert!(cut("eyelash-l", 0.35).is_none());
     }
 
     #[test]
