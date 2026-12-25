@@ -223,6 +223,8 @@ impl<'a> Fade<'a> {
 pub struct Part<'a> {
     /// One of [`Rig::pieces`](crate::Rig::pieces).
     pub layer: &'a Layer,
+    /// The seams in [`Motion::welds`](crate::motion::Motion::welds) go by the
+    /// numbers of its vertices, so another mesh needs seams of its own.
     pub mesh: PartMesh,
     /// Each moves the mesh from where it is at rest. What they do adds up.
     pub deforms: Vec<Deform<'a>>,
@@ -476,12 +478,23 @@ pub struct Binding {
     pub values: ClmBindingValues,
 }
 
+/// The farthest that two vertices of a seam lie apart at rest, in pixels of the
+/// drawing.
+const SEAM: f64 = 0.1;
+
 /// Vertices of two parts, by name, that meet at rest and stay together.
 /// The second part follows the first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Weld {
     pub parts: [String; 2],
     pub pairs: Vec<[usize; 2]>,
+}
+
+impl Weld {
+    fn refused(&self, why: &str) -> RigError {
+        let [held, follows] = &self.parts;
+        RigError::Rig(format!("the seam of {held} and {follows} {why}"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -667,19 +680,28 @@ impl Model {
     }
 
     fn weld(&self, weld: &Weld, rows: &mut [ClmNode]) -> Result<ClmWeld> {
-        let mut ends = Vec::with_capacity(2);
-        for name in &weld.parts {
-            let found = self
-                .nodes
-                .iter()
-                .position(|node| node.name == *name && matches!(node.kind, NodeKind::Part(_)));
-            ends.push(found.ok_or_else(|| RigError::Rig(format!("no part {name} to weld")))?);
+        let part = |name: &String| {
+            let mut nodes = self.nodes.iter().enumerate();
+            let found = nodes.find_map(|(at, node)| match &node.kind {
+                NodeKind::Part(part) if node.name == *name => Some((at, &part.mesh.verts)),
+                _ => None,
+            });
+            found.ok_or_else(|| weld.refused(&format!("has no part {name}")))
+        };
+        let ends = [part(&weld.parts[0])?, part(&weld.parts[1])?];
+        let meets = |&[i, j]: &[usize; 2]| {
+            let pair = ends[0].1.get(i).zip(ends[1].1.get(j));
+            pair.is_some_and(|(p, q)| p.distance(*q) < SEAM)
+        };
+        if !weld.pairs.iter().all(meets) {
+            let why = "goes by the numbers of their vertices, and those do not meet at rest";
+            return Err(weld.refused(why));
         }
+        let [a, b] = ends.map(|(end, _)| rows[end].id.clone());
         let mut pairs = Vec::with_capacity(weld.pairs.len());
         for (count, vertices) in weld.pairs.iter().enumerate() {
-            let slot =
-                SlotId::new(format!("{}-seam-{count}", weld.parts[1])).map_err(ModelError::from)?;
-            for (&end, &vertex) in ends.iter().zip(vertices) {
+            let slot = SlotId::new(format!("{b}-seam-{count}")).map_err(ModelError::from)?;
+            for (&(end, _), &vertex) in ends.iter().zip(vertices) {
                 if let ClmNodeKind::Part(part) = &mut rows[end].kind {
                     part.slots.push(ClmSlot {
                         id: slot.clone(),
@@ -693,11 +715,7 @@ impl Model {
                 weight: 1.0,
             });
         }
-        Ok(ClmWeld {
-            a: rows[ends[0]].id.clone(),
-            b: rows[ends[1]].id.clone(),
-            pairs,
-        })
+        Ok(ClmWeld { a, b, pairs })
     }
 }
 
@@ -844,6 +862,27 @@ mod tests {
             let group = Group::new("Head", [], (1, 1), vec![moving.into()]);
             let frame = layout(&group, None).unwrap().reach;
             assert!(frame.x1 > reach && frame.x1 < reach + 12.0, "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn a_seam_joins_vertices_that_meet() {
+        let stack = stack();
+        let parts = stack.layers.iter().map(|layer| part(layer).into());
+        let root = Group::new("Body", [], (1, 1), parts.collect());
+        let mut model = flatten(&root, &stack).unwrap();
+        let mut sewn = |parts: [&str; 2], pair| {
+            model.welds = vec![Weld {
+                parts: parts.map(str::to_owned),
+                pairs: vec![pair],
+            }];
+            model.structure()
+        };
+        let both = ["face", "front hair"];
+        assert!(sewn(both, [1, 1]).is_ok());
+        for (parts, pair) in [(both, [0, 1]), (both, [0, 9]), (["face", "horn"], [0, 0])] {
+            let error = sewn(parts, pair).unwrap_err().to_string();
+            assert!(parts.iter().all(|part| error.contains(part)), "{error}");
         }
     }
 
