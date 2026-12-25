@@ -89,7 +89,9 @@ impl Rig {
     }
 
     /// What `swing` does to a part that hangs from the head. Its springs come
-    /// in with a [`Spring`](crate::motion::Spring).
+    /// in with a [`Spring`](crate::motion::Spring). A strand of hair also goes
+    /// with those that touch it, so all that moves one is in
+    /// [`motion`](Self::motion).
     #[must_use]
     pub fn swings(&self, swing: &Swing) -> Vec<Deform<'_>> {
         swing.deforms(&self.tilts(Role::Head), None)

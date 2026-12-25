@@ -151,7 +151,8 @@ impl Rig {
     /// Lets each place of the hair cut from `layer` take only a share of its
     /// swing, from 0 where it stays with the head to 1 where it swings freely.
     /// What goes with that hair, such as its shade and its gloss, is held as
-    /// well. This goes before a map from
+    /// well, and hair that swings beside it does not take it along. This goes
+    /// before a map from
     /// [`with_hair_sway`](crate::Character::with_hair_sway).
     pub fn hold_hair(&mut self, layer: &str, share: impl Fn(DVec2) -> f64 + Send + Sync + 'static) {
         let share = Held(Arc::new(share));

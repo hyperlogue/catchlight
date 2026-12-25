@@ -238,7 +238,9 @@ impl Touch {
             if !own && shares.values().all(|shares| shares[i] < SHARE) {
                 continue;
             }
-            let (touch, shares, sway) = (Arc::clone(self), Arc::clone(&shares), sway(&near.layer));
+            // Hair that is held is not taken along either.
+            let held = on.map_or(near, |on| &self.strands[on]);
+            let (touch, shares, sway) = (Arc::clone(self), Arc::clone(&shares), sway(&held.layer));
             let share: Share<'a> = Arc::new(move |p| {
                 let known = shares.get(&key(p)).map(|shares| shares[i]);
                 let share = known.unwrap_or_else(|| touch.shares(on, p)[i]);
@@ -382,6 +384,39 @@ mod tests {
         assert!(pull("back hair strand 2", 66.0) > 0.3);
         assert!(pull("front hair strand 1", 66.0) < 0.1);
         assert!(pull("front hair strand 1", 110.0) > 0.3);
+    }
+
+    #[test]
+    fn free_hair_does_not_take_along_hair_that_is_held() {
+        let strands = [
+            hanging("back hair strand 1", dvec2(50.0, 0.0), 200.0),
+            hanging("front hair strand 1", dvec2(70.0, 0.0), 200.0),
+        ];
+        let touch = touching(&strands, |_, x| Some(usize::from(x >= 60)));
+        let held = |layer: &str| -> Option<Share<'_>> {
+            (layer == "back hair").then(|| Arc::new(|_| 0.0) as Share<'_>)
+        };
+        let far = |strand: &str, sway: &dyn Fn(&str) -> Option<Share<'static>>| {
+            let p = dvec2(
+                if strand == strands[0].name {
+                    58.0
+                } else {
+                    62.0
+                },
+                150.0,
+            );
+            let deforms = touch.deforms(Some(strand), &[], sway, &[p]);
+            let ends = deforms.iter().map(|deform| [deform.axes[0].param.max]);
+            let moved = deforms
+                .iter()
+                .zip(ends)
+                .map(|(deform, end)| (deform.field)(&[p], &end)[0]);
+            moved.map(|q| q.distance(p)).sum::<f64>()
+        };
+        let [back, front] = [0, 1].map(|i| &*strands[i].name);
+        assert!(far(back, &|_| None) > 5.0);
+        assert!(far(back, &held) < 1e-9);
+        assert!((far(front, &held) - far(front, &|_| None)).abs() < 1e-9);
     }
 
     #[test]
