@@ -442,12 +442,20 @@ impl<'a> Builder<'a> {
         let stroke = lashes.first().and_then(|lash| lids.profile(lash));
         let core = stroke.map(|stroke| lids.core(&stroke));
         for mut part in self.take_side(Detail::Feature, &["eyelash", "eyelash-bottom"], side) {
+            let lower = part.layer.motion_tag().starts_with("eyelash-bottom");
             if let (Some(core), Some(slit)) = (core, &slit) {
                 lids.framing(&mut part, slit, core);
                 let weight = if shut { 0.25 } else { 0.88 };
                 part.deforms.push(lids.lash(Arc::clone(slit), core, weight));
+            } else {
+                // The lashes of an eye drawn all but shut leave no edges to ride.
+                let (squash, share) = if lower { (1.0, 0.6) } else { (0.88, 1.0) };
+                let target = lids.get("eyelash-closed").filter(|_| !lower);
+                let target = target.and_then(|layer| lids.profile(layer));
+                let closing = lids.closing(lids.profile(part.layer), target, squash, share);
+                part.deforms.push(lids.squinted(closing));
             }
-            if part.layer.motion_tag().starts_with("eyelash-bottom") {
+            if lower {
                 // By then the upper lash has come down over it.
                 let axis = lids.axis(&[0.0, 0.08, 0.16, 0.24, 0.32, 1.0]);
                 part.fades
@@ -668,7 +676,7 @@ mod tests {
     use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
 
     use super::*;
-    use crate::rig::build::tests::{character, solid};
+    use crate::rig::build::tests::{Posed, character, solid};
     use crate::rig::build::{Rig, document};
 
     #[test]
@@ -713,6 +721,25 @@ mod tests {
         near(shut[2] - shut[1], 0.88 * core);
         near(shut[4] - shut[3], 0.25 * core);
         assert!(shut[0] < shut[1] && shut[1] - shut[0] < 3.0 * core);
+    }
+
+    #[test]
+    fn the_lashes_of_an_eye_drawn_all_but_shut_still_meet() {
+        let mut layers = character().layers;
+        layers.retain(|layer| !layer.tag.starts_with("eyelash"));
+        for x in [110.0, 162.0] {
+            let side = if x < 150.0 { "r" } else { "l" };
+            layers.push(solid(&format!("eyelash-{side}"), [x, 86.0, 28.0, 15.0]));
+        }
+        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        let posed = Posed::of(&rig);
+        let closure = Closure::of(&rig.anchors.eyes["r"]);
+        let off = |open: f64| {
+            let verts = posed.shape("eyelash-r", &[("eye_right_open", open)]).1;
+            let far = verts.iter().map(|p| (p.y - closure.y(p.x)).abs());
+            far.fold(0.0, f64::max)
+        };
+        assert!(off(0.0) < 0.8 * off(1.0), "{} {}", off(0.0), off(1.0));
     }
 
     #[test]
