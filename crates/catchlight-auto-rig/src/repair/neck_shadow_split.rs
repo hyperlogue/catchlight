@@ -580,6 +580,25 @@ mod tests {
     }
 
     #[test]
+    fn a_cast_does_not_step_down_where_the_shaded_side_of_a_neck_ends() {
+        let jaw = |x: f64| 110.0 - 0.6 * (x - 100.0).abs();
+        // A collar hides whether the shade goes on below the cast.
+        let shown = |y: usize, x: usize| (y as f64) < jaw(x as f64) + 34.0;
+        let light = |x, depth| if depth < 24.0 || x > 126.0 { 0.75 } else { 1.0 };
+        let mut layers = portrait((60, 140, 150), shown, light);
+        neck_shadow_split(&mut layers);
+        let shadow = layers.get("face-shadow").unwrap();
+        let [left, top, _, _] = shadow.place;
+        for depth in 1..40 {
+            let [on, beside] = [133.0, 143.0].map(|x| {
+                let y = jaw(x) + f64::from(depth) - top;
+                f64::from(shadow.image[(y as usize, (x - left) as usize)][1])
+            });
+            assert!((on - beside).abs() < 8.0, "{depth}: {on} {beside}");
+        }
+    }
+
+    #[test]
     fn a_collar_painted_on_the_neck_does_not_colour_the_skin_behind_the_cast() {
         let cast = |_, depth| if depth < 12.0 { 0.7 } else { 1.0 };
         let mut layers = portrait((60, 140, 160), |_, _| true, cast);

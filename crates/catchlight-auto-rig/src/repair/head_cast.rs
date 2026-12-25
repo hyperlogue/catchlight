@@ -60,17 +60,21 @@ impl Drawn<'_> {
         rows.reduce(f64::min)
     }
 
-    /// How deep the shadow reaches in each column of the sheet, and where its
-    /// own edge says so.
-    fn reach(&self, lit: f64) -> (Vec<f64>, Vec<bool>) {
+    /// How deep the shadow reaches in each column of the sheet, and how far its
+    /// own edge says so in each of the neck.
+    fn reach(&self, lit: f64) -> (Vec<f64>, Vec<f64>) {
         let (w, edge) = (self.width(), self.edge as f64);
         // The last return to light, so a highlight inside the shadow does not
-        // cut its tip off. A tendon that runs on down never returns.
+        // cut its tip off. A tendon that runs on down never returns. Close
+        // above the end of the neck, a few rows of light have to do.
         let crossing = |x: usize| {
             (2..self.deepest()).rev().find(|&depth| {
                 let light = |depth| self.at(x, depth).map(mean);
+                let below = (depth..depth + self.run()).map_while(light);
+                let below: Vec<f64> = below.collect();
                 light(depth - 1).is_some_and(|v| v <= lit)
-                    && (0..self.run()).all(|d| light(depth + d).is_some_and(|v| v > lit))
+                    && below.len() >= (self.run() / 3).max(2)
+                    && below.iter().all(|&v| v > lit)
             })
         };
         let half = 0.5 * w as f64;
@@ -90,7 +94,7 @@ impl Drawn<'_> {
                 offsets.push(offset);
             }
         }
-        let traced = gaussian_1d(&traced, self.sigma(), Edge::Nearest);
+        let mut traced = gaussian_1d(&traced, self.sigma(), Edge::Nearest);
         let offsets: Vec<f64> = if columns.is_empty() {
             vec![0.0; w]
         } else {
@@ -106,8 +110,11 @@ impl Drawn<'_> {
             let depth = curve.at((x - half) / half) + drawn.copied().unwrap_or(0.0);
             depth.max(0.2 * edge).max(1.0)
         });
-        let traced = traced.iter().map(|&on| points.is_empty() || on > 0.5);
-        (reach.collect(), traced.collect())
+        let reach = reach.collect();
+        if points.is_empty() {
+            traced.fill(1.0);
+        }
+        (reach, traced)
     }
 
     /// How far each column carries a dark mark on below a shadow that reaches
@@ -140,9 +147,9 @@ impl Drawn<'_> {
 
     /// The run of tones from the jaw to where light has returned, read in the
     /// `traced` columns. It only gets lighter.
-    fn tone(&self, reach: &[f64], traced: &[bool]) -> Option<Vec<Light>> {
+    fn tone(&self, reach: &[f64], traced: &[f64]) -> Option<Vec<Light>> {
         let mut bins = vec![Vec::new(); CLEAR];
-        for x in (0..self.width()).filter(|&x| traced[x]) {
+        for x in (0..self.width()).filter(|&x| traced[x] > 0.5) {
             for depth in 0..self.deepest() {
                 let bin = (depth as f64 / reach[self.left + x] * STEPS as f64) as usize;
                 if let (Some(light), true) = (self.at(x, depth), bin < CLEAR) {
@@ -186,6 +193,8 @@ impl Drawn<'_> {
 pub(super) struct HeadCast {
     jaw: Vec<f64>,
     reach: Vec<f64>,
+    /// How far the drawing shows that it ends there, across the neck.
+    traced: Vec<f64>,
     tone: Vec<Light>,
     /// How far each column carries a dark mark on below the shadow.
     marked: Vec<f64>,
@@ -216,6 +225,7 @@ impl HeadCast {
             jaw: gaussian_1d(&outline, sigma, Edge::Nearest),
             marked: drawn.marked(&reach),
             tone: drawn.tone(&reach, &traced)?,
+            traced,
             reach,
         })
     }
@@ -258,7 +268,9 @@ impl HeadCast {
             return cast;
         }
         let slack = 1.0 + 0.12 * reach;
-        let inside = 1.0 - smoothstep((depth - reach - slack) / slack);
+        // Darkness that runs on past an edge nobody saw is the neck's own side.
+        let past = depth - reach + slack * (1.0 - 2.0 * self.traced[x]);
+        let inside = 1.0 - smoothstep(past / slack);
         let excess = mean(drawn) / mean(cast).max(1e-6);
         let share = if excess < 1.0 {
             // Ink close under the jaw is its own outline.
