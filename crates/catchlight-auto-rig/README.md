@@ -91,6 +91,10 @@ slide as the head nods or turns and shine on the near side. A layer of your
 own tagged `hair-shadow`, or `hair-gloss` and the like, moves the same way and
 stands in for what the rig would find.
 
+A head drawn turned can hide one ear behind its cheek. The rig paints it like
+the other one, mirrored, and it comes out as the head turns to the viewer. An
+`ears-l` or `ears-r` layer that shows most of that ear is used as it is.
+
 To hold hair to the head, set `hair_sway` on a hair layer in `layers.json` to
 the key of a grayscale RGBA PNG, or call `Character::with_hair_sway`. The map
 covers the layer's `place` and may have any resolution. Black is held to the

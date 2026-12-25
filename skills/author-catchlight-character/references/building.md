@@ -83,7 +83,8 @@ Leave the chin's shadow painted on `neck`: the rig lifts it onto a
 `neck-shadow` part that follows the jaw. Paint the face, ears and clothes
 without the shadow of the hair: the rig finds it in the drawing and gives it
 `hair-shadow` parts that swing with the strands. Leave the gloss on the front
-hair: the rig lifts it off and lets it slide as the head moves. The
+hair: the rig lifts it off and lets it slide as the head moves. Leave out an
+ear that a turned head hides: the rig paints it like the other one. The
 [auto-rig README](../../../crates/catchlight-auto-rig/README.md) has the
 full format. A See-through export paints each arm whole, sleeve to
 fingertips, on its `handwear` layer; the rig cuts it into upper arm,
