@@ -140,7 +140,8 @@ impl Character {
     }
 
     /// The same, to correct what was measured. The rig keeps every field that
-    /// is changed here.
+    /// is changed here. Only the box of an ear that it paints itself is measured
+    /// from that ear.
     pub const fn anchors_mut(&mut self) -> &mut Anchors {
         &mut self.anchors
     }

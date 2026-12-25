@@ -104,7 +104,10 @@ fn made(
         given: given.map(|at| &stack.layers[at]),
         above: above.filter(|l| l.plain() && l.tag != far_tag).collect(),
     };
-    let set = far.set()?;
+    let set = match a.hidden_ear {
+        Some(set) => set,
+        None => far.set()?,
+    };
     Some((at, far.painted(&far_tag, set), set))
 }
 
@@ -633,6 +636,25 @@ mod tests {
         let mut stack = given.clone();
         paint(&mut stack, &mut anchors, &drawing(&given));
         assert!(stack.layers == given.layers && anchors.hidden_ear.is_none());
+    }
+
+    #[test]
+    fn a_hidden_ear_lies_where_a_caller_says() {
+        let painted = |set| {
+            let (mut stack, mut anchors) = head(25.0);
+            anchors.hidden_ear = set;
+            let picture = drawing(&stack);
+            paint(&mut stack, &mut anchors, &picture);
+            anchors
+        };
+        let set = HiddenEar {
+            tuck: 0.4,
+            down: 0.2,
+        };
+        let [found, given] = [None, Some(set)].map(painted);
+        assert_eq!(given.hidden_ear, Some(set));
+        let down = [&found, &given].map(|a| a.ears["l"].cy());
+        assert!(down[1] > down[0] + 3.0, "{down:?}");
     }
 
     #[test]
