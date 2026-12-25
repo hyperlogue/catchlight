@@ -287,23 +287,34 @@ fn pin(layers: &mut [Layer], joints: BTreeMap<String, DVec2>) -> Result<()> {
     Ok(())
 }
 
-/// The neck before [`split_cast`] took the shadow off it.
+/// The neck before [`split_cast`] took the shadow off it, and after.
 #[derive(Debug, Clone)]
 pub struct DrawnNeck {
     image: Rgba8,
+    lit: Rgba8,
     /// What the artwork gave as its original.
     original: Option<Rgba8>,
 }
 
 impl DrawnNeck {
+    /// What was painted on the neck since then stays.
     pub fn put_back(self, stack: &mut Stack, clothing: &mut Clothing) {
         let mut layers = std::mem::take(&mut stack.layers);
         layers.retain(|layer| layer.name != CAST);
-        if let Some(original) = self.original {
-            clothing.insert("neck".to_owned(), (original, self.image.clone()));
-        }
-        if let Some(neck) = layers.iter_mut().find(|layer| layer.name == "neck") {
-            neck.repaint(self.image);
+        let neck = layers.iter_mut().find(|layer| layer.name == "neck");
+        if let Some(neck) = neck.filter(|neck| neck.image.shape() == self.lit.shape()) {
+            let image = neck.image.like(|at| {
+                let now = neck.image[at];
+                if now == self.lit[at] {
+                    self.image[at]
+                } else {
+                    now
+                }
+            });
+            if let Some(original) = self.original {
+                clothing.insert("neck".to_owned(), (original, image.clone()));
+            }
+            neck.repaint(image);
         }
         *stack = Stack::new(stack.world, layers);
     }
@@ -350,6 +361,7 @@ fn split_cast(
     let (neck, shadow) = (near.get("neck")?, near.get("face-shadow")?);
     let drawn = DrawnNeck {
         image: layers[at].image.clone(),
+        lit: neck.image.clone(),
         original: originals.get("neck").map(|layer| layer.image.clone()),
     };
     if let Some(original) = originals.get_mut("neck") {
@@ -832,6 +844,36 @@ mod tests {
         let kept = character.clone().without(Step::NeckShadow).stack;
         assert!(kept.piece(CAST).is_none());
         assert_eq!(kept.piece("neck").unwrap().image, drawn);
+        let neck = |edit: fn(&mut Layer)| {
+            let mut own = character.clone();
+            let edit = |layers: &mut Vec<Layer>| {
+                edit(layers.iter_mut().find(|l| l.name == "neck").unwrap());
+            };
+            own.edit_layers(edit).unwrap();
+            let edited = own.layers().iter().find(|l| l.name == "neck");
+            let edited = edited.unwrap().image.clone();
+            let kept = own.without(Step::NeckShadow).stack;
+            (edited, kept.piece("neck").unwrap().image.clone())
+        };
+        let (_, kept) = neck(|neck| {
+            neck.repaint(Rgba8::from_fn(90, 50, |y, x| {
+                if y > 80 {
+                    [9, 9, 9, 255]
+                } else {
+                    neck.image[(y, x)]
+                }
+            }));
+        });
+        assert!(kept.cells().all(|(y, x, pixel)| {
+            *pixel
+                == if y > 80 {
+                    [9, 9, 9, 255]
+                } else {
+                    drawn[(y, x)]
+                }
+        }));
+        let (edited, kept) = neck(|neck| neck.repaint(Rgba8::new(30, 20, [9, 9, 9, 255])));
+        assert_eq!(edited, kept);
         let project = character.build_project("test", &ExpressionArt::default());
         let project = project.unwrap();
         let model = &project.models.values().next().unwrap().model;
