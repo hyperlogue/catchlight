@@ -27,7 +27,7 @@ use super::layers::{HairPiece, Layer, Stack};
 use super::mouth::Mouth;
 use super::parts::{Detail, PartMesh, mesh, painted_grid};
 pub use super::pitch::CONTROL as BODY_PITCH;
-use super::posture::Posture;
+use super::posture::{self, Posture};
 use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Node, Param, Part};
 use super::tuck::Tuck;
@@ -102,7 +102,7 @@ pub struct Given<'a> {
     pub picture: Option<&'a Rgb8>,
     pub guides: Option<&'a ExpressionGuides>,
     pub tuning: &'a [Override],
-    pub body_parts: Option<&'a Rgba8>,
+    pub body_parts: Option<&'a Layer>,
     pub left_out: LeftOut,
 }
 
@@ -270,7 +270,7 @@ impl Rig {
             .body_parts
             .zip(stack.piece("torso"))
             .filter(|_| limbs::arm_pieces().all(|(_, name)| stack.piece(&name).is_none()))
-            .map(|(map, torso)| Posture::read(torso, map, &anchors));
+            .map(|(map, torso)| Posture::read(torso, &posture::over(torso, map), &anchors));
         let spine = posture.as_ref().map(|posture| posture.spine);
         let body = Body::posed_as(&anchors, &stack, &tuning, spine);
         let shoulder = |side: &str| body.arms.get(side).map(|arm| arm.root);

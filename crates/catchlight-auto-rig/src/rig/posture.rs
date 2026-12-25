@@ -12,6 +12,8 @@ mod limb;
 pub(super) mod map;
 mod outline;
 
+use std::borrow::Cow;
+
 use glam::{DVec2, dvec2};
 
 pub use self::limb::{Hold, Limb, drape};
@@ -131,6 +133,16 @@ pub fn check(body: &Layer, map: &Rgba8) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// What `map` shows over `body`, transparent where it does not reach.
+pub fn over<'a>(body: &Layer, map: &'a Layer) -> Cow<'a, Rgba8> {
+    if body.place == map.place {
+        return Cow::Borrowed(&map.image);
+    }
+    let (h, w) = body.image.shape();
+    let shown = |y, x| map.pixel(body.centre(y, x)).unwrap_or_default();
+    Cow::Owned(Grid::par_from_fn(h, w, shown))
 }
 
 /// One side's arm in the map.

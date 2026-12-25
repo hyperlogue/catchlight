@@ -41,7 +41,8 @@ pub struct Character {
     tuning: Vec<Override>,
     hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
     pub(crate) hair_sway: std::collections::BTreeMap<String, hair_sway::Map>,
-    body_parts: Option<Rgba8>,
+    /// The map laid over the torso, where that was.
+    body_parts: Option<Layer>,
     pub(crate) hair_strands: Option<Rgba8>,
     pub(crate) cloth_sway: cloth::Maps,
     pub(crate) pictures: ExpressionPictures,
@@ -220,7 +221,7 @@ impl Character {
         if let Some(map) = &map {
             crate::rig::posture::check(layer, map)?;
         }
-        self.body_parts = map;
+        self.body_parts = map.map(|map| Layer::new("body parts", layer.place, map));
         Ok(self)
     }
 
@@ -807,6 +808,46 @@ mod tests {
         let cleared = mapped.with_body_parts(&blank).unwrap();
         let whole = cleared.build(&art).unwrap();
         assert!(Points::on(&whole, "arm-l", &points).is_err());
+    }
+
+    #[test]
+    fn a_body_parts_map_stays_in_its_place_as_the_torso_is_cropped() {
+        use crate::rig::posture::tests as posture;
+
+        let mut shapes = vec![posture::trunk(300.0), posture::lap()];
+        shapes.extend(posture::arms(posture::ARM));
+        let (torso, map) = posture::draw(&shapes);
+        let stack = posture::figure(&torso);
+        let reference = expressions::tests::layers(&stack).drawing();
+        let base = Character::from_stack(stack, reference).unwrap();
+        // Less below, and more room beside it.
+        let cropped = |image: &Rgba8| {
+            Rgba8::from_fn(image.h() - 60, image.w() + 20, |y, x| {
+                x.checked_sub(20).map_or([0; 4], |x| image[(y, x)])
+            })
+        };
+        let crop = |layers: &mut Vec<Layer>| {
+            let torso = layers.iter_mut().find(|layer| layer.name == "torso");
+            let torso = torso.unwrap();
+            let [x, y, w, h] = torso.place;
+            torso.place = [x - 10.0, y, w + 10.0, h - 30.0];
+            torso.repaint(cropped(&torso.image));
+        };
+        let laid = |character: Character, map: &Rgba8| {
+            let png = pil::encode_png(map).unwrap();
+            character.with_body_parts(&png).unwrap()
+        };
+        let pieces = |character: Character| {
+            let guides = character.guides(&ExpressionArt::default()).unwrap();
+            character.rig(&guides).unwrap().pieces().to_vec()
+        };
+        let mut before = base.clone();
+        before.edit_layers(crop).unwrap();
+        let mut after = laid(base, &map);
+        after.edit_layers(crop).unwrap();
+        let before = pieces(laid(before, &cropped(&map)));
+        assert!(before.iter().any(|piece| piece.name == "arm-l"));
+        assert!(pieces(after) == before);
     }
 
     #[test]
