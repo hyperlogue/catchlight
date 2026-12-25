@@ -9,7 +9,7 @@ use glam::{DVec2, dvec2};
 
 use super::arm_front;
 use super::frame::Anchors;
-use super::hair::{Feel, Line, Swing, strand_mesh};
+use super::hair::{Feel, Swing, strand_mesh};
 use super::layers::{Layer, Rect, Stack};
 use super::parts::PartMesh;
 use super::posture::{cut, map};
@@ -228,19 +228,11 @@ impl Found {
     fn swing(&self, number: usize, scale: f64, a: &Anchors) -> Swing {
         let sheet = self.area / (self.length * scale).powi(2) > SHEET;
         let tips = [self.guide[0], self.guide[self.guide.len() - 1]];
-        let line = if sheet { &tips[..] } else { &self.guide };
+        let guide = if sheet { &tips[..] } else { &self.guide };
         Swing {
-            key: format!("cloth_{number}"),
-            number,
-            line: Arc::new(Line::new(line)),
-            face: a.face.w(),
-            outward: DVec2::X * (a.roll.to_aligned(tips[1]).x - a.axis),
             rests: RESTS,
-            tucked: false,
-            trunk: None,
-            caught: None,
-            feel: Feel::CLOTH,
             sheet,
+            ..Swing::new(format!("cloth_{number}"), number, guide, a, Feel::CLOTH)
         }
     }
 }

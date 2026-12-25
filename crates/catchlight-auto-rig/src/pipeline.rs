@@ -355,7 +355,7 @@ impl Character {
         };
         if !left_out.has(Step::Tuning) {
             let mut timing = crate::Timings::start();
-            finish::tuning(&mut held, &rig)?;
+            finish::tuning(&mut held, rig.clothing())?;
             timing.stage("project tuning");
         }
         Ok(held)

@@ -74,7 +74,8 @@ impl Rig {
     /// What the head tilts about, and the row from which the neck bends. It
     /// does so along its whole length, up to where it goes under the jaw, and
     /// the lines on from both ends of the curve meet half way.
-    pub(super) fn neck_bend(&self) -> (DVec2, f64) {
+    #[must_use]
+    pub fn neck_bend(&self) -> (DVec2, f64) {
         let (chin, height) = (self.chin(), self.anchors.face.h());
         if self.stack.get("neck").is_none() {
             return (chin, chin.y);

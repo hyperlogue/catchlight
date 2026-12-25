@@ -16,14 +16,36 @@ pub const COVER: f64 = 0.02;
 const MARGIN: usize = 3;
 const HAIR_FILL: usize = 48;
 
+/// The mesh that a piece is drawn on.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PartMesh {
+    /// In pixels of the drawing.
     pub verts: Vec<DVec2>,
+    /// Where each vertex lies on the picture, from 0 to 1.
     pub uvs: Vec<DVec2>,
+    /// The vertices of each triangle, by their numbers.
     pub tris: Vec<Triangle>,
 }
 
 impl PartMesh {
+    /// A mesh of your own, on which each vertex shows the place of `layer` it
+    /// lies on.
+    #[must_use]
+    pub fn new(layer: &Layer, verts: Vec<DVec2>, tris: Vec<Triangle>) -> Self {
+        Self {
+            uvs: verts.iter().map(|&p| layer.uv(p)).collect(),
+            verts,
+            tris,
+        }
+    }
+
+    /// An even grid over `layer` with `cells` along its longer side, without
+    /// those that show no paint.
+    #[must_use]
+    pub fn grid(layer: &Layer, cells: usize) -> Self {
+        painted_grid(layer, cells)
+    }
+
     fn used(verts: &[DVec2], uvs: &[DVec2], tris: Vec<Triangle>) -> Self {
         Self::indexed(verts, uvs, tris).0
     }
@@ -732,11 +754,8 @@ pub fn row_mesh(layer: &Layer, roll: &Roll, xs: &[f64], ys: &[Vec<f64>]) -> Part
         .flat_map(|row| xs.iter().zip(row))
         .map(|(&x, &y)| roll.to_canvas(dvec2(x, y)))
         .collect();
-    PartMesh {
-        uvs: verts.iter().map(|&p| layer.uv(p)).collect(),
-        verts,
-        tris: row_triangles(xs.len(), ys.len(), &(0..xs.len()).collect::<Vec<_>>()),
-    }
+    let columns: Vec<_> = (0..xs.len()).collect();
+    PartMesh::new(layer, verts, row_triangles(xs.len(), ys.len(), &columns))
 }
 
 pub(super) fn row_triangles(stride: usize, rows: usize, columns: &[usize]) -> Vec<Triangle> {

@@ -18,6 +18,7 @@ use crate::error::{Result, RigError};
 use crate::ops::mesh::Triangle;
 use crate::ops::par;
 
+/// A control of the model: its id, its range and where it rests.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub id: Cow<'static, str>,
@@ -27,6 +28,7 @@ pub struct Param {
 }
 
 impl Param {
+    /// Nothing may move at `default`, which is how the character was drawn.
     #[must_use]
     pub const fn new(id: &'static str, min: f64, max: f64, default: f64) -> Self {
         Self {
@@ -51,6 +53,8 @@ impl Param {
     }
 }
 
+/// A param and the values of it that a motion is worked out for, from the
+/// least to the greatest. The model goes straight from one to the next.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Axis {
     pub param: Param,
@@ -58,6 +62,7 @@ pub struct Axis {
 }
 
 impl Axis {
+    /// `keys` rise, and the default of `param` is one of them.
     #[must_use]
     pub fn new(param: &Param, keys: impl Into<Vec<f64>>) -> Self {
         Self {
@@ -66,8 +71,7 @@ impl Axis {
         }
     }
 
-    #[must_use]
-    pub fn positions(&self) -> Vec<f64> {
+    fn positions(&self) -> Vec<f64> {
         self.keys.iter().map(|&k| self.param.position(k)).collect()
     }
 }
@@ -75,9 +79,13 @@ impl Axis {
 pub type Value<'a> = Arc<dyn Fn(&[f64]) -> f64 + Send + Sync + 'a>;
 pub type Field<'a> = Arc<dyn Fn(&[DVec2], &[f64]) -> Vec<DVec2> + Send + Sync + 'a>;
 
+/// How one param or two together move points. Points are in pixels of the
+/// drawing, with y down.
 #[derive(Clone)]
 pub struct Deform<'a> {
     pub axes: Vec<Axis>,
+    /// Takes points at rest and the value of each axis, and gives where each
+    /// point goes.
     pub field: Field<'a>,
 }
 
@@ -89,6 +97,7 @@ impl fmt::Debug for Deform<'_> {
 }
 
 impl<'a> Deform<'a> {
+    /// `field` moves all points of a mesh at once.
     pub fn new(
         axes: impl Into<Vec<Axis>>,
         field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + Send + Sync + 'a,
@@ -99,6 +108,7 @@ impl<'a> Deform<'a> {
         }
     }
 
+    /// `field` moves each point by itself.
     pub fn each(
         axes: impl Into<Vec<Axis>>,
         field: impl Fn(DVec2, &[f64]) -> DVec2 + Send + Sync + 'a,
@@ -108,6 +118,8 @@ impl<'a> Deform<'a> {
         })
     }
 
+    /// `field` moves points in the frame in which the head is upright, as the
+    /// [`Anchors`](crate::Anchors) measure it.
     pub fn aligned(
         roll: Roll,
         axes: impl Into<Vec<Axis>>,
@@ -135,8 +147,7 @@ impl<'a> Deform<'a> {
         out
     }
 
-    #[must_use]
-    pub fn sample(&self, points: &[DVec2]) -> (Vec<Axis>, ClmCells<Vec<f32>>) {
+    fn sample(&self, points: &[DVec2]) -> (Vec<Axis>, ClmCells<Vec<f32>>) {
         self.sample_offsets(self.offsets(points))
     }
 
@@ -168,9 +179,11 @@ impl<'a> Deform<'a> {
     }
 }
 
+/// How much of its opacity one param or two together leave a part.
 #[derive(Clone)]
 pub struct Fade<'a> {
     pub axes: Vec<Axis>,
+    /// Takes the value of each axis and gives the share, from 0 to 1.
     pub value: Value<'a>,
 }
 
@@ -182,6 +195,7 @@ impl fmt::Debug for Fade<'_> {
 }
 
 impl<'a> Fade<'a> {
+    /// `value` gives the share that shows at the value of each axis.
     pub fn new(
         axes: impl Into<Vec<Axis>>,
         value: impl Fn(&[f64]) -> f64 + Send + Sync + 'a,
@@ -193,16 +207,21 @@ impl<'a> Fade<'a> {
     }
 }
 
+/// A piece on its mesh, with what moves and fades it.
 #[derive(Debug, Clone)]
 pub struct Part<'a> {
+    /// One of [`Rig::pieces`](crate::Rig::pieces).
     pub layer: &'a Layer,
     pub mesh: PartMesh,
+    /// Each moves the mesh from where it is at rest. What they do adds up.
     pub deforms: Vec<Deform<'a>>,
     pub fades: Vec<Fade<'a>>,
+    /// Its place in the paint order, if not that of its piece.
     pub draw_rank: Option<f64>,
 }
 
 impl<'a> Part<'a> {
+    /// `layer` on `mesh`, with nothing that moves it yet.
     #[must_use]
     pub const fn new(layer: &'a Layer, mesh: PartMesh) -> Self {
         Self {
@@ -214,6 +233,7 @@ impl<'a> Part<'a> {
         }
     }
 
+    /// The box around its mesh, in the frame that `roll` turns upright.
     #[must_use]
     pub fn bounds(&self, roll: &Roll) -> Rect {
         let verts = self.mesh.verts.iter();
@@ -221,24 +241,32 @@ impl<'a> Part<'a> {
     }
 }
 
+/// A grid that carries groups and parts. They move within it, and it moves
+/// with them within the group that holds it.
 #[derive(Debug, Clone)]
 pub struct Group<'a> {
     pub name: String,
+    /// What moves the grid. It must rest where the params do.
     pub deforms: Vec<Deform<'a>>,
+    /// Columns and rows of the grid, or [`Self::TRIANGLE`].
     pub cells: (usize, usize),
     /// Vertices and triangles to use instead of cells. They reach past
     /// everything the group holds.
     pub mesh: Option<(Vec<DVec2>, Vec<Triangle>)>,
     pub children: Vec<Node<'a>>,
+    /// Points that vertices of the grid have to lie on.
     pub guide_points: Option<Vec<DVec2>>,
+    /// Heights in the drawing at which the grid has to have a row.
     pub guide_rows: Vec<f64>,
 }
 
 impl<'a> Group<'a> {
-    // A single triangle has one affine map, even when the parent bends.
-    // A rectangular cell has two and can kink at the diagonal.
+    /// One triangle around all of it, for what moves without a bend. It has one
+    /// affine map, even when the parent bends. A rectangular cell has two and
+    /// can kink at the diagonal.
     pub const TRIANGLE: (usize, usize) = (0, 0);
 
+    /// A grid of `cells` around `children` that `deforms` move.
     #[must_use]
     pub fn new(
         name: impl Into<String>,
@@ -258,10 +286,21 @@ impl<'a> Group<'a> {
     }
 }
 
+/// What a group holds.
 #[derive(Debug, Clone)]
 pub enum Node<'a> {
     Group(Group<'a>),
     Part(Part<'a>),
+}
+
+impl Node<'_> {
+    /// Whether there is a part in it. A group without one is left out.
+    fn shows(&self) -> bool {
+        match self {
+            Self::Group(group) => group.children.iter().any(Self::shows),
+            Self::Part(_) => true,
+        }
+    }
 }
 
 impl<'a> From<Group<'a>> for Node<'a> {
@@ -346,7 +385,7 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
     });
     let mut groups = Vec::new();
     let mut bounds = Vec::with_capacity(group.children.len());
-    for child in &group.children {
+    for child in group.children.iter().filter(|child| child.shows()) {
         bounds.push(Some(match child {
             Node::Group(child) => {
                 let placed = layout(child, samples.as_deref_mut())?;
@@ -538,7 +577,7 @@ impl Model {
             self.add_deforms(node, prepared);
         }
         let mut groups = placed.groups.iter();
-        for child in &group.children {
+        for child in group.children.iter().filter(|child| child.shows()) {
             match child {
                 Node::Group(child) => {
                     if let Some(placed) = groups.next() {
@@ -774,8 +813,11 @@ mod tests {
         assert!(placed.reach.x0 < held.x0);
 
         outer.guide_points = Some(vec![dvec2(12.0, 12.0)]);
+        outer
+            .children
+            .push(Group::new("Empty", [], (1, 1), vec![]).into());
         assert_eq!(layout(&outer, None).unwrap().verts.len(), 5);
-        outer.children.clear();
+        outer.children.remove(0);
         assert!(layout(&outer, None).is_err());
     }
 

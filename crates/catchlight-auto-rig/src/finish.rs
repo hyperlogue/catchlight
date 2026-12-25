@@ -7,7 +7,7 @@ use catchlight_core::Model;
 use catchlight_project::ProjectModel;
 
 use crate::rig::{speech, thin as meshes};
-use crate::{Result, Rig, standard, tuning as choices};
+use crate::{Clothing, Result, Rig, standard, tuning as choices};
 
 /// Writes the shapes a mouth speaks with, if the rig has art for them.
 pub fn visemes(model: &mut Model, rig: &Rig) -> Result<()> {
@@ -39,7 +39,8 @@ pub fn thin(model: &mut Model) -> Result<()> {
 }
 
 /// Adds what a person can choose in a Project: how the hair swings, how far
-/// the mouth leads in a turn, and whether clothes keep their drawn shading.
-pub fn tuning(held: &mut ProjectModel, rig: &Rig) -> Result<()> {
-    choices::add(held, &rig.clothing)
+/// the mouth leads in a turn, and whether `clothing` keeps its drawn shading.
+/// A rig hands on what it was given in [`Rig::clothing`].
+pub fn tuning(held: &mut ProjectModel, clothing: &Clothing) -> Result<()> {
+    choices::add(held, clothing)
 }

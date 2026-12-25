@@ -16,6 +16,7 @@ use crate::layers::Blend;
 use crate::ops::math::smoothstep;
 use crate::ops::pil;
 
+/// Bends the body, forward as it grows.
 pub const CONTROL: Param = Param::new("body_pitch", -2.5, 3.6, 0.0);
 
 const SHADE_COLOR: [u8; 3] = [46, 36, 57];

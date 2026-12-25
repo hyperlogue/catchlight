@@ -9,7 +9,7 @@ use glam::{DVec2, dvec2};
 use super::{BODY_ROLL, Builder, HEAD_ROLL, HEAD_YAW, ROLL_KEYS, Rig};
 use crate::ops::par;
 use crate::rig::body::{Lean, Role};
-use crate::rig::hair::Strand;
+use crate::rig::hair::{Strand, Swing};
 use crate::rig::hair_ride::{self, Ride, Slide};
 use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::painted_grid;
@@ -50,6 +50,49 @@ impl Rig {
         let mut strands = self.strands.iter();
         strands.find(|strand| strand.parts.contains(&layer.name))
     }
+
+    /// Where a tilt of the head by `share` of the largest takes `p`. What hangs
+    /// below the chin tilts less, the lower it is.
+    #[must_use]
+    pub fn tilted(&self, p: DVec2, share: f64) -> DVec2 {
+        let (pivot, reach) = self.tilt();
+        let degrees = share * self.tuning.roll_degrees;
+        let hold = self.tuning.hair_roll_hold / 100.0;
+        fields::head_roll(p, pivot, self.chin().y, reach, degrees, hold)
+    }
+
+    pub(super) fn tilt(&self) -> (DVec2, f64) {
+        *self.known.tilt.get_or_init(|| {
+            let rests = hair_backing::rests_on_body(&self.stack, &self.anchors);
+            let share = if rests { 0.6 } else { 1.3 };
+            (self.neck_bend().0, share * self.anchors.face.h())
+        })
+    }
+
+    /// How the head tilts by itself, and `role` with the body.
+    pub(super) fn tilts<'a>(&'a self, role: Role<'a>) -> Tilts<'a> {
+        let lean = Lean {
+            roll: self.tuning.body_roll_degrees,
+            ..Lean::default()
+        };
+        [
+            hair::Tilt {
+                param: HEAD_ROLL,
+                pose: Arc::new(move |p| self.tilted(p, 1.0)),
+            },
+            hair::Tilt {
+                param: BODY_ROLL,
+                pose: Arc::new(move |p| self.body.posed(&[p], lean, role)[0]),
+            },
+        ]
+    }
+
+    /// What `swing` does to a part that hangs from the head. Its springs come
+    /// in with a [`Spring`](crate::motion::Spring).
+    #[must_use]
+    pub fn swings(&self, swing: &Swing) -> Vec<Deform<'_>> {
+        swing.deforms(&self.tilts(Role::Head), None)
+    }
 }
 
 impl<'a> Builder<'a> {
@@ -63,7 +106,7 @@ impl<'a> Builder<'a> {
         let (behind, front): (Vec<_>, Vec<_>) = layers
             .into_iter()
             .partition(|layer| self.rig.hangs_behind(layer));
-        let front = self.hair_parts(&front, &self.tilts(Role::Head));
+        let front = self.hair_parts(&front, &self.rig.tilts(Role::Head));
         (self.hair_behind(&behind), front)
     }
 
@@ -88,12 +131,12 @@ impl<'a> Builder<'a> {
             return None;
         }
         let tuck = hair_backing::Tuck::of(layers, self.stack, self.a);
-        let roll = self.head_roll();
+        let rig = self.rig;
         let held = Arc::new(move |p, share| {
             let held = tuck.as_ref().map_or(0.0, |tuck| tuck.share(p));
-            roll(p, share).lerp(p, held)
+            rig.tilted(p, share).lerp(p, held)
         });
-        let [mut tilt, lean] = self.tilts(Role::Head);
+        let [mut tilt, lean] = rig.tilts(Role::Head);
         let full = Arc::clone(&held);
         tilt.pose = Arc::new(move |p| full(p, 1.0));
         let parts = self.hair_parts(layers, &[tilt, lean]);
@@ -148,7 +191,7 @@ impl<'a> Builder<'a> {
         let sheets = self.stack.layers.iter();
         let sheets: Vec<_> = sheets.filter(|layer| self.rig.rides(layer)).collect();
         self.claimed.extend(sheets.iter().map(|layer| &*layer.name));
-        let tilts = self.tilts(Role::Head);
+        let tilts = self.rig.tilts(Role::Head);
         par::map(&sheets, |&sheet| self.riding(sheet, &tilts))
     }
 
@@ -264,46 +307,6 @@ impl<'a> Builder<'a> {
             all += f64::from(alpha);
         }
         (sum / all.max(1e-6) / (0.2 * self.a.face.w())).clamp(-1.0, 1.0)
-    }
-
-    /// How the head tilts by itself, and `role` with the body.
-    pub(super) fn tilts(&self, role: Role<'a>) -> Tilts<'a> {
-        let (rig, tuning) = (self.rig, self.tuning);
-        let head = self.head_roll();
-        let lean = Lean {
-            roll: tuning.body_roll_degrees,
-            ..Lean::default()
-        };
-        [
-            hair::Tilt {
-                param: HEAD_ROLL,
-                pose: Arc::new(move |p| head(p, 1.0)),
-            },
-            hair::Tilt {
-                param: BODY_ROLL,
-                pose: Arc::new(move |p| rig.body.posed(&[p], lean, role)[0]),
-            },
-        ]
-    }
-
-    /// How far below the chin the hair stops tilting with the head.
-    pub(super) fn roll_reach(&self) -> f64 {
-        let rests = hair_backing::rests_on_body(self.stack, self.a);
-        let share = if rests { 0.6 } else { 1.3 };
-        share * self.a.face.h()
-    }
-
-    /// Where a tilt by `share` of the largest takes each place of the head
-    /// and the hair that hangs from it.
-    pub(super) fn head_roll(&self) -> impl Fn(DVec2, f64) -> DVec2 + Send + Sync + 'a + use<'a> {
-        let (tuning, chin) = (self.tuning, self.rig.chin());
-        let (pivot, _) = self.rig.neck_bend();
-        let reach = self.roll_reach();
-        let hold = tuning.hair_roll_hold / 100.0;
-        move |p, share| {
-            let degrees = share * tuning.roll_degrees;
-            fields::head_roll(p, pivot, chin.y, reach, degrees, hold)
-        }
     }
 }
 

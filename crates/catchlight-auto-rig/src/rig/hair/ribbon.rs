@@ -27,6 +27,11 @@ pub struct Line {
 
 impl Line {
     pub fn new(guide: &[DVec2]) -> Self {
+        let guide = if guide.is_empty() {
+            &[DVec2::ZERO]
+        } else {
+            guide
+        };
         let along = line_lengths(guide);
         let length = along.last().copied().unwrap_or(0.0);
         let axis = |k: usize| guide.iter().map(|p| p[k]).collect::<Vec<_>>();
@@ -183,11 +188,8 @@ pub fn mesh(layer: &Layer, line: &Line, face: f64) -> PartMesh {
         })
         .collect();
     let columns: Vec<_> = (0..columns).collect();
-    PartMesh {
-        uvs: verts.iter().map(|&p| layer.uv(p)).collect(),
-        tris: row_triangles(columns.len(), rows + 1, &columns),
-        verts,
-    }
+    let tris = row_triangles(columns.len(), rows + 1, &columns);
+    PartMesh::new(layer, verts, tris)
 }
 
 #[cfg(test)]

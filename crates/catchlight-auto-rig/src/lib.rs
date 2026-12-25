@@ -19,6 +19,7 @@ mod lashsplit;
 mod layer_stack;
 pub mod layers;
 mod lidcrease;
+pub mod motion;
 mod mouthsheet;
 mod notes;
 mod ops;

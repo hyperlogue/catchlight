@@ -3,10 +3,14 @@
 
 #![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 
+use std::sync::Arc;
+
 use catchlight_auto_rig::grid::{Rgb8, Rgba8};
+use catchlight_auto_rig::motion::{Axis, Deform, Feel, HEAD_ROLL, Spring, Swing};
 use catchlight_auto_rig::{Character, ExpressionArt, Layer, Rig, Stack, cut, finish, images};
-use catchlight_core::{Model, ModelNode, ModelNodeKind, NodeId};
-use glam::dvec2;
+use catchlight_core::geometry::EvaluatedGeometry;
+use catchlight_core::{Model, ModelNode, ModelNodeKind, NodeId, ParamId, Puppet};
+use glam::{DVec2, dvec2};
 
 const HAIR: [u8; 3] = [120, 80, 60];
 
@@ -87,9 +91,41 @@ fn place(layers: &[Layer], name: &str) -> usize {
     layers.iter().position(|layer| layer.name == name).unwrap()
 }
 
+fn id(name: &str) -> NodeId {
+    NodeId::new(name.replace(' ', "-")).unwrap()
+}
+
 fn node<'a>(model: &'a Model, name: &str) -> &'a ModelNode {
-    let id = NodeId::new(name.replace(' ', "-")).unwrap();
-    model.node(&id).unwrap()
+    model.node(&id(name)).unwrap()
+}
+
+/// How far `param` at `value` moves each vertex of a part, with y down.
+fn moved(model: &Model, part: &str, param: &str, value: f32) -> Vec<DVec2> {
+    let place = |value| {
+        let mut puppet = Puppet::new(model);
+        puppet.set_motion_responses_enabled(false);
+        puppet.set_param_value(&ParamId::new(param).unwrap(), value);
+        puppet.tick(model, 0.0);
+        let posed = EvaluatedGeometry::new(model, &puppet).unwrap();
+        let mesh = posed.mesh(&id(part)).unwrap();
+        let places = mesh.vertices().map(|vertex| vertex.world.as_dvec3());
+        places.collect::<Vec<_>>()
+    };
+    let (rest, posed) = (place(0.0), place(value));
+    let moved = posed.iter().zip(&rest).map(|(to, from)| *to - *from);
+    moved.map(|by| dvec2(by.x, -by.y)).collect()
+}
+
+/// What the springs make of `param` shortly after the head tilts.
+fn swung(model: &Model, param: &str) -> f32 {
+    let mut puppet = Puppet::new(model);
+    puppet.tick(model, 1.0 / 60.0);
+    puppet.set_param_value(&ParamId::new("head_roll").unwrap(), 30.0);
+    for _ in 0..4 {
+        puppet.tick(model, 1.0 / 60.0);
+    }
+    let value = puppet.param_value(&ParamId::new(param).unwrap());
+    value.unwrap_or(0.0)
 }
 
 fn rigged(character: Character) -> Rig {
@@ -159,4 +195,63 @@ fn an_added_piece_is_drawn_at_its_place_in_the_order() {
     let texture = model.texture(part.albedo().unwrap()).unwrap();
     let paint = images::read(&texture.data, "scar").unwrap();
     assert_eq!(paint[(0, 0)][..3], RED);
+}
+
+#[test]
+fn the_neck_tilts_as_a_caller_says() {
+    let rig = rigged(character());
+    let mut motion = rig.motion().unwrap();
+    let keys = Axis::new(&HEAD_ROLL, [-30.0, 0.0, 30.0]);
+    let aside = Deform::each([keys], |p, v| p + dvec2(v[0] / 10.0, 0.0));
+    motion.part("neck").unwrap().deforms = vec![aside];
+    let model = motion.model().unwrap();
+    for by in moved(&model, "neck", "head_roll", 30.0) {
+        assert!(by.distance(dvec2(3.0, 0.0)) < 0.01, "{by}");
+    }
+}
+
+#[test]
+fn a_part_goes_with_the_group_a_caller_puts_it_in() {
+    let rig = rigged(character());
+    let far = |model: &Model| {
+        let moved = moved(model, "headwear", "head_roll", 30.0).into_iter();
+        moved.map(DVec2::length).fold(0.0, f64::max)
+    };
+    let mut motion = rig.motion().unwrap();
+    let hat = motion.take("headwear").unwrap();
+    let error = motion.model().unwrap_err().to_string();
+    assert!(error.contains("headwear"), "{error}");
+    let torso = motion.group("Torso Yaw Breath").unwrap();
+    torso.children.push(hat);
+    let (worn, dropped) = (rig.model().unwrap(), motion.model().unwrap());
+    assert!(far(&worn) > 5.0 && far(&dropped) < 0.01);
+}
+
+#[test]
+fn springs_are_taken_out_and_put_in() {
+    let rig = rigged(character());
+    let guide = [dvec2(150.0, 33.0), dvec2(150.0, 15.0)];
+    let hat = Swing::new("hat", 1, &guide, rig.anchors(), Feel::HAIR);
+    let mut motion = rig.motion().unwrap();
+    motion.springs.remove(0);
+    let bends = rig.swings(&hat);
+    motion.part("headwear").unwrap().deforms.extend(bends);
+    motion.springs.push(Spring {
+        parts: vec!["headwear".to_owned()],
+        swing: Arc::new(hat),
+    });
+    let model = motion.model().unwrap();
+    let swings = |model: &Model, name: &str| {
+        let spring = format!("motion/{name}_bend_1").replace(' ', "_");
+        model.node(&NodeId::new(spring).unwrap()).is_some()
+    };
+    let [first, second] = [0, 1].map(|at| rig.strands()[at].name());
+    assert!(swings(&rig.model().unwrap(), first));
+    assert!(!swings(&model, first) && swings(&model, second));
+    assert!(swings(&model, "hat"));
+    let bent = moved(&model, "headwear", "hat_bend_1", 0.2);
+    assert!(bent.iter().any(|by| by.length() > 1.0), "{bent:?}");
+
+    let bend = swung(&model, "hat_bend_1");
+    assert!(bend.abs() > 0.01, "{bend}");
 }

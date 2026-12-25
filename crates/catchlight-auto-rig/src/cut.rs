@@ -4,7 +4,7 @@
 //! it out and do yours in its place.
 
 use crate::Rig;
-use crate::rig::body::{Lean, Role};
+use crate::rig::body::Lean;
 use crate::rig::hair::{Cutting, Hair};
 use crate::rig::{arm_front, cloth as garments, hair_shadow as shades, posture};
 use crate::step::{LeftOut, Step};
@@ -30,49 +30,56 @@ pub(crate) fn all(rig: &mut Rig, left_out: LeftOut) {
 
 /// Splits each arm that the body covers in part, so that it can pass in front.
 pub fn arms(rig: &mut Rig) {
-    let body = &rig.body;
-    let seam = |side: &str| body.arms.get(side)?.seam.as_ref();
-    rig.arms = arm_front::split(&mut rig.stack, seam);
+    rig.arms = rig.recut(|stack, rig| {
+        let arms = &rig.body.arms;
+        arm_front::split(stack, |side| arms.get(side)?.seam.as_ref())
+    });
 }
 
 /// Cuts the hair into a part that rests on the skull and
 /// [strands](Rig::strands) that swing.
 pub fn hair(rig: &mut Rig) {
-    let hair = Hair::read(&rig.stack, &rig.anchors, rig.hair_strands.as_ref());
-    let Cutting { strands, touch } = hair.cut(&mut rig.stack, &rig.anchors);
+    let Cutting { strands, touch } = rig.recut(|stack, rig| {
+        let hair = Hair::read(stack, &rig.anchors, rig.hair_strands.as_ref());
+        hair.cut(stack, &rig.anchors)
+    });
     (rig.strands, rig.touch) = (strands, touch);
 }
 
 /// Cuts the arms, and what the hands hold, out of a body drawn in one piece.
 /// Without a map of its parts it does nothing.
 pub fn limbs(rig: &mut Rig) {
-    if let Some(posture) = &rig.posture {
-        posture.cut(&mut rig.stack);
-    }
+    rig.recut(|stack, rig| {
+        if let Some(posture) = &rig.posture {
+            posture.cut(stack);
+        }
+    });
 }
 
 /// Cuts the cloth that a map marks as loose out of its garment, to swing.
 pub fn cloth(rig: &mut Rig) {
-    let body = &rig.body;
-    let lean = Lean {
-        roll: rig.tuning.body_roll_degrees,
-        ..Lean::default()
-    };
-    let moves = |p| body.posed(&[p], lean, Role::Torso)[0].distance(p);
-    let torn = rig.posture.as_ref().map(|_| posture::CAPE_OVER);
-    let (maps, torn) = (&rig.cloth_sway, torn.as_slice());
-    rig.cloth = garments::cut(&mut rig.stack, maps, torn, &rig.anchors, moves);
+    rig.cloth = rig.recut(|stack, rig| {
+        let lean = Lean {
+            roll: rig.tuning.body_roll_degrees,
+            ..Lean::default()
+        };
+        let moves = |p| rig.on_body(&[p], lean)[0].distance(p);
+        let torn = rig.posture.as_ref().map(|_| posture::CAPE_OVER);
+        let (maps, torn) = (&rig.cloth_sway, torn.as_slice());
+        garments::cut(stack, maps, torn, &rig.anchors, moves)
+    });
 }
 
 /// Takes the ring of gloss off the front hair and lays it over the hair, to
 /// slide and shine.
 pub fn gloss(rig: &mut Rig) {
     if let Some(ring) = rig.ring.take() {
-        ring.lift(&mut rig.stack, &rig.anchors);
+        rig.recut(|stack, rig| ring.lift(stack, &rig.anchors));
     }
 }
 
 /// Lays the shade that hair casts over what it falls on, to go with the hair.
 pub fn hair_shadow(rig: &mut Rig) {
-    shades::lay(&mut rig.stack, std::mem::take(&mut rig.shades));
+    let found = std::mem::take(&mut rig.shades);
+    rig.recut(|stack, _| shades::lay(stack, found));
 }

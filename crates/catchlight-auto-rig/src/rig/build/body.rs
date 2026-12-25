@@ -5,25 +5,35 @@ use std::sync::Arc;
 
 use glam::DVec2;
 
-use super::{BODY_ROLL, Builder, UNIT};
+use super::{BODY_PITCH, BODY_ROLL, Builder, Rig, UNIT};
 use crate::error::Result;
 use crate::rig::body::{Lean, Role};
 use crate::rig::frame::{self, SIDES};
 use crate::rig::layers::HairPiece;
 use crate::rig::parts::{COVER, Detail, split_at_row};
-use crate::rig::pitch::CONTROL as BODY_PITCH;
 use crate::rig::posture::{self, Grip, Hold, Limb};
 use crate::rig::tree::{Axis, Deform, Group, Node, Param, Part, Weld};
 use crate::rig::{arm_front, hair, limbs, neck};
 
-const BODY_MOVE_X: Param = Param::new("body_move_x", -10.0, 10.0, 0.0);
-const BODY_YAW: Param = Param::new("body_yaw", -7.5, 7.5, 0.0);
-const BODY_MOVE_Y: Param = Param::new("body_move_y", 0.0, 1.0, 0.0);
+/// Shifts the body over its feet, to the viewer's right as it grows.
+pub const BODY_MOVE_X: Param = Param::new("body_move_x", -10.0, 10.0, 0.0);
+/// Turns it, to the viewer's right as it grows.
+pub const BODY_YAW: Param = Param::new("body_yaw", -7.5, 7.5, 0.0);
+/// Fills its chest with a breath.
+pub const BODY_MOVE_Y: Param = Param::new("body_move_y", 0.0, 1.0, 0.0);
 const MOVE_KEYS: [f64; 3] = [-10.0, 0.0, 10.0];
 
 fn halves(param: &Param) -> Axis {
     let Param { min, max, .. } = *param;
     Axis::new(param, [min, min / 2.0, 0.0, max / 2.0, max])
+}
+
+impl Rig {
+    /// Where `points` that lie on the torso go as the body leans.
+    #[must_use]
+    pub fn on_body(&self, points: &[DVec2], lean: Lean) -> Vec<DVec2> {
+        self.body.posed(points, lean, Role::Torso)
+    }
 }
 
 impl<'a> Builder<'a> {
@@ -142,7 +152,7 @@ impl<'a> Builder<'a> {
             }
         }
         let neck = rig.neck_motion();
-        let [_, lean] = self.tilts(Role::Torso);
+        let [_, lean] = rig.tilts(Role::Torso);
         for mut part in parts {
             let mut name = part.layer.name.as_str();
             if let Some((piece, source)) = rig.cloth.find(name) {

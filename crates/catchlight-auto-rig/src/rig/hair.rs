@@ -29,7 +29,7 @@ use glam::{DVec2, dvec2};
 pub use fill::FILL;
 pub use ribbon::Line;
 pub(super) use sheet::{FACE, Sheet, Strokes, body, opacity};
-pub use sway::{Feel, Followed, Share, Swing, Tilt};
+pub use sway::{Feel, Followed, Hold, Share, Swing, Tilt};
 pub use touch::Touch;
 
 use self::draft::{BOTTOM, Draft, REAR, TOP};
@@ -39,7 +39,6 @@ use self::shade::Shade;
 use self::sheet::{Cover, Head};
 use self::split::Split;
 use self::stacking::Hang;
-use self::sway::Hold;
 use self::ties::Ties;
 use self::view::View;
 use super::ear_pieces::over;
@@ -579,9 +578,8 @@ fn named(
                 strands.get(*names[layer].get(&name)?)
             };
             let held = |by: Option<&ties::Lock>, p: DVec2| {
-                let from = Arc::clone(strand(by)?.swing.as_ref()?);
-                let at = from.line.along(p).clamp(0.0, 0.95 * from.line.length());
-                Some(Hold { from, at })
+                let from = strand(by)?.swing.as_ref()?;
+                Some(Hold::new(Arc::clone(from), p))
             };
             let trunk = ties.trunks.get(&lock);
             let share = |rear: bool| f64::from(u8::from(rear));
@@ -597,18 +595,13 @@ fn named(
             let back = piece == HairPiece::Back;
             let back = back || piece.front() && (hang.behind || hang.ends_behind);
             let held_to = if back { leaves(&hang.guide, a) } else { 0 };
+            let key = format!("{}_strand_{number}", piece.key());
             let swing = Swing {
-                key: format!("{}_strand_{number}", piece.key()),
-                number,
-                line: Arc::new(Line::new(&hang.guide[held_to..])),
-                face,
-                outward: DVec2::X * (a.roll.to_aligned(end).x - a.axis),
                 rests: rests(hang),
                 tucked: hang.tucked,
                 trunk: held(trunk, first),
                 caught: held(ties.catches.get(&lock), end),
-                feel: Feel::HAIR,
-                sheet: false,
+                ..Swing::new(key, number, &hang.guide[held_to..], a, Feel::HAIR)
             };
             let strand = Strand {
                 name: format!("{}{STRAND}{number}", parts[lock.0].layer.name),

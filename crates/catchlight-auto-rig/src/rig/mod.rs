@@ -47,7 +47,7 @@ mod sampling;
 mod scalp;
 mod seam;
 pub mod side_face;
-mod skull;
+pub mod skull;
 pub mod speech;
 pub mod thin;
 pub mod tree;

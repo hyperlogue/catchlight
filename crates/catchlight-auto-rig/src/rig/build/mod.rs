@@ -4,16 +4,16 @@ mod body;
 mod eyes;
 mod face;
 mod hair;
-mod masks;
+pub mod masks;
 mod turn;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use catchlight_core::formats::clm::{ClmFile, ClmStructure};
+use catchlight_core::Model;
 use glam::{DVec2, dvec2};
 
-use self::masks::masks;
+pub use self::body::{BODY_MOVE_X, BODY_MOVE_Y, BODY_YAW};
 use self::turn::Travel;
 use super::body::Body;
 use super::cloth::{Cloth, Maps};
@@ -26,21 +26,26 @@ use super::hair_shadow::{self, Shade};
 use super::layers::{HairPiece, Layer, Stack};
 use super::mouth::Mouth;
 use super::parts::{Detail, PartMesh, mesh, painted_grid};
+pub use super::pitch::CONTROL as BODY_PITCH;
 use super::posture::Posture;
 use super::skull::Skull;
-use super::tree::{Axis, Deform, Group, Model, Node, Param, Part, flatten};
-use super::{arm_front, compact, expression_art, limbs, mouth_draw};
-use crate::clm::{self, NodeKind};
+use super::tree::{Axis, Deform, Group, Node, Param, Part};
+use super::{arm_front, expression_art, limbs, mouth_draw};
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb8, Rgba8};
+use crate::motion::{Motion, Spring};
 use crate::ops::par;
 use crate::repair::Clothing;
 use crate::step::{LeftOut, Step};
 
-const HEAD_YAW: Param = Param::new("head_yaw", -30.0, 30.0, 0.0);
-const HEAD_PITCH: Param = Param::new("head_pitch", -30.0, 30.0, 0.0);
-pub(super) const HEAD_ROLL: Param = Param::new("head_roll", -30.0, 30.0, 0.0);
-const BODY_ROLL: Param = Param::new("body_roll", -10.0, 10.0, 0.0);
+/// Turns the head, to the viewer's right as it grows.
+pub const HEAD_YAW: Param = Param::new("head_yaw", -30.0, 30.0, 0.0);
+/// Nods it, up as it grows.
+pub const HEAD_PITCH: Param = Param::new("head_pitch", -30.0, 30.0, 0.0);
+/// Tilts it, to the viewer's left as it grows.
+pub const HEAD_ROLL: Param = Param::new("head_roll", -30.0, 30.0, 0.0);
+/// Leans the body, to the viewer's left as it grows.
+pub const BODY_ROLL: Param = Param::new("body_roll", -10.0, 10.0, 0.0);
 pub(super) const ROLL_KEYS: [f64; 3] = [-30.0, 0.0, 30.0];
 const UNIT: [f64; 2] = [0.0, 1.0];
 const ENDS: [f64; 3] = [-1.0, 0.0, 1.0];
@@ -73,6 +78,15 @@ pub struct Rig {
     pub(crate) shades: Vec<Shade>,
     pub(crate) clothing: Clothing,
     left_out: LeftOut,
+    known: Known,
+}
+
+/// What is read off the pieces once it is asked for, until they change.
+#[derive(Debug, Clone, Default)]
+struct Known {
+    /// What the head tilts about, and how far below the chin hair stops
+    /// tilting with it.
+    tilt: OnceLock<(DVec2, f64)>,
 }
 
 /// What a caller gives beside the artwork.
@@ -96,7 +110,17 @@ impl Rig {
     /// Changes, adds, removes or reorders the pieces. Paint on one with
     /// [`Layer::repaint`].
     pub fn edit_pieces(&mut self, edit: impl FnOnce(&mut Vec<Layer>)) {
-        self.stack.edit(edit);
+        self.recut(|stack, _| stack.edit(edit));
+    }
+
+    /// Lets `cut` change the pieces. The rig it gets is without them.
+    pub(crate) fn recut<T>(&mut self, cut: impl FnOnce(&mut Stack, &Self) -> T) -> T {
+        self.known = Known::default();
+        let none = Stack::new(self.stack.world, Vec::new());
+        let mut stack = std::mem::replace(&mut self.stack, none);
+        let made = cut(&mut stack, self);
+        self.stack = stack;
+        made
     }
 
     /// Where the figure's features lie in the drawing.
@@ -111,14 +135,49 @@ impl Rig {
         &self.strands
     }
 
-    /// The model that draws the pieces and moves them. [`crate::finish`] adds
-    /// what it still lacks, such as the standard controls.
-    pub fn model(&self) -> Result<catchlight_core::Model> {
-        let file = document(self)?;
+    /// The garments as they were drawn and as they were cleaned.
+    #[must_use]
+    pub const fn clothing(&self) -> &Clothing {
+        &self.clothing
+    }
+
+    /// What moves the pieces. Change it, and go on with [`Motion::model`].
+    pub fn motion(&self) -> Result<Motion<'_>> {
         let mut timing = crate::Timings::start();
-        let model = catchlight_core::Model::from_clm_file(&file)?;
-        timing.stage("model loading");
-        Ok(model)
+        let builder = Builder {
+            rig: self,
+            a: &self.anchors,
+            tuning: &self.tuning,
+            stack: &self.stack,
+            claimed: BTreeSet::new(),
+        };
+        let (root, welds) = builder.body()?;
+        timing.stage("motion");
+        Ok(Motion::new(self, root, welds, self.springs()))
+    }
+
+    /// The model that draws the pieces and moves them by the default
+    /// [`motion`](Self::motion). [`crate::finish`] adds what it still lacks,
+    /// such as the standard controls.
+    pub fn model(&self) -> Result<Model> {
+        self.motion()?.model()
+    }
+
+    /// Those of the hair and of loose cloth, as far as their pieces are there.
+    fn springs(&self) -> Vec<Spring> {
+        let strands = self.strands.iter();
+        let strands = strands.filter_map(|s| Some((s.swing.as_ref()?, &s.parts)));
+        let cloth = self.cloth.pieces.iter();
+        let cloth = cloth.map(|piece| (&piece.swing, &piece.parts));
+        let springs = strands.chain(cloth).map(|(swing, parts)| Spring {
+            parts: parts
+                .iter()
+                .filter(|part| self.stack.piece(part).is_some())
+                .cloned()
+                .collect(),
+            swing: Arc::clone(swing),
+        });
+        springs.filter(|spring| !spring.parts.is_empty()).collect()
     }
 
     /// Every piece whole, down to the paint that a cut or a pose brings out.
@@ -194,6 +253,7 @@ impl Rig {
             shades: shades.unwrap_or_default(),
             clothing: Clothing::new(),
             left_out: given.left_out,
+            known: Known::default(),
         })
     }
 
@@ -294,14 +354,14 @@ impl<'a> Builder<'a> {
             );
             children.push(group.into());
         }
-        let roll = self.head_roll();
+        let rig = self.rig;
         let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
-            roll(p, v[0] / 30.0)
+            rig.tilted(p, v[0] / 30.0)
         });
         // No mesh cell above the jaw should interpolate the hanging
         // hair's resistance to rotation into the face, and those below it
         // have to follow how that grows.
-        let (chin, reach) = (self.rig.chin().y, self.roll_reach());
+        let (chin, (_, reach)) = (rig.chin().y, rig.tilt());
         let rows = [0.0, 0.25, 0.5, 0.75, 1.0].map(|down| chin + down * reach);
         let head = Group {
             guide_rows: rows.to_vec(),
@@ -319,79 +379,9 @@ fn nodes(parts: Vec<Part<'_>>) -> Vec<Node<'_>> {
     parts.into_iter().map(Node::from).collect()
 }
 
-fn build_meshes(rig: &Rig) -> Result<Model> {
-    let stack = &rig.stack;
-    let builder = Builder {
-        rig,
-        a: &rig.anchors,
-        tuning: &rig.tuning,
-        stack,
-        claimed: BTreeSet::new(),
-    };
-    let (body, welds) = builder.body()?;
-    let mut model = flatten(&body, stack)?;
-    model.welds = welds;
-    masks(&mut model, stack)?;
-    Ok(model)
-}
-
-fn install_springs(doc: &mut ClmStructure, model: &Model, rig: &Rig) -> Result<()> {
-    let mut followed = super::hair::Followed::new();
-    let strands = rig.strands.iter();
-    let strands = strands.filter_map(|s| Some((s.swing.as_ref()?, s.parts.as_slice())));
-    let cloth = rig.cloth.pieces.iter();
-    let cloth = cloth.map(|piece| (&piece.swing, piece.parts.as_slice()));
-    for (swing, names) in strands.chain(cloth) {
-        let mut parts = Vec::new();
-        for (at, node) in model.nodes.iter().enumerate() {
-            if let NodeKind::Part(part) = &node.kind
-                && names.contains(&node.name)
-            {
-                let verts = part.mesh.verts.iter();
-                let verts = verts.map(|&p| super::tree::to_canvas(p, rig.stack.world));
-                parts.push((at, verts.collect(), node.parent));
-            }
-        }
-        let parent = parts.first().and_then(|(.., parent)| *parent);
-        let parent = parent.map(|parent| doc.nodes[parent].id.clone());
-        let parts: Vec<_> = parts
-            .into_iter()
-            .map(|(at, verts, _)| (at, verts))
-            .collect();
-        if let Some(parent) = parent {
-            swing.install(doc, &parent, &parts, &mut followed)?;
-        }
-    }
-    Ok(())
-}
-
-pub fn document(rig: &Rig) -> Result<ClmFile> {
-    let stack = &rig.stack;
-    let (model, textures) = par::join(
-        || {
-            let mut timing = crate::Timings::start();
-            let model = build_meshes(rig);
-            timing.stage("mesh and binding construction");
-            model
-        },
-        || {
-            let mut timing = crate::Timings::start();
-            let textures = par::map(&stack.layers, |layer| compact::png(&layer.image));
-            timing.stage("texture compression");
-            textures
-        },
-    );
-    let mut timing = crate::Timings::start();
-    let mut model = model?;
-    let mut textures = textures.into_iter().collect::<Result<Vec<_>>>()?;
-    if let Some(fit) = &rig.body.pitch_fit {
-        fit.shade(&mut model, stack, &rig.cloth, &mut textures)?;
-    }
-    let mut doc = model.structure()?;
-    install_springs(&mut doc, &model, rig)?;
-    let file = clm::file(doc, textures)?;
-    timing.stage("model encoding");
-    Ok(file)
+#[cfg(test)]
+pub fn document(rig: &Rig) -> Result<catchlight_core::formats::clm::ClmFile> {
+    rig.motion()?.file()
 }
 
 #[cfg(test)]

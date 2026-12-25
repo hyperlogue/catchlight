@@ -10,7 +10,7 @@ use crate::rig::frame::SIDES;
 use crate::rig::layers::{FACE_OUT, FEATURES, Stack};
 use crate::rig::tree::Model;
 
-pub(super) fn masks(model: &mut Model, stack: &Stack) -> Result<()> {
+pub fn masks(model: &mut Model, stack: &Stack) -> Result<()> {
     let mut index: BTreeMap<&str, usize> = BTreeMap::new();
     let names: Vec<String> = model.nodes.iter().map(|node| node.name.clone()).collect();
     for (i, name) in names.iter().enumerate() {

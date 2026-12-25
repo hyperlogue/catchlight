@@ -92,12 +92,21 @@ impl Rig {
         [self.yaw_axis(), Axis::new(&HEAD_PITCH, PITCH_KEYS)]
     }
 
-    /// Where the head looks with the sliders at `keys`.
-    pub(in crate::rig) fn look(&self, keys: &[f64]) -> Look {
+    /// Where the head looks, in radians, at the values `keys` of the
+    /// [`turn_axes`](Self::turn_axes), or of the yaw alone.
+    #[must_use]
+    pub fn look(&self, keys: &[f64]) -> Look {
+        let key = |at: usize| keys.get(at).copied().unwrap_or(0.0);
         Look {
-            yaw: self.anchors.facing + eased(keys[0] / HEAD_YAW.max, self.travel.turn),
-            pitch: self.travel.nod * keys[1] / HEAD_PITCH.max,
+            yaw: self.anchors.facing + eased(key(0) / HEAD_YAW.max, self.travel.turn),
+            pitch: self.travel.nod * key(1) / HEAD_PITCH.max,
         }
+    }
+
+    /// Where `p` that lies `on` the head goes when that turns to `look`.
+    #[must_use]
+    pub fn on_head(&self, p: DVec2, look: Look, on: On) -> DVec2 {
+        self.skull.turned(p, look, on)
     }
 
     /// The value of the yaw slider that turns the head to `yaw`, or as near to

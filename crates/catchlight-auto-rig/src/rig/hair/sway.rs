@@ -16,29 +16,31 @@ use glam::DVec2;
 use super::ribbon::Line;
 use crate::error::{Result, RigError};
 use crate::ops::math::smoothstep;
+use crate::rig::frame::Anchors;
 use crate::rig::tree::{Axis, Deform, Field, Param, param_id};
 
 /// How readily something swings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Feel {
-    /// The period of a strand one face width long, in seconds, and the bounds
-    /// of any. A longer one swings slower by the root of its length, as a
-    /// pendulum does.
-    period: f64,
-    periods: [f64; 2],
+    /// The period of a strand one face width long, in seconds. A longer one
+    /// swings slower by the root of its length, as a pendulum does.
+    pub period: f64,
+    /// The least and the greatest period of any strand.
+    pub periods: [f64; 2],
     /// The damping of the first spring and of those below it.
-    damping: [f64; 2],
-    /// How strongly it trails what moves it, and swings out in a turn of the
-    /// head.
-    trail: f64,
-    turn: f64,
+    pub damping: [f64; 2],
+    /// How strongly it trails what moves it.
+    pub trail: f64,
+    /// How strongly it swings out in a turn of the head.
+    pub turn: f64,
     /// The sine of the widest bend.
-    limit: f64,
+    pub limit: f64,
     /// How far a nod or a bounce draws it out or together.
-    lift: f64,
+    pub lift: f64,
 }
 
 impl Feel {
+    /// What the strands of the default cut have.
     pub const HAIR: Self = Self {
         period: 0.62,
         periods: [0.36, 1.05],
@@ -48,7 +50,7 @@ impl Feel {
         limit: 0.55,
         lift: 0.8,
     };
-    /// Cloth is wide and light, so the air slows it.
+    /// What loose cloth has. It is wide and light, so the air slows it.
     pub const CLOTH: Self = Self {
         period: 0.74,
         periods: [0.42, 1.25],
@@ -89,25 +91,36 @@ impl fmt::Debug for Tilt<'_> {
 /// How much of its swing each place takes.
 pub type Share<'a> = Arc<dyn Fn(DVec2) -> f64 + Send + Sync + 'a>;
 
-/// A strand that holds another, that far along its line.
+/// A strand that holds another, that far along its line in pixels.
 #[derive(Debug, Clone)]
 pub struct Hold {
     pub from: Arc<Swing>,
     pub at: f64,
 }
 
-/// What a strand swings by.
+impl Hold {
+    /// Where `from` passes `p`, short of its very end.
+    #[must_use]
+    pub fn new(from: Arc<Swing>, p: DVec2) -> Self {
+        let at = from.line.along(p).clamp(0.0, 0.95 * from.line.length());
+        Self { from, at }
+    }
+}
+
+/// What a strand swings by: springs that bend it from its root down, and
+/// gravity.
 #[derive(Debug, Clone)]
 pub struct Swing {
     /// Starts the names of its params.
-    pub key: String,
-    pub number: usize,
-    pub line: Arc<Line>,
+    pub(crate) key: String,
+    pub(crate) number: usize,
+    pub(crate) line: Arc<Line>,
     /// The width of the face in pixels.
-    pub face: f64,
+    pub(crate) face: f64,
     /// Away from the middle of the head.
     pub outward: DVec2,
-    /// How far its lower part is held by the clothes it lies on or behind.
+    /// How far its lower part is held by the clothes it lies on or behind, from
+    /// 0 to 1.
     pub rests: f64,
     /// Whether its lower part is held behind the clothes.
     pub tucked: bool,
@@ -154,11 +167,40 @@ fn caught(at: f64) -> f64 {
 pub type Followed = BTreeMap<String, ResponseSource>;
 
 impl Swing {
+    /// What hangs along `guide`, from its root to its tip in the drawing. The
+    /// names of its params start with `key`, so no other may have that. Things
+    /// with different numbers swing in different time.
+    #[must_use]
+    pub fn new(
+        key: impl Into<String>,
+        number: usize,
+        guide: &[DVec2],
+        a: &Anchors,
+        feel: Feel,
+    ) -> Self {
+        let tip = guide.last().copied().unwrap_or_default();
+        Self {
+            key: key.into(),
+            number,
+            line: Arc::new(Line::new(guide)),
+            face: a.face.w(),
+            outward: DVec2::X * (a.roll.to_aligned(tip).x - a.axis),
+            rests: 0.0,
+            tucked: false,
+            trunk: None,
+            caught: None,
+            feel,
+            sheet: false,
+        }
+    }
+
     /// The length in face widths.
     fn size(&self) -> f64 {
         self.line.length() / self.face
     }
 
+    /// How many springs bend it.
+    #[must_use]
     pub fn joints(&self) -> usize {
         match self.size() {
             ..0.6 => 2,
@@ -194,7 +236,8 @@ impl Swing {
         }
     }
 
-    /// What bends it at `joint`, counted from its root.
+    /// The param that bends it at `joint`, counted from 0 at its root.
+    #[must_use]
     pub fn bend_param(&self, joint: usize) -> Param {
         let limit = self.feel.limit / self.joints() as f64;
         self.param(&format!("bend_{}", joint + 1), limit)
@@ -222,7 +265,11 @@ impl Swing {
     }
 
     /// What moves the strand's own mesh, as far as `share` lets it.
-    pub fn deforms<'a>(&self, tilts: &[Tilt<'a>], share: Option<&Share<'a>>) -> Vec<Deform<'a>> {
+    pub(crate) fn deforms<'a>(
+        &self,
+        tilts: &[Tilt<'a>],
+        share: Option<&Share<'a>>,
+    ) -> Vec<Deform<'a>> {
         let tilts = tilts.iter().filter_map(|tilt| self.hang(tilt));
         let all = tilts.chain(self.motions());
         let deform = |motion: Motion<'a>| {
@@ -458,7 +505,7 @@ impl Swing {
     /// Adds the springs under `parent`, or under the spring of the trunk it
     /// branches off from. `parts` are the strand's own rows in the document
     /// with their vertices on the canvas.
-    pub fn install(
+    pub(crate) fn install(
         &self,
         doc: &mut ClmStructure,
         parent: &NodeId,

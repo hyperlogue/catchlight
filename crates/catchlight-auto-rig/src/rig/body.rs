@@ -10,6 +10,7 @@ use super::posture::Spine;
 use super::seam::Seam;
 use crate::ops::math::{interp, linspace, percentile, smoothstep};
 
+/// How far the body leans, in degrees: its turn, its nod and its tilt.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Lean {
     pub yaw: f64,
