@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use glam::{DVec2, dvec2};
 
-use crate::grid::{Rgba8, Window};
+use crate::grid::{Mask, Rgba8, Window};
 use crate::lashsplit::eyelash_split;
 use crate::layers::{Layers, Part};
 use crate::ops::label::label;
@@ -39,9 +39,19 @@ const LINE_RIM: f64 = 3.0;
 /// cut out of a drawing are rarely quite solid.
 const SOLID_INK: u8 = 240;
 
+/// How opaque a lid is that hides the eye behind it.
+const HIDES: f64 = 0.9;
+/// How far the opening goes on under the edge of a lid, in the opening's widths,
+/// and the share of it that has to lie farther behind for the rest to be cut off.
+const UNDER_LID: f64 = 0.02;
+const BEHIND: f64 = 0.04;
+/// The least share of the opening that is in view. Less is a chink in a shut eye.
+const IN_VIEW: f64 = 0.05;
+
 pub fn separate(layers: &mut Vec<Layer>) {
     for side in SIDES {
         open(layers, side);
+        uncovered(layers, side);
     }
     split_lashes(layers);
     for side in SIDES {
@@ -173,6 +183,47 @@ fn open(layers: &mut Vec<Layer>, side: &str) {
         ..Layer::new(layer.name.clone(), place, image)
     };
     layers.insert(at, opening);
+}
+
+/// The eye can be painted on behind a lid that is half shut. Only what the lid
+/// leaves in view is its opening.
+fn uncovered(layers: &mut [Layer], side: &str) {
+    let find = |kind: &str| {
+        let tag = format!("{kind}-{side}");
+        layers.iter().position(|l| l.tag == tag)
+    };
+    let (Some(at), Some(white)) = (find("eye-aperture"), find("eyewhite")) else {
+        return;
+    };
+    let lids = ["eyelid-top", "eyelid-bottom"].map(find).into_iter();
+    let lids: Vec<&Layer> = lids
+        .flatten()
+        .filter(|&lid| lid > white)
+        .map(|lid| &layers[lid])
+        .collect();
+    let opening = &layers[at];
+    let open = opening.image.map(|pixel| pixel[3] > 127);
+    let Some(bounds) = open.bounds().filter(|_| !lids.is_empty()) else {
+        return;
+    };
+    let seen = open.like(|(y, x)| {
+        let p = opening.centre(y, x);
+        let hides = |lid: &&Layer| lid.opacity * lid.sample(p) > HIDES;
+        open[(y, x)] && !lids.iter().any(hides)
+    });
+    let under = (UNDER_LID * bounds.w() as f64).max(2.0);
+    let away = distance(&seen.not());
+    let behind = open.like(|at| open[at] && away[at] > under);
+    let share = |of: &Mask| of.count() as f64 / open.count() as f64;
+    if share(&behind) < BEHIND || share(&seen) < IN_VIEW {
+        return;
+    }
+    let opening = &mut layers[at];
+    opening.image = opening.image.zip(&away, |&[r, g, b, alpha], &away| {
+        let kept = (under + 0.5 - away).clamp(0.0, 1.0);
+        [r, g, b, (f64::from(alpha) * kept).round() as u8]
+    });
+    opening.alpha = opening.image.alpha_unit();
 }
 
 /// The face can keep a sliver of the eye's white beside the opening. Lift it
@@ -403,6 +454,28 @@ mod tests {
             .alpha
             .zip(&layers[4].alpha, |a, b| a.min(*b) > 0.5);
         assert!(overlap.any());
+    }
+
+    #[test]
+    fn an_opening_ends_where_a_lid_hides_the_eye() {
+        let lid = |rows: usize, alpha: u8| {
+            let image = Rgba8::new(rows, 44, [240, 200, 180, alpha]);
+            Layer::new("eyelid-top-l", [28.0, 36.0, 44.0, rows as f64], image)
+        };
+        // How many rows of the opening are left in its middle.
+        let open = |lid: Layer| {
+            let mut layers = eye();
+            layers.insert(2, lid);
+            separate(&mut layers);
+            let opening = layers.iter().find(|l| l.tag == "eye-aperture-l");
+            let column = opening.unwrap().alpha.column(20);
+            column.iter().filter(|&&alpha| alpha > 0.5).count()
+        };
+        assert_eq!(open(lid(14, 255)), 12);
+        // Neither the edge of a lid cuts it off, nor a shade, nor a shut eye.
+        assert_eq!(open(lid(5, 255)), 20);
+        assert_eq!(open(lid(14, 120)), 20);
+        assert_eq!(open(lid(26, 255)), 20);
     }
 
     fn composite(layers: &[Layer]) -> Rgba8 {
