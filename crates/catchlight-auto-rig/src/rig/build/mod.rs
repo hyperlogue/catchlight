@@ -114,13 +114,19 @@ impl Rig {
     }
 
     /// Changes, adds, removes or reorders the pieces. Paint on one with
-    /// [`Layer::repaint`].
+    /// [`Layer::repaint`]. [`motion`](Self::motion) refuses one that has no
+    /// picture or no place in the drawing.
     pub fn edit_pieces(&mut self, edit: impl FnOnce(&mut Vec<Layer>)) {
-        self.recut(|stack, _| stack.edit(edit));
+        self.stack.edit(edit);
+        self.known = Known::default();
     }
 
-    /// Lets `cut` change the pieces. The rig it gets is without them.
-    pub(crate) fn recut<T>(&mut self, cut: impl FnOnce(&mut Stack, &Self) -> T) -> T {
+    /// Lets `cut` change the pieces, unless [`motion`](Self::motion) refuses one
+    /// of them. The rig it gets is without them.
+    pub(crate) fn recut<T: Default>(&mut self, cut: impl FnOnce(&mut Stack, &Self) -> T) -> T {
+        if self.stack.check().is_err() {
+            return T::default();
+        }
         let none = Stack::new(self.stack.world, Vec::new());
         let mut stack = std::mem::replace(&mut self.stack, none);
         let made = cut(&mut stack, self);
@@ -178,6 +184,7 @@ impl Rig {
     /// What moves the pieces. Change it, and go on with [`Motion::model`].
     pub fn motion(&self) -> Result<Motion<'_>> {
         let mut timing = crate::Timings::start();
+        self.stack.check()?;
         if self.touch.is_none() && self.known.touch.get().is_none() {
             let touch = touching(&self.strands, &self.stack, self.anchors.face.w())?;
             self.known.touch.get_or_init(|| touch);

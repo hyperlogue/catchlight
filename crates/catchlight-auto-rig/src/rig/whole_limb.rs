@@ -67,6 +67,12 @@ impl Limb {
 /// it keeps.
 type Cut = (&'static str, DVec2, Mask);
 
+/// Whether `layer` is a limb given whole.
+pub fn is_whole(layer: &Layer) -> bool {
+    let names = |limb: &Limb| SIDES.map(|side| format!("{}-{side}", limb.whole));
+    LIMBS.iter().any(|limb| names(limb).contains(&layer.name))
+}
+
 /// Cut every limb given whole into its pieces, at the drawn `joints` or
 /// where they are likely to be. `originals` are cut alike.
 pub fn separate(

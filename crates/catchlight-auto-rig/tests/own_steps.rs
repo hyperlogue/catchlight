@@ -234,6 +234,64 @@ fn a_corrected_anchor_outlasts_what_is_measured_after_it() {
 }
 
 #[test]
+fn layers_that_are_added_go_through_what_those_of_a_folder_do() {
+    let sleeve = |name| rectangle(name, [85.0, 185.0, 20.0, 150.0], [90, 90, 140]);
+    let mut character = character();
+    let before = character.layers().to_vec();
+    character.edit_layers(|_| {}).unwrap();
+    assert!(character.layers() == before);
+
+    for name in ["scar", "topwear"] {
+        let mut character = character.clone();
+        let added = character.edit_layers(|layers| layers.insert(0, sleeve(name)));
+        // What was refused is still there.
+        for done in [added, character.edit_layers(|_| {})] {
+            let error = done.unwrap_err().to_string();
+            assert!(error.contains(name), "{error}");
+        }
+        let mended = character.edit_layers(|layers| drop(layers.remove(0)));
+        mended.unwrap();
+    }
+
+    let added = character.edit_layers(|layers| layers.insert(0, sleeve("arm-r")));
+    added.unwrap();
+    let names = character.layers().iter().map(|layer| &*layer.name);
+    let names: Vec<_> = names.take(3).collect();
+    assert_eq!(names, ["hand-r", "forearm-r", "upper-arm-r"]);
+}
+
+#[test]
+fn a_layer_without_a_place_or_a_picture_is_refused_by_name() {
+    let (character, picture) = (character(), drawing(&layers()));
+    let guides = character.guides(&ExpressionArt::default()).unwrap();
+    let rig = character.clone().uncut(&guides).unwrap();
+    let refused = |change: &dyn Fn(&mut Layer)| {
+        let change = |layers: &mut Vec<Layer>| {
+            let hair = place(layers, "front hair");
+            change(&mut layers[hair]);
+        };
+        let (mut character, mut rig) = (character.clone(), rig.clone());
+        rig.edit_pieces(change);
+        cut::hair(&mut rig);
+        let mut layers = layers();
+        change(&mut layers);
+        let stack = Stack::new(dvec2(300.0, 400.0), layers);
+        let errors = [
+            Character::from_stack(stack, picture.clone()).unwrap_err(),
+            character.edit_layers(change).unwrap_err(),
+            rig.motion().unwrap_err(),
+        ];
+        for error in errors.map(|error| error.to_string()) {
+            assert!(error.contains("front hair"), "{error}");
+        }
+    };
+    refused(&|hair| hair.place[2] = 0.0);
+    refused(&|hair| hair.place[0] = f64::NAN);
+    refused(&|hair| hair.place[3] = 1e6);
+    refused(&|hair| hair.repaint(Rgba8::new(0, 0, [0; 4])));
+}
+
+#[test]
 fn an_added_piece_is_drawn_at_its_place_in_the_order() {
     const RED: [u8; 3] = [190, 90, 90];
     let mut rig = rigged(character());

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use catchlight_core::Model;
 use catchlight_project::{Files, ProjectModel};
 use glam::{DVec2, dvec2};
@@ -14,9 +16,9 @@ use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
 use crate::rig::layers::{HairPiece, Layer, Stack, with_chest_shadow_join};
 use crate::rig::neck_up::with_neck_under_face;
 use crate::rig::side_face::with_side_face;
-use crate::rig::{cloth, far_ear, hair_sway};
+use crate::rig::{cloth, far_ear, hair_sway, whole_limb};
 use crate::step::{LeftOut, Step};
-use crate::{ExpressionPictures, cut, finish, images};
+use crate::{ExpressionPictures, cut, finish, images, parts};
 
 /// The sheets that an image model drew for the
 /// [requests](Character::request) of a character, as PNG or JPEG files.
@@ -31,6 +33,8 @@ pub struct ExpressionArt {
 pub struct Character {
     picture: Rgb8,
     pub(crate) stack: Stack,
+    /// The name and the tag of each layer that was found in order.
+    labels: BTreeSet<[String; 2]>,
     /// What was measured last, and the same as a caller corrected it.
     measured: Anchors,
     anchors: Anchors,
@@ -51,6 +55,7 @@ impl Character {
     /// Start from repaired paint, before the head, chest and neck joins.
     /// The reference uses the same canvas as the stack.
     pub fn from_stack(mut stack: Stack, picture: Rgb8) -> Result<Self> {
+        stack.check()?;
         crate::rig::ear_pieces::gather(&mut stack.layers);
         Self::from_whole_ears(stack, picture)
     }
@@ -65,13 +70,14 @@ impl Character {
         }
         refuse_garment_tags(&stack)?;
         crate::rig::hair_scraps::clear(&mut stack.layers);
-        let mut stack = crate::rig::whole_limb::split_hands(stack);
+        let mut stack = whole_limb::split_hands(stack);
         let mut anchors = frame::measure(&stack)?;
         if crate::rig::eye_repair::repair(&mut stack, &picture, &anchors) {
             anchors = frame::measure(&stack)?;
         }
         Ok(Self {
             picture,
+            labels: stack.layers.iter().map(label).collect(),
             stack,
             measured: anchors.clone(),
             anchors,
@@ -95,16 +101,34 @@ impl Character {
     }
 
     /// Changes, adds, removes or reorders layers and measures the character
-    /// again. What was corrected in its [anchors](Self::anchors_mut) stays.
-    /// After an error the layers are as `edit` left them, for another edit to
-    /// mend.
+    /// again. What was corrected in its [anchors](Self::anchors_mut) stays. The
+    /// names and tags of new layers are checked, and a limb added whole is cut
+    /// at its joints, as if they came with the others. After an error the layers
+    /// stay, for another edit to mend.
     pub fn edit_layers(&mut self, edit: impl FnOnce(&mut Vec<Layer>)) -> Result<()> {
         self.stack.edit(edit);
-        refuse_garment_tags(&self.stack)?;
+        self.take_in()?;
         let measured = frame::measure(&self.stack)?;
         let given = &self.anchors;
         self.anchors = corrected(measured.clone(), &self.measured, given, given);
         self.measured = measured;
+        Ok(())
+    }
+
+    /// Checks the layers after an edit, and cuts the limbs that it added.
+    fn take_in(&mut self) -> Result<()> {
+        self.stack.check()?;
+        let layers = &self.stack.layers;
+        let new = |layer: &Layer| !self.labels.contains(&label(layer));
+        parts::check_new(layers, new)?;
+        if layers.iter().any(|l| new(l) && whole_limb::is_whole(l)) {
+            let mut layers = layers.clone();
+            whole_limb::separate(&mut layers, &mut Default::default(), &Default::default())?;
+            self.stack = Stack::new(self.stack.world, layers);
+        }
+        let none = Stack::new(self.stack.world, Vec::new());
+        self.stack = whole_limb::split_hands(std::mem::replace(&mut self.stack, none));
+        self.labels = self.stack.layers.iter().map(label).collect();
         Ok(())
     }
 
@@ -123,7 +147,7 @@ impl Character {
     /// One line for each thing the given parts keep the rig from doing.
     #[must_use]
     pub fn notes(&self) -> Vec<String> {
-        crate::parts::notes(&self.stack.layers)
+        parts::notes(&self.stack.layers)
     }
 
     /// Original and cleaned textures keyed by the receiving layer's name.
@@ -435,6 +459,10 @@ impl Character {
         timing.stage("preparation");
         Ok(rig)
     }
+}
+
+fn label(layer: &Layer) -> [String; 2] {
+    [layer.name.clone(), layer.tag.clone()]
 }
 
 fn refuse_garment_tags(stack: &Stack) -> Result<()> {

@@ -3,12 +3,12 @@ use glam::{DVec2, dvec2};
 use super::ear_pieces::over;
 use crate::facepaint::one_colour;
 use crate::grid::{Grid, Mask, Rgba8, Window};
-use crate::layers::{Blend, Layers, Place};
+use crate::layers::{Blend, Layers, Place, check_place};
 use crate::ops::color::linear_u8;
 use crate::ops::cv::{self, Texel};
 use crate::ops::math::smoothstep;
 use crate::ops::{morph, sample};
-use crate::tags;
+use crate::{Result, RigError, tags};
 
 /// A box in pixels of the drawing, with y down.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -253,6 +253,13 @@ impl Layer {
         upper.showing(upper.place, image)
     }
 
+    fn check(&self) -> Result<()> {
+        if self.image.data().is_empty() {
+            return Err(RigError::Source(format!("{} has no picture", self.name)));
+        }
+        check_place(&self.name, self.place, self.opacity)
+    }
+
     /// Whether it simply covers what is below it.
     pub(crate) fn plain(&self) -> bool {
         self.opacity == 1.0 && self.masks.is_empty() && self.blend == Blend::Normal
@@ -482,6 +489,11 @@ impl Stack {
         for (rank, layer) in self.layers.iter_mut().enumerate() {
             layer.rank = rank;
         }
+    }
+
+    /// Refuses a layer without a picture or a place that a drawing can hold.
+    pub(crate) fn check(&self) -> Result<()> {
+        self.layers.iter().try_for_each(Layer::check)
     }
 
     /// Takes over what a drawing was split into, but for layers without paint.

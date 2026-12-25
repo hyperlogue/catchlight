@@ -6,6 +6,7 @@ use crate::grid::{Gray, Mask, Rgb, Rgb8, Rgba8, Window};
 use crate::ops::color::{linear, srgb};
 use crate::ops::filter::Edge;
 use crate::ops::{pil, sample};
+use crate::{Result, RigError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum Blend {
@@ -44,6 +45,19 @@ pub const MAX_SIDE: usize = 16384;
 pub const MAX_PIXELS: usize = 1 << 28;
 
 pub type Place = [f64; 4];
+
+/// Refuses a layer that no drawing can hold there.
+pub(crate) fn check_place(name: &str, [x, y, w, h]: Place, opacity: f64) -> Result<()> {
+    let limit = MAX_SIDE as f64;
+    let lies = x.abs() <= limit && y.abs() <= limit;
+    let shows = [w, h].iter().all(|&side| side > 0.0 && side <= limit);
+    if lies && shows && (0.0..=1.0).contains(&opacity) {
+        return Ok(());
+    }
+    Err(RigError::Source(format!(
+        "invalid placement or opacity for {name}"
+    )))
+}
 
 #[derive(Debug, Clone)]
 pub struct Part {

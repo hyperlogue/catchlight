@@ -129,10 +129,33 @@ fn eye_note(layers: &[Layer], side: &str) -> Option<String> {
 /// Refuse a folder whose labels the rig would misread, naming everything
 /// wrong with it at once.
 pub fn check(layers: &[Layer]) -> Result<()> {
+    let mut problems = misread(layers, |_| true);
+    if !given(layers, "face") {
+        problems.push("missing face".to_owned());
+    }
+    refuse(&problems)
+}
+
+/// The same for the labels of those that are `new` among the layers.
+pub fn check_new(layers: &[Layer], new: impl Fn(&Layer) -> bool) -> Result<()> {
+    refuse(&misread(layers, new))
+}
+
+fn refuse(problems: &[String]) -> Result<()> {
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(RigError::Source(problems.join("; ")))
+    }
+}
+
+/// What the rig would misread of the layers that are `new`, and the limbs given
+/// twice.
+fn misread(layers: &[Layer], new: impl Fn(&Layer) -> bool) -> Vec<String> {
     let names = names();
-    let has = |name: &str| layers.iter().any(|l| l.name == name);
+    let piece = |name: String| layers.iter().find(|l| l.name == name);
     let mut problems = Vec::new();
-    for layer in layers {
+    for layer in layers.iter().filter(|&layer| new(layer)) {
         let (name, tag) = (&layer.name, &layer.tag);
         if !is_piece_tag(name) && tags::standard().any(|t| t == name) {
             problems.push(format!(
@@ -154,23 +177,17 @@ pub fn check(layers: &[Layer]) -> Result<()> {
     }
     for limb in &LIMBS {
         for side in SIDES {
-            let whole = format!("{}-{side}", limb.whole);
-            for piece in &limb.pieces[..2] {
-                let piece = format!("{piece}-{side}");
-                if has(&whole) && has(&piece) {
-                    problems.push(format!("{whole} already covers {piece}, give one of them"));
+            let whole = piece(format!("{}-{side}", limb.whole));
+            for part in &limb.pieces[..2] {
+                let both = whole.zip(piece(format!("{part}-{side}")));
+                if let Some((whole, part)) = both.filter(|(a, b)| new(a) || new(b)) {
+                    let [whole, part] = [&whole.name, &part.name];
+                    problems.push(format!("{whole} already covers {part}, give one of them"));
                 }
             }
         }
     }
-    if !given(layers, "face") {
-        problems.push("missing face".to_owned());
-    }
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(RigError::Source(problems.join("; ")))
-    }
+    problems
 }
 
 /// What the author gave up by leaving an optional part out or giving a limb

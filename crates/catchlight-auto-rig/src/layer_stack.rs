@@ -8,7 +8,7 @@ use glam::{DVec2, dvec2};
 use serde::Deserialize;
 
 use crate::grid::{Rgb8, Rgba8};
-use crate::layers::{Blend, Layers, MAX_PIXELS, MAX_SIDE, Part, Place};
+use crate::layers::{Blend, Layers, MAX_PIXELS, MAX_SIDE, Part, Place, check_place};
 use crate::ops::color::{linear_u8, srgb_u8};
 use crate::ops::label::label;
 use crate::ops::{par, pil};
@@ -178,14 +178,7 @@ impl Layout {
             if name.trim().is_empty() || !names.insert(name) {
                 return refused(format!("empty or duplicate layer name {name:?}"));
             }
-            let [x, y, width, height] = piece.place;
-            let limit = MAX_SIDE as f64;
-            if ![x, y].iter().all(|v| v.abs() <= limit)
-                || ![width, height].iter().all(|v| *v > 0.0 && *v <= limit)
-                || !(0.0..=1.0).contains(&piece.opacity.unwrap_or(1.0))
-            {
-                return refused(format!("invalid placement or opacity for {name}"));
-            }
+            check_place(name, piece.place, piece.opacity.unwrap_or(1.0))?;
             if piece.body_parts.is_some() && name != "torso" {
                 return refused(format!("body parts go with the torso, not with {name}"));
             }
