@@ -369,11 +369,17 @@ pub fn drawn_mouth(stack: &Stack, anchors: &Anchors) -> Option<MouthGuide> {
     guides.mouth
 }
 
+/// Whether a texel is of a line rather than of a shade.
+const fn inked([.., alpha]: &[u8; 4]) -> bool {
+    *alpha > 100
+}
+
 /// A closed eye in parts: the stroke of its lash alone, the whole lash, and the
 /// crease of the lid if one is drawn above it.
 fn lash_and_fold(mut image: Rgba8) -> (Mask, Rgba8, Option<Rgba8>) {
     let marks = label(&image.map(|p| p[3] > 25), true);
-    let (areas, windows) = (marks.areas(), marks.windows());
+    // A faint shade beside the lash can be larger.
+    let (areas, windows) = (marks.counts(&image.map(inked)), marks.windows());
     let Some(largest) = (0..marks.count).max_by_key(|&i| areas[i]) else {
         return (image.map(|_| false), image, None);
     };
@@ -450,7 +456,7 @@ impl ExpressionPictures {
                 };
                 let name = format!("blink-{side}");
                 let (stroke, lash_image, fold_image) = lash_and_fold(images::read(bytes, &name)?);
-                let solid = stroke.zip(&lash_image, |&stroke, p| stroke && p[3] > 100);
+                let solid = stroke.zip(&lash_image, |&stroke, p| stroke && inked(p));
                 let stroke = Stroke::trace(&solid, &name)?;
                 let reference_height = stack
                     .get(&format!("eye-aperture-{side}"))
@@ -796,6 +802,13 @@ mod tests {
         assert!(alpha(&shut) == alpha(&drawn(&broken)));
         assert!(alpha(&fold.unwrap()) == alpha(&drawn(&[crease])));
         assert_eq!(stroke.count(), 4 * (40 + 27));
+
+        // A faint shade below it, which is larger.
+        let shade = Rgba8::from_fn(40, 80, |y, x| match drawn(&[lash])[(y, x)] {
+            [.., 0] if (34..40).contains(&y) => [60, 20, 20, 70],
+            texel => texel,
+        });
+        assert_eq!(lash_and_fold(shade).0.count(), 4 * 70);
     }
 
     #[test]
