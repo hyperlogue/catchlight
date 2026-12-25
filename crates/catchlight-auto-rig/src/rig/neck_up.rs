@@ -50,6 +50,10 @@ const COVERED: [(f64, usize); 2] = [(0.04, 5), (0.12, 5)];
 /// The most that such a stretch leans, in columns a row.
 const STEEP: f64 = 0.7;
 
+/// The most that the two sides of a neck close in on the way down, on average.
+/// What does more is the edge of an ear on its sheet.
+const CLOSES: f64 = 0.3;
+
 /// How many rows of an outline are faint where it ends at the jaw.
 const END: (f64, usize) = (0.015, 3);
 /// How far inwards the paint of an outline reaches.
@@ -101,6 +105,9 @@ fn carried_up(stack: &Stack, neck: &Layer, a: &Anchors) -> Option<Layer> {
         Side::of(&sheet, middle)?,
         Side::of(&sheet.mirrored(), width - middle)?,
     ];
+    if sides.iter().map(|side| side.line.lean).sum::<f64>() > 2.0 * CLOSES {
+        return None;
+    }
     let lines = Lines::of(&sides, &sheet);
     let [left, right] = sides.each_ref().map(|side| side.stroke.as_ref());
     let fresh = Fresh {
@@ -745,6 +752,17 @@ mod tests {
         let after = with_neck_under_face(short.clone(), &measure(&short).unwrap());
         let off = apart(&page(&after.layers), &page(&whole.layers), 0..260);
         assert!(off < 0.25, "{off}");
+    }
+
+    #[test]
+    fn a_neck_that_widens_toward_an_ear_on_its_sheet_stays_as_it_is() {
+        let widens = layer("neck", |at, sides| {
+            let out = 0.35 * (200.0 - at.y).max(0.0);
+            neck(at, sides.map(|side| side + out))
+        });
+        let stack = figure(widens, None);
+        let after = with_neck_under_face(stack.clone(), &measure(&stack).unwrap());
+        assert!(after == stack);
     }
 
     #[test]
