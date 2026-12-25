@@ -37,6 +37,7 @@ mod mouth_draw;
 pub mod mouth_lead;
 mod mouth_ribbon;
 mod neck;
+pub mod neck_up;
 pub mod parts;
 mod pitch;
 pub mod posture;

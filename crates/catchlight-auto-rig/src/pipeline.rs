@@ -11,7 +11,8 @@ use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{Override, Tuning};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
-use crate::rig::layers::{HairPiece, Stack, with_chest_shadow_join, with_neck_under_face};
+use crate::rig::layers::{HairPiece, Stack, with_chest_shadow_join};
+use crate::rig::neck_up::with_neck_under_face;
 use crate::rig::side_face::with_side_face;
 use crate::rig::{cloth, far_ear, hair_sway};
 use crate::step::{LeftOut, Step};
@@ -388,9 +389,8 @@ impl Character {
         };
         let backed = !self.left_out.has(Step::BackHair);
         let stack = with_side_face(self.stack, &self.anchors, backed);
-        let stack = with_chest_cast(with_neck_under_face(with_chest_shadow_join(
-            with_wide_cast(stack),
-        )));
+        let stack = with_chest_shadow_join(with_wide_cast(stack));
+        let stack = with_chest_cast(with_neck_under_face(stack, &self.anchors));
         // The painted skull says nothing of how the face was drawn.
         let anchors = frame::measure(&stack)?.facing_as(&self.anchors);
         let mut rig = Rig::measured(&stack, anchors, Tuning::default(), &given)?;
