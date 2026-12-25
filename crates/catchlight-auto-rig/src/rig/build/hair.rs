@@ -561,6 +561,8 @@ mod tests {
             let posed = Posed::of(&rig);
             for tilt in [-30.0, 30.0] {
                 let pose = [("head_roll", tilt)];
+                let nose = dvec2(150.0, 100.0);
+                let most = 0.35 * posed.place(&pose, "face", nose).distance(nose);
                 let hair = |at| {
                     let shows = |piece: &&Layer| piece.tag == "back hair" && piece.sample(at) > 0.5;
                     let piece = rig.pieces().iter().rfind(shows).unwrap();
@@ -568,7 +570,7 @@ mod tests {
                 };
                 for (x, y) in [(110.0, 181.0), (150.0, 215.0), (190.0, 240.0)] {
                     let at = dvec2(x, f64::min(y, end - 2.0));
-                    assert!(hair(at).distance(at) < 3.5, "{end} {tilt} {at}");
+                    assert!(hair(at).distance(at) < most, "{end} {tilt} {at}");
                 }
                 for (x, y) in [(110.0, 60.0), (150.0, 75.0), (190.0, 90.0)] {
                     let at = dvec2(x, y);

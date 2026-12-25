@@ -9,6 +9,10 @@ use super::parts::painted_grid;
 use super::tree::{Axis, Deform, Part};
 use crate::ops::math::{arange, linspace, median, median_rgb, ramp, smoothstep};
 
+/// The most of the neck that bends below the chin, and the least from there up
+/// to under the jaw, in face heights.
+const LONG: f64 = 0.4;
+const SHORT: f64 = 0.3;
 /// How much of the jaw's motion the skin right under it takes along.
 const SLIDE: f64 = 0.55;
 
@@ -67,18 +71,19 @@ impl Rig {
         f64::midpoint(meets[0], meets[1]).min(chin_y)
     }
 
-    /// What the head tilts about, and the row from which the neck bends up to
-    /// there. That is where the neck goes under the jaw: tilted about anything
-    /// lower, the head would slide off the neck and bare its upper corner.
+    /// What the head tilts about, and the row from which the neck bends. It
+    /// does so along its whole length, up to where it goes under the jaw, and
+    /// the lines on from both ends of the curve meet half way.
     pub(super) fn neck_bend(&self) -> (DVec2, f64) {
-        let chin = self.chin();
+        let (chin, height) = (self.chin(), self.anchors.face.h());
         if self.stack.get("neck").is_none() {
             return (chin, chin.y);
         }
-        let reach = 0.12 * self.anchors.face.h();
-        let top = self.neck_jaw(chin.y) - reach;
-        let root = self.neck_join(chin.y).clamp(top + 1.0, chin.y + reach);
-        (dvec2(chin.x, top), root)
+        let (jaw, collar) = (self.neck_jaw(chin.y), self.neck_join(chin.y));
+        let top = jaw - 0.12 * height;
+        let root = collar.min(chin.y + LONG * height).max(top + SHORT * height);
+        let middle = self.neck_span(jaw, collar).middle;
+        (dvec2(middle, f64::midpoint(top, root)), root)
     }
 
     /// What a tilt of the head does to the neck, and what a turn and nod do.
@@ -98,12 +103,15 @@ impl Rig {
     fn neck_roll<'a>(&self) -> Deform<'a> {
         let (pivot, root) = self.neck_bend();
         let degrees = self.tuning.roll_degrees;
+        let half = root - pivot.y;
         Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
-            let share = ((root - p.y) / (root - pivot.y)).clamp(0.0, 1.0);
-            let angle = share * v[0] / 30.0 * degrees.to_radians();
-            // Each row turns about its own middle and stays over the collar.
-            let middle = dvec2(pivot.x, p.y.max(pivot.y));
-            middle + DVec2::from_angle(-angle).rotate(p - middle)
+            let turn = DVec2::from_angle(-(v[0] / 30.0 * degrees).to_radians());
+            let [up, tilted] = [dvec2(0.0, -half), turn.rotate(dvec2(0.0, -half))];
+            let share = (0.5 * (root - p.y) / half).clamp(0.0, 1.0);
+            let from = dvec2(pivot.x, root) + 2.0 * share * up;
+            let to = dvec2(pivot.x, root) + share * (2.0 - share) * up + share * share * tilted;
+            let way = up.lerp(tilted, share);
+            to + DVec2::from_angle(up.angle_to(way)).rotate(p - from)
         })
     }
 
@@ -164,13 +172,13 @@ impl Rig {
                     (1.0, moved * dvec2(0.18, 0.06))
                 };
                 // Widen the upper sides towards the mastoids as the jaw turns
-                // away. Let the cast slide inside. The far side is covered by
-                // the cheek. Leave room there for the outside of a
-                // simultaneous roll.
+                // away, evenly from the collar up. Let the cast slide inside.
+                // The far side is covered by the cheek. Leave room there for
+                // the outside of a simultaneous roll.
                 let far = smoothstep(yaw * side / 0.7);
-                let flare =
-                    0.24 * smoothstep((rise - 0.04) / 0.32) * yaw.hypot(nod).min(1.0) * (1.0 - far)
-                        - 0.18 * smoothstep((rise + 0.04) / 0.38) * far;
+                let up = ((root - p.y) / (root - chin.y + 0.36 * height)).clamp(0.0, 1.0);
+                let flare = 0.24 * up * up * yaw.hypot(nod).min(1.0) * (1.0 - far)
+                    - 0.18 * smoothstep((rise + 0.04) / 0.38) * far;
                 let share = dvec2(0.04 + 0.96 * front, 0.16 + 0.84 * front);
                 let throat = slide(by) * share + dvec2(radius * side * flare, 0.0);
                 // Blend to a single translation up inside the head.
@@ -431,7 +439,8 @@ mod tests {
                 }
                 if axis == &roll {
                     assert!(d[0].y * d[2].y < 0.0);
-                    assert!(d[1].length() < 0.2, "{degrees} {d:?}");
+                    let along = -d[1].x * degrees.signum();
+                    assert!((0.2..2.0).contains(&along), "{degrees} {d:?}");
                 } else {
                     assert!(
                         d[0].length() < 2.0 && d[2].length() < 2.0,
@@ -584,26 +593,37 @@ mod tests {
     }
 
     #[test]
-    fn above_its_bend_the_neck_tilts_with_the_head() {
+    fn a_tilted_neck_bends_along_its_length_until_it_goes_along_with_the_head() {
         let rig = Rig::new(&character(), None).unwrap();
         let [tilt, _] = rig.neck_motion().unwrap();
         let (pivot, root) = rig.neck_bend();
         let chin = rig.chin();
-        assert!(pivot.y < rig.neck_jaw(chin.y) && chin.y < root);
-        let at = [
-            pivot + dvec2(-5.0, -2.0),
-            pivot - dvec2(0.0, 9.0),
-            dvec2(chin.x + 5.0, root),
-        ];
-        assert_eq!((tilt.field)(&at, &[0.0]), at);
+        let top = 2.0 * pivot.y - root;
+        assert!(top < rig.neck_jaw(chin.y) && chin.y < root);
+        let rows = linspace(root + 4.0, top - 4.0, 40);
+        let at: Vec<_> = rows.iter().map(|&y| dvec2(pivot.x + 5.0, y)).collect();
+        let still = (tilt.field)(&at, &[0.0]);
+        assert!(at.iter().zip(&still).all(|(p, q)| p.distance(*q) < 1e-9));
         for roll in [-30.0, 30.0] {
             let degrees = rig.tuning.roll_degrees * roll / 30.0;
             let head = |p| fields::head_roll(p, pivot, chin.y, 30.0, degrees, 0.0);
             let posed = (tilt.field)(&at, &[roll]);
-            for i in 0..2 {
-                assert!(posed[i].distance(head(at[i])) < 1e-9, "{posed:?}");
+            for (p, to) in at.iter().zip(&posed) {
+                if p.y >= root {
+                    assert!(to.distance(*p) < 1e-9, "{p} {to}");
+                }
+                if p.y <= top {
+                    assert!(to.distance(head(*p)) < 1e-9, "{p} {to}");
+                }
             }
-            assert!(posed[2].distance(at[2]) < 1e-9, "{posed:?}");
+            // It turns by a bit more from row to row.
+            let ways = posed.windows(2).map(|ends| ends[1] - ends[0]);
+            let turned = ways.map(|way| way.angle_to(-DVec2::Y).to_degrees() / degrees);
+            let turned: Vec<_> = turned.collect();
+            for ends in turned.windows(2) {
+                let more = ends[1] - ends[0];
+                assert!((-1e-6..0.08).contains(&more), "{turned:?}");
+            }
         }
     }
 
