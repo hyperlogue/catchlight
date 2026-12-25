@@ -263,10 +263,10 @@ pub fn touching(strands: &[Strand], stack: &Stack, face: f64) -> Result<Option<A
         return Ok(None);
     }
     strands.iter().try_for_each(|strand| strand.check(stack))?;
-    let hair = stack.layers.iter();
-    let hair: Vec<_> = hair.filter(|l| is_strands(l) && l.name != FILL).collect();
-    let strand = |layer: &&Layer| strands.iter().position(|s| s.parts.contains(&layer.name));
-    let owners: Vec<_> = hair.iter().map(strand).collect();
+    let owner = |layer: &Layer| strands.iter().position(|s| s.parts.contains(&layer.name));
+    let hair = stack.layers.iter().map(|layer| (layer, owner(layer)));
+    let hair = hair.filter(|(l, own)| own.is_some() || is_strands(l) && l.name != FILL);
+    let (hair, owners): (Vec<_>, Vec<_>) = hair.unzip();
     let shows = |at: usize, p: DVec2| {
         let [r, g, b, a] = hair[at].pixel(p)?;
         (a > 127).then(|| (owners[at], [r, g, b].map(|v| f32::from(v) / 255.0)))
@@ -1286,6 +1286,23 @@ mod tests {
         let both = linked(vec![trunk, branch]);
         let held = both[1].swing().unwrap().trunk.as_ref().unwrap();
         assert!(Arc::ptr_eq(&held.from, both[0].swing.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn a_strand_that_shows_what_is_below_it_swings_too() {
+        let mut stack = fringe();
+        stack.layers.retain(|layer| layer.tag != "back hair");
+        let a = frame::measure(&stack).unwrap();
+        let hair = stack.position("front hair").unwrap();
+        stack.layers[hair].opacity = 0.9;
+        let guide = [dvec2(150.0, 30.0), dvec2(150.0, 90.0)];
+        let parts = vec!["front hair".to_owned()];
+        let strand = Strand::new(&stack.layers[hair], 1, parts, &guide);
+        let strands = [strand.swinging(&a, Feel::HAIR)];
+        let touch = touching(&strands, &stack, a.face.w()).unwrap().unwrap();
+        let name = Some(strands[0].name());
+        let bends = touch.deforms(name, &[], |_| None, &[guide[1]]);
+        assert!(bends.len() >= 3);
     }
 
     static RIG: LazyLock<build::Rig> = LazyLock::new(|| build::Rig::new(&fringe(), None).unwrap());
