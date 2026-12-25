@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use glam::{DVec2, dvec2};
+use glam::DVec2;
 
 use super::{Builder, HEAD_PITCH, HEAD_YAW, Rig, nodes};
 use crate::ops::par;
@@ -10,7 +10,7 @@ use crate::rig::fields::Tuning;
 use crate::rig::frame::Roll;
 use crate::rig::hair_depth::Guide;
 use crate::rig::hair_sway::Map;
-use crate::rig::layers::{HairPiece, Rect};
+use crate::rig::layers::HairPiece;
 use crate::rig::parts::draped;
 use crate::rig::skull::{Look, On};
 use crate::rig::tree::{Axis, Deform, Group, Node, Part};
@@ -25,13 +25,6 @@ const LEAST: f64 = 8.0;
 /// How far past the front it turns back, and the most it turns that way.
 const PAST: f64 = 6.0;
 const MOST: f64 = 34.0;
-
-pub(in crate::rig) fn turn_axes() -> [Axis; 2] {
-    [
-        Axis::new(&HEAD_YAW, YAW_KEYS),
-        Axis::new(&HEAD_PITCH, PITCH_KEYS),
-    ]
-}
 
 /// How far the sliders turn the head from the drawing.
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +73,21 @@ pub(super) fn aligned<'a>(
 }
 
 impl Rig {
+    /// The keys of a turn. On a head drawn turned, the front is one of them, so
+    /// that both sides are alike there.
+    pub(super) fn yaw_axis(&self) -> Axis {
+        let mut keys = YAW_KEYS.to_vec();
+        if self.skull.evened(0.0) > 0.0 {
+            keys.push(self.slider(0.0));
+            keys.sort_by(f64::total_cmp);
+        }
+        Axis::new(&HEAD_YAW, keys)
+    }
+
+    pub(in crate::rig) fn turn_axes(&self) -> [Axis; 2] {
+        [self.yaw_axis(), Axis::new(&HEAD_PITCH, PITCH_KEYS)]
+    }
+
     /// Where the head looks with the sliders at `keys`.
     pub(in crate::rig) fn look(&self, keys: &[f64]) -> Look {
         Look {
@@ -133,7 +141,7 @@ impl<'a> Builder<'a> {
         F: Fn(DVec2) -> DVec2 + Send + Sync,
     {
         let rig = self.rig;
-        Deform::new(turn_axes(), move |points, v| {
+        Deform::new(rig.turn_axes(), move |points, v| {
             let to = field(rig, rig.look(v));
             par::range(points.len(), |i| to(points[i]))
         })
@@ -148,21 +156,6 @@ impl<'a> Builder<'a> {
         children: Vec<Node<'a>>,
     ) -> Group<'a> {
         let turned = self.turned(move |rig, look| move |p| rig.skull.turned(p, look, on));
-        Group::new(name, [turned], cells, children)
-    }
-
-    /// The same for an eye or a brow within `bounds` of the aligned frame.
-    pub(super) fn eye_group(
-        &self,
-        on: On,
-        bounds: Rect,
-        name: impl Into<String>,
-        cells: (usize, usize),
-        children: Vec<Node<'a>>,
-    ) -> Group<'a> {
-        let middle = self.a.roll.to_canvas(dvec2(bounds.cx(), bounds.cy()));
-        let turned =
-            self.turned(move |rig, look| move |p| rig.skull.turned_eye(p, middle, look, on));
         Group::new(name, [turned], cells, children)
     }
 
@@ -201,13 +194,13 @@ impl<'a> Builder<'a> {
         let rig = self.rig;
         if let Some(depth) = depth {
             let hair = turned;
-            turned = Deform::new(turn_axes(), move |points, v| {
+            turned = Deform::new(rig.turn_axes(), move |points, v| {
                 let front = rig.skull.at_depth(rig.look(v), 1.0);
                 depth.project(points, |points| (hair.field)(points, v), front)
             });
         }
         let Some(map) = held else { return turned };
-        Deform::new(turn_axes(), move |points, v| {
+        Deform::new(rig.turn_axes(), move |points, v| {
             let look = rig.look(v);
             let mut moved = (turned.field)(points, v);
             for (moved, &p) in moved.iter_mut().zip(points) {
@@ -224,6 +217,8 @@ impl<'a> Builder<'a> {
 #[cfg(test)]
 mod tests {
     use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
+
+    use glam::dvec2;
 
     use super::*;
     use crate::layers::Place;

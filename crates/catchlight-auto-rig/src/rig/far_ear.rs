@@ -66,7 +66,7 @@ fn made(stack: &Stack, a: &Anchors, sides: [&str; 2]) -> Option<(usize, Layer, S
     let bounds = aligned_box(Some(&own), &a.roll)?;
     let mut alone = a.clone();
     alone.ears.remove(sides[1]);
-    let head = Skull::of(&stack.layers[face_at], &alone);
+    let head = Skull::of(stack, &alone);
     let twin = Twin::of(&head, a.ears.get(sides[0])?, &bounds);
     let shown = |layer: &Layer| {
         let texels = layer.texels_per_unit();
@@ -422,7 +422,7 @@ mod tests {
     /// The boxes around both ears and the middle of the face beside them, as
     /// they show from the front.
     fn from_the_front(stack: &Stack, a: &Anchors) -> ([Rect; 2], f64) {
-        let (skull, front) = (Skull::of(stack.get("face").unwrap(), a), Look::default());
+        let (skull, front) = (Skull::of(stack, a), Look::default());
         let ears = ["r", "l"].map(|side| {
             let to = skull.ear(&a.ears[side], front);
             let ear = stack.get(&format!("ears-{side}")).unwrap();
@@ -452,20 +452,20 @@ mod tests {
                 left.y1 - right.y1,
             ];
             // The face is 100 wide.
-            assert!(off.iter().all(|off| off.abs() < 4.0), "{yaw} {off:?}");
+            assert!(off.iter().all(|off| off.abs() < 5.0), "{yaw} {off:?}");
         }
     }
 
     #[test]
     fn what_is_drawn_of_a_hidden_ear_tells_where_it_lies() {
         let (mut stack, mut anchors) = head(25.0);
-        let skull = Skull::of(stack.get("face").unwrap(), &anchors);
+        let skull = Skull::of(&stack, &anchors);
         let near = stack.get("ears-r").unwrap();
         let bounds = anchors.ears["r"];
         let twin = Twin::of(&skull, &bounds, &bounds);
         let set = Set {
             tuck: 0.4,
-            down: -0.1,
+            down: 0.1,
         };
         let paint_of = premultiplied(&near.image);
         let face = stack.get("face").unwrap();

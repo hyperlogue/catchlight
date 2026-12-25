@@ -13,8 +13,6 @@ use std::sync::Arc;
 use catchlight_core::formats::clm::{ClmFile, ClmStructure};
 use glam::{DVec2, dvec2};
 
-pub(super) use turn::turn_axes;
-
 use self::masks::masks;
 use self::turn::Travel;
 use super::body::{Body, Lean, Role};
@@ -130,6 +128,7 @@ impl Rig {
         let picture = given.picture.filter(|_| with(Step::HairShadow));
         let shades = picture.map(|picture| hair_shadow::find(stack, picture, &anchors));
         let ring = with(Step::HairGloss).then(|| hair_gloss::find(stack, &anchors));
+        let lips = stack.get("mouth").cloned();
         let (stack, outline) = mouth_draw::draw(stack, &anchors, guide)?;
         let refused = |message: &str| Err(RigError::Expression(message.to_owned()));
         if guide.is_some() && outline.is_none() {
@@ -143,9 +142,10 @@ impl Rig {
         let stack = super::collar::with_facing(stack, chin.x);
         tuning.apply(given.tuning);
         let roll = anchors.roll;
-        let face = stack.get("face").or_else(|| stack.get("head"));
-        let face = face.ok_or_else(|| RigError::Rig("the rig needs a face layer".to_owned()))?;
-        let skull = Skull::of(face, &anchors);
+        if stack.get("face").or_else(|| stack.get("head")).is_none() {
+            return Err(RigError::Rig("the rig needs a face layer".to_owned()));
+        }
+        let skull = Skull::of(&stack, &anchors).with_features(&stack, lips.as_ref(), &anchors);
         let travel = Travel::of(anchors.facing, &tuning);
         let stack = super::legs::underpaint(super::legs::parted(stack));
         let posture = given

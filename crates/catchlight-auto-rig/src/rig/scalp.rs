@@ -343,7 +343,7 @@ mod tests {
             }
             layer.alpha = layer.image.alpha_unit();
             let a = measure(&stack).unwrap();
-            let skull = Skull::of(&stack.layers[at], &a);
+            let skull = Skull::of(&stack, &a);
             let painted = paint(&stack, &a, &skull).unwrap();
             (painted, stack.layers.remove(at))
         };
@@ -370,7 +370,7 @@ mod tests {
         let stack = cut();
         let a = measure(&stack).unwrap();
         let original = stack.get("face").unwrap();
-        let skull = Skull::of(original, &a);
+        let skull = Skull::of(&stack, &a);
         let result = paint(&stack, &a, &skull).unwrap();
         assert!(original.sample(dvec2(150.0, 43.0)) < 0.01);
         assert!(result.sample(dvec2(150.0, 43.0)) > 0.99);

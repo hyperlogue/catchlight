@@ -100,7 +100,7 @@ pub fn with_side_face(mut stack: Stack, drawn: &Anchors, back_hair: bool) -> Sta
         return stack;
     };
     let mut a = drawn.clone();
-    let skull = Skull::of(&stack.layers[face_at], &a);
+    let skull = Skull::of(&stack, &a);
     if let Some(face) = scalp::paint(&stack, &a, &skull) {
         stack.layers[face_at] = face;
         if let Ok(whole) = frame::measure(&stack) {

@@ -8,9 +8,9 @@ use glam::{DVec2, dvec2};
 
 use super::{DIRECTIONS, On, Skull, reach, smooth_around, way};
 use crate::ops::math::{interp, linspace, ramp, smoothstep};
-use crate::rig::frame::{Anchors, Eye, mean};
+use crate::rig::frame::{Anchors, mean};
 
-/// The most by which a drawing makes one eye, iris or ear too wide or narrow.
+/// The most by which a drawing makes an ear too wide or narrow.
 const UNEVEN: f64 = 1.35;
 /// The farthest a feature is drawn off the middle line, or the outline off the
 /// one that both sides share.
@@ -31,14 +31,8 @@ pub(super) struct Even {
     /// face, and where it then lies.
     wider: Vec<f64>,
     pub outline: Vec<f64>,
-    /// How much wider each eye, iris and ear gets.
-    pub eyes: [f64; 2],
-    pub irises: [f64; 2],
+    /// How much wider each ear gets.
     pub ears: [f64; 2],
-    /// How far the irises go to the right, in widths of an eye, to look ahead.
-    /// A head drawn turned often looks at the viewer, and still does from the
-    /// front.
-    pub gaze: f64,
 }
 
 /// The line down the middle of a drawn face.
@@ -93,12 +87,6 @@ fn straight(head: &Skull, a: &Anchors, p: DVec2, on: On) -> DVec2 {
     head.straight_at(head.seen(a.roll.to_canvas(p)), on)
 }
 
-/// How much wider each of two must get to be as wide as the other.
-fn alike([left, right]: [f64; 2]) -> [f64; 2] {
-    let wider = (right / left).sqrt().clamp(1.0 / UNEVEN, UNEVEN);
-    [wider, wider.recip()]
-}
-
 /// How far a line around the middle, given from there, lies out every way.
 fn polar(line: impl Iterator<Item = DVec2>) -> Vec<f64> {
     let mut line: Vec<_> = line.map(|p| (p.x.atan2(p.y), p.length())).collect();
@@ -106,35 +94,6 @@ fn polar(line: impl Iterator<Item = DVec2>) -> Vec<f64> {
     let (angles, out): (Vec<_>, Vec<_>) = line.into_iter().unzip();
     let ways = linspace(-PI, PI, DIRECTIONS + 1).into_iter();
     ways.map(|angle| interp(angle, &angles, &out)).collect()
-}
-
-/// How much wider the eyes and the irises get, and how far these go to the
-/// right.
-fn eyes(head: &Skull, a: &Anchors) -> ([f64; 2], [f64; 2], f64) {
-    let [Some(left), Some(right)] = ["r", "l"].map(|side| a.eyes.get(side)) else {
-        return ([1.0; 2], [1.0; 2], 0.0);
-    };
-    // The middle and the width.
-    let across = |ends: [DVec2; 2]| {
-        let [from, to] = ends.map(|p| straight(head, a, p, On::Feature).x);
-        (f64::midpoint(from, to), (to - from).max(0.01))
-    };
-    let lashes = [left, right].map(|eye| across(eye.lash));
-    let eyes = alike(lashes.map(|lash| lash.1));
-    let (Some(iris), Some(other)) = (left.iris, right.iris) else {
-        return (eyes, [1.0; 2], 0.0);
-    };
-    let irises = [iris, other].map(|iris| across([iris.x0, iris.x1].map(|x| dvec2(x, iris.cy()))));
-    let beside = |i: usize| (irises[i].0 - lashes[i].0) / lashes[i].1;
-    let glance = f64::midpoint(beside(0), beside(1));
-    // Both go as far as the one with less room can.
-    let room = |eye: &Eye| {
-        let room = eye.room[usize::from(glance < 0.0)];
-        room / (eye.lash[1].x - eye.lash[0].x)
-    };
-    let back = glance.abs().min(room(left)).min(room(right));
-    let irises = alike([0, 1].map(|i| irises[i].1 * eyes[i]));
-    (eyes, irises, back.copysign(-glance))
 }
 
 /// How much wider the ears get. The far one can be cut off where the head hides
@@ -153,9 +112,15 @@ fn ears(head: &Skull, a: &Anchors) -> [f64; 2] {
 }
 
 impl Even {
-    /// Reads what the two sides of the straight `head` show differently. Missing
-    /// where the drawing faces the viewer, as they differ on purpose there.
-    pub fn read(head: &Skull, a: &Anchors) -> Option<Self> {
+    /// Where the middle line starts between the eyes.
+    pub const fn middle(&self) -> f64 {
+        self.line.start
+    }
+
+    /// Reads what the two sides of the straight `head` show differently, by
+    /// what no hair hides of them on the canvas. Missing where the drawing faces
+    /// the viewer, as they differ on purpose there.
+    pub fn read(head: &Skull, a: &Anchors, bare: impl Fn(DVec2) -> bool) -> Option<Self> {
         let aside = head.rest.yaw.to_degrees().abs();
         let aside = smoothstep((aside - ASIDE[0]) / (ASIDE[1] - ASIDE[0]));
         if aside == 0.0 {
@@ -166,27 +131,42 @@ impl Even {
         let line = Line::read(head, a, &edge);
         let middle = head.middle() + dvec2(line.start, 0.0);
         let own = polar(edge.iter().map(|&p| line.upright(p) - middle));
+        // Where hair hides one side only, its sheet can end anywhere. It goes
+        // along with what shows next to that.
+        let shows = edge.iter().map(|&p| {
+            let inside = head.middle().lerp(p, 0.96);
+            bare(head.canvas(head.seen_at(inside, head.rest, On::Skin)))
+        });
+        let shows: Vec<bool> = shows.collect();
+        let known = |i: usize| shows[i] || !shows[DIRECTIONS - i];
+        let at: Vec<_> = (0..=DIRECTIONS).filter(|&i| known(i)).collect();
+        let filled = |of: &[f64]| -> Vec<f64> {
+            let (at, of): (Vec<_>, Vec<_>) = at.iter().map(|&i| (i as f64, of[i])).unzip();
+            let all = (0..=DIRECTIONS).map(|i| interp(i as f64, &at, &of));
+            all.collect()
+        };
         // The two sides differ smoothly. A piece of neck or a lock on the sheet
         // that bends the outline of one must not bend the other's.
         let own = own.iter().zip(&around);
         let own: Vec<_> = own.map(|(own, &angle)| own / head.shared(angle)).collect();
-        let own = smooth_around(&own, 8.0);
+        let own = smooth_around(&filled(&own), 3.0);
         let wider = (0..=DIRECTIONS).map(|i| {
             let near = (i < DIRECTIONS / 2) == (head.rest.yaw > 0.0);
-            let share = if near { NEAR } else { 1.0 - NEAR };
+            let share = match known(DIRECTIONS - i) {
+                false => 1.0,
+                true if near => NEAR,
+                true => 1.0 - NEAR,
+            };
             let wider = share + (1.0 - share) * own[DIRECTIONS - i] / own[i];
-            wider.clamp(1.0 - OFF, 1.0 + OFF)
+            wider.clamp(1.0 - 2.0 * OFF, 1.0 + 2.0 * OFF)
         });
-        let (eyes, irises, gaze) = eyes(head, a);
+        let wider = smooth_around(&filled(&wider.collect::<Vec<_>>()), 4.0);
         let mut even = Self {
             aside,
             line,
-            wider: wider.collect(),
+            wider,
             outline: Vec::new(),
-            eyes,
-            irises,
             ears: ears(head, a),
-            gaze,
         };
         let outline = edge.iter().map(|&p| even.place(head, p, On::Skin));
         even.outline = polar(outline.map(|p| p - head.middle()));
@@ -216,11 +196,10 @@ mod tests {
     use super::super::tests::{head, look};
     use super::*;
     use crate::grid::Rgba8;
-    use crate::rig::layers::{Layer, Rect};
+    use crate::rig::layers::{Layer, Rect, Stack};
 
     /// The fixture as if drawn turned by `yaw` degrees by a hand that errs. The
-    /// far side is too wide, and what lies below the eyes leans toward it. The
-    /// eyes glance that way.
+    /// far side is too wide, and what lies below the eyes leans toward it.
     struct Drawing {
         head: Skull,
         far: f64,
@@ -245,17 +224,8 @@ mod tests {
                     ends.sort_by(|a, b| a.x.total_cmp(&b.x));
                     ends
                 };
-                let glance = 0.04 * side * drawing.far;
-                let [lash, iris] = [ends([0.3, 0.75]), ends([0.4, 0.65].map(|x| x + glance))];
-                let eye = drawing.anchors.eyes.get_mut(tag).unwrap();
-                eye.lash = lash;
-                eye.room = [0.2 * (lash[1].x - lash[0].x); 2];
-                eye.iris = Some(Rect::new(
-                    iris[0].x,
-                    iris[0].y - 5.0,
-                    iris[1].x,
-                    iris[1].y + 5.0,
-                ));
+                let lash = ends([0.3, 0.75]);
+                drawing.anchors.eyes.get_mut(tag).unwrap().lash = lash;
             }
             let mouth = drawing.at(dvec2(0.0, 0.75), On::Feature);
             let mouth = Rect::new(mouth.x - 9.0, mouth.y - 2.0, mouth.x + 9.0, mouth.y + 2.0);
@@ -272,6 +242,11 @@ mod tests {
         }
 
         fn read(&self) -> Skull {
+            self.read_behind(|_| false, |_| false)
+        }
+
+        /// The same behind `hair`, and without what is `off` the face's sheet.
+        fn read_behind(&self, hair: impl Fn(DVec2) -> bool, off: impl Fn(DVec2) -> bool) -> Skull {
             let around = linspace(-PI, PI, 361).into_iter();
             let edge = around.map(|angle| self.at(self.head.edge(way(angle)), On::Skin));
             let edge: Vec<_> = edge.collect();
@@ -285,11 +260,18 @@ mod tests {
             let bounds = Rect::of(&edge).pad(0.0, 2.0);
             let (h, w) = (2 * bounds.h() as usize, 2 * bounds.w() as usize);
             let place = [bounds.x0, bounds.y0, w as f64 / 2.0, h as f64 / 2.0];
-            let image = Rgba8::from_fn(h, w, |y, x| {
-                let p = dvec2(place[0], place[1]) + dvec2(x as f64 + 0.5, y as f64 + 0.5) / 2.0;
-                [230, 190, 170, if inside(p) { 255 } else { 0 }]
-            });
-            Skull::of(&Layer::new("face", place, image), &self.anchors)
+            let sheet = |tag: &str, on: &dyn Fn(DVec2) -> bool| {
+                let image = Rgba8::from_fn(h, w, |y, x| {
+                    let p = dvec2(place[0], place[1]) + dvec2(x as f64 + 0.5, y as f64 + 0.5) / 2.0;
+                    [230, 190, 170, if on(p) { 255 } else { 0 }]
+                });
+                Layer::new(tag, place, image)
+            };
+            let layers = vec![
+                sheet("face", &|p| inside(p) && !off(p)),
+                sheet("front hair", &|p| hair(p)),
+            ];
+            Skull::of(&Stack::new(DVec2::splat(300.0), layers), &self.anchors)
         }
     }
 
@@ -343,31 +325,57 @@ mod tests {
     }
 
     #[test]
-    fn from_the_front_a_face_drawn_with_a_glance_aside_looks_ahead() {
-        for (yaw, room) in [(-22.0, 1.0), (22.0, 1.0), (22.0, 0.0)] {
-            let mut drawing = Drawing::of(yaw);
-            let near = if yaw > 0.0 { "r" } else { "l" };
-            drawing.anchors.eyes.get_mut(near).unwrap().room =
-                drawing.anchors.eyes[near].room.map(|by| by * room);
-            let skull = drawing.read();
-            let glance = |look| {
-                let beside = ["r", "l"].map(|side| {
-                    let eye = &drawing.anchors.eyes[side];
-                    let (iris, middle) = (eye.iris.unwrap(), eye.lash[0].midpoint(eye.lash[1]));
-                    let width = eye.lash[1].x - eye.lash[0].x;
-                    let to = dvec2(iris.cx() + skull.iris(middle, look).1 * width, iris.cy());
-                    let [to, middle] = [to, middle]
-                        .map(|p| skull.seen(skull.turned_eye(p, middle, look, On::Feature)).x);
-                    to - middle
-                });
-                yaw.signum() * f64::midpoint(beside[0], beside[1])
+    fn a_jaw_that_hair_hides_bends_neither_side() {
+        for yaw in [-22.0, 22.0] {
+            let drawing = Drawing::of(yaw);
+            let near = -drawing.far;
+            // A lock over the jaw, under which the sheet goes on a bit.
+            let beyond = |share: f64, degrees: f64| {
+                let head = &drawing.head;
+                move |p: DVec2| {
+                    let out = head.straight_at(head.seen(p), On::Skin) - head.middle();
+                    let angle = (near * out.x).atan2(out.y).to_degrees();
+                    (angle - 45.0).abs() < degrees
+                        && out.length() > share * reach(&head.outline, out)
+                }
             };
-            let [drawn, front] = [skull.rest, Look::default()].map(glance);
-            let left = if room > 0.0 { 0.0 } else { drawn };
-            assert!(
-                drawn > 0.03 && (front - left).abs() < 0.005,
-                "{yaw} {room} {drawn} {front}"
+            let of = |own: &[f64], degrees: f64| reach(own, way((near * degrees).to_radians()));
+            let [bare, behind] = [
+                drawing.read(),
+                drawing.read_behind(beyond(0.6, 25.0), beyond(0.8, 15.0)),
+            ];
+            let cut = of(&bare.outline, 45.0) - of(&behind.outline, 45.0);
+            assert!(cut > 0.08, "{cut}");
+            let wider = |degrees| of(&behind.even.as_ref().unwrap().wider, degrees);
+            assert!((wider(-45.0) - 1.0).abs() < 0.02, "{yaw} {}", wider(-45.0));
+            let beside = [15.0, 75.0].map(wider);
+            eprintln!(
+                "NEAR {yaw} behind {:.3?}",
+                (0..20)
+                    .map(|i| wider(5.0 * f64::from(i)))
+                    .collect::<Vec<_>>()
             );
+            eprintln!(
+                "NEAR {yaw} cut {:.3?}",
+                (0..20)
+                    .map(|i| of(&bare.outline, 5.0 * f64::from(i))
+                        - of(&behind.outline, 5.0 * f64::from(i)))
+                    .collect::<Vec<_>>()
+            );
+            eprintln!(
+                "FAR {yaw} behind {:.3?}",
+                (0..20)
+                    .map(|i| wider(-5.0 * f64::from(i)))
+                    .collect::<Vec<_>>()
+            );
+            let [least, most] = [f64::min, f64::max].map(|of| of(beside[0], beside[1]));
+            for degrees in [35.0, 45.0, 55.0] {
+                let wider = wider(degrees);
+                assert!(
+                    (least - 0.01..most + 0.01).contains(&wider),
+                    "{yaw} {wider}"
+                );
+            }
         }
     }
 

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use glam::{DVec2, dvec2};
 
-use super::build::{HEAD_ROLL, ROLL_KEYS, Rig, turn_axes};
+use super::build::{HEAD_ROLL, ROLL_KEYS, Rig};
 use super::jaw_shadow::light;
 use super::layers::{Layer, SOLID};
 use super::parts::painted_grid;
@@ -145,7 +145,7 @@ impl Rig {
         let (chin, height) = (self.chin(), self.anchors.face.h());
         // A shadow that is not a sheet of its own is painted on the neck.
         let painted = self.stack.get("face-shadow").is_none();
-        Deform::new(turn_axes(), move |points, v| {
+        Deform::new(self.turn_axes(), move |points, v| {
             let look = self.look(v);
             let (yaw, nod) = (self.turned(look), self.nodded(look));
             let cast = self.skull.cast(look, light(nod).length);

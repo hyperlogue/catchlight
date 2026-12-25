@@ -7,7 +7,7 @@ use super::eyes::cheek_raise;
 use super::turn::PITCH_KEYS;
 use super::{Builder, ENDS, HEAD_PITCH, HEAD_YAW, Rig, UNIT, nodes};
 use crate::error::Result;
-use crate::ops::math::smoothstep;
+use crate::ops::math::{linspace, smoothstep};
 use crate::rig::expr::mouth_expression_strength;
 use crate::rig::jaw_shadow::{self, light};
 use crate::rig::layers::{
@@ -98,8 +98,8 @@ impl<'a> Builder<'a> {
         }
         out.extend(self.mouth());
         if self.a.nose.is_some() {
-            let nose = nodes(self.take(Detail::Skin, &["nose"]));
-            out.push(self.feature_group(On::Nose, "Nose", (3, 4), nose));
+            let nose = self.take(Detail::Skin, &["nose"]);
+            out.push(self.nose(nose));
         }
         let glasses = nodes(self.take(Detail::Feature, &["eyewear"]));
         if !glasses.is_empty() {
@@ -118,6 +118,34 @@ impl<'a> Builder<'a> {
             out.push(self.feature_group(on, name, (3, 3), vec![part.into()]));
         }
         Ok(out)
+    }
+
+    /// `nose` on a grid with a row at the ends of each piece of its paint.
+    fn nose(&self, nose: Vec<Part<'a>>) -> Group<'a> {
+        let (rig, roll) = (self.rig, self.a.roll);
+        let turned = self.turned(move |rig, look| move |p| rig.skull.nose(p, look));
+        let bounds = Rect::union_all(nose.iter().map(|part| Some(part.bounds(&roll))));
+        let Some(bounds) = bounds else {
+            return Group::new("Nose", [turned], (3, 4), nodes(nose));
+        };
+        let far = bounds.pad(0.02, 0.02);
+        let mut rows = [linspace(far.y0, far.y1, 9), rig.skull.nose_rows()].concat();
+        rows.retain(|y| (far.y0..=far.y1).contains(y));
+        rows.sort_by(f64::total_cmp);
+        rows.dedup_by(|a, b| (*a - *b).abs() < 1e-3 * far.h());
+        let across = linspace(far.x0, far.x1, 5);
+        let place = |&y: &f64| across.iter().map(move |&x| roll.to_canvas(dvec2(x, y)));
+        let verts: Vec<_> = rows.iter().flat_map(place).collect();
+        let columns = across.len();
+        let cells = (1..rows.len()).flat_map(|row| (1..columns).map(move |x| row * columns + x));
+        let tris = cells.flat_map(|at| {
+            let [a, b, c] = [at - columns - 1, at - columns, at - 1];
+            [[a, b, at], [a, at, c]]
+        });
+        Group {
+            mesh: Some((verts, tris.collect())),
+            ..Group::new("Nose", [turned], Group::TRIANGLE, nodes(nose))
+        }
     }
 
     pub(super) fn ears(&mut self) -> Vec<Group<'a>> {

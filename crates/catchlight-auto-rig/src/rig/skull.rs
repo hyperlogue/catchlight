@@ -7,6 +7,8 @@
 //! toward the viewer, from the axis the head turns about.
 
 mod even;
+mod nose;
+mod pair;
 pub mod twin;
 
 use std::f64::consts::PI;
@@ -14,9 +16,11 @@ use std::f64::consts::PI;
 use glam::{DVec2, dvec2};
 
 use self::even::Even;
+use self::nose::Nose;
+use self::pair::Pair;
 use self::twin::Set;
-use super::frame::{Anchors, Roll};
-use super::layers::{Layer, Rect};
+use super::frame::{Anchors, Roll, corners, mean};
+use super::layers::{HairPiece, Layer, Rect, SOLID, Stack};
 use crate::layers::Place;
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, linspace, median, ramp, smoothstep};
@@ -216,10 +220,15 @@ pub struct Skull {
     even: Option<Even>,
     /// Where the ear is that the drawing hides, if it was made.
     hidden_ear: Option<Set>,
+    pair: Option<Pair>,
+    nose_drawn: Option<Nose>,
+    /// How far the mouth is drawn tilted.
+    tilt: f64,
 }
 
 impl Skull {
-    pub fn of(face: &Layer, a: &Anchors) -> Self {
+    /// The head whose face, and the hair over it, are in `stack`.
+    pub fn of(stack: &Stack, a: &Anchors) -> Self {
         let below = |y: f64| (y - a.eye_y) / a.unit;
         let brows = a.brows.values().map(|brow| below(brow.cy()));
         let brow = brows.clone().sum::<f64>() / brows.count().max(1) as f64;
@@ -234,13 +243,45 @@ impl Skull {
             brow: if brow < 0.0 { brow } else { -0.42 }.clamp(-0.8, -0.1),
             nose: a.nose.map_or(0.42, |nose| below(nose.y1)).max(0.1),
             chin: below(a.chin_y).clamp(0.8, 2.2),
-            outline: Vec::new(),
+            outline: vec![1.0; DIRECTIONS + 1],
             even: None,
             hidden_ear: a.hidden_ear,
+            pair: None,
+            nose_drawn: None,
+            tilt: 0.0,
         };
-        skull.trace(face);
-        skull.even = Even::read(&skull, a);
+        if let Some(face) = stack.get("face").or_else(|| stack.get("head")) {
+            skull.trace(face);
+        }
+        let hair = stack.layers.iter();
+        let hair = hair.filter(|l| l.plain() && HairPiece::of(l).is_some_and(HairPiece::front));
+        let hair: Vec<_> = hair.collect();
+        skull.even = Even::read(&skull, a, |p| hair.iter().all(|hair| hair.sample(p) < 0.5));
         skull
+    }
+
+    /// The same with what `stack` shows of its eyes, its brows and its nose, and
+    /// with the drawn mouth in `lips`, if its two sides have to become alike.
+    pub fn with_features(mut self, stack: &Stack, lips: Option<&Layer>, a: &Anchors) -> Self {
+        if self.even.is_none() {
+            return self;
+        }
+        let on = |p: DVec2| self.straight_at(self.seen(a.roll.to_canvas(p)), On::Feature);
+        let tilt = lips.filter(|lips| lips.bbox(SOLID).is_some()).map(|lips| {
+            let ends = corners(lips, &a.roll).map(on);
+            (ends[1] - ends[0]).to_angle()
+        });
+        let lashes = ["r", "l"].map(|side| a.eyes.get(side).map(|eye| eye.lash));
+        let middle = if let [Some(left), Some(right)] = lashes {
+            Some(mean([left, right].into_iter().flatten().map(on)).x)
+        } else {
+            None
+        };
+        self.tilt = tilt.unwrap_or(0.0);
+        self.pair = middle.and_then(|middle| Pair::read(&self, stack, middle));
+        let nose = stack.get("nose").zip(stack.get("face"));
+        self.nose_drawn = nose.and_then(|(nose, skin)| Nose::read(&self, nose, skin));
+        self
     }
 
     /// `p` of the canvas from between the eyes, as the drawing shows it.
@@ -332,14 +373,6 @@ impl Skull {
         self.even(yaw).map_or(0.0, |(_, share)| share)
     }
 
-    /// How much wider one of a pair gets, by which side of the viewer it is on.
-    fn wider(&self, pair: fn(&Even) -> [f64; 2], right: bool, yaw: f64) -> f64 {
-        let even = self.even(yaw);
-        even.map_or(1.0, |(even, share)| {
-            pair(even)[usize::from(right)].powf(share)
-        })
-    }
-
     /// How deep the middle of the face lies at row `y`.
     fn front(&self, y: f64) -> f64 {
         if y < self.brow {
@@ -422,7 +455,11 @@ impl Skull {
     ) -> impl Fn(DVec2) -> DVec2 + use<> {
         let middle = dvec2(bounds.cx(), bounds.cy());
         let halves = [dvec2(bounds.w(), 0.0), dvec2(0.0, bounds.h())].map(|size| 0.5 * size);
-        let turned = |p| self.turned(self.roll.to_canvas(p), look, on);
+        let level = DVec2::from_angle(-self.tilt * self.evened(look.yaw));
+        let turned = |p: DVec2| {
+            let p = middle + level.rotate(p - middle);
+            self.turned(self.roll.to_canvas(p), look, on)
+        };
         let [right, down] = halves.map(|half| {
             let across = turned(middle + half) - turned(middle - half);
             across / (2.0 * half.length().max(1e-9))
@@ -432,27 +469,6 @@ impl Skull {
             let by = roll.to_aligned(p) - middle;
             to + right * by.x + down * by.y
         }
-    }
-
-    /// The same for an eye or a brow with its middle at `middle`.
-    pub fn turned_eye(&self, p: DVec2, middle: DVec2, look: Look, on: On) -> DVec2 {
-        let [p, at] = [p, middle].map(|p| self.turned(p, look, on));
-        let wider = self.wider(|even| even.eyes, self.on_right(middle), look.yaw);
-        let along = DVec2::from_angle(self.roll.angle);
-        p + along * (p - at).dot(along) * (wider - 1.0)
-    }
-
-    /// How much wider the iris at `middle` gets within its eye, and how far it
-    /// goes to the right in widths of that.
-    pub fn iris(&self, middle: DVec2, look: Look) -> (f64, f64) {
-        let wider = self.wider(|even| even.irises, self.on_right(middle), look.yaw);
-        let gaze = |(even, share): (&Even, f64)| even.gaze * share;
-        (wider, self.even(look.yaw).map_or(0.0, gaze))
-    }
-
-    /// Whether an eye belongs to the half of the face on the viewer's right.
-    fn on_right(&self, middle: DVec2) -> bool {
-        self.seen(middle).x > self.rest.yaw.sin() * 0.7
     }
 
     /// Whether the drawn face, with the part of it that hair hides, covers `p`.
@@ -553,8 +569,11 @@ impl Skull {
                 dvec2(side * made.tuck * tucked, made.down * turned)
             },
         );
-        let wider = self.wider(|even| even.ears, side > 0.0, look.yaw);
-        let width = self.ear_width(ear, look.yaw) * made.map_or(wider, |_| 1.0);
+        let evened = self.even(look.yaw).filter(|_| made.is_none());
+        let wider = evened.map_or(1.0, |(even, share)| {
+            even.ears[usize::from(side > 0.0)].powf(share)
+        });
+        let width = self.ear_width(ear, look.yaw) * wider;
         move |p| {
             let across = (self.seen(p).x - from.x) * (width - 1.0);
             p + self.step(to - from - tucked + dvec2(across, 0.0))
@@ -689,7 +708,9 @@ mod tests {
         let stack = character();
         let mut anchors = measure(&stack).unwrap();
         anchors.facing = yaw.to_radians();
-        (Skull::of(stack.get("face").unwrap(), &anchors), anchors)
+        let skull = Skull::of(&stack, &anchors);
+        let skull = skull.with_features(&stack, stack.get("mouth"), &anchors);
+        (skull, anchors)
     }
 
     pub fn places() -> impl Iterator<Item = DVec2> {
@@ -711,10 +732,19 @@ mod tests {
             assert_eq!(skull.chin(rest), DVec2::ZERO);
             for p in places() {
                 let features = ON.map(|on| skull.turned(p, rest, on));
-                let eye = skull.turned_eye(p, dvec2(170.0, 96.0), rest, On::Feature);
                 let hair = [0.0, 1.0].map(|behind| skull.hair(p, rest, behind));
-                let rest = [eye, skull.tail(p, rest), ear(p), cast(p)];
-                let all = features.iter().chain(&hair).chain(&rest);
+                let eyes = [false, true].map(|right| {
+                    let brow = skull.brow(p, right, rest.yaw);
+                    let [lids, iris] =
+                        [Skull::lids, Skull::iris].map(|of| of(&skull, p, right, rest.yaw));
+                    [brow, lids, iris]
+                });
+                let rest = [skull.nose(p, rest), skull.tail(p, rest), ear(p), cast(p)];
+                let all = features
+                    .iter()
+                    .chain(&hair)
+                    .chain(eyes.iter().flatten())
+                    .chain(&rest);
                 assert!(all.into_iter().all(|q| q.distance(p) < 1e-9), "{yaw} {p}");
             }
         }
@@ -775,32 +805,6 @@ mod tests {
                 assert!((found.unit - 120.0).abs() < 4.0, "{found:?}");
             }
         }
-    }
-
-    #[test]
-    fn eyes_drawn_alike_on_a_turned_head_come_out_alike_from_the_front() {
-        let (skull, anchors) = head(20.0);
-        let widths = |look: Look, evened: bool| {
-            ["r", "l"].map(|side| {
-                let eye = &anchors.eyes[side];
-                let middle = dvec2(eye.opening.cx(), eye.opening.cy());
-                let [from, to] = eye.corners.map(|p| {
-                    if evened {
-                        skull.turned_eye(p, middle, look, On::Feature)
-                    } else {
-                        skull.turned(p, look, On::Feature)
-                    }
-                });
-                to.x - from.x
-            })
-        };
-        let front = Look::default();
-        let ([near, far], [left, right]) = (widths(front, false), widths(front, true));
-        assert!(far > 1.15 * near, "{near} {far}");
-        assert!((left / right - 1.0).abs() < 0.03, "{left} {right}");
-        // It keeps the drawn difference on the way on.
-        let on = look(34.0, 0.0);
-        assert_eq!(widths(on, true), widths(on, false));
     }
 
     #[test]

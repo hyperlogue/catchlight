@@ -6,7 +6,7 @@ use std::sync::Arc;
 use glam::{DVec2, dvec2};
 
 use super::face::FACE_TAGS;
-use super::turn::{aligned, turn_axes};
+use super::turn::aligned;
 use super::{Builder, ENDS, UNIT, nodes};
 use crate::error::{Result, RigError};
 use crate::ops::math::{interp, linspace, median, smoothstep};
@@ -55,6 +55,10 @@ fn param(id: String, min: f64, max: f64, default: f64) -> Param {
         max,
         default,
     }
+}
+
+fn gaze_param(side: &str, axis: &str) -> Param {
+    param(format!("eye_{}_gaze_{axis}", long(side)), -1.0, 1.0, 0.0)
 }
 
 fn brow_inner(side: &str) -> Param {
@@ -343,32 +347,43 @@ impl<'a> Builder<'a> {
             members.push(part);
         }
 
+        let gaze = Axis::new(&gaze_param(side, "x"), gaze_rotation::KEYS);
         let iris = eye.iris.map(|iris| {
             let irises = self.irises(&lids, &mut members, skin);
             let region = iris.pad(0.14, 0.0);
             let rig = self.rig;
-            let middle = self.a.roll.to_canvas(dvec2(region.cx(), region.cy()));
-            let width = eye.lash[1].x - eye.lash[0].x;
-            let turned = self.aligned(turn_axes(), move |p, v| {
+            let (roll, right, looks) = (self.a.roll, side == "l", gaze.clone());
+            let turned = self.aligned(rig.turn_axes(), move |p, v| {
                 let look = rig.look(v);
                 // As far as the front evens the face, the turn counts from there.
                 let evened = rig.skull.evened(look.yaw);
                 let yaw = rig.turned(look) - evened * rig.turned(Look::default());
                 let far = (region.cx() - rig.anchors.cx) * yaw > 0.0;
-                let (wider, gaze) = rig.skull.iris(middle, look);
-                let across = (p.x - region.cx()) * (wider - 1.0) + gaze * width;
-                p + fields::iris(&region, p, far, yaw, &rig.tuning) + dvec2(across, 0.0)
+                let even = rig.skull.iris(roll.to_canvas(p), right, look.yaw);
+                roll.to_aligned(even) + fields::iris(&region, p, far, yaw, &rig.tuning)
+            });
+            let reach = move |yaw: f64| rig.skull.room(right, yaw).unwrap_or_default();
+            let drawn = reach(self.a.facing);
+            let farther = self.aligned([rig.yaw_axis(), looks], move |p, v| {
+                let room = reach(rig.look(&[v[0], 0.0]).yaw);
+                let end = usize::from(v[1] > 0.0);
+                let by = v[1] * (room[end] - drawn[end]) * rig.tuning.gaze_x;
+                dvec2(p.x + by, p.y)
             });
             let name = format!("Iris {}", side.to_uppercase());
-            Group::new(name, [turned], (3, 3), nodes(irises))
+            Group::new(name, [farther, turned], (3, 3), nodes(irises))
         });
         members.sort_by_key(|part| part.layer.rank);
-        let mut children = nodes(members);
+        let (rig, right) = (self.rig, side == "l");
+        let alike = Deform::each([rig.yaw_axis()], move |p, v| {
+            rig.skull.lids(p, right, rig.look(&[v[0], 0.0]).yaw)
+        });
+        let name = format!("Lids {}", side.to_uppercase());
+        let mut children = vec![Group::new(name, [alike], (16, 10), nodes(members)).into()];
         children.extend(iris.map(Node::from));
         let name = format!("Eye {}", side.to_uppercase());
-        Ok(Some(self.eye_group(
+        Ok(Some(self.feature_group(
             On::Feature,
-            eye.opening,
             name,
             (4, 3),
             children,
@@ -454,8 +469,7 @@ impl<'a> Builder<'a> {
     ) -> Vec<Part<'a>> {
         let side = lids.side;
         let travel = self.gaze_travel(lids);
-        let drivers =
-            ["x", "y"].map(|axis| param(format!("eye_{}_gaze_{axis}", long(side)), -1.0, 1.0, 0.0));
+        let drivers = ["x", "y"].map(|axis| gaze_param(side, axis));
         let mut irises = self.take_side(Detail::Feature, &["irides", "eye-gloss"], side);
         let aperture = lids.get("eye-aperture");
         let gaze = aperture.and_then(|layer| Gaze::fit(layer, &irises, &lids.roll, travel));
@@ -534,6 +548,13 @@ impl<'a> Builder<'a> {
     /// the opening's height, since the lids cover the iris there.
     fn gaze_travel(&self, lids: &Lids<'_>) -> Travel {
         let height = lids.opening.h() * self.tuning.gaze_y;
+        let skull = &self.rig.skull;
+        if let Some([low, high]) = skull.room(lids.side == "l", self.a.facing) {
+            return Travel {
+                low: dvec2(low * self.tuning.gaze_x, height),
+                high: dvec2(high * self.tuning.gaze_x, height),
+            };
+        }
         let room = self.a.eyes.get(lids.side).and_then(|eye| {
             let iris = eye.iris?;
             let [a, b] = eye.corners;
@@ -560,7 +581,7 @@ impl<'a> Builder<'a> {
         Some(self.feature_group(On::Feature, name, (4, 3), nodes(members)))
     }
 
-    pub(super) fn brow(&mut self, side: &str) -> Option<Group<'a>> {
+    pub(super) fn brow(&mut self, side: &'static str) -> Option<Group<'a>> {
         let bounds = *self.a.brows.get(side)?;
         let axes = ["height", "inner_height"].map(|name| {
             let id = format!("brow_{}_{name}", long(side));
@@ -594,8 +615,13 @@ impl<'a> Builder<'a> {
                 dvec2(p.x + gather, p.y - rise)
             }));
         }
+        let rig = self.rig;
+        let alike = Deform::each([rig.yaw_axis()], move |p, v| {
+            rig.skull.brow(p, side == "l", rig.look(&[v[0], 0.0]).yaw)
+        });
         let name = format!("Brow {}", side.to_uppercase());
-        Some(self.eye_group(On::Brow, bounds, name, (3, 3), nodes(members)))
+        let shape = Group::new(format!("{name} Shape"), [alike], (8, 4), nodes(members));
+        Some(self.feature_group(On::Brow, name, (3, 3), vec![shape.into()]))
     }
 }
 
