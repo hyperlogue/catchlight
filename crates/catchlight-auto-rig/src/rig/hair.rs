@@ -1177,6 +1177,31 @@ mod tests {
     }
 
     #[test]
+    fn hair_that_the_clothes_cut_off_but_for_a_tongue_of_it_goes_beneath_them() {
+        let line = [[190.0, 40.0], [200.0, 110.0], [200.0, 220.0]];
+        let lies_over = |tongue: f64| {
+            let mut hair = locks("front hair", [140.0, 20.0, 90.0, 170.0], &[(&line, 44.0)]);
+            for (y, x, pixel) in hair.image.cells_mut() {
+                let p = dvec2(140.0, 20.0) + 0.5 * dvec2(x as f64, y as f64);
+                let jaw = (p - dvec2(150.0, 100.0)) / dvec2(50.0, 60.0);
+                let cut_off = p.y > 149.0 && (p.x - 200.0).abs() > tongue;
+                if jaw.length() < 1.0 && y > 120 || cut_off || p.y > 160.0 {
+                    *pixel = [0; 4];
+                }
+            }
+            let mut stack = with(hair);
+            let torso = Rgba8::new(80, 200, [40, 60, 90, 255]);
+            let torso = Layer::new("torso", [50.0, 150.0, 200.0, 80.0], torso);
+            stack.layers.insert(stack.position("face").unwrap(), torso);
+            let cut = cutting(Stack::new(stack.world, stack.layers), None);
+            let parts = &cut.strand([200.0, 140.0]).parts;
+            parts.iter().any(|part| part.ends_with("behind"))
+        };
+        assert!(lies_over(30.0));
+        assert!(!lies_over(0.75));
+    }
+
+    #[test]
     fn what_was_drawn_within_a_layer_of_hair_lies_within_all_its_pieces() {
         let masks = &FRINGE.layer("front hair gloss").masks;
         let pieces = FRINGE.after.layers.iter();

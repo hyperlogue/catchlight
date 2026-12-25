@@ -586,7 +586,9 @@ impl Levels {
         let end = self.own.zip(&far, |&own, &far| own && far > tip - 0.06);
         let ends_on = 2 * end.and(&self.body).count() > end.count();
         let least = draft.cells(LEAST);
-        ends_on && falls > TIP * least || falls > least && falls > 0.12 * below.len() as f64
+        let share = falls / below.len() as f64;
+        // The edge of what the clothes hide lies on them, too.
+        ends_on && falls > TIP * least && share > 0.05 || falls > least && share > 0.12
     }
 
     /// Lays it over neck and clothes all the way. What it hides beneath them
