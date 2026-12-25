@@ -229,9 +229,9 @@ impl HeadCast {
     }
 
     /// Shares the drawn light between the head's shadow and the neck. The
-    /// artist's own edge and ink stay with the shadow. A mark that carries on
-    /// below the edge, such as a tendon, and all paint further down stay on
-    /// the neck.
+    /// artist's own edge and the ink of the jaw stay with the shadow. A mark
+    /// that carries on below the edge, such as a tendon, and all paint further
+    /// down stay on the neck.
     pub(super) fn own(
         &self,
         drawn: Light,
@@ -248,13 +248,15 @@ impl HeadCast {
         let inside = 1.0 - smoothstep((depth - reach - slack) / slack);
         let excess = mean(drawn) / mean(cast).max(1e-6);
         let share = if excess < 1.0 {
-            // Ink close under the jaw is its own outline.
+            // Ink close under the jaw is its own outline. What is as dark farther
+            // down was drawn on the neck.
             let ink = 1.0 - smoothstep((excess - 0.35) / 0.25);
             let near = 1.0 - smoothstep((depth / reach - 0.6) / 0.3);
+            let apart = smoothstep((depth / reach - 0.3) / 0.2);
             let shows = smoothstep((mean(cast) - 0.1) / 0.15)
                 * smoothstep(depth / slack)
                 * (1.0 - ink * near);
-            inside * (1.0 - self.marked[x] * shows) * feather
+            inside * (1.0 - self.marked[x] * shows) * (1.0 - ink * apart) * feather
         } else {
             feather
         };

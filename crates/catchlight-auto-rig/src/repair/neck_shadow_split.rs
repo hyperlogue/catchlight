@@ -638,6 +638,28 @@ mod tests {
     }
 
     #[test]
+    fn a_bit_of_cloth_in_the_cast_stays_on_the_neck() {
+        let cast = |_, depth| if depth < 30.0 { 0.75 } else { 1.0 };
+        let mut layers = portrait((60, 140, 180), |_, _| true, cast);
+        for (y, x, pixel) in layers.parts[0].image.cells_mut() {
+            if (36..42).contains(&x) && (74..80).contains(&y) {
+                *pixel = [60, 60, 90, 255];
+            }
+        }
+        neck_shadow_split(&mut layers);
+        let shadow = layers.get("face-shadow").unwrap();
+        let cast = |y: f64, x: f64| {
+            let [left, top, _, _] = shadow.place;
+            f64::from(shadow.image[((y - top) as usize, (x - left) as usize)][1])
+        };
+        // As far below the jaw at both columns.
+        let [cloth, skin] = [cast(136.0, 99.0), cast(133.0, 106.0)];
+        assert!((cloth - skin).abs() < 12.0, "{cloth} {skin}");
+        let [cloth, skin] = [(136, 99), (133, 106)].map(|at| green(&layers, at));
+        assert!(cloth < 100.0 && skin > 180.0, "{cloth} {skin}");
+    }
+
+    #[test]
     fn nearly_opaque_skin_inside_a_cast_does_not_make_a_false_neck_edge() {
         let mut image = Rgba8::from_fn(25, 25, |y, x| {
             let alpha = if (2..23).contains(&x) && (2..23).contains(&y) {
