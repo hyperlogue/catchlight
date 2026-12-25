@@ -1,5 +1,6 @@
 use glam::{DVec2, dvec2};
 
+use super::ear_pieces::over;
 use crate::facepaint::one_colour;
 use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{Blend, Layers, Place};
@@ -236,16 +237,18 @@ impl Layer {
     #[must_use]
     pub(crate) fn over(&self, lower: &Self) -> Self {
         let paint = |layer: &Self| {
-            floats(&layer.image).map(|&[r, g, b, a]| [r * a, g * a, b * a, 255.0 * a])
+            floats(&layer.image).map(|pixel| {
+                let [r, g, b, alpha] = pixel.map(|v| v / 255.0);
+                [r * alpha, g * alpha, b * alpha, alpha]
+            })
         };
         let upper = self.covering(lower.place);
         let shape = upper.image.shape();
         let below = onto(&paint(lower), lower.place, upper.place, shape);
-        let image = paint(&upper).zip(&below, |top, under| {
-            let show = 1.0 - top[3] / (255.0 * 255.0);
-            let [r, g, b, a] = [0, 1, 2, 3].map(|c| top[c] + under[c] * show);
-            let share = 255.0 / a.max(1.0);
-            [r * share, g * share, b * share, a / 255.0].map(|v| v.round_ties_even() as u8)
+        let image = paint(&upper).zip(&below, |&top, &below| {
+            let [r, g, b, alpha] = over(top, below);
+            let share = alpha.max(1e-4).recip();
+            [r * share, g * share, b * share, alpha].map(|v| (255.0 * v).round_ties_even() as u8)
         });
         upper.showing(upper.place, image)
     }
