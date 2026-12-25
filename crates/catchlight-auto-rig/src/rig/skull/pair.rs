@@ -25,8 +25,9 @@ const SMOOTH: f64 = 2.5;
 struct Line(Vec<f64>);
 
 impl Line {
-    /// What `pick` finds in the rows of the points near each share.
-    fn read(points: &[DVec2], soft: f64, pick: impl Fn(&[f64]) -> f64) -> Self {
+    /// What `pick` finds in the rows of the points near each share. Missing
+    /// where they show no line.
+    fn read(points: &[DVec2], soft: f64, pick: impl Fn(&[f64]) -> f64) -> Option<Self> {
         let last = (PLACES - 1) as f64;
         let mut found = vec![Vec::new(); PLACES];
         for p in points {
@@ -38,8 +39,11 @@ impl Line {
         let found = found.iter().enumerate();
         let found = found.filter(|(_, rows)| !rows.is_empty());
         let (at, rows): (Vec<_>, Vec<_>) = found.map(|(i, rows)| (i as f64, pick(rows))).unzip();
+        if at.len() < 2 {
+            return None;
+        }
         let rows: Vec<_> = (0..PLACES).map(|i| interp(i as f64, &at, &rows)).collect();
-        Self(gaussian_1d(&rows, soft, Edge::Nearest))
+        Some(Self(gaussian_1d(&rows, soft, Edge::Nearest)))
     }
 
     fn at(&self, share: f64) -> f64 {
@@ -122,15 +126,21 @@ struct Eye {
 impl Eye {
     fn read(places: impl Fn(&str) -> Option<Vec<DVec2>>) -> Option<Self> {
         let opening = places("eye-aperture").or_else(|| places("eyewhite"))?;
-        let lash = places("eyelash").unwrap_or_else(|| opening.clone());
+        // A scrap of a lash does not say where the eye ends.
+        let wide = |points: &[DVec2]| {
+            let [from, to] = ends(points);
+            to - from
+        };
+        let lash = places("eyelash").filter(|lash| 2.0 * wide(lash) > wide(&opening));
+        let lash = lash.unwrap_or_else(|| opening.clone());
         let iris = Rect::of(&places("irides")?);
         let ends = ends(&lash);
         let [lash, opening] = [lash, opening].map(|points| shares(&points, ends));
         let middle = shares(&[dvec2(iris.cx(), iris.cy())], ends)[0];
         Some(Self {
             ends,
-            upper: Line::read(&lash, SMOOTH, median),
-            lower: Line::read(&opening, 1.0, |rows| quantile(rows, 0.98)),
+            upper: Line::read(&lash, SMOOTH, median)?,
+            lower: Line::read(&opening, 1.0, |rows| quantile(rows, 0.98))?,
             open: self::ends(&opening),
             iris: middle,
             size: dvec2(iris.w(), iris.h()),
@@ -139,6 +149,14 @@ impl Eye {
 
     fn width(&self) -> f64 {
         self.ends[1] - self.ends[0]
+    }
+
+    /// Whether both can have one shape. Hair or a patch leaves some eyes with
+    /// little paint.
+    fn matches(&self, other: &Self) -> bool {
+        let sizes = |eye: &Self| [eye.width(), eye.size.x, eye.size.y];
+        let mut sizes = sizes(self).into_iter().zip(sizes(other));
+        sizes.all(|(a, b)| a.max(b) < 2.0 * a.min(b))
     }
 
     fn place(&self, share: f64) -> f64 {
@@ -204,7 +222,8 @@ pub(super) struct Pair {
 const SIDES: [(&str, f64); 2] = [("r", -1.0), ("l", 1.0)];
 
 impl Pair {
-    /// Missing unless both eyes are open.
+    /// Missing unless both eyes are open and show enough to be told apart from
+    /// what hides them.
     pub fn read(head: &Skull, stack: &Stack, middle: f64) -> Option<Self> {
         let places = |kind: &str, (tag, side): (&str, f64), on: On| {
             let layer = stack.get(&format!("{kind}-{tag}"))?;
@@ -221,6 +240,9 @@ impl Pair {
         };
         let [left, right] = SIDES.map(|side| Eye::read(|kind| places(kind, side, On::Feature)));
         let drawn = [left?, right?];
+        if !drawn[0].matches(&drawn[1]) {
+            return None;
+        }
         let near = usize::from(head.rest.yaw < 0.0);
         Some(Self {
             middle,
@@ -239,13 +261,15 @@ impl Pair {
         let [left, right] = SIDES.map(places);
         let points = [left?, right?];
         let ends = points.each_ref().map(|points| ends(points));
-        let lines = [0, 1].map(|i| Line::read(&shares(&points[i], ends[i]), SMOOTH, median));
+        if ends[0][0].max(ends[1][0]) >= ends[0][1].min(ends[1][1]) {
+            return None;
+        }
+        let line = |i: usize| Line::read(&shares(&points[i], ends[i]), SMOOTH, median);
         // One that hair hides tells little.
         let [left, right] = SIDES.map(|(tag, _)| shown(stack, &format!("eyebrow-{tag}")).powi(2));
-        let meet = ends[0][0].max(ends[1][0]) < ends[0][1].min(ends[1][1]);
-        meet.then(|| Brows {
+        Some(Brows {
             ends,
-            lines,
+            lines: [line(0)?, line(1)?],
             part: right / (left + right).max(1e-6),
         })
     }
@@ -434,6 +458,36 @@ mod tests {
             assert!((0.0..=3.0).contains(&off), "{off} at {x}");
         }
         assert!(stroke(&Layer::new("eyelash-l", [0.0; 4], Rgba8::new(4, 4, [0; 4]))).is_empty());
+    }
+
+    #[test]
+    fn an_eye_or_a_brow_with_little_paint_is_left_as_it_is_drawn() {
+        let head = head(20.0).0;
+        // Only the paint of a layer from the share `from` of its width on.
+        let cut = |tag: &str, from: f64| {
+            let mut layers = drawn(&head).layers;
+            for layer in layers.iter_mut().filter(|layer| layer.tag == tag) {
+                let points: Vec<_> = layer.solid_points(0.5).iter().map(|p| p.x).collect();
+                let start = quantile(&points, from);
+                layer.repaint(layer.image.like(|(y, x)| {
+                    let [r, g, b, a] = layer.image[(y, x)];
+                    [r, g, b, if layer.centre(y, x).x < start { 0 } else { a }]
+                }));
+            }
+            Pair::read(&head, &Stack::new(dvec2(300.0, 400.0), layers), 0.0)
+        };
+        let whole = cut("", 0.0).unwrap();
+        for from in [0.8, 0.999, 1.1] {
+            for tag in ["eyelash-r", "eyelash-l"] {
+                let pair = cut(tag, from).unwrap();
+                for (now, before) in pair.drawn.iter().zip(&whole.drawn) {
+                    let share = now.width() / before.width();
+                    assert!((0.8..1.25).contains(&share), "{tag} {from} {share}");
+                }
+            }
+            assert!(cut("irides-l", from).is_none(), "{from}");
+            assert!(cut("eyebrow-l", from).is_some(), "{from}");
+        }
     }
 
     #[test]
