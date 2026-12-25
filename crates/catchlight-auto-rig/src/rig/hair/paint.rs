@@ -231,8 +231,9 @@ impl<'a> Painter<'a> {
     }
 
     /// Hair for the head above each ear, whatever is painted there under the
-    /// locks.
-    pub fn temples(&self, stack: &Stack, head: &Head) -> Option<Patch> {
+    /// locks. Specks of skin that show between those stay, or go to the second
+    /// picture if they come `apart`.
+    pub fn temples(&self, stack: &Stack, head: &Head, apart: bool) -> [Option<Patch>; 2] {
         let draft = self.draft;
         let (h, w) = draft.locks.shape();
         let places = Grid::par_from_fn(h, w, |y, x| head.at(draft.middle((y, x))));
@@ -290,7 +291,9 @@ impl<'a> Painter<'a> {
         });
         let on = on.and_not(&shade.map(|&shade| shade <= 0.0));
         let on = opened(&on, speck);
-        let window = around(&on, 0.05 * draft.face + 3.0)?;
+        let Some(window) = around(&on, 0.05 * draft.face + 3.0) else {
+            return [None, None];
+        };
         let on = on.crop(window);
         let whole = morph::close(&on, &morph::ellipse(4 * speck + 1), 1);
         let specks = morph::dilate(&whole.and_not(&on), &morph::square(3), 1);
@@ -302,19 +305,22 @@ impl<'a> Painter<'a> {
         let tone = sample::spread(&draft.rgb.crop(window), &plain);
         let soft = 0.02 * draft.face;
         let shade = shade.crop(window);
-        self.render(&Paint {
-            window,
-            keep: Gray::new(on.h(), on.w(), 0.0),
-            add: specks.like(|at| {
-                if specks[at] {
-                    0.0
-                } else {
-                    (smoothstep(deep[at] / soft) * shade[at]) as f32
-                }
-            }),
-            fill: tone.map(|rgb| rgb.map(|v| 0.86 * v)),
-            mix: Gray::new(on.h(), on.w(), 1.0),
-        })
+        let hides = |at| (smoothstep(deep[at] / soft) * shade[at]) as f32;
+        let paint = |add: Gray| {
+            self.render(&Paint {
+                window,
+                keep: Gray::new(on.h(), on.w(), 0.0),
+                add,
+                fill: tone.map(|rgb| rgb.map(|v| 0.86 * v)),
+                mix: Gray::new(on.h(), on.w(), 1.0),
+            })
+        };
+        if apart {
+            let hair = paint(specks.like(hides));
+            return [hair, paint(specks.and(&whole).to_gray())];
+        }
+        let hair = specks.like(|at| if specks[at] { 0.0 } else { hides(at) });
+        [paint(hair), None]
     }
 
     /// Paints at the drawing's own detail, as far as anything shows.

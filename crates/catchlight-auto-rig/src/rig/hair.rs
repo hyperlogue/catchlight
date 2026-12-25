@@ -42,6 +42,7 @@ use self::stacking::Hang;
 use self::sway::Hold;
 use self::ties::Ties;
 use self::view::View;
+use super::ear_pieces::over;
 use super::frame::Anchors;
 use super::layers::{
     FACE_LINE, HAIR_TIPS, HEADBACK, HairPiece, Layer, STRAND, Stack, onto, premultiplied,
@@ -221,6 +222,8 @@ struct Paints {
     pieces: Vec<paint::Piece>,
     laps: Option<Patch>,
     temples: Option<Patch>,
+    /// Where the skin shows between locks above an ear.
+    specks: Option<Patch>,
 }
 
 /// The hair of a character, cut up.
@@ -296,11 +299,20 @@ impl Hair {
             }
         }
         let (drafts, shade) = self.drafts(stack, &places);
-        let mut paints = self.painted(stack, &drafts, shade.as_ref());
-        let mut tips = BTreeMap::new();
+        let mut paints = self.painted(stack, &drafts, shade.as_ref(), a.aside());
+        let mut loose = Vec::new();
         for (part, paints) in self.parts.iter().zip(&mut paints) {
-            if let Some(laps) = paints.laps.as_mut().filter(|_| a.aside()) {
-                tips.extend(tips_of(stack, laps).map(|layer| (part.rank, layer)));
+            if a.aside() {
+                let tips = paints.laps.as_mut().and_then(|laps| tips_of(stack, laps));
+                let specks = paints.specks.take().map(|specks| skin_at(stack, specks));
+                for (kind, patch) in [("tips", tips), ("specks", specks)] {
+                    let name = format!("{} {kind}", part.layer.name);
+                    loose.extend(patch.map(|Patch { place, image }| Layer {
+                        tag: HAIR_TIPS.to_owned(),
+                        rank: part.rank,
+                        ..Layer::new(name, place, image)
+                    }));
+                }
             }
             paint_skin(stack, part.rank, paints);
         }
@@ -325,8 +337,8 @@ impl Hair {
         for ((part, paints), names) in self.parts.iter().zip(paints).zip(&names) {
             pieces.add(part, paints.pieces, names, &mut strands);
         }
-        for (rank, tips) in tips {
-            pieces.tops.entry(rank).or_default().insert(0, tips);
+        for layer in loose {
+            pieces.tops.entry(layer.rank).or_default().insert(0, layer);
         }
         strands.retain(|strand| !strand.parts.is_empty());
         pieces.arrange(stack, &places, sheet);
@@ -354,29 +366,40 @@ impl Hair {
         (drafts, shade)
     }
 
-    fn painted(&self, stack: &Stack, drafts: &[Draft], shade: Option<&Shade>) -> Vec<Paints> {
+    fn painted(
+        &self,
+        stack: &Stack,
+        drafts: &[Draft],
+        shade: Option<&Shade>,
+        aside: bool,
+    ) -> Vec<Paints> {
         let parts: Vec<_> = self.parts.iter().zip(drafts).collect();
         par::map(&parts, |(part, draft)| {
             let painter = Painter::new(draft, &part.layer, shade);
-            let temples = is_front(&part.layer).then(|| painter.temples(stack, &self.head));
+            let temples = || painter.temples(stack, &self.head, aside);
+            let [temples, specks] = is_front(&part.layer).then(temples).unwrap_or_default();
             Paints {
                 pieces: painter.pieces(&part.hangs, &part.order),
                 laps: painter.laps(),
-                temples: temples.flatten(),
+                temples,
+                specks,
             }
         })
     }
 }
 
-/// Takes what lies on the face off `laps`, to a sheet of its own.
-fn tips_of(stack: &Stack, laps: &mut Patch) -> Option<Layer> {
+/// The sheets of the face's skin.
+fn face(stack: &Stack) -> impl Iterator<Item = &Layer> {
+    let layers = stack.layers.iter();
+    layers.filter(|layer| layer.tag == "face" || layer.tag.starts_with(FACE_LINE))
+}
+
+/// Takes what lies on the face off `laps`.
+fn tips_of(stack: &Stack, laps: &mut Patch) -> Option<Patch> {
     let [x, y, w, h] = laps.place;
     let (rows, columns) = laps.image.shape();
     let step = dvec2(w / columns as f64, h / rows as f64);
-    let face = stack.layers.iter();
-    let face: Vec<_> = face
-        .filter(|layer| layer.tag == "face" || layer.tag.starts_with(FACE_LINE))
-        .collect();
+    let face: Vec<_> = face(stack).collect();
     let mut tips = Rgba8::new(rows, columns, [0; 4]);
     for (row, column, tip) in tips.cells_mut() {
         let p = dvec2(x, y) + dvec2(column as f64 + 0.5, row as f64 + 0.5) * step;
@@ -387,7 +410,28 @@ fn tips_of(stack: &Stack, laps: &mut Patch) -> Option<Layer> {
         }
     }
     let any = tips.data().iter().any(|pixel| pixel[3] > 0);
-    any.then(|| Layer::new(HAIR_TIPS, laps.place, tips))
+    any.then_some(Patch {
+        place: laps.place,
+        image: tips,
+    })
+}
+
+/// The skin of the face at `specks`.
+fn skin_at(stack: &Stack, Patch { place, image }: Patch) -> Patch {
+    let read = |layer: &Layer| {
+        let paint = premultiplied(&layer.image);
+        onto(&paint, layer.place, place, image.shape())
+    };
+    let skin: Vec<_> = face(stack).map(read).collect();
+    let image = image.like(|at| {
+        let [r, g, b, a] = skin
+            .iter()
+            .fold([0.0; 4], |below, top| over(top[at], below));
+        let full = a.max(1e-3);
+        let alpha = a * f32::from(image[at][3]) / 255.0;
+        [r / full, g / full, b / full, alpha].map(|v| (255.0 * v + 0.5) as u8)
+    });
+    Patch { place, image }
 }
 
 /// Paints on the skin under a layer of hair what stays there as it moves.
@@ -759,8 +803,14 @@ mod tests {
     }
 
     fn cutting(before: Stack, picture: Option<&Rgba8>) -> Sample {
+        cutting_turned(before, picture, 0.0)
+    }
+
+    /// The same for a head drawn turned by `yaw` degrees.
+    fn cutting_turned(before: Stack, picture: Option<&Rgba8>, yaw: f64) -> Sample {
         let mut after = before.clone();
-        let anchors = frame::measure(&before).unwrap();
+        let mut anchors = frame::measure(&before).unwrap();
+        anchors.facing = yaw.to_radians();
         let Cutting { strands, touch } =
             Hair::read(&before, &anchors, picture).cut(&mut after, &anchors);
         Sample {
@@ -851,7 +901,7 @@ mod tests {
             image: Rgba8::new(10, 30, HAIR),
         };
         let tips = tips_of(&portrait(), &mut laps).unwrap();
-        let laps = Layer::new("laps", laps.place, laps.image);
+        let [tips, laps] = [tips, laps].map(|patch| Layer::new("", patch.place, patch.image));
         for (x, on_cheek) in [(95.0, false), (110.0, true)] {
             let at = dvec2(x, 101.0);
             let [on, beside] = [tips.sample(at), laps.sample(at)];
@@ -1045,7 +1095,7 @@ mod tests {
         };
         stack.layers.insert(at + 1, line);
         // The skin shows through a speck between two locks as well.
-        let speck = dvec2(197.5, 76.0);
+        let speck = dvec2(197.5, 84.5);
         let hair = stack.position("front hair").unwrap();
         let at = stack.layers[hair].to_texel(speck);
         let image = stack.layers[hair].image.like(|(y, x)| {
@@ -1058,19 +1108,32 @@ mod tests {
             }
         });
         stack.layers[hair].repaint(image);
-        let cutting = cutting(Stack::new(stack.world, stack.layers), None);
+        let stack = Stack::new(stack.world, stack.layers);
         let skin = [230, 190, 170];
-        for name in ["face", "face-line-l"] {
-            let layer = cutting.layer(name);
-            let colour = |x: f64, y: f64| {
-                let at = layer.to_texel(dvec2(x, y));
-                let [r, g, b, _] = layer.image[(at.y as usize, at.x as usize)];
-                [r, g, b]
-            };
-            assert!((0..3).all(|i| colour(196.5, 78.5)[i] < HAIR[i]), "{name}");
-            assert_eq!(colour(speck.x, speck.y), skin);
-            // The lock slides over the skin between that and the cheek.
-            assert_eq!([colour(191.0, 78.5), colour(183.0, 98.5)], [skin; 2]);
+        for turned in [false, true] {
+            let yaw = if turned { 20.0 } else { 0.0 };
+            let cut = cutting_turned(stack.clone(), None, yaw);
+            for name in ["face", "face-line-l"] {
+                let layer = cut.layer(name);
+                let colour = |x: f64, y: f64| {
+                    let at = layer.to_texel(dvec2(x, y));
+                    let [r, g, b, _] = layer.image[(at.y as usize, at.x as usize)];
+                    [r, g, b]
+                };
+                let haired = |colour: [u8; 3]| (0..3).all(|i| colour[i] < HAIR[i]);
+                assert!(haired(colour(196.5, 78.5)), "{name}");
+                let bare = colour(speck.x, speck.y);
+                assert!(if turned { haired(bare) } else { bare == skin });
+                // The lock slides over the skin between that and the cheek.
+                assert_eq!([colour(191.0, 78.5), colour(183.0, 98.5)], [skin; 2]);
+            }
+            // It goes as a head drawn turned comes to the front.
+            let mut loose = cut.after.layers.iter().filter(|l| l.tag == HAIR_TIPS);
+            assert_eq!(loose.any(|l| l.sample(speck) > 0.9), turned);
+            assert!((0..3).all(|i| {
+                let [own, drawn] = [&cut.after, &cut.before].map(|stack| seen(stack, speck)[i]);
+                (own - drawn).abs() < 0.02
+            }));
         }
     }
 
