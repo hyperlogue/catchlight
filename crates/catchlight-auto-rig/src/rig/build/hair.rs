@@ -87,7 +87,7 @@ impl Rig {
     }
 
     fn strand_held(&self, strand: &Strand) -> Option<hair::Share<'_>> {
-        let front = Some(&*strand.name).filter(|_| !strand.hangs_behind());
+        let front = (!strand.hangs_behind()).then_some(&*strand.name);
         self.tuck()?.held(front)
     }
 

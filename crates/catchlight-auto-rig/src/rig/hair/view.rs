@@ -148,7 +148,7 @@ impl View {
             let p = origin + dvec2(x as f64 + 1.0, y as f64 + 1.0) * step;
             parts(layer, p, edge.out)
         };
-        let parted = parting(&owner, &parts);
+        let parted = parting(&owner, parts);
         let whole = found.map(|found| found.map(|(at, own, _)| own.unwrap_or(strands.len() + at)));
         let side = |piece: usize| match strands.get(piece) {
             Some(strand) => Side::Strand(strand.name.clone()),
