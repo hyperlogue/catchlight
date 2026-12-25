@@ -282,7 +282,7 @@ fn split_lashes(layers: &mut Vec<Layer>) {
 
 /// Pieces that only meet show a hairline between them once scaled. Carry a cut
 /// piece a little way under the solid paint it was cut from.
-fn run_under(piece: &Rgba8, whole: &Rgba8) -> Rgba8 {
+pub fn run_under(piece: &Rgba8, whole: &Rgba8) -> Rgba8 {
     let by = (piece.w() / 100).max(2);
     let near = dilate(&piece.map(|pixel| pixel[3] > 0), &disk(by), 1);
     let under = whole.zip(&near, |&pixel, &near| {

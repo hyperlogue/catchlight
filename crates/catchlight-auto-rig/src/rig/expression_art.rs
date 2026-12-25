@@ -11,6 +11,7 @@ use super::layers::{Layer, Rect, SOLID, Stack, floats};
 use super::mouth::closed_lip;
 use super::mouth_art::{self, DENSITY};
 use crate::error::{Result, RigError};
+use crate::eye_pieces::run_under;
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8};
 use crate::lashsplit::eyelash_split;
 use crate::layers::{Layers, Part, Place};
@@ -854,8 +855,9 @@ pub fn eyes(
             continue;
         };
         let [top, bottom, opening] = [upper, lower, aperture].map(|at| &stack.layers[at]);
+        let whole = rejoined_lashes(top, bottom);
         let mut parts = vec![
-            Part::new(&top.tag, top.place, rejoined_lashes(top, bottom)),
+            Part::new(&top.tag, top.place, whole.clone()),
             Part::new(&opening.tag, opening.place, opening.image.clone()),
         ];
         let face = stack.position("face").map(|at| &stack.layers[at]);
@@ -873,7 +875,12 @@ pub fn eyes(
         for index in [upper, lower] {
             let old = &stack.layers[index];
             if let Some(part) = view.get(&old.tag) {
-                stack.layers[index] = repainted(old, place, part.image.clone());
+                let image = if index == lower {
+                    run_under(&part.image, &whole)
+                } else {
+                    part.image.clone()
+                };
+                stack.layers[index] = repainted(old, place, image);
             }
         }
     }
