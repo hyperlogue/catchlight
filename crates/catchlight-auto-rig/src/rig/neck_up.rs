@@ -12,8 +12,8 @@ use crate::grid::{Grid, Rgba8};
 use crate::layers::{MAX_SIDE, Place};
 use crate::ops::filter::{self, Edge};
 use crate::ops::label::runs;
-use crate::ops::math::{linspace, median, median_f32, median_rgb, smoothstep};
-use crate::ops::{par, sample};
+use crate::ops::math::{linspace, median, median_f32, median_rgb, smoothstep, smoothstep_f32};
+use crate::ops::{morph, par, sample};
 
 /// The smallest face whose neck tells how it goes on, in texels.
 const SMALLEST: f64 = 50.0;
@@ -50,6 +50,8 @@ const COVERED: [(f64, usize); 2] = [(0.04, 5), (0.12, 5)];
 /// The most that such a stretch leans, in columns a row.
 const STEEP: f64 = 0.7;
 
+/// How many rows of an outline are faint where it ends at the jaw.
+const END: (f64, usize) = (0.015, 3);
 /// How far inwards the paint of an outline reaches.
 const STROKE: (f64, usize) = (0.02, 4);
 /// How far outwards it does, and the steps in which it is read, in texels.
@@ -279,15 +281,40 @@ impl Sheet {
 
     fn repainted(&self, sides: &[Side; 2], lines: &Lines, fresh: &Fresh) -> Rgba8 {
         let deep = sample::distance(&self.cover.map(|&cover| cover > 0.95));
+        // Right under the jaw the paint can hold what is left of its line. The
+        // skin in view next to that goes on there instead.
+        let seen = self
+            .alpha
+            .zip(&self.cover, |&alpha, &cover| alpha > 0.98 && cover < 0.02);
+        let (far, nearest) = sample::nearest(&morph::erode(&seen, &morph::square(3), 1).not());
+        let own = |at: (usize, usize)| {
+            let own = self.paint[at];
+            let share = smoothstep_f32((self.head[at] - 0.05) / 0.4);
+            let near = far[at] < 2.0 * fresh.depth && nearest[at].0 >= at.0;
+            let [left, right] = lines.inward(nearest[at]);
+            if share <= 0.0 || !near || left.min(right) < fresh.depth {
+                return own;
+            }
+            let next = self.paint[nearest[at]];
+            std::array::from_fn(|c| own[c] + (next[c] - own[c]) * share)
+        };
         self.paint.par_like(|at| {
             let inward = lines.inward(at);
-            let (old, new) = (self.paint[at].map(f64::from), fresh.at(inward));
+            let (old, new) = (own(at).map(f64::from), fresh.at(inward));
             // Paint of something else goes at once.
             let off = (0..4).map(|c| (old[c] - new[c]).abs());
             let off = (off.fold(0.0, f64::max) - OTHER[0]) / (OTHER[1] - OTHER[0]);
             let fade = smoothstep(deep[at] / fresh.depth).max(smoothstep(off));
             let nearer = usize::from(inward[1] < inward[0]);
-            let share = self.share(at, &sides[nearer], inward[nearer], fresh.depth, fade);
+            let side = &sides[nearer];
+            let mut share = self.share(at, side, inward[nearer], fresh.depth, fade);
+            // The line runs out at its end, and the fresh one takes over there.
+            let light = |[r, g, b, a]: [f64; 4]| r + g + b + 3.0 * (1.0 - a);
+            let end = at.0.abs_diff(side.top) <= self.texels(END)
+                && (-1.0..3.0).contains(&inward[nearer]);
+            if end && light(new) < light(old) {
+                share = 1.0;
+            }
             let [r, g, b, a] = std::array::from_fn(|c| old[c] + (new[c] - old[c]) * share);
             let full = a.max(1e-3);
             [r / full, g / full, b / full, a].map(|v| (255.0 * v + 0.5) as u8)
@@ -672,7 +699,7 @@ mod tests {
     fn carried_on(stack: &Stack) -> Grid<[f32; 4]> {
         let after = with_neck_under_face(stack.clone(), &measure(stack).unwrap());
         let (drawn, shown) = (page(&stack.layers), page(&after.layers));
-        for (rows, most) in [(0..168, 0.003), (168..178, 0.08), (178..260, 0.003)] {
+        for (rows, most) in [(0..168, 0.003), (168..180, 0.08), (180..260, 0.003)] {
             let off = apart(&drawn, &shown, rows.clone());
             assert!(off < most, "at rest in rows {rows:?}: {off}");
         }
@@ -760,6 +787,30 @@ mod tests {
                 }
             });
             carried_on(&figure(bare, Some(hair)));
+        }
+    }
+
+    #[test]
+    fn what_a_neck_has_of_the_line_of_the_jaw_gives_way_to_its_skin() {
+        let under = |at: DVec2, sides: [f64; 2]| {
+            let jaw = at.y > 100.0 && (0.97..1.0).contains(&out(at));
+            jaw && sides[0].min(sides[1]) > 8.0
+        };
+        let lined = layer("neck", |at, sides| {
+            if under(at, sides) {
+                LINE
+            } else {
+                neck(at, sides)
+            }
+        });
+        let grown = carried_on(&figure(lined, None));
+        let there = page(&[layer("neck", |at, sides| {
+            if under(at, sides) { [255; 4] } else { NONE }
+        })]);
+        let skin = SKIN.map(|v| f32::from(v) / 255.0);
+        for (paint, there) in grown.data().iter().zip(there.data()) {
+            let off = (0..4).map(|c| (paint[c] - skin[c]).abs());
+            assert!(there[3] < 1.0 || off.fold(0.0, f32::max) < 0.05);
         }
     }
 
