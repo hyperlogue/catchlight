@@ -190,6 +190,7 @@ impl Rig {
     pub fn motion(&self) -> Result<Motion<'_>> {
         let mut timing = crate::Timings::start();
         self.stack.check()?;
+        self.strands.iter().try_for_each(Strand::check)?;
         self.check_held()?;
         if self.touch.is_none() && self.known.touch.get().is_none() {
             let touch = touching(&self.strands, &self.stack, self.anchors.face.w())?;

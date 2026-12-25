@@ -202,8 +202,19 @@ impl Strand {
         self.swing.as_mut().map(Arc::make_mut)
     }
 
+    /// Refuses one that swings by what is no number.
+    pub(super) fn check(&self) -> Result<()> {
+        if self.swing().is_none_or(Swing::is_finite) {
+            return Ok(());
+        }
+        Err(RigError::Rig(format!(
+            "{} swings by numbers that are not finite",
+            self.name
+        )))
+    }
+
     /// Refuses one that has nothing in `stack` to swing.
-    fn check(&self, stack: &Stack) -> Result<()> {
+    fn check_pieces(&self, stack: &Stack) -> Result<()> {
         let refused = |why: &str| Err(RigError::Rig(format!("{} has no {why}", self.name)));
         if !self.length().is_normal() {
             return refused("length");
@@ -268,7 +279,9 @@ pub fn touching(strands: &[Strand], stack: &Stack, face: f64) -> Result<Option<A
     if strands.is_empty() {
         return Ok(None);
     }
-    strands.iter().try_for_each(|strand| strand.check(stack))?;
+    for strand in strands {
+        strand.check_pieces(stack)?;
+    }
     let owner = |layer: &Layer| strands.iter().position(|s| s.parts.contains(&layer.name));
     let hair = stack.layers.iter().map(|layer| (layer, owner(layer)));
     let hair = hair.filter(|(l, own)| own.is_some() || is_strands(l) && l.name != HAIR_FILL);

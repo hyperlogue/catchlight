@@ -413,6 +413,19 @@ fn what_no_model_can_hold_is_refused_by_name() {
     refused("horn", &|motion| {
         motion.springs[0].parts = vec!["horn".to_owned()];
     });
+    let nowhere = Swing::new("hat", 1, &[DVec2::NAN; 2], rig.anchors(), Feel::HAIR);
+    let mut motion = rig.motion().unwrap();
+    let hat = motion.part("headwear").unwrap();
+    hat.deforms.extend(rig.swings(&nowhere));
+    let error = motion.model().unwrap_err().to_string();
+    assert!(error.contains("headwear"), "{error}");
+
+    let mut strands = rig.strands().to_vec();
+    strands[1].swing_mut().unwrap().feel.limit = f64::NAN;
+    let mut wild = rig.clone();
+    wild.set_strands(strands);
+    let error = wild.motion().unwrap_err().to_string();
+    assert!(error.contains(rig.strands()[1].name()), "{error}");
 }
 
 #[test]

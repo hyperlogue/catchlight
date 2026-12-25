@@ -223,9 +223,30 @@ impl Swing {
         self.line.length() / self.joints() as f64
     }
 
+    /// Whether every number that a caller can set is finite.
+    pub(super) fn is_finite(&self) -> bool {
+        let Feel {
+            period,
+            periods,
+            damping,
+            trail,
+            turn,
+            limit,
+            lift,
+        } = self.feel;
+        let holds = [&self.trunk, &self.caught].into_iter().flatten();
+        let own = [self.rests, period, trail, turn, limit, lift].into_iter();
+        let mut all = own.chain(periods).chain(damping);
+        all.all(f64::is_finite)
+            && self.outward.is_finite()
+            && self.line.length().is_finite()
+            && holds.map(|hold| hold.at).all(f64::is_finite)
+    }
+
     fn period(&self) -> f64 {
-        let [least, most] = self.feel.periods;
-        let own = (self.feel.period * self.size().sqrt()).clamp(least, most);
+        let [one, other] = self.feel.periods;
+        let own = self.feel.period * self.size().sqrt();
+        let own = own.max(one.min(other)).min(one.max(other));
         // Golden steps never put two neighbours close together.
         let place = (self.number as f64 * 0.618_034).fract();
         own * (1.0 + VARY * (2.0 * place - 1.0))
@@ -417,6 +438,8 @@ impl Swing {
     /// A tilt turns the root with the head, and gravity turns the rest back.
     fn hangs<'a>(&self, tilt: &Tilt<'a>) -> Option<Motion<'a>> {
         const STEP: f64 = 4.0;
+        // A pose cannot place what is no number.
+        self.line.length().is_finite().then_some(())?;
         let Param { min, max, .. } = tilt.param;
         let turned = |&p: &DVec2| {
             let [above, below] = [-STEP, STEP].map(|y| (tilt.pose)(p + DVec2::Y * y));
@@ -711,6 +734,16 @@ mod tests {
             assert!((own / next - 1.0).abs() > 0.05, "{number}: {own} {next}");
         }
         assert!(period(1, 160.0) > 1.3 * period(1, 80.0));
+    }
+
+    #[test]
+    fn the_bounds_of_a_period_go_either_way_round() {
+        for length in [10.0, 90.0, 900.0] {
+            let mut swing = strand(1, DVec2::ZERO, length);
+            let period = swing.period();
+            swing.feel.periods.reverse();
+            assert_eq!(swing.period(), period);
+        }
     }
 
     #[test]
