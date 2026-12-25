@@ -15,6 +15,7 @@ use std::f64::consts::PI;
 
 use glam::{DVec2, dvec2};
 
+pub use self::even::ASIDE;
 use self::even::Even;
 use self::nose::Nose;
 use self::pair::Pair;

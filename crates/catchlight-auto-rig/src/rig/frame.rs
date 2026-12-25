@@ -4,7 +4,7 @@ use glam::{DVec2, dvec2};
 
 use super::layers::{Layer, Rect, SOLID, Stack};
 use super::skull::twin::Set;
-use super::skull::{Facing, Mark};
+use super::skull::{ASIDE, Facing, Mark};
 use crate::error::{Result, RigError};
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::interp;
@@ -133,6 +133,11 @@ impl Anchors {
             hidden_ear: drawn.hidden_ear,
             ..self
         }
+    }
+
+    /// Whether the head counts as drawn turned.
+    pub(crate) fn aside(&self) -> bool {
+        self.facing.to_degrees().abs() > ASIDE[0]
     }
 }
 

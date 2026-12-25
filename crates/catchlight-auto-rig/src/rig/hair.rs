@@ -43,7 +43,9 @@ use self::sway::Hold;
 use self::ties::Ties;
 use self::view::View;
 use super::frame::Anchors;
-use super::layers::{FACE_LINE, HEADBACK, HairPiece, Layer, STRAND, Stack, onto, premultiplied};
+use super::layers::{
+    FACE_LINE, HAIR_TIPS, HEADBACK, HairPiece, Layer, STRAND, Stack, onto, premultiplied,
+};
 use super::parts::PartMesh;
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::{Blend, Place};
@@ -294,8 +296,12 @@ impl Hair {
             }
         }
         let (drafts, shade) = self.drafts(stack, &places);
-        let paints = self.painted(stack, &drafts, shade.as_ref());
-        for (part, paints) in self.parts.iter().zip(&paints) {
+        let mut paints = self.painted(stack, &drafts, shade.as_ref());
+        let mut tips = BTreeMap::new();
+        for (part, paints) in self.parts.iter().zip(&mut paints) {
+            if let Some(laps) = paints.laps.as_mut().filter(|_| a.aside()) {
+                tips.extend(tips_of(stack, laps).map(|layer| (part.rank, layer)));
+            }
             paint_skin(stack, part.rank, paints);
         }
 
@@ -318,6 +324,9 @@ impl Hair {
         let mut pieces = Pieces::default();
         for ((part, paints), names) in self.parts.iter().zip(paints).zip(&names) {
             pieces.add(part, paints.pieces, names, &mut strands);
+        }
+        for (rank, tips) in tips {
+            pieces.tops.entry(rank).or_default().insert(0, tips);
         }
         strands.retain(|strand| !strand.parts.is_empty());
         pieces.arrange(stack, &places, sheet);
@@ -357,6 +366,28 @@ impl Hair {
             }
         })
     }
+}
+
+/// Takes what lies on the face off `laps`, to a sheet of its own.
+fn tips_of(stack: &Stack, laps: &mut Patch) -> Option<Layer> {
+    let [x, y, w, h] = laps.place;
+    let (rows, columns) = laps.image.shape();
+    let step = dvec2(w / columns as f64, h / rows as f64);
+    let face = stack.layers.iter();
+    let face: Vec<_> = face
+        .filter(|layer| layer.tag == "face" || layer.tag.starts_with(FACE_LINE))
+        .collect();
+    let mut tips = Rgba8::new(rows, columns, [0; 4]);
+    for (row, column, tip) in tips.cells_mut() {
+        let p = dvec2(x, y) + dvec2(column as f64 + 0.5, row as f64 + 0.5) * step;
+        let pixel = &mut laps.image[(row, column)];
+        let open = |layer: &&Layer| 1.0 - layer.sample(p);
+        if pixel[3] > 0 && face.iter().map(open).product::<f64>() < 0.03 {
+            *tip = std::mem::take(pixel);
+        }
+    }
+    let any = tips.data().iter().any(|pixel| pixel[3] > 0);
+    any.then(|| Layer::new(HAIR_TIPS, laps.place, tips))
 }
 
 /// Paints on the skin under a layer of hair what stays there as it moves.
@@ -810,6 +841,22 @@ mod tests {
         assert!(skin.sample(edge) > 0.9 && hair.sample(edge) > 0.9);
         let at = hair.to_texel(edge);
         assert_eq!(hair.image[(at.y as usize, at.x as usize)], INK);
+    }
+
+    #[test]
+    fn what_is_painted_of_a_lock_on_the_cheek_gets_a_sheet_of_its_own() {
+        // The cheek begins at 100.
+        let mut laps = Patch {
+            place: [90.0, 96.0, 30.0, 10.0],
+            image: Rgba8::new(10, 30, HAIR),
+        };
+        let tips = tips_of(&portrait(), &mut laps).unwrap();
+        let laps = Layer::new("laps", laps.place, laps.image);
+        for (x, on_cheek) in [(95.0, false), (110.0, true)] {
+            let at = dvec2(x, 101.0);
+            let [on, beside] = [tips.sample(at), laps.sample(at)];
+            assert_eq!([on, beside], if on_cheek { [1.0, 0.0] } else { [0.0, 1.0] });
+        }
     }
 
     #[test]

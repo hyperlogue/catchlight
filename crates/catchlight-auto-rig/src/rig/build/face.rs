@@ -11,7 +11,7 @@ use crate::ops::math::{linspace, smoothstep};
 use crate::rig::expr::mouth_expression_strength;
 use crate::rig::jaw_shadow::{self, light};
 use crate::rig::layers::{
-    FACE_COVER, FACE_LINE, FACE_OUT, HEADBACK, Layer, REST_BLUSH, Rect, rest_blush,
+    FACE_COVER, FACE_LINE, FACE_OUT, HAIR_TIPS, HEADBACK, Layer, REST_BLUSH, Rect, rest_blush,
 };
 use crate::rig::mouth;
 use crate::rig::mouth_art::is_mouth;
@@ -231,6 +231,13 @@ impl<'a> Builder<'a> {
         members.append(&mut lines);
         members.append(&mut blush);
         members.extend(self.take(Detail::Skin, &[FACE_OUT]));
+        let rig = self.rig;
+        for mut tips in self.take(Detail::Skin, &[HAIR_TIPS]) {
+            tips.fades.push(Fade::new([rig.yaw_axis()], move |v| {
+                1.0 - rig.skull.evened(rig.look(&[v[0], 0.0]).yaw)
+            }));
+            members.push(tips);
+        }
         let carried = self.on_skin();
         for part in &mut members {
             part.deforms.extend(carried.iter().cloned());
@@ -277,7 +284,7 @@ impl<'a> Builder<'a> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use catchlight_core::{Model as Loaded, NodeId, ParamId};
+    use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
 
     use super::*;
     use crate::rig::build::document;
@@ -288,12 +295,37 @@ mod tests {
     use crate::rig::frame::tests::portrait;
     use crate::rig::layers::Stack;
 
-    /// The fixture as if its drawing had the head turned by `yaw` degrees.
-    fn facing(yaw: f64) -> Rig {
-        let stack = character();
-        let mut anchors = measure(&stack).unwrap();
+    /// The rig of `stack` as if its head were drawn turned by `yaw` degrees.
+    fn turned(stack: &Stack, yaw: f64) -> Rig {
+        let mut anchors = measure(stack).unwrap();
         anchors.facing = yaw.to_radians();
-        Rig::measured(&stack, anchors, Tuning::default(), &Given::default()).unwrap()
+        Rig::measured(stack, anchors, Tuning::default(), &Given::default()).unwrap()
+    }
+
+    fn facing(yaw: f64) -> Rig {
+        turned(&character(), yaw)
+    }
+
+    #[test]
+    fn ends_of_locks_on_a_cheek_drawn_turned_go_as_it_comes_to_the_front() {
+        let mut layers = character().layers;
+        layers.insert(2, solid(HAIR_TIPS, [106.0, 100.0, 10.0, 20.0]));
+        let stack = Stack::new(character().world, layers);
+        for yaw in [-20.0, 20.0] {
+            let rig = turned(&stack, yaw);
+            let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+            let mut puppet = Puppet::new(&model);
+            let tips = puppet.node_idx(&NodeId::new(HAIR_TIPS).unwrap()).unwrap();
+            let mut shown = |degrees: f64| {
+                let to = rig.slider(degrees.to_radians()) as f32;
+                puppet.set_param_value(&ParamId::new("head_yaw").unwrap(), to);
+                puppet.tick(&model, 1.0 / 60.0);
+                puppet.opacity(tips).unwrap()
+            };
+            assert_eq!(shown(yaw), 1.0);
+            assert!((0.2..0.8).contains(&shown(0.5 * yaw)));
+            assert!(shown(0.0) < 1e-3 && shown(-0.3 * yaw) < 1e-3, "{yaw}");
+        }
     }
 
     #[test]

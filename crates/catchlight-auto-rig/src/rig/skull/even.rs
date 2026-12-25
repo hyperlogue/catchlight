@@ -19,7 +19,7 @@ const OFF: f64 = 0.12;
 const NEAR: f64 = 0.67;
 /// The turns in degrees from which a head counts as drawn turned, and at which
 /// it does in full.
-const ASIDE: [f64; 2] = [6.0, 14.0];
+pub const ASIDE: [f64; 2] = [6.0, 14.0];
 
 /// Pairs are of what lies to the left and right of the viewer.
 #[derive(Debug, Clone)]

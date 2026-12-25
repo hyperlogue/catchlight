@@ -462,6 +462,9 @@ pub const FACE_LINE: &str = "face-line";
 /// The moving portion of the cheek line, under its existing model part name.
 pub const FACE_COVER: &str = "cover";
 pub const FACE_OUT: &str = "face-out";
+/// Ends of locks on the cheek of a head drawn turned, whose other parts hang
+/// behind it.
+pub const HAIR_TIPS: &str = "hair-tips";
 pub const FEATURES: [&str; 2] = ["eye", "irides-"];
 pub const BLUSH_DEEP: &str = "blush-deep";
 pub const REST_BLUSH: f64 = 0.2;
