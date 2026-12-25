@@ -224,9 +224,12 @@ fn shed(ear: &mut Skin, neck: &mut Skin, lobe: usize, line: usize) {
     } else {
         cores
     };
-    let own = largest(&cores);
-    let areas = cores.areas();
-    let main = cores.mask_where(|core| 10 * areas[core - 1] > areas[own - 1]);
+    let (areas, windows) = (cores.areas(), cores.windows());
+    let most = areas.iter().copied().max().unwrap_or(0);
+    // A strip of the neck can be the largest, but it lies below the ear.
+    let large = (1..=cores.count).filter(|core| 3 * areas[core - 1] >= most);
+    let own = large.min_by_key(|core| windows[core - 1].y0).unwrap_or(0);
+    let main = cores.mask_where(|core| 10 * areas[core - 1] > most);
     let same = alike(&neck.paint, &ear.paint);
     let opaque = solid(&ear.paint, 0.98);
     // They part at the narrowest place or at the outline of the lobe, which
@@ -588,6 +591,26 @@ mod tests {
         let (neck, ear) = (&layers[0], &layers[1]);
         assert!(ear.sample(dvec2(152.0, 108.0)) < 0.01);
         assert!(neck.sample(dvec2(152.0, 108.0)) > 0.99);
+    }
+
+    #[test]
+    fn a_strip_of_the_neck_can_be_larger_than_the_ear_above_it() {
+        const STRIP: [usize; 4] = [136, 92, 162, 130];
+        let [neck, ear, face] = head(false, true, false);
+        let more = layer("ears-l", |y, x| {
+            let own = ear.image[(y, x)];
+            let strip = within(y, x, STRIP).then_some(SHADE);
+            strip.or_else(|| (own[3] > 0).then_some(own))
+        });
+        let layers = gathered([neck, more, face]);
+        for (p, on_ear) in [([152.0, 75.0], true), ([150.0, 115.0], false)] {
+            let [neck, ear] = [0, 1].map(|at: usize| layers[at].sample(p.into()));
+            assert!(if on_ear {
+                ear > 0.99
+            } else {
+                ear < 0.01 && neck > 0.99
+            });
+        }
     }
 
     #[test]
