@@ -506,6 +506,17 @@ impl Stack {
         self.layers.iter().find(|layer| layer.name == name)
     }
 
+    /// `name`, or if a layer has that already, the next one with a number.
+    pub(crate) fn unused(&self, name: &str) -> String {
+        let mut free = name.to_owned();
+        let mut number = 1;
+        while self.piece(&free).is_some() {
+            number += 1;
+            free = format!("{name} {number}");
+        }
+        free
+    }
+
     /// The place of the first layer with `tag`. For `topwear` that is the torso
     /// and never a sleeve.
     #[must_use]
@@ -667,6 +678,15 @@ mod tests {
         assert_eq!(layer.sample(dvec2(9.7, 21.0)), 0.0);
         assert_eq!(layer.uv(dvec2(12.0, 21.0)), dvec2(0.5, 0.5));
         assert_eq!(layer.bbox(SOLID), Some(Rect::new(10.0, 20.0, 14.0, 22.0)));
+    }
+
+    #[test]
+    fn a_new_layer_takes_no_name_that_is_there() {
+        let taken = ["hair tips", "hair tips 2", "hair specks 2"];
+        let taken = taken.map(|name| layer(name, [0.0, 0.0, 1.0, 1.0], (1, 1), [0; 4]));
+        let stack = Stack::new(DVec2::splat(4.0), taken.into());
+        assert_eq!(stack.unused("hair tips"), "hair tips 3");
+        assert_eq!(stack.unused("hair specks"), "hair specks");
     }
 
     #[test]

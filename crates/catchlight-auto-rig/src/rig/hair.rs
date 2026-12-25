@@ -438,7 +438,7 @@ impl Hair {
                 let tips = paints.laps.as_mut().and_then(|laps| tips_of(stack, laps));
                 let specks = paints.specks.take().map(|specks| skin_at(stack, specks));
                 for (kind, patch) in [("tips", tips), ("specks", specks)] {
-                    let name = format!("{} {kind}", part.layer.name);
+                    let name = stack.unused(&format!("{} {kind}", part.layer.name));
                     loose.extend(patch.map(|Patch { place, image }| Layer {
                         tag: HAIR_TIPS.to_owned(),
                         rank: part.rank,

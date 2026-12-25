@@ -5,7 +5,7 @@
 use glam::DVec2;
 
 use super::hair::opacity;
-use super::layers::{HairPiece, Layer};
+use super::layers::{HairPiece, Layer, SOLID};
 use crate::grid::Rgba8;
 use crate::layers::Blend;
 use crate::ops::color::luma;
@@ -30,7 +30,8 @@ pub fn clear(layers: &mut [Layer]) {
     };
     let shown = face.image.map(|pixel| pixel[3] > 127);
     let skin = luma(median_rgb(&face.image.rgb().select(&shown)));
-    let edge = EDGE * face.place[2] * face.texels_per_unit().x;
+    let width = face.bbox(SOLID).map_or(0.0, |bounds| bounds.w());
+    let edge = EDGE * width * face.texels_per_unit().x;
     let on = face.alpha.pad(1, 1, 1, 1, 0.0).map(|&alpha| alpha > 0.5);
     let deep = distance(&on);
     // The face up to its outline.
@@ -125,11 +126,12 @@ mod tests {
 
     #[test]
     fn a_bit_of_the_line_of_the_cheek_leaves_a_lid_and_its_crease_stays() {
-        let face = Layer::new(
-            "face",
-            [0.0, 0.0, 100.0, 100.0],
-            Rgba8::new(100, 100, [250, 220, 200, 255]),
-        );
+        // The face can lie on a sheet with much room around it.
+        let face = Rgba8::from_fn(1100, 1100, |y, x| {
+            let on = [y, x].iter().all(|at| (500..600).contains(at));
+            [250, 220, 200, if on { 255 } else { 0 }]
+        });
+        let face = Layer::new("face", [-500.0, -500.0, 1100.0, 1100.0], face);
         let lid = Rgba8::from_fn(30, 40, |y, x| {
             let on = (4..30).contains(&x) && (8..11).contains(&y) || (37..39).contains(&x);
             [60, 40, 30, if on { 255 } else { 0 }]
