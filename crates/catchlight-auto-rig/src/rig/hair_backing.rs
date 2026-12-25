@@ -10,8 +10,8 @@ use std::collections::VecDeque;
 use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
+use super::hair;
 use super::layers::{HairPiece, Layer, Rect, SOLID, Stack, onto};
-use super::{hair, hair_shadow};
 use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{MAX_SIDE, Place};
 use crate::ops::color::luma;
@@ -20,6 +20,7 @@ use crate::ops::label::label;
 use crate::ops::math::{linspace, percentile_f32, smoothstep};
 use crate::ops::morph::{self, dilate, ellipse, square};
 use crate::ops::{par, sample};
+use crate::tags::HAIR_SHADOW;
 
 /// Cells across a face radius in the maps of what hides what. The lengths
 /// below are in face radii.
@@ -153,7 +154,7 @@ fn bare(layers: &[&Layer], p: DVec2) -> f64 {
 /// Whether hair in view reaches so far below the shoulders that it rests on
 /// the body, instead of hanging clear of it.
 pub fn rests_on_body(stack: &Stack, a: &Anchors) -> bool {
-    let hair = |layer: &&Layer| HairPiece::of(layer).is_some() && layer.tag != hair_shadow::TAG;
+    let hair = |layer: &&Layer| HairPiece::of(layer).is_some() && layer.tag != HAIR_SHADOW;
     let layers = || stack.layers.iter().filter(|layer| layer.opacity > 0.0);
     let ends = layers()
         .filter(hair)

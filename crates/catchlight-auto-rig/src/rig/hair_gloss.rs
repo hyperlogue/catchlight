@@ -13,6 +13,7 @@ use crate::layers::{Blend, Place};
 use crate::ops::color::{linear, linear_u8, luminance, srgb_u8};
 use crate::ops::math::{median, smoothstep, smoothstep_f32};
 use crate::ops::{cv, filter, label::label, morph, sample};
+use crate::tags;
 
 const TAG: &str = "front-hair-gloss";
 
@@ -53,7 +54,7 @@ const PATCH: f64 = 0.05;
 const HALVES: f64 = 0.35;
 
 pub fn is(layer: &Layer) -> bool {
-    layer.tag.ends_with("hair-gloss")
+    tags::is_hair_gloss(&layer.tag)
 }
 
 /// Picks the hair that lies over the face.

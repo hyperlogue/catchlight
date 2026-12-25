@@ -134,7 +134,7 @@ impl<'a> Deform<'a> {
 
     /// The points at every combination of keys.
     fn poses(&self, points: &[DVec2]) -> Vec<Vec<DVec2>> {
-        par::map(&combos(&self.axes), |values| {
+        par::map(&poses(&self.axes), |values| {
             let posed = (self.field)(points, values);
             assert_eq!(posed.len(), points.len(), "a deform places every point");
             posed
@@ -319,8 +319,10 @@ impl<'a> From<Part<'a>> for Node<'a> {
     }
 }
 
+/// The values at which a model samples what moves along `axes`: every
+/// combination of their keys.
 #[must_use]
-pub fn combos(axes: &[Axis]) -> Vec<Vec<f64>> {
+pub fn poses(axes: &[Axis]) -> Vec<Vec<f64>> {
     axes.iter().fold(vec![Vec::new()], |poses, axis| {
         poses
             .iter()

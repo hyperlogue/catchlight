@@ -26,10 +26,9 @@ use std::sync::Arc;
 
 use glam::{DVec2, dvec2};
 
-pub use fill::FILL;
 pub use ribbon::Line;
 pub(super) use sheet::{FACE, Sheet, Strokes, body, opacity};
-pub use sway::{Feel, Followed, Hold, Share, Swing, Tilt};
+pub use sway::{Feel, Followed, Held, Hold, Share, Swing, Tilt};
 pub use touch::Touch;
 
 use self::draft::{BOTTOM, Draft, REAR, TOP};
@@ -52,6 +51,7 @@ use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::{Blend, Place};
 use crate::ops::math::smoothstep;
 use crate::ops::{cv, morph, par, sample};
+use crate::tags::HAIR_FILL;
 
 /// What it costs to go sideways to the hair, and over ink, in pixels a pixel.
 const ACROSS: f64 = 12.0;
@@ -265,7 +265,7 @@ pub fn touching(strands: &[Strand], stack: &Stack, face: f64) -> Result<Option<A
     strands.iter().try_for_each(|strand| strand.check(stack))?;
     let owner = |layer: &Layer| strands.iter().position(|s| s.parts.contains(&layer.name));
     let hair = stack.layers.iter().map(|layer| (layer, owner(layer)));
-    let hair = hair.filter(|(l, own)| own.is_some() || is_strands(l) && l.name != FILL);
+    let hair = hair.filter(|(l, own)| own.is_some() || is_strands(l) && l.name != HAIR_FILL);
     let (hair, owners): (Vec<_>, Vec<_>) = hair.unzip();
     let shows = |at: usize, p: DVec2| {
         let [r, g, b, a] = hair[at].pixel(p)?;
@@ -1164,7 +1164,7 @@ mod tests {
     fn a_darker_sheet_lies_behind_hair_that_swings_and_never_at_the_crown() {
         let mut hair = JAW.after.layers.iter();
         let sheet = hair.find(|l| HairPiece::of(l).is_some()).unwrap();
-        assert_eq!(sheet.name, FILL);
+        assert_eq!(sheet.name, HAIR_FILL);
         let at = |x: f64, y: f64| sheet.sample(dvec2(x, y));
         assert!(at(190.0, 110.0) > 0.9 && at(150.0, 40.0) == 0.0);
         let texel = sheet.to_texel(dvec2(190.0, 110.0));

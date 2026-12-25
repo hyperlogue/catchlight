@@ -11,8 +11,7 @@ use crate::layers::Blend;
 use crate::ops::color::{luminance, srgb, srgb_u8};
 use crate::ops::math::smoothstep;
 use crate::ops::{filter, label::label, morph, par, sample};
-
-pub const TAG: &str = "hair-shadow";
+use crate::tags::HAIR_SHADOW;
 
 /// The share of the light that shade leaves at most. What leaves less than the
 /// second is other paint, and light under the third is too little to tell.
@@ -55,7 +54,8 @@ pub fn find(stack: &Stack, picture: &Rgb8, a: &Anchors) -> Vec<Shade> {
     let layers = &stack.layers;
     let hair = layers.iter().filter(|layer| HairPiece::of(layer).is_some());
     let bounds = Rect::union_all(hair.map(|layer| layer.bbox(SOLID)));
-    let (Some(bounds), false) = (bounds, layers.iter().any(|layer| layer.tag == TAG)) else {
+    let (Some(bounds), false) = (bounds, layers.iter().any(|layer| layer.tag == HAIR_SHADOW))
+    else {
         return Vec::new();
     };
     let around = bounds.pad(0.0, 2.0 * REACH * a.face.w());
@@ -132,9 +132,9 @@ fn sheet(view: &RestView, on: Under, rank: usize, face: f64) -> Option<Layer> {
     let corner = seen.view.window;
     let (x, y) = (corner.x0 + window.x0, corner.y0 + window.y0);
     let place = [x, y, window.w(), window.h()].map(|v| v as f64);
-    let name = format!("{TAG}-{}", format!("{on:?}").to_lowercase());
+    let name = format!("{HAIR_SHADOW}-{}", format!("{on:?}").to_lowercase());
     Some(Layer {
-        tag: TAG.to_owned(),
+        tag: HAIR_SHADOW.to_owned(),
         blend: Blend::Multiply,
         ..Layer::new(name, place, image.crop(window))
     })

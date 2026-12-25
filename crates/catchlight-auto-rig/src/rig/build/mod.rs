@@ -20,7 +20,7 @@ use super::cloth::{Cloth, Maps};
 use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{Override, Tuning};
 use super::frame::Anchors;
-use super::hair::{Strand, Touch, linked, touching};
+use super::hair::{Held, Strand, Touch, linked, touching};
 use super::hair_gloss::{self, Ring};
 use super::hair_shadow::{self, Shade};
 use super::layers::{HairPiece, Layer, Stack};
@@ -65,6 +65,7 @@ pub struct Rig {
     travel: Travel,
     pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
     pub(crate) hair_sway: BTreeMap<String, super::hair_sway::Map>,
+    hair_held: BTreeMap<String, Held>,
     /// Colours the locks of hair that must not be cut apart.
     pub(crate) hair_strands: Option<Rgba8>,
     pub(crate) strands: Vec<Strand>,
@@ -145,6 +146,16 @@ impl Rig {
         self.strands = linked(strands);
         self.touch = None;
         self.known = Known::default();
+    }
+
+    /// Lets each place of the hair cut from `layer` take only a share of its
+    /// swing, from 0 where it stays with the head to 1 where it swings freely.
+    /// What goes with that hair, such as its shade and its gloss, is held as
+    /// well. This goes before a map from
+    /// [`with_hair_sway`](crate::Character::with_hair_sway).
+    pub fn hold_hair(&mut self, layer: &str, share: impl Fn(DVec2) -> f64 + Send + Sync + 'static) {
+        let share = Held(Arc::new(share));
+        self.hair_held.insert(layer.to_owned(), share);
     }
 
     /// How the strands take each other along, as their cut found it or else by
@@ -265,6 +276,7 @@ impl Rig {
             travel,
             hair_depth: BTreeMap::new(),
             hair_sway: BTreeMap::new(),
+            hair_held: BTreeMap::new(),
             hair_strands: None,
             strands: Vec::new(),
             touch: None,

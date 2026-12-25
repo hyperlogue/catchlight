@@ -84,6 +84,19 @@ const GENERATED: [&str; 29] = [
 
 const CAST_SHADOW: &str = "-cast-shadow";
 
+/// The shade that hair casts.
+pub const HAIR_SHADOW: &str = "hair-shadow";
+
+/// The name of the piece that [`cut::hair`](crate::cut::hair) paints behind the
+/// strands, for where they part. Its tag is `back hair`.
+pub const HAIR_FILL: &str = "hair fill";
+
+/// Whether it is the gloss on hair, such as `front-hair-gloss`.
+#[must_use]
+pub fn is_hair_gloss(tag: &str) -> bool {
+    tag.ends_with("hair-gloss")
+}
+
 /// Every tag but a garment's cast shadow.
 pub(crate) fn standard() -> impl Iterator<Item = &'static str> {
     CANONICAL.into_iter().chain(GENERATED)

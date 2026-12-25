@@ -31,7 +31,7 @@ pub use crate::rig::build::{
 pub use crate::rig::hair::{Feel, Hold, Swing};
 pub use crate::rig::parts::PartMesh;
 pub use crate::rig::skull::{Look, On};
-pub use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Param, Part, Weld};
+pub use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Param, Part, Weld, poses};
 
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};

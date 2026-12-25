@@ -91,6 +91,16 @@ impl fmt::Debug for Tilt<'_> {
 /// How much of its swing each place takes.
 pub type Share<'a> = Arc<dyn Fn(DVec2) -> f64 + Send + Sync + 'a>;
 
+/// A [`Share`] that a caller gave.
+#[derive(Clone)]
+pub struct Held(pub Share<'static>);
+
+impl fmt::Debug for Held {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Held").finish_non_exhaustive()
+    }
+}
+
 /// A strand that holds another, that far along its line in pixels.
 #[derive(Debug, Clone)]
 pub struct Hold {

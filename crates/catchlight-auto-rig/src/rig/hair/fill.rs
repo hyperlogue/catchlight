@@ -11,9 +11,8 @@ use crate::ops::cv::{self, Border};
 use crate::ops::label::label;
 use crate::ops::math::smoothstep_f32;
 use crate::rig::layers::Layer;
+use crate::tags::HAIR_FILL;
 
-/// The name of its layer.
-pub const FILL: &str = "hair fill";
 /// How far it goes on under what lies beside the hair, and how far from that
 /// one's outline.
 const UNDER: f64 = 0.12;
@@ -73,6 +72,6 @@ pub fn sheet(view: &View, strands: &[Strand]) -> Option<Layer> {
     let place = [corner.x, corner.y, size.x, size.y];
     Some(Layer {
         tag: "back hair".to_owned(),
-        ..Layer::new(FILL.to_owned(), place, image.crop(window))
+        ..Layer::new(HAIR_FILL.to_owned(), place, image.crop(window))
     })
 }

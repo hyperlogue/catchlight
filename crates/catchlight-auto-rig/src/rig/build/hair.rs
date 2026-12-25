@@ -14,8 +14,9 @@ use crate::rig::hair_ride::{self, Ride, Slide};
 use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::painted_grid;
 use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Part};
-use crate::rig::{fields, hair, hair_backing, hair_gloss, hair_shadow};
+use crate::rig::{fields, hair, hair_backing, hair_gloss};
 use crate::step::Step;
+use crate::tags::{HAIR_FILL, HAIR_SHADOW};
 
 /// The cells of a mesh over still hair, in face widths.
 const HAIR_CELL: f64 = 0.13;
@@ -34,7 +35,7 @@ impl Rig {
     /// Whether `layer` is shade or gloss that goes with the hair beside it.
     fn rides(&self, layer: &Layer) -> bool {
         let left_out = |step| self.left_out.has(step);
-        (layer.tag == hair_shadow::TAG && !left_out(Step::HairShadow))
+        (layer.tag == HAIR_SHADOW && !left_out(Step::HairShadow))
             || (hair_gloss::is(layer) && !left_out(Step::HairGloss))
     }
 
@@ -155,7 +156,7 @@ impl<'a> Builder<'a> {
         let piece = piece.or_else(|| HairPiece::of(layer));
         let piece = piece.unwrap_or(HairPiece::Front);
         let source = strand.map_or_else(|| layer.source(), Strand::source);
-        let fill = layer.name == hair::FILL;
+        let fill = layer.name == HAIR_FILL;
         let touch = self.rig.touch();
         let hangs = strand.is_some_and(|strand| strand.ends != [0.0; 2]);
         let behind = move |p| match touch {
@@ -178,12 +179,16 @@ impl<'a> Builder<'a> {
 
     /// How places on a layer of hair swing.
     fn swings_of(&self, layer: &Layer, tilts: &Tilts<'a>, points: &[DVec2]) -> Vec<Deform<'a>> {
-        let sway = |layer: &str| {
-            let held = self.rig.hair_sway.get(layer);
-            held.map(|map| Arc::new(|p| map.share(p)) as hair::Share<'a>)
+        let rig = self.rig;
+        let sway = |layer: &str| -> Option<hair::Share<'a>> {
+            if let Some(held) = rig.hair_held.get(layer) {
+                return Some(held.0.clone());
+            }
+            let map = rig.hair_sway.get(layer)?;
+            Some(Arc::new(|p| map.share(p)))
         };
         let strand = self.rig.strand_of(layer);
-        let free = layer.name == hair::FILL || strand.is_some_and(|s| s.swing.is_some());
+        let free = layer.name == HAIR_FILL || strand.is_some_and(|s| s.swing.is_some());
         let touch = self.rig.touch().filter(|_| free);
         let name = strand.map(|strand| strand.name.as_str());
         touch.map_or_else(Vec::new, |touch| touch.deforms(name, tilts, sway, points))
@@ -386,7 +391,7 @@ mod tests {
 
     fn sheets(rig: &Rig) -> Vec<&str> {
         let sheets = rig.pieces().iter();
-        let sheets = sheets.filter(|piece| piece.tag == "hair-shadow" || hair_gloss::is(piece));
+        let sheets = sheets.filter(|piece| piece.tag == HAIR_SHADOW || hair_gloss::is(piece));
         sheets.map(|piece| piece.name.as_str()).collect()
     }
 
@@ -500,6 +505,26 @@ mod tests {
                 off < 0.3 * slid && slid > 1.0,
                 "{param} {value} {off} {slid}"
             );
+        }
+    }
+
+    #[test]
+    fn hair_that_a_caller_holds_keeps_its_shade_with_it() {
+        let mut rig = rigged(&glossy(), &[]);
+        let (lock, bend) = {
+            let lock = lock(&rig, 83.5);
+            let swing = rig.strand_of(lock).unwrap().swing.as_ref();
+            (lock.name.clone(), swing.unwrap().bend_param(0))
+        };
+        let swung = |rig: &Rig| {
+            let spots = [("hair-shadow-face", 87.5), (&*lock, 83.5)];
+            moved(&Posed::of(rig), spots, &bend.id, bend.max)
+        };
+        let free = swung(&rig);
+        rig.hold_hair("front hair", |_| 0.5);
+        for (held, free) in swung(&rig).into_iter().zip(free) {
+            assert!(free.length() > 1.0, "{free}");
+            assert!(held.distance(0.5 * free) < 0.05, "{held} {free}");
         }
     }
 
