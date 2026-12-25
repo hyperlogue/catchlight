@@ -118,6 +118,13 @@ impl<'a> Deform<'a> {
         })
     }
 
+    /// What `next`, which follows the same param, does after this.
+    pub(crate) fn then(self, next: Self) -> Self {
+        Self::new(self.axes, move |points, values| {
+            (next.field)(&(self.field)(points, values), values)
+        })
+    }
+
     /// `field` moves points in the frame in which the head is upright, as the
     /// [`Anchors`](crate::Anchors) measure it.
     pub fn aligned(

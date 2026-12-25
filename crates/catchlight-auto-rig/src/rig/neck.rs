@@ -607,7 +607,16 @@ mod tests {
         assert!(at.iter().zip(&still).all(|(p, q)| p.distance(*q) < 1e-9));
         for roll in [-30.0, 30.0] {
             let degrees = rig.tuning.roll_degrees * roll / 30.0;
-            let head = |p| fields::head_roll(p, pivot, chin.y, 30.0, degrees, 0.0);
+            let head = |p| {
+                let roll = fields::HeadRoll {
+                    pivot,
+                    chin_y: chin.y,
+                    reach: 30.0,
+                    degrees,
+                    hold: 0.0,
+                };
+                roll.place(p)
+            };
             let posed = (tilt.field)(&at, &[roll]);
             for (p, to) in at.iter().zip(&posed) {
                 if p.y >= root {

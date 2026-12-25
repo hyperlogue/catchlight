@@ -51,4 +51,5 @@ pub mod skull;
 pub mod speech;
 pub mod thin;
 pub mod tree;
+mod tuck;
 pub mod whole_limb;

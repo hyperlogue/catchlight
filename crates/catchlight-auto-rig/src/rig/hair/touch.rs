@@ -8,7 +8,7 @@ use glam::{DVec2, dvec2};
 
 use super::Strand;
 use super::sway::{Share, Swing, Tilt};
-use super::view::{BLEND, CELLS, View, cell};
+use super::view::{BLEND, CELLS, Seam, View, cell};
 use crate::grid::{Gray, Grid, Mask, Window};
 use crate::ops::cv::{self, Border};
 use crate::ops::math::{smoothstep, smoothstep_f32};
@@ -56,6 +56,7 @@ pub struct Touch {
     /// does so goes with the hair in front beside it.
     rear: Gray,
     fore: Gray,
+    seams: Vec<Seam>,
 }
 
 impl Touch {
@@ -104,7 +105,13 @@ impl Touch {
             parted: view.parted.clone(),
             rear: view.rear.clone(),
             fore,
+            seams: view.seams.clone(),
         }
+    }
+
+    /// Where the hair meets in view.
+    pub fn seams(&self) -> &[Seam] {
+        &self.seams
     }
 
     fn at(&self, of: &Gray, p: DVec2) -> f64 {
@@ -219,12 +226,12 @@ impl Touch {
     }
 
     /// What moves `points` of the strand called `name` with it and with those
-    /// around it, or those of the sheet behind them all. `sway` tells how far
-    /// each place of a layer swings.
+    /// around it, or those of the sheet behind them all. `tilts` tells how a
+    /// strand tilts, and `sway` how far each place of a layer swings.
     pub fn deforms<'a>(
         self: &Arc<Self>,
         name: Option<&str>,
-        tilts: &[Tilt<'a>],
+        tilts: impl Fn(&str) -> Vec<Tilt<'a>>,
         sway: impl Fn(&str) -> Option<Share<'a>>,
         points: &[DVec2],
     ) -> Vec<Deform<'a>> {
@@ -246,7 +253,7 @@ impl Touch {
                 let share = known.unwrap_or_else(|| touch.shares(on, p)[i]);
                 share * sway.as_ref().map_or(1.0, |sway| sway(p))
             });
-            for deform in near.swing.deforms(tilts, Some(&share)) {
+            for deform in near.swing.deforms(&tilts(&near.name), Some(&share)) {
                 let param = &deform.axes[0].param;
                 let far = [param.min, param.max].map(|end| {
                     let moved = (deform.field)(points, &[end]).into_iter().zip(points);
@@ -329,6 +336,7 @@ mod tests {
             rear: Grid::new(h, w, 0.0),
             bare: Grid::new(h, w, false),
             parted: Grid::new(h, w, 0.0),
+            seams: Vec::new(),
         };
         Arc::new(Touch::of(&view, strands, 100.0))
     }
@@ -405,7 +413,7 @@ mod tests {
                 },
                 150.0,
             );
-            let deforms = touch.deforms(Some(strand), &[], sway, &[p]);
+            let deforms = touch.deforms(Some(strand), |_| Vec::new(), sway, &[p]);
             let ends = deforms.iter().map(|deform| [deform.axes[0].param.max]);
             let moved = deforms
                 .iter()
@@ -427,7 +435,7 @@ mod tests {
         ];
         let touch = touching(&strands, |_, _| Some(1));
         let points = [dvec2(50.0, 90.0)];
-        let moved = touch.deforms(Some("hair strand 1"), &[], |_| None, &points);
+        let moved = touch.deforms(Some("hair strand 1"), |_| Vec::new(), |_| None, &points);
         assert!(moved.len() >= 3);
     }
 }

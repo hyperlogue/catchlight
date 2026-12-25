@@ -30,6 +30,7 @@ pub use ribbon::Line;
 pub(super) use sheet::{FACE, Sheet, Strokes, body, opacity};
 pub use sway::{Feel, Followed, Held, Hold, Share, Swing, Tilt};
 pub use touch::Touch;
+pub use view::{Seam, Side};
 
 use self::draft::{BOTTOM, Draft, REAR, TOP};
 use self::given::Given;
@@ -229,6 +230,11 @@ impl Strand {
         }
         let along = self.line.along(p) / self.line.length();
         upper + (lower - upper) * smoothstep((along - 0.15) / 0.6)
+    }
+
+    /// Whether it hangs behind the head, or goes behind the clothes.
+    pub(super) fn hangs_behind(&self) -> bool {
+        !self.piece.front() || self.swing.as_ref().is_some_and(|swing| swing.tucked)
     }
 
     pub(super) fn mesh(&self, layer: &Layer) -> Option<PartMesh> {
@@ -1301,7 +1307,7 @@ mod tests {
         let strands = [strand.swinging(&a, Feel::HAIR)];
         let touch = touching(&strands, &stack, a.face.w()).unwrap().unwrap();
         let name = Some(strands[0].name());
-        let bends = touch.deforms(name, &[], |_| None, &[guide[1]]);
+        let bends = touch.deforms(name, |_| Vec::new(), |_| None, &[guide[1]]);
         assert!(bends.len() >= 3);
     }
 

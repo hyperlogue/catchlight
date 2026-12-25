@@ -14,6 +14,7 @@ use crate::rig::hair_ride::{self, Ride, Slide};
 use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::painted_grid;
 use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Part};
+use crate::rig::tuck::Tuck;
 use crate::rig::{fields, hair, hair_backing, hair_gloss};
 use crate::step::Step;
 use crate::tags::{HAIR_FILL, HAIR_SHADOW};
@@ -41,10 +42,10 @@ impl Rig {
 
     /// Whether hair hangs behind the head, or goes behind the clothes.
     fn hangs_behind(&self, layer: &Layer) -> bool {
-        let strand = self.strand_of(layer);
-        let swing = strand.and_then(|strand| strand.swing.as_ref());
-        !HairPiece::of(layer).is_some_and(HairPiece::front)
-            || swing.is_some_and(|swing| swing.tucked)
+        self.strand_of(layer).map_or_else(
+            || !HairPiece::of(layer).is_some_and(HairPiece::front),
+            Strand::hangs_behind,
+        )
     }
 
     fn strand_of(&self, layer: &Layer) -> Option<&Strand> {
@@ -52,14 +53,60 @@ impl Rig {
         strands.find(|strand| strand.parts.contains(&layer.name))
     }
 
+    fn strand(&self, name: &str) -> Option<&Strand> {
+        self.strands.iter().find(|strand| strand.name == name)
+    }
+
+    /// The pieces of hair, without the sheets that go with them.
+    fn hair(&self) -> impl Iterator<Item = &Layer> {
+        let layers = self.stack.layers.iter();
+        layers.filter(|layer| HairPiece::of(layer).is_some() && !self.rides(layer))
+    }
+
+    pub(super) fn read_tuck(&self) -> Option<Tuck> {
+        let behind: Vec<_> = self.hair().filter(|l| self.hangs_behind(l)).collect();
+        let mut tuck = Tuck::of(&behind, &self.stack, &self.anchors)?;
+        if let Some(touch) = self.touch() {
+            let behind = |name: &str| self.strand(name).is_some_and(Strand::hangs_behind);
+            tuck.hold_touching(touch.seams(), behind);
+        }
+        Some(tuck)
+    }
+
+    fn tuck(&self) -> Option<&Tuck> {
+        self.known.tuck.get()?.as_ref()
+    }
+
+    /// How firmly the clothes hold each place on a layer of hair against a tilt
+    /// of the head, if they do.
+    fn held(&self, layer: &Layer) -> Option<hair::Share<'_>> {
+        if self.hangs_behind(layer) {
+            return self.tuck()?.held(None);
+        }
+        self.strand_held(self.strand_of(layer)?)
+    }
+
+    fn strand_held(&self, strand: &Strand) -> Option<hair::Share<'_>> {
+        let front = Some(&*strand.name).filter(|_| !strand.hangs_behind());
+        self.tuck()?.held(front)
+    }
+
     /// Where a tilt of the head by `share` of the largest takes `p`. What hangs
     /// below the chin tilts less, the lower it is.
     #[must_use]
     pub fn tilted(&self, p: DVec2, share: f64) -> DVec2 {
+        self.rolled(share).place(p)
+    }
+
+    fn rolled(&self, share: f64) -> fields::HeadRoll {
         let (pivot, reach) = self.tilt();
-        let degrees = share * self.tuning.roll_degrees;
-        let hold = self.tuning.hair_roll_hold / 100.0;
-        fields::head_roll(p, pivot, self.chin().y, reach, degrees, hold)
+        fields::HeadRoll {
+            pivot,
+            chin_y: self.chin().y,
+            reach,
+            degrees: share * self.tuning.roll_degrees,
+            hold: self.tuning.hair_roll_hold / 100.0,
+        }
     }
 
     pub(super) fn tilt(&self) -> (DVec2, f64) {
@@ -102,25 +149,26 @@ impl<'a> Builder<'a> {
     /// The hair behind the head, and each other layer of hair. All of it turns
     /// with the head, and the strands also swing.
     pub(super) fn hair(&mut self) -> (Option<Group<'a>>, Vec<Part<'a>>) {
-        let layers = self.stack.layers.iter();
-        let layers = layers.filter(|layer| HairPiece::of(layer).is_some());
-        let layers: Vec<_> = layers.filter(|layer| !self.rig.rides(layer)).collect();
-        self.claimed.extend(layers.iter().map(|layer| &*layer.name));
-        let (behind, front): (Vec<_>, Vec<_>) = layers
-            .into_iter()
-            .partition(|layer| self.rig.hangs_behind(layer));
-        let front = self.hair_parts(&front, &self.rig.tilts(Role::Head));
+        let rig = self.rig;
+        self.claimed.extend(rig.hair().map(|layer| &*layer.name));
+        let (behind, front): (Vec<_>, Vec<_>) =
+            rig.hair().partition(|layer| rig.hangs_behind(layer));
+        let front = self.hair_parts(&front, |layer, points| self.swings_on_head(layer, points));
         (self.hair_behind(&behind), front)
     }
 
-    fn hair_parts(&self, layers: &[&'a Layer], tilts: &Tilts<'a>) -> Vec<Part<'a>> {
+    fn hair_parts(
+        &self,
+        layers: &[&'a Layer],
+        swings: impl Fn(&'a Layer, &[DVec2]) -> Vec<Deform<'a>> + Sync,
+    ) -> Vec<Part<'a>> {
         par::map(layers, |&layer| {
             let cells = layer.place[2].max(layer.place[3]) / (HAIR_CELL * self.a.face.w());
             let strand = self.rig.strand_of(layer);
             let mesh = strand.and_then(|strand| strand.mesh(layer));
             let mesh = mesh.unwrap_or_else(|| painted_grid(layer, cells.ceil().max(1.0) as usize));
             let mut deforms = vec![self.turn_of(layer).1];
-            deforms.extend(self.swings_of(layer, tilts, &mesh.verts));
+            deforms.extend(swings(layer, &mesh.verts));
             Part {
                 deforms,
                 ..Part::new(layer, mesh)
@@ -133,18 +181,12 @@ impl<'a> Builder<'a> {
         if layers.is_empty() {
             return None;
         }
-        let tuck = hair_backing::Tuck::of(layers, self.stack, self.a);
         let rig = self.rig;
-        let held = Arc::new(move |p, share| {
-            let held = tuck.as_ref().map_or(0.0, |tuck| tuck.share(p));
-            rig.tilted(p, share).lerp(p, held)
-        });
-        let [mut tilt, lean] = rig.tilts(Role::Head);
-        let full = Arc::clone(&held);
-        tilt.pose = Arc::new(move |p| full(p, 1.0));
-        let parts = self.hair_parts(layers, &[tilt, lean]);
+        let tuck = rig.tuck().and_then(|tuck| tuck.held(None));
+        let parts = self.hair_parts(layers, |layer, points| self.swings_of(layer, points));
         let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
-            held(p, v[0] / 30.0)
+            let held = tuck.as_ref().map_or(0.0, |tuck| tuck(p));
+            rig.tilted(p, v[0] / 30.0).lerp(p, held)
         });
         let parts = parts.into_iter().map(Node::from).collect();
         Some(Group::new("Hair Behind", [tilted], (12, 24), parts))
@@ -179,8 +221,44 @@ impl<'a> Builder<'a> {
         (alike, self.hair_turn(piece, behind, depth, held))
     }
 
+    /// How a strand tilts.
+    fn tilts_of(&self, strand: &str) -> Vec<hair::Tilt<'a>> {
+        let rig = self.rig;
+        let [mut tilt, lean] = rig.tilts(Role::Head);
+        let held = rig.strand(strand).and_then(|s| rig.strand_held(s));
+        if let Some(held) = held {
+            tilt.pose = Arc::new(move |p| rig.tilted(p, 1.0).lerp(p, held(p)));
+        }
+        vec![tilt, lean]
+    }
+
+    /// How places on a layer of hair swing in the group of the head, and what
+    /// holds them back as that tilts.
+    fn swings_on_head(&self, layer: &'a Layer, points: &[DVec2]) -> Vec<Deform<'a>> {
+        let mut swings = self.swings_of(layer, points);
+        let rig = self.rig;
+        let Some(held) = rig.held(layer) else {
+            return swings;
+        };
+        let back = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
+            let held = held(p);
+            if held == 0.0 {
+                return p;
+            }
+            let roll = rig.rolled(v[0] / 30.0);
+            roll.before(roll.place(p).lerp(p, held))
+        });
+        let hang = |swing: &Deform<'_>| swing.axes[0].param == HEAD_ROLL;
+        let back = match swings.iter().position(hang) {
+            Some(at) => swings.swap_remove(at).then(back),
+            None => back,
+        };
+        swings.push(back);
+        swings
+    }
+
     /// How places on a layer of hair swing.
-    fn swings_of(&self, layer: &Layer, tilts: &Tilts<'a>, points: &[DVec2]) -> Vec<Deform<'a>> {
+    fn swings_of(&self, layer: &Layer, points: &[DVec2]) -> Vec<Deform<'a>> {
         let rig = self.rig;
         let sway = |layer: &str| -> Option<hair::Share<'a>> {
             if let Some(held) = rig.hair_held.get(layer) {
@@ -193,6 +271,7 @@ impl<'a> Builder<'a> {
         let free = layer.name == HAIR_FILL || strand.is_some_and(|s| s.swing.is_some());
         let touch = self.rig.touch().filter(|_| free);
         let name = strand.map(|strand| strand.name.as_str());
+        let tilts = |strand: &str| self.tilts_of(strand);
         touch.map_or_else(Vec::new, |touch| touch.deforms(name, tilts, sway, points))
     }
 
@@ -201,12 +280,11 @@ impl<'a> Builder<'a> {
         let sheets = self.stack.layers.iter();
         let sheets: Vec<_> = sheets.filter(|layer| self.rig.rides(layer)).collect();
         self.claimed.extend(sheets.iter().map(|layer| &*layer.name));
-        let tilts = self.rig.tilts(Role::Head);
-        par::map(&sheets, |&sheet| self.riding(sheet, &tilts))
+        par::map(&sheets, |&sheet| self.riding(sheet))
     }
 
     /// A sheet that goes with the hair over it, or with what it shines on.
-    fn riding(&self, sheet: &'a Layer, tilts: &Tilts<'a>) -> Part<'a> {
+    fn riding(&self, sheet: &'a Layer) -> Part<'a> {
         let gloss = hair_gloss::is(sheet);
         let hair = self.stack.layers.iter().filter_map(|layer| {
             let below = layer.rank < sheet.rank;
@@ -223,7 +301,7 @@ impl<'a> Builder<'a> {
         let face = self.a.face.w();
         let ride = Arc::new(Ride::of(&hair, sheet, face));
         let mesh = hair_ride::mesh(sheet, face);
-        let swings = |layer, points: &[DVec2]| self.swings_of(layer, tilts, points);
+        let swings = |layer, points: &[DVec2]| self.swings_on_head(layer, points);
         let slide = if gloss {
             self.slide()
         } else {
@@ -610,6 +688,46 @@ mod tests {
                     let head = posed.place(&pose, "face", at);
                     assert!(hair(at).distance(head) < 0.1, "{end} {tilt} {at}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn what_touches_or_lies_on_held_hair_is_held_with_it() {
+        // A lock hangs down before the clothes, with no line between it and the
+        // hair that goes behind them.
+        let lock = Rgba8::from_fn(210, 130, |y, x| match (y, x) {
+            (..40, _) | (_, ..16) => [120, 80, 60, 255],
+            _ => [0; 4],
+        });
+        let hair = Rgba8::new(210, 130, [120, 80, 60, 255]);
+        let mut layers = character().layers;
+        layers.retain(|layer| layer.tag != "back hair" && layer.tag != "front hair");
+        layers.insert(0, Layer::new("back hair", [85.0, 20.0, 130.0, 210.0], hair));
+        layers.insert(1, solid("back-hair-gloss", [180.0, 160.0, 30.0, 12.0]));
+        layers.push(Layer::new("front hair", [85.0, 20.0, 130.0, 210.0], lock));
+        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        let posed = Posed::of(&rig);
+        let piece = |tag: &str, at| {
+            let shows = |piece: &&Layer| piece.tag == tag && piece.sample(at) > 0.5;
+            &*rig.pieces().iter().rfind(shows).unwrap().name
+        };
+        for tilt in [-30.0, 30.0] {
+            let pose = [("head_roll", tilt)];
+            let moved = |tag, at| posed.place(&pose, piece(tag, at), at) - at;
+            for (tag, x, y) in [
+                ("front hair", 100.0, 150.0),
+                ("front hair", 100.0, 170.0),
+                ("back-hair-gloss", 195.0, 166.0),
+            ] {
+                let at = dvec2(x, y);
+                let (own, behind) = (moved(tag, at), moved("back hair", at));
+                let free = (rig.tilted(at, tilt / 30.0) - at).length();
+                let (apart, held) = (own.distance(behind), behind.length());
+                assert!(
+                    apart < 0.2 * free && held < 0.7 * free,
+                    "{tag} {tilt} {at} {apart} {held} {free}"
+                );
             }
         }
     }

@@ -163,18 +163,39 @@ pub fn iris(region: &Rect, p: DVec2, far: bool, yaw: f64, t: &Tuning) -> DVec2 {
     dvec2(dx / 100.0, 0.0)
 }
 
-#[must_use]
-pub fn head_roll(
-    p: DVec2,
-    pivot: DVec2,
-    chin_y: f64,
-    reach: f64,
-    degrees: f64,
-    hold: f64,
-) -> DVec2 {
-    let weight = smoothstep((p.y - chin_y) / reach.max(1.0)) * hold;
-    let turn = DVec2::from_angle(-(degrees.to_radians() * (1.0 - weight)));
-    pivot + turn.rotate(p - pivot)
+/// The steps back to where a tilt took something from. Each leaves less than two
+/// thirds of the way.
+const BEFORE: usize = 32;
+
+/// A tilt of the head about `pivot`. What hangs below the chin turns less, the
+/// lower it is, and from `reach` below by a share of `hold` less.
+#[derive(Debug, Clone, Copy)]
+pub struct HeadRoll {
+    pub pivot: DVec2,
+    pub chin_y: f64,
+    pub reach: f64,
+    pub degrees: f64,
+    pub hold: f64,
+}
+
+impl HeadRoll {
+    fn turn(&self, y: f64) -> DVec2 {
+        let weight = smoothstep((y - self.chin_y) / self.reach.max(1.0)) * self.hold;
+        DVec2::from_angle(-(self.degrees.to_radians() * (1.0 - weight)))
+    }
+
+    /// Where it takes `p`.
+    #[must_use]
+    pub fn place(&self, p: DVec2) -> DVec2 {
+        self.pivot + self.turn(p.y).rotate(p - self.pivot)
+    }
+
+    /// The place that it takes to `q`.
+    #[must_use]
+    pub fn before(&self, q: DVec2) -> DVec2 {
+        let back = |y: f64| self.turn(y) * dvec2(1.0, -1.0);
+        (0..BEFORE).fold(q, |p, _| self.pivot + back(p.y).rotate(q - self.pivot))
+    }
 }
 
 #[must_use]
@@ -205,6 +226,17 @@ mod tests {
     use super::*;
     use crate::rig::frame::{measure, tests::portrait};
 
+    /// With the chin at the height of `pivot`.
+    fn roll(pivot: DVec2, degrees: f64, hold: f64) -> HeadRoll {
+        HeadRoll {
+            pivot,
+            chin_y: pivot.y,
+            reach: 30.0,
+            degrees,
+            hold,
+        }
+    }
+
     fn close(a: DVec2, b: DVec2) {
         assert!((a - b).length() < 1e-9, "{a} != {b}");
     }
@@ -234,7 +266,7 @@ mod tests {
             for moved in [
                 iris(&a.face, p, true, 0.0, &t),
                 breath(p, &a, 150.0, 40.0, 0.0, &t) - p,
-                head_roll(p, dvec2(150.0, 160.0), 160.0, 30.0, 0.0, 0.8) - p,
+                roll(dvec2(150.0, 160.0), 0.0, 0.8).place(p) - p,
             ] {
                 close(moved, DVec2::ZERO);
             }
@@ -245,11 +277,19 @@ mod tests {
     fn a_head_rolls_about_its_chin_and_hanging_hair_stays() {
         let pivot = dvec2(10.0, 20.0);
         let up = dvec2(10.0, 0.0);
-        close(
-            head_roll(up, pivot, 20.0, 5.0, 90.0, 0.8),
-            dvec2(-10.0, 20.0),
-        );
-        let down = dvec2(10.0, 40.0);
-        close(head_roll(down, pivot, 20.0, 5.0, 90.0, 1.0), down);
+        close(roll(pivot, 90.0, 0.8).place(up), dvec2(-10.0, 20.0));
+        let down = dvec2(10.0, 60.0);
+        close(roll(pivot, 90.0, 1.0).place(down), down);
+    }
+
+    #[test]
+    fn a_tilt_can_be_taken_back() {
+        for degrees in [-15.0, 15.0] {
+            let roll = roll(dvec2(150.0, 160.0), degrees, 1.0);
+            for p in [dvec2(130.0, 60.0), dvec2(180.0, 175.0), dvec2(120.0, 210.0)] {
+                let back = roll.before(roll.place(p));
+                assert!(back.distance(p) < 1e-3, "{p} {back}");
+            }
+        }
     }
 }

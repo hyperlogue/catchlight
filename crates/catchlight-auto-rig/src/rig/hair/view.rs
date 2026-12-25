@@ -29,6 +29,24 @@ const SQUARE: usize = 3;
 /// The layer, the strand and the colour that show at a place.
 type Found = Option<(usize, Option<usize>, [f32; 3])>;
 
+/// A place in view where two pieces of hair meet.
+#[derive(Debug, Clone)]
+pub struct Seam {
+    pub at: DVec2,
+    pub sides: [Side; 2],
+    /// From 0 where they look like one to 1 where a line is drawn between them.
+    pub parted: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Side {
+    Strand(String),
+    /// Hair that is no strand.
+    Rest {
+        front: bool,
+    },
+}
+
 pub struct View {
     pub origin: DVec2,
     /// The side of a cell in pixels of the canvas.
@@ -50,6 +68,7 @@ pub struct View {
     /// How far the strands around it part. A gap parts them, a drawn line does
     /// so in part, and with neither between them they move as one.
     pub parted: Gray,
+    pub seams: Vec<Seam>,
 }
 
 impl View {
@@ -129,7 +148,23 @@ impl View {
             let p = origin + dvec2(x as f64 + 1.0, y as f64 + 1.0) * step;
             parts(layer, p, edge.out)
         };
-        let parted = parting(&owner, parts);
+        let parted = parting(&owner, &parts);
+        let whole = found.map(|found| found.map(|(at, own, _)| own.unwrap_or(strands.len() + at)));
+        let side = |piece: usize| match strands.get(piece) {
+            Some(strand) => Side::Strand(strand.name.clone()),
+            None => Side::Rest {
+                front: HairPiece::of(hair[piece - strands.len()]).is_some_and(HairPiece::front),
+            },
+        };
+        let seams = edges(&whole).map(|edge| {
+            let [own, next] = edge.pieces;
+            Seam {
+                at: place(edge.at.0, edge.at.1),
+                sides: [side(own), side(next)],
+                parted: parts(&edge) / LINED,
+            }
+        });
+        let seams = seams.collect();
         Some(Self {
             origin,
             step,
@@ -142,6 +177,7 @@ impl View {
             rear: cv::gaussian_blur(&rear, BLEND * CELLS, Border::Reflect101),
             bare,
             parted,
+            seams,
         })
     }
 }
@@ -161,21 +197,21 @@ pub fn cell(p: DVec2, origin: DVec2, step: f64) -> DVec2 {
     (p - origin) / step - 0.5
 }
 
-/// A place where a strand borders on another, and the way out over there.
+/// A place where a piece of hair borders on another, and the way out over
+/// there.
 struct Edge {
     at: (usize, usize),
+    pieces: [usize; 2],
     out: DVec2,
 }
 
-/// How far the strands around each place part, from how far they do so at each
-/// place along their borders.
-fn parting(owner: &Grid<Option<usize>>, parts: impl Fn(&Edge) -> f64 + Sync) -> Gray {
-    let (h, w) = owner.shape();
-    let edge = |y: usize, x: usize| {
+impl Edge {
+    fn at(owner: &Grid<Option<usize>>, y: usize, x: usize) -> Option<Self> {
+        let (h, w) = owner.shape();
         let own = owner[(y, x)]?;
         let beside = [(y, (x + 1).min(w - 1)), ((y + 1).min(h - 1), x)];
         let mut next = beside.into_iter().filter_map(|at| owner[at]);
-        next.find(|&next| next != own)?;
+        let next = next.find(|&next| next != own)?;
         let mut out = DVec2::ZERO;
         for row in y.saturating_sub(SQUARE)..(y + SQUARE + 1).min(h) {
             for column in x.saturating_sub(SQUARE)..(x + SQUARE + 1).min(w) {
@@ -184,12 +220,26 @@ fn parting(owner: &Grid<Option<usize>>, parts: impl Fn(&Edge) -> f64 + Sync) -> 
                 }
             }
         }
-        Some(Edge {
+        Some(Self {
             at: (y, x),
+            pieces: [own, next],
             out: out.normalize_or_zero(),
         })
-    };
-    let edges = Grid::par_from_fn(h, w, |y, x| edge(y, x).map(|edge| parts(&edge) as f32));
+    }
+}
+
+fn edges(owner: &Grid<Option<usize>>) -> impl Iterator<Item = Edge> + '_ {
+    let cells = owner.cells();
+    cells.filter_map(|(y, x, _)| Edge::at(owner, y, x))
+}
+
+/// How far the strands around each place part, from how far they do so at each
+/// place along their borders.
+fn parting(owner: &Grid<Option<usize>>, parts: impl Fn(&Edge) -> f64 + Sync) -> Gray {
+    let (h, w) = owner.shape();
+    let edges = Grid::par_from_fn(h, w, |y, x| {
+        Edge::at(owner, y, x).map(|edge| parts(&edge) as f32)
+    });
     let blur = |of: &Gray| cv::gaussian_blur(of, 0.5 * BLEND * CELLS, Border::Reflect101);
     let (parts, near) = par::join(
         || blur(&edges.map(|part| part.unwrap_or(0.0))),

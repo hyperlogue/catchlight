@@ -30,6 +30,7 @@ pub use super::pitch::CONTROL as BODY_PITCH;
 use super::posture::Posture;
 use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Node, Param, Part};
+use super::tuck::Tuck;
 use super::{arm_front, expression_art, limbs, mouth_draw};
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb8, Rgba8};
@@ -90,6 +91,8 @@ struct Known {
     tilt: OnceLock<(DVec2, f64)>,
     /// How strands that a caller cut take each other along.
     touch: OnceLock<Option<Arc<Touch>>>,
+    /// What the clothes hold of the hair.
+    tuck: OnceLock<Option<Tuck>>,
 }
 
 /// What a caller gives beside the artwork.
@@ -178,6 +181,10 @@ impl Rig {
         if self.touch.is_none() && self.known.touch.get().is_none() {
             let touch = touching(&self.strands, &self.stack, self.anchors.face.w())?;
             self.known.touch.get_or_init(|| touch);
+        }
+        if self.known.tuck.get().is_none() {
+            let tuck = self.read_tuck();
+            self.known.tuck.get_or_init(|| tuck);
         }
         let builder = Builder {
             rig: self,
