@@ -23,12 +23,12 @@ use crate::ops::sample::Cubic;
 /// The share of the open eye in view that the given opening has to lack.
 const LACKING: f64 = 0.04;
 
-/// How many cells of a grid go across an eye, and how much room there is around
-/// that, in widths of the eye.
+/// How many cells of a grid go across an eye at least, and how much room there is
+/// around that, in widths of the eye.
 const ACROSS: f64 = 360.0;
 const ROOM: f64 = 0.12;
-/// How many texels a new layer has at least to a pixel of the drawing, and over
-/// how many cells its paint is smoothed.
+/// How many texels a new layer has at least to a pixel of the drawing, where there
+/// are as many cells, and over how many cells its paint is smoothed.
 const TEXELS: f64 = 3.0;
 const SMOOTH: f64 = 0.8;
 
@@ -39,6 +39,11 @@ pub fn repair(stack: &mut Stack, picture: &Rgb8, anchors: &Anchors) -> bool {
     let [left, right] = [0, 1].map(|at| lashes[at].as_ref());
     let repaired = par::map(&[(left, right), (right, left)], |&(lash, other)| {
         let lash = lash?;
+        // The lash of a shut eye is thinner.
+        let other = other.filter(|other| {
+            let shows = |kind| stack.bbox(&[&other.tag(kind)]).is_some();
+            shows("eyewhite") && shows("irides")
+        });
         let layers = repaired(stack, picture, lash, other)?;
         Some((lash.tag("eyelash-shadow"), layers))
     });
@@ -74,7 +79,8 @@ fn repaired(
     }
     let new = Repainted::of(stack, picture, &eye, &opening, ink);
     let cells = &lash.cells;
-    let (place, shape) = cells.sheet(lash.layer.texels_per_unit().max_element().max(TEXELS));
+    let texels = lash.layer.texels_per_unit().max_element();
+    let (place, shape) = cells.sheet(texels.max(TEXELS.min(cells.fine)));
     let painted = |kind: &str, paint: &Paint| {
         let layer = stack.get(&lash.tag(kind))?;
         Some(layer.showing(place, cells.texture(paint, place, shape)))
@@ -127,10 +133,11 @@ struct Cells {
 }
 
 impl Cells {
-    fn over(eye: &Rect, roll: f64) -> Self {
+    /// At least as fine as a layer with so many `texels` to a pixel.
+    fn over(eye: &Rect, roll: f64, texels: f64) -> Self {
         let around = eye.pad(0.0, ROOM * eye.w());
         let along = DVec2::from_angle(roll);
-        let fine = ACROSS / eye.w();
+        let fine = (ACROSS / eye.w()).max(texels);
         let DVec2 { x: cos, y: sin } = along.abs();
         let (w, h) = (around.w() * fine, around.h() * fine);
         Self {
@@ -376,6 +383,31 @@ mod tests {
         (Stack::new(dvec2(180.0, 100.0), layers), picture, anchors)
     }
 
+    /// Takes the paint off the left eye in these columns.
+    fn hide(stack: &mut Stack, columns: std::ops::Range<f64>) {
+        for layer in &mut stack.layers {
+            if layer.tag.ends_with("-l") {
+                layer.repaint(layer.image.like(|(y, x)| {
+                    let [r, g, b, alpha] = layer.image[(y, x)];
+                    let hidden = columns.contains(&(layer.centre(y, x).x - MIDDLES[1].x));
+                    [r, g, b, if hidden { 0 } else { alpha }]
+                }));
+            }
+        }
+    }
+
+    /// The colour of a layer of the left eye at `p`, and how opaque it is.
+    fn colour(stack: &Stack, kind: &str, p: DVec2) -> [f64; 4] {
+        let layer = stack.get(&format!("{kind}-l")).unwrap();
+        let at = layer.to_texel(p + MIDDLES[1]);
+        layer.image[(at.y as usize, at.x as usize)].map(f64::from)
+    }
+
+    fn near([r, g, b, _]: [f64; 4], colour: Colour, by: f64) -> bool {
+        let off = [r, g, b].into_iter().zip(colour);
+        off.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) < by
+    }
+
     /// How far a stack at rest is from its drawing on average, of 1 in linear light.
     fn off(stack: &Stack, picture: &Rgb8) -> f32 {
         let (y1, x1) = picture.shape();
@@ -433,6 +465,116 @@ mod tests {
     }
 
     #[test]
+    fn what_a_strand_parts_from_the_rest_of_an_eye_stays() {
+        let (mut stack, picture, anchors) = figure(0.0, true);
+        let at = stack.position("eye-aperture-l").unwrap();
+        let opening = &mut stack.layers[at];
+        opening.repaint(opening.image.like(|(y, x)| {
+            let p = opening.centre(y, x) - MIDDLES[1];
+            let given = p.x.abs() < 11.0 || p.x > 24.0;
+            [0, 0, 0, if open(p) && given { 255 } else { 0 }]
+        }));
+        hide(&mut stack, 22.0..24.0);
+        assert!(repair(&mut stack, &picture, &anchors));
+        for x in [-20.0, 0.0, 26.0] {
+            assert!(
+                colour(&stack, "eye-aperture", dvec2(x, -1.0))[3] > 240.0,
+                "{x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shut_eye_does_not_tell_how_thick_the_lash_of_an_open_one_is() {
+        let repaired = |shut: bool| {
+            let (mut stack, picture, anchors) = figure(0.0, true);
+            stack
+                .layers
+                .retain(|layer| !layer.tag.ends_with("-r") || shut && layer.tag == "eyelash-r");
+            if let Some(at) = stack.position("eyelash-r") {
+                let lash = &mut stack.layers[at];
+                lash.repaint(lash.image.like(|(y, x)| {
+                    let p = lash.centre(y, x) - MIDDLES[0];
+                    let line = p.x.abs() < HALF && (6.0..7.0).contains(&p.y);
+                    [70, 35, 35, if line { 255 } else { 0 }]
+                }));
+            }
+            assert!(repair(&mut Stack::clone(&stack), &picture, &anchors));
+            repair(&mut stack, &picture, &anchors);
+            stack.get("eyelash-l").unwrap().image.clone()
+        };
+        assert!(repaired(true) == repaired(false));
+    }
+
+    #[test]
+    fn what_lies_over_an_eye_is_not_painted_into_it() {
+        let (mut stack, mut picture, anchors) = figure(0.0, true);
+        let tint = Rgba8::new(60, 80, [40, 60, 200, 80]);
+        let glass = Layer::new("eyewear", [90.0, 20.0, 80.0, 60.0], tint);
+        stack.layers.push(glass);
+        picture = picture.like(|(y, x)| {
+            let [r, g, b] = picture[(y, x)];
+            let tinted = |own: u8, tint: f64| (f64::from(own) * 0.69 + tint * 0.31) as u8;
+            let under = (20..80).contains(&y) && x >= 90;
+            if under {
+                [tinted(r, 40.0), tinted(g, 60.0), tinted(b, 200.0)]
+            } else {
+                [r, g, b]
+            }
+        });
+        assert!(repair(&mut stack, &picture, &anchors));
+        let white = colour(&stack, "eyewhite", dvec2(20.0, -2.0));
+        assert!(near(white, WHITE, 12.0), "{white:?}");
+        let iris = colour(&stack, "irides", dvec2(8.0, -6.0));
+        assert!(near(iris, IRIS, 12.0), "{iris:?}");
+    }
+
+    #[test]
+    fn a_repaired_iris_lets_through_what_the_given_one_did() {
+        let inside = [[-9.0, -6.0], [0.0, 2.0], [9.0, -6.0], [5.0, -12.0]].map(DVec2::from);
+        let (mut stack, picture, anchors) = figure(0.0, true);
+        let at = stack.position("irides-l").unwrap();
+        let iris = &mut stack.layers[at];
+        iris.repaint(
+            iris.image
+                .map(|&[r, g, b, a]| [r, g, b, (f64::from(a) * 0.9) as u8]),
+        );
+        assert!(repair(&mut stack, &picture, &anchors));
+        for p in inside {
+            let iris = colour(&stack, "irides", p);
+            assert!(
+                near(iris, IRIS, 6.0) && (iris[3] - 229.0).abs() < 3.0,
+                "{p} {iris:?}"
+            );
+        }
+
+        // A faint shadow over it, and one that it hides.
+        let shaded = |opacity: f64, over: bool| {
+            let (mut stack, picture, anchors) = figure(0.0, true);
+            let shade = Rgba8::new(80, 80, [128, 128, 128, 255]);
+            let mut shade = Layer::new("eyelash-shadow-l", [90.0, 10.0, 80.0, 80.0], shade);
+            shade.opacity = opacity;
+            shade.blend = crate::layers::Blend::Multiply;
+            shade.masks.push("eye-aperture-l".into());
+            let at = stack.position("irides-l").unwrap();
+            stack.layers.insert(at + usize::from(over), shade);
+            let mut stack = Stack::new(stack.world, stack.layers);
+            assert!(repair(&mut stack, &picture, &anchors));
+            colour(&stack, "irides", inside[0])[2]
+        };
+        assert!((shaded(1.0, false) - IRIS[2]).abs() < 6.0);
+        let [faint, full] = [0.25, 1.0].map(|opacity| shaded(opacity, true));
+        assert!(full < 110.0 && faint > 165.0, "{faint} {full}");
+    }
+
+    #[test]
+    fn a_large_eye_keeps_its_texels() {
+        let cells = Cells::over(&Rect::new(0.0, 0.0, 800.0, 400.0), 0.0, 2.0);
+        assert!(cells.fine == 2.0);
+        assert!(Cells::over(&Rect::new(0.0, 0.0, 80.0, 40.0), 0.0, 2.0).fine > 4.0);
+    }
+
+    #[test]
     fn a_whole_eye_and_one_that_lacks_a_part_stay_as_they_are() {
         let stays = |mut stack: Stack, picture: &Rgb8, anchors: &Anchors| {
             let given = stack.clone();
@@ -447,6 +589,10 @@ mod tests {
             stack.layers.retain(|layer| layer.tag != tag);
             assert!(stays(stack, &picture, &anchors), "without {tag}");
         }
+        // A strand that is not on the eye's own layers breaks its lash.
+        let mut parted = cut.clone();
+        hide(&mut parted, -10.0..-7.0);
+        assert!(stays(parted, &picture, &anchors));
         // Nothing would hide the white behind the lids.
         let mut bare = cut;
         for layer in &mut bare.layers {

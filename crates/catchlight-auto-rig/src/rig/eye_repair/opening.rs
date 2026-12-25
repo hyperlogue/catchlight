@@ -10,7 +10,7 @@ use super::{Cells, softened};
 use crate::grid::{Gray, Grid, Mask};
 use crate::ops::cv::{self, Border};
 use crate::ops::filter::{self, Edge, gaussian_1d, grey_closing_1d, median_1d};
-use crate::ops::label::{largest, runs};
+use crate::ops::label::{runs, touching};
 use crate::ops::math::{interp, linspace, quantile};
 use crate::ops::{morph, sample};
 use crate::rig::ear_pieces::Paint;
@@ -29,6 +29,9 @@ pub const INK: f32 = 0.35;
 /// thickest, and the fewest columns that make one.
 const AMID: [f64; 2] = [0.35, 0.65];
 const COLUMNS: usize = 8;
+/// The share of the lash's width that it goes along at least. Where hair or a gap
+/// breaks it, it does not tell how far the eye goes.
+const ALONG: f64 = 0.85;
 /// How many cells it can go up or down from one column to the next, and how many
 /// columns it can skip.
 const STEP: usize = 2;
@@ -114,7 +117,8 @@ impl<'a> Lash<'a> {
         let eye = EYE.map(|kind| format!("{kind}-{side}"));
         let eye = eye.each_ref().map(String::as_str);
         let layer = stack.get(eye[0])?;
-        let cells = Cells::over(&stack.bbox(&eye)?, roll);
+        let texels = layer.texels_per_unit().max_element();
+        let cells = Cells::over(&stack.bbox(&eye)?, roll, texels);
         let paint = cells.read(Some(layer));
         let stroke = stroke(&paint)?;
         let columns: Vec<f64> = stroke.keys().map(|&x| x as f64).collect();
@@ -219,7 +223,9 @@ fn stroke(lash: &Paint) -> Option<BTreeMap<usize, Range<usize>>> {
     };
     follow(&mut (start + 1..columns.len()));
     follow(&mut (0..start).rev());
-    (found.len() >= COLUMNS).then_some(found)
+    let long = 1 + found.last_key_value()?.0 - found.first_key_value()?.0;
+    let whole = long as f64 >= ALONG * solid.bounds()?.w() as f64;
+    (whole && found.len() >= COLUMNS).then_some(found)
 }
 
 /// Values for the first `count` columns, from those for some.
@@ -427,7 +433,8 @@ impl Opening {
         let cross = morph::cross();
         let whole = given.or(&between).or(&outline);
         let whole = morph::open(&morph::close(&whole, &cross, GAPS), &cross, BITS);
-        let whole = largest(&whole);
+        // Hair can part what is given.
+        let whole = touching(&whole, &given);
         let joined = outline.and(&morph::dilate(&whole, &cross, GAPS));
         let whole = morph::fill_holes(&whole.or(&joined));
         Some(Self {

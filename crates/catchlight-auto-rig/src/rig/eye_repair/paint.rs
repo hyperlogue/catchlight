@@ -2,7 +2,7 @@
 
 use glam::{DVec2, dvec2};
 
-use super::opening::{Eye, INK, Ink, Iris, Opening, without};
+use super::opening::{Eye, INK, Ink, Iris, Lash, Opening, without};
 use super::softened;
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8};
 use crate::layers::Blend;
@@ -12,16 +12,17 @@ use crate::ops::filter::{self, Edge, gaussian_1d, median_1d};
 use crate::ops::math::quantile_f32;
 use crate::ops::{morph, par, sample};
 use crate::rig::ear_pieces::Paint;
-use crate::rig::layers::{HairPiece, Layer, Stack};
+use crate::rig::layers::{Layer, Stack};
 
 // Lengths are in pixels of the drawing, or in cells where that is said.
 
-/// In cells: how wide a square around hair is that the drawing does not tell the
-/// eye in, and over how many it is blurred. Then it is made so many times as
-/// strong.
-const HAIR: usize = 9;
-const HAIR_BLUR: f64 = 3.0;
-const HAIR_GAIN: f32 = 1.5;
+/// How opaque what lies over the eye is at least where the drawing does not tell
+/// the eye. In cells: how wide a square around that the same holds in, and over how
+/// many it is blurred. Then it is made so many times as strong.
+const FAINT: f32 = 0.1;
+const HIDDEN: usize = 9;
+const HIDDEN_BLUR: f64 = 3.0;
+const HIDDEN_GAIN: f32 = 1.5;
 
 /// How opaque the ink of the lashes is at most where the eye shows, how far that is
 /// from more ink, and how open the eye is there.
@@ -58,7 +59,9 @@ const EDGE_BLUR: f64 = 0.45;
 const EDGE_GAIN: f32 = 2.0;
 const CUT: f64 = 0.6;
 const IRIS_SPREAD: f64 = 0.4;
-/// How opaque the iris is where all of its paint is its own.
+/// The part of the iris that is no more opaque than usual, and the share of that
+/// from which on all of its paint is its own.
+const USUAL: f64 = 0.8;
 const SOLID: f32 = 0.97;
 
 /// How far from the iris the white is free of it, over how much that begins, how
@@ -156,49 +159,56 @@ fn over(blend: Blend, [r, g, b, alpha]: [f32; 4], under: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|c| srgb(blend.over(paint[c], alpha, linear(under[c]))))
 }
 
-/// The colours of the open eye. They are those of the drawing, and under hair those
-/// that the given layers show.
+/// Whether a layer is of the face or of the eye with this `lash`.
+fn is_own(layer: &Layer, lash: &Lash) -> bool {
+    let mut kinds = ["eye", "irides"].iter();
+    let eye = kinds.any(|kind| layer.tag.starts_with(kind));
+    layer.tag == "face" || eye && layer.tag.ends_with(&lash.tag(""))
+}
+
+/// The colours of the open eye. They are those of the drawing, and where something
+/// lies over the eye those that the given layers show.
 fn drawn(stack: &Stack, picture: &Rgb8, eye: &Eye, opening: &Opening) -> Rgb {
     let cells = &eye.lash.cells;
-    let own = |layer: &&Layer| {
-        let mut kinds = ["eye", "irides"].iter();
-        let own = kinds.any(|kind| layer.tag.starts_with(kind));
-        let own = own && layer.tag.ends_with(&eye.lash.tag(""));
-        layer.opacity > 0.0 && (own || layer.tag == "face")
-    };
+    let own = |layer: &&Layer| layer.opacity > 0.0 && is_own(layer, eye.lash);
     let layers = stack.layers.iter().filter(own);
     let layers: Vec<_> = layers.map(|layer| (layer, cells.reader(layer))).collect();
     let laid = |at| {
         layers.iter().fold([1.0; 3], |under, (layer, read)| {
             let masked = !layer.masks.is_empty();
             let shown = if masked { eye.open[at] } else { 1.0 };
+            let shown = shown * layer.opacity as f32;
             over(layer.blend, read(at).map(|v| v * shown), under)
         })
     };
-    let (drawn, hair) = (cells.drawn(picture), hair(stack, eye));
-    hair.par_like(|at| {
+    let (drawn, hidden) = (cells.drawn(picture), hidden(stack, eye));
+    hidden.par_like(|at| {
         if opening.open[at] == 0.0 {
             [0.0; 3]
-        } else if hair[at] == 0.0 {
+        } else if hidden[at] == 0.0 {
             drawn(at)
         } else {
-            mixed(drawn(at), laid(at), hair[at])
+            mixed(drawn(at), laid(at), hidden[at])
         }
     })
 }
 
-/// How much hair hides of each cell.
-fn hair(stack: &Stack, eye: &Eye) -> Gray {
+/// How little the drawing tells the eye in each cell, as hair, glasses or their
+/// shadow lie over it.
+fn hidden(stack: &Stack, eye: &Eye) -> Gray {
     let (h, w) = eye.open.shape();
-    let mut hair = Gray::new(h, w, 0.0);
-    for layer in &stack.layers {
-        if layer.plain() && HairPiece::of(layer).is_some_and(HairPiece::front) {
-            let paint = eye.lash.cells.read(Some(layer));
-            hair.zip_apply(&paint, |hair, paint| *hair = hair.max(paint[3]));
-        }
+    let mut hidden = Gray::new(h, w, 0.0);
+    let iris = stack.position(&eye.lash.tag("irides"));
+    let above = stack.layers.iter().skip(iris.map_or(0, |iris| iris + 1));
+    for layer in above.filter(|layer| !is_own(layer, eye.lash)) {
+        let paint = eye.lash.cells.read(Some(layer));
+        let opaque = layer.opacity as f32 / FAINT;
+        hidden.zip_apply(&paint, |hidden, paint| {
+            *hidden = hidden.max((opaque * paint[3]).min(1.0));
+        });
     }
-    let near = blurred(&filter::maximum(&hair, (HAIR, HAIR)), HAIR_BLUR);
-    near.map(|&near| (HAIR_GAIN * near).min(1.0))
+    let near = blurred(&filter::maximum(&hidden, (HIDDEN, HIDDEN)), HIDDEN_BLUR);
+    near.map(|&near| (HIDDEN_GAIN * near).min(1.0))
 }
 
 /// An eye in the drawing it was cut from.
@@ -255,20 +265,28 @@ impl View<'_> {
     fn iris(&self, white: &Rgb, bare: &Mask, outline: &Outline) -> Paint {
         let Iris { paint, away, .. } = &self.eye.iris;
         let lash = self.eye.lash;
-        let shadow = self.stack.get(&lash.tag("eyelash-shadow"));
+        let [own, shadow] =
+            ["irides", "eyelash-shadow"].map(|kind| self.stack.get(&lash.tag(kind)));
+        let shadow = shadow.filter(|shadow| own.is_some_and(|own| own.rank < shadow.rank));
         let shade = lash.cells.read(shadow);
-        let blend = shadow.map_or(Blend::Normal, |shadow| shadow.blend);
+        let (blend, dark) = shadow.map_or((Blend::Normal, 0.0), |shadow| {
+            (shadow.blend, shadow.opacity as f32)
+        });
+        let alphas = paint.data().iter().map(|paint| paint[3]);
+        let alphas: Vec<f32> = alphas.filter(|&alpha| alpha > 0.5).collect();
+        let usual = quantile_f32(&alphas, USUAL);
         let grown = softened(&outline.inside, EDGE_BLUR * self.fine, EDGE_GAIN);
         let alpha = paint.like(|at| {
             let grows = outline.inside[at] || away[at] > 0.0;
-            paint[at][3].max(if grows { grown[at] } else { 0.0 })
+            paint[at][3].max(if grows { usual * grown[at] } else { 0.0 })
         });
-        let own = paint.map(|paint| paint[3] >= SOLID);
+        let own = paint.map(|paint| paint[3] >= SOLID * usual);
         let edge = paint.like(|at| !own[at] && alpha[at] > 0.5 && bare[at]);
         let colour = paint.par_like(|at| {
             let ([r, g, b, full], alpha) = (paint[at], alpha[at]);
             if own[at] {
-                over(blend, shade[at], [r / full, g / full, b / full])
+                let shade = shade[at].map(|v| v * dark);
+                over(blend, shade, [r / full, g / full, b / full])
             } else if edge[at] {
                 // What shows there is part white.
                 let ink = |c: usize| (self.drawn[at][c] - (1.0 - alpha) * white[at][c]) / alpha;
