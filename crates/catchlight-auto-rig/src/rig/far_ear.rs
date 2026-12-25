@@ -243,7 +243,10 @@ fn tone(drawn: &Paint, made: &Paint, hides: &Gray) -> Option<[f32; 3]> {
 /// twice `wide` across.
 fn closed(paint: &Paint, hides: &Gray, wide: usize) -> Paint {
     let alpha = paint.map(|pixel| pixel[3]);
-    let full = grey_closing(&alpha, &morph::square(2 * wide + 1));
+    // Nothing lies beyond the sheet.
+    let by = 2 * wide;
+    let full = grey_closing(&alpha.pad(by, by, by, by, 0.0), &morph::square(by + 1));
+    let full = alpha.like(|(y, x)| full[(y + by, x + by)]);
     let (_, nearest) = sample::nearest(&alpha.map(|&alpha| alpha <= 0.9));
     paint.like(|at| {
         if hides[at] < 0.3 || full[at] <= alpha[at] {
@@ -517,6 +520,12 @@ mod tests {
         let mut after = both.clone();
         paint(&mut after, &mut anchors);
         assert!(after.layers == both.layers && anchors.hidden_ear.is_none());
+    }
+
+    #[test]
+    fn nothing_fills_the_gap_between_an_ear_and_the_border_of_its_sheet() {
+        let paint = Paint::from_fn(40, 40, |y, _| [f32::from(u8::from(y > 2 && y < 37)); 4]);
+        assert!(closed(&paint, &Gray::new(40, 40, 1.0), 3) == paint);
     }
 
     #[test]
