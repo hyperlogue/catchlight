@@ -499,8 +499,7 @@ mod tests {
                     [70, 35, 35, if line { 255 } else { 0 }]
                 }));
             }
-            assert!(repair(&mut Stack::clone(&stack), &picture, &anchors));
-            repair(&mut stack, &picture, &anchors);
+            assert!(repair(&mut stack, &picture, &anchors));
             stack.get("eyelash-l").unwrap().image.clone()
         };
         assert!(repaired(true) == repaired(false));
