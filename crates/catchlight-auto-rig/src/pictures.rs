@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use glam::{DVec2, dvec2};
 
 use crate::drawn_mouth;
-use crate::grid::{Mask, Rgba8};
+use crate::grid::{Mask, Rgba8, Window};
 use crate::images;
 use crate::mouthsheet::teeth_share;
 use crate::ops::color::luma;
@@ -374,12 +374,35 @@ pub fn drawn_mouth(stack: &Stack, anchors: &Anchors) -> Option<MouthGuide> {
 fn lash_and_fold(mut image: Rgba8) -> (Mask, Rgba8, Option<Rgba8>) {
     let marks = label(&image.map(|p| p[3] > 25), true);
     let (areas, windows) = (marks.areas(), marks.windows());
-    let Some(lash) = (0..marks.count).max_by_key(|&i| areas[i]) else {
+    let Some(largest) = (0..marks.count).max_by_key(|&i| areas[i]) else {
         return (image.map(|_| false), image, None);
     };
-    let stroke = marks.mask(1 + lash);
-    let lash = windows[lash];
-    let above = |mark: usize| windows[mark - 1].y0 + windows[mark - 1].y1 < lash.y0 + lash.y1;
+    // Where the lash is drawn in several strokes, the next one goes on beside
+    // the last and no farther up or down than they are thick.
+    let mut lash = windows[largest];
+    let thick = areas[largest] / lash.w();
+    let mut strokes = vec![1 + largest];
+    let goes_on = |mark: usize, lash: Window| {
+        let next = windows[mark - 1];
+        let shared = next.x1.min(lash.x1).saturating_sub(next.x0.max(lash.x0));
+        let apart = next.y0.max(lash.y0).saturating_sub(next.y1.min(lash.y1));
+        2 * shared < next.w() && apart <= thick && 10 * areas[mark - 1] > areas[largest]
+    };
+    while let Some(mark) =
+        (1..=marks.count).find(|&mark| !strokes.contains(&mark) && goes_on(mark, lash))
+    {
+        let next = windows[mark - 1];
+        lash.x0 = lash.x0.min(next.x0);
+        lash.x1 = lash.x1.max(next.x1);
+        lash.y0 = lash.y0.min(next.y0);
+        lash.y1 = lash.y1.max(next.y1);
+        strokes.push(mark);
+    }
+    let stroke = marks.mask_where(|mark| strokes.contains(&mark));
+    let above = |mark: usize| {
+        let window = windows[mark - 1];
+        !strokes.contains(&mark) && window.y0 + window.y1 < lash.y0 + lash.y1
+    };
     let wide = |mark: usize| windows[mark - 1].w() * 3 > lash.w();
     let fold = (1..=marks.count).any(|mark| above(mark) && wide(mark));
     let fold = fold.then(|| {
@@ -767,6 +790,12 @@ mod tests {
         assert!(fold.is_none());
         assert!(alpha(&shut) == alpha(&drawn(&[lash, tick])));
         assert_eq!(stroke.count(), 4 * 70);
+
+        let broken = [([28, 32], [5, 45]), ([25, 29], [48, 75])];
+        let (stroke, shut, fold) = lash_and_fold(drawn(&[broken[0], broken[1], crease]));
+        assert!(alpha(&shut) == alpha(&drawn(&broken)));
+        assert!(alpha(&fold.unwrap()) == alpha(&drawn(&[crease])));
+        assert_eq!(stroke.count(), 4 * (40 + 27));
     }
 
     #[test]
