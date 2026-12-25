@@ -93,9 +93,10 @@ impl Rig {
         &self.stack.layers
     }
 
-    /// The same, to paint on with [`Layer::repaint`] or to show differently.
-    pub fn pieces_mut(&mut self) -> &mut [Layer] {
-        &mut self.stack.layers
+    /// Changes, adds, removes or reorders the pieces. Paint on one with
+    /// [`Layer::repaint`].
+    pub fn edit_pieces(&mut self, edit: impl FnOnce(&mut Vec<Layer>)) {
+        self.stack.edit(edit);
     }
 
     /// Where the figure's features lie in the drawing.

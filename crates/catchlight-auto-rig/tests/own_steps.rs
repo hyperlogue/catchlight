@@ -4,7 +4,8 @@
 #![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 
 use catchlight_auto_rig::grid::{Rgb8, Rgba8};
-use catchlight_auto_rig::{Character, ExpressionArt, Layer, Stack, cut, finish};
+use catchlight_auto_rig::{Character, ExpressionArt, Layer, Rig, Stack, cut, finish, images};
+use catchlight_core::{Model, ModelNode, ModelNodeKind, NodeId};
 use glam::dvec2;
 
 const HAIR: [u8; 3] = [120, 80, 60];
@@ -82,6 +83,20 @@ fn character() -> Character {
     Character::from_stack(Stack::new(dvec2(300.0, 400.0), layers), picture).unwrap()
 }
 
+fn place(layers: &[Layer], name: &str) -> usize {
+    layers.iter().position(|layer| layer.name == name).unwrap()
+}
+
+fn node<'a>(model: &'a Model, name: &str) -> &'a ModelNode {
+    let id = NodeId::new(name.replace(' ', "-")).unwrap();
+    model.node(&id).unwrap()
+}
+
+fn rigged(character: Character) -> Rig {
+    let guides = character.guides(&ExpressionArt::default()).unwrap();
+    character.rig(&guides).unwrap()
+}
+
 #[test]
 fn the_steps_by_hand_build_the_same_model() {
     let character = character();
@@ -107,4 +122,41 @@ fn the_steps_by_hand_build_the_same_model() {
         by_hand.to_clm_bytes().unwrap(),
         model.to_clm_bytes().unwrap()
     );
+}
+
+#[test]
+fn a_corrected_anchor_outlasts_what_is_measured_after_it() {
+    let mut character = character();
+    let before = character.anchors().clone();
+    character.anchors_mut().chin_y += 4.0;
+    let lower = |layers: &mut Vec<Layer>| {
+        let mouth = place(layers, "mouth");
+        layers[mouth].place[1] += 3.0;
+    };
+    character.edit_layers(lower).unwrap();
+    for anchors in [&character.anchors().clone(), rigged(character).anchors()] {
+        assert_eq!(anchors.chin_y, before.chin_y + 4.0);
+        assert_eq!(anchors.mouth_y, before.mouth_y + 3.0);
+    }
+}
+
+#[test]
+fn an_added_piece_is_drawn_at_its_place_in_the_order() {
+    const RED: [u8; 3] = [190, 90, 90];
+    let mut rig = rigged(character());
+    rig.edit_pieces(|pieces| {
+        let scar = rectangle("scar", [168.0, 118.0, 12.0, 4.0], RED);
+        pieces.insert(place(pieces, "face") + 1, scar);
+    });
+    let model = rig.model().unwrap();
+    let above = &rig.pieces()[place(rig.pieces(), "scar") + 1].name;
+    let [below, scar, above] = ["face", "scar", above].map(|name| node(&model, name));
+    let height = |node: &ModelNode| node.properties.z_order;
+    assert!(height(below) < height(scar) && height(scar) < height(above));
+    let ModelNodeKind::Part(part) = &scar.kind else {
+        unreachable!()
+    };
+    let texture = model.texture(part.albedo().unwrap()).unwrap();
+    let paint = images::read(&texture.data, "scar").unwrap();
+    assert_eq!(paint[(0, 0)][..3], RED);
 }

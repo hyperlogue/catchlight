@@ -427,7 +427,12 @@ impl Posture {
         }
         names.sort_by_key(|(piece, _)| *piece);
         let sleeves = [LIMBS[0], LIMBS[1], COVER];
-        let cut = cut::cut(&stack.layers[at], &self.pieces, &names, &sleeves, self.unit);
+        // It may have been painted anew since, on more texels or fewer.
+        let ((rows, columns), (h, w)) = (self.pieces.shape(), stack.layers[at].image.shape());
+        let label = |y, x| self.pieces[(y * rows / h, x * columns / w)];
+        let pieces = Grid::from_fn(h, w, label);
+        let unit = self.unit * (h as f64 / rows as f64);
+        let cut = cut::cut(&stack.layers[at], &pieces, &names, &sleeves, unit);
         let mut layers = std::mem::take(&mut stack.layers);
         layers.splice(at..=at, cut);
         *stack = Stack::new(stack.world, layers);

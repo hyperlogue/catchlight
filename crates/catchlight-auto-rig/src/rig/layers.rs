@@ -404,11 +404,18 @@ pub struct Stack {
 
 impl Stack {
     #[must_use]
-    pub fn new(world: DVec2, mut layers: Vec<Layer>) -> Self {
-        for (rank, layer) in layers.iter_mut().enumerate() {
+    pub fn new(world: DVec2, layers: Vec<Layer>) -> Self {
+        let mut stack = Self { world, layers };
+        stack.edit(|_| ());
+        stack
+    }
+
+    /// Changes the layers and ranks them by their new order.
+    pub(crate) fn edit(&mut self, edit: impl FnOnce(&mut Vec<Layer>)) {
+        edit(&mut self.layers);
+        for (rank, layer) in self.layers.iter_mut().enumerate() {
             layer.rank = rank;
         }
-        Self { world, layers }
     }
 
     #[must_use]

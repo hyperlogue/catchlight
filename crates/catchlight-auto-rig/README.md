@@ -39,11 +39,7 @@ let character = Character::read_layer_stack("portrait.layers".as_ref())?;
 let character = character.without(Step::ArmOrder);
 let guides = character.guides(&ExpressionArt::default())?;
 let mut rig = character.rig(&guides)?;
-for piece in rig.pieces_mut() {
-    if piece.name == "headwear" {
-        piece.opacity = 0.0;
-    }
-}
+rig.edit_pieces(|pieces| pieces.retain(|piece| piece.name != "headwear"));
 let mut model = rig.model()?;
 finish::controls(&mut model, &rig)?;
 finish::thin(&mut model)?;

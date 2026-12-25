@@ -11,7 +11,7 @@ use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{Override, Tuning};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::jaw_shadow::{with_chest_cast, with_wide_cast};
-use crate::rig::layers::{HairPiece, Stack, with_chest_shadow_join};
+use crate::rig::layers::{HairPiece, Layer, Stack, with_chest_shadow_join};
 use crate::rig::neck_up::with_neck_under_face;
 use crate::rig::side_face::with_side_face;
 use crate::rig::{cloth, far_ear, hair_sway};
@@ -28,6 +28,8 @@ pub struct ExpressionArt {
 pub struct Character {
     picture: Rgb8,
     pub(crate) stack: Stack,
+    /// What was measured last, and the same as a caller corrected it.
+    measured: Anchors,
     anchors: Anchors,
     tuning: Vec<Override>,
     hair_depth: std::collections::BTreeMap<String, crate::rig::hair_depth::Guide>,
@@ -58,29 +60,7 @@ impl Character {
                 "reference and stack canvases differ".into(),
             ));
         }
-        if let Some(layer) = stack.layers.iter().find(|l| {
-            matches!(
-                l.name.as_str(),
-                "topwear"
-                    | "bottomwear"
-                    | "legwear"
-                    | "footwear"
-                    | "handwear"
-                    | "legwear-l"
-                    | "legwear-r"
-                    | "handwear-l"
-                    | "handwear-r"
-                    | "footwear-l"
-                    | "footwear-r"
-                    | "trouser-l"
-                    | "trouser-r"
-            )
-        }) {
-            return Err(RigError::Source(format!(
-                "{} is a garment tag, supply named torso, pelvis and limb pieces",
-                layer.name
-            )));
-        }
+        refuse_garment_tags(&stack)?;
         crate::rig::hair_scraps::clear(&mut stack.layers);
         let mut stack = crate::rig::whole_limb::split_hands(stack);
         let mut anchors = frame::measure(&stack)?;
@@ -90,6 +70,7 @@ impl Character {
         Ok(Self {
             picture,
             stack,
+            measured: anchors.clone(),
             anchors,
             tuning: Vec::new(),
             hair_depth: Default::default(),
@@ -102,6 +83,38 @@ impl Character {
             drawn_neck: None,
             left_out: LeftOut::default(),
         })
+    }
+
+    /// The layers it was given, from back to front.
+    #[must_use]
+    pub fn layers(&self) -> &[Layer] {
+        &self.stack.layers
+    }
+
+    /// Changes, adds, removes or reorders layers and measures the character
+    /// again. What was corrected in its [anchors](Self::anchors_mut) stays.
+    /// After an error the layers are as `edit` left them, for another edit to
+    /// mend.
+    pub fn edit_layers(&mut self, edit: impl FnOnce(&mut Vec<Layer>)) -> Result<()> {
+        self.stack.edit(edit);
+        refuse_garment_tags(&self.stack)?;
+        let measured = frame::measure(&self.stack)?;
+        let given = &self.anchors;
+        self.anchors = corrected(measured.clone(), &self.measured, given, given);
+        self.measured = measured;
+        Ok(())
+    }
+
+    /// Where the figure's features lie in the drawing.
+    #[must_use]
+    pub const fn anchors(&self) -> &Anchors {
+        &self.anchors
+    }
+
+    /// The same, to correct what was measured. The rig keeps every field that
+    /// is changed here.
+    pub const fn anchors_mut(&mut self) -> &mut Anchors {
+        &mut self.anchors
     }
 
     /// One line for each thing the given parts keep the rig from doing.
@@ -141,9 +154,7 @@ impl Character {
     /// Black is behind the skull, mid-grey is at its centre, white is in
     /// front. The alpha channel is confidence in this override.
     pub fn with_hair_depth(mut self, name: &str, png: &[u8]) -> Result<Self> {
-        let hair = |layer: &crate::rig::layers::Layer| {
-            HairPiece::of(layer).is_some() || layer.tag == "headwear"
-        };
+        let hair = |layer: &Layer| HairPiece::of(layer).is_some() || layer.tag == "headwear";
         let (layer, map) = self.grey_map(name, png, "hair depth", hair)?;
         let key = layer.name.clone();
         match map.map(|map| crate::rig::hair_depth::Guide::new(layer, &map, self.anchors.rx)) {
@@ -158,9 +169,7 @@ impl Character {
     /// lock, and the greys between say how far along it the hair is. The alpha
     /// channel is confidence in this override.
     pub fn with_hair_sway(mut self, name: &str, png: &[u8]) -> Result<Self> {
-        let hair = |layer: &crate::rig::layers::Layer| {
-            HairPiece::of(layer).is_some() && layer.tag != "headwear"
-        };
+        let hair = |layer: &Layer| HairPiece::of(layer).is_some() && layer.tag != "headwear";
         let (layer, map) = self.grey_map(name, png, "hair sway", hair)?;
         let key = layer.name.clone();
         match map.map(|map| hair_sway::Map::new(layer, &map, self.anchors.rx)) {
@@ -179,7 +188,7 @@ impl Character {
     /// black, a cape brown, the neck and head white. Any other colour takes on
     /// what is nearest to it.
     pub fn with_body_parts(mut self, png: &[u8]) -> Result<Self> {
-        let torso = |layer: &crate::rig::layers::Layer| layer.name == "torso";
+        let torso = |layer: &Layer| layer.name == "torso";
         let (layer, map) = self.map_over("torso", png, "body parts", torso)?;
         if let Some(map) = &map {
             crate::rig::posture::check(layer, map)?;
@@ -203,7 +212,7 @@ impl Character {
     /// a cape grows evenly brighter from where it is held to white at its free
     /// end.
     pub fn with_cloth_sway(mut self, name: &str, png: &[u8]) -> Result<Self> {
-        let garment = |layer: &crate::rig::layers::Layer| cloth::swings(layer);
+        let garment = |layer: &Layer| cloth::swings(layer);
         let (layer, map) = self.grey_map(name, png, "cloth sway", garment)?;
         let key = layer.name.clone();
         match map.map(|map| cloth::Map::new(layer, &map)) {
@@ -219,9 +228,9 @@ impl Character {
         name: &str,
         png: &[u8],
         what: &str,
-        fits: impl Fn(&crate::rig::layers::Layer) -> bool,
-    ) -> Result<(&crate::rig::layers::Layer, Option<Rgba8>)> {
-        let fits = |l: &crate::rig::layers::Layer| {
+        fits: impl Fn(&Layer) -> bool,
+    ) -> Result<(&Layer, Option<Rgba8>)> {
+        let fits = |l: &Layer| {
             fits(l)
                 && l.tag != "hair-shadow"
                 && (l.name == name || l.name.replace(' ', "-") == name)
@@ -246,8 +255,8 @@ impl Character {
         name: &str,
         png: &[u8],
         what: &str,
-        wanted: impl Fn(&crate::rig::layers::Layer) -> bool,
-    ) -> Result<(&crate::rig::layers::Layer, Option<Rgba8>)> {
+        wanted: impl Fn(&Layer) -> bool,
+    ) -> Result<(&Layer, Option<Rgba8>)> {
         let mut layers = self.stack.layers.iter();
         let layer = layers
             .find(|layer| wanted(layer))
@@ -391,6 +400,7 @@ impl Character {
     /// character.
     pub fn uncut(mut self, guides: &ExpressionGuides) -> Result<Rig> {
         let mut timing = crate::Timings::start();
+        let before = self.anchors.clone();
         if !self.left_out.has(Step::FarEar) {
             far_ear::paint(&mut self.stack, &mut self.anchors, &self.picture);
         }
@@ -407,6 +417,7 @@ impl Character {
         let stack = with_chest_cast(with_neck_under_face(stack, &self.anchors));
         // The painted skull says nothing of how the face was drawn.
         let anchors = frame::measure(&stack)?.facing_as(&self.anchors);
+        let anchors = corrected(anchors, &self.measured, &before, &self.anchors);
         let mut rig = Rig::uncut(&stack, anchors, Tuning::default(), &given)?;
         rig.hair_depth = self.hair_depth;
         rig.hair_sway = self.hair_sway;
@@ -416,6 +427,76 @@ impl Character {
         timing.stage("preparation");
         Ok(rig)
     }
+}
+
+fn refuse_garment_tags(stack: &Stack) -> Result<()> {
+    let garment = stack.layers.iter().find(|l| {
+        matches!(
+            l.name.as_str(),
+            "topwear"
+                | "bottomwear"
+                | "legwear"
+                | "footwear"
+                | "handwear"
+                | "legwear-l"
+                | "legwear-r"
+                | "handwear-l"
+                | "handwear-r"
+                | "footwear-l"
+                | "footwear-r"
+                | "trouser-l"
+                | "trouser-r"
+        )
+    });
+    garment.map_or(Ok(()), |layer| {
+        Err(RigError::Source(format!(
+            "{} is a garment tag, supply named torso, pelvis and limb pieces",
+            layer.name
+        )))
+    })
+}
+
+/// `fresh`, but as it is `now` in each field that a caller corrected: where
+/// `given` differs from what had been `measured`.
+fn corrected(fresh: Anchors, measured: &Anchors, given: &Anchors, now: &Anchors) -> Anchors {
+    // The pattern names every field, so that none is forgotten.
+    macro_rules! keep {
+        ($($field:ident),+ $(,)?) => {{
+            let Anchors { $($field),+ } = fresh;
+            Anchors {
+                $($field: if given.$field == measured.$field {
+                    $field
+                } else {
+                    now.$field.clone()
+                }),+
+            }
+        }};
+    }
+    keep!(
+        roll,
+        face,
+        cx,
+        axis,
+        facing,
+        unit,
+        rx,
+        ry,
+        eye_y,
+        mouth_y,
+        chin_y,
+        crown_y,
+        head_outline,
+        eyes,
+        brows,
+        ears,
+        hidden_ear,
+        nose,
+        nose_middle,
+        mouth,
+        torso,
+        shoulder_y,
+        waist_y,
+    )
 }
 
 /// The map in `png` over something of the given `size` that is called `of`, or
@@ -445,7 +526,7 @@ mod tests {
     fn portrait() -> Character {
         let mut stack = character();
         stack.layers.retain(|layer| !layer.name.contains("hair"));
-        stack.layers.push(crate::rig::layers::Layer::new(
+        stack.layers.push(Layer::new(
             "blush-l",
             [166., 103., 26., 9.],
             Rgba8::new(9, 26, [215, 125, 105, 110]),
@@ -458,7 +539,6 @@ mod tests {
     fn registered_hair_depth_separates_a_tie_and_tail_from_the_fringe() {
         use crate::grid::Rgba8;
         use crate::rig::fixture::Points;
-        use crate::rig::layers::Layer;
         use crate::rigmeasure::{geometry, mesh};
         use glam::{DVec2, dvec2};
 
@@ -540,7 +620,6 @@ mod tests {
     #[test]
     fn a_hair_sway_map_reaches_the_part_the_hair_fit_moves() {
         use crate::grid::Rgba8;
-        use crate::rig::layers::Layer;
 
         let mut stack = character();
         let index = stack.position("front hair").unwrap();
@@ -1018,8 +1097,6 @@ mod tests {
 
     #[test]
     fn the_artwork_stays_as_a_step_left_out_would_have_found_it() {
-        use crate::rig::layers::Layer;
-
         let mut stack = character();
         let sleeve = Rgba8::new(60, 20, [120, 80, 90, 255]);
         let arm = Layer::new("upper-arm-l", [195.0, 185.0, 20.0, 60.0], sleeve);
@@ -1059,7 +1136,7 @@ mod tests {
             let on = u.abs() <= 1.0 && (y as f64 - 4.0 + u * u).abs() < 1.5;
             [70, 30, 30, if on { 255 } else { 0 }]
         });
-        stack.layers[at] = crate::rig::layers::Layer::new("mouth", [140.0, 129.0, 20.0, 1.8], line);
+        stack.layers[at] = Layer::new("mouth", [140.0, 129.0, 20.0, 1.8], line);
         let stack = Stack::new(stack.world, stack.layers);
         let reference = expressions::tests::layers(&stack).drawing();
         let character = Character::from_stack(stack, reference).unwrap();
@@ -1103,7 +1180,7 @@ mod tests {
         let hair = |name: &str, place: [f64; 4]| {
             let size = (place[3] as usize, place[2] as usize);
             let image = Rgba8::new(size.0, size.1, [90, 60, 120, 255]);
-            crate::rig::layers::Layer::new(name, place, image)
+            Layer::new(name, place, image)
         };
         // The back hair hangs past the waist; the front hair stays on the head.
         stack
@@ -1159,7 +1236,7 @@ mod tests {
     fn a_hand_without_its_arm_is_named_in_the_notes() {
         let mut stack = portrait().stack;
         let image = Rgba8::new(24, 16, [230, 190, 170, 255]);
-        let hand = crate::rig::layers::Layer::new("hand-l", [214.0, 250.0, 16.0, 24.0], image);
+        let hand = Layer::new("hand-l", [214.0, 250.0, 16.0, 24.0], image);
         stack.layers.push(hand);
         let stack = Stack::new(stack.world, stack.layers);
         let reference = expressions::tests::layers(&stack).drawing();
