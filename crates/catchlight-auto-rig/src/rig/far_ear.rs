@@ -22,6 +22,11 @@ const WHOLE: f64 = 0.7;
 const FINE: f64 = 100.0;
 /// How many of them it lies in from the edge of what hides it.
 const SPARE: usize = 3;
+/// Where drawn ears sit on a turned head, of the way behind it that a head has
+/// them: the ones that show a part, and the ones that show none.
+const SITS: [f64; 2] = [0.1, 1.0];
+/// The least share of what shows of it that has to look like the other ear.
+const LIKE: f64 = 0.2;
 /// The most one side of the face is lighter than the other.
 const SHADED: f32 = 1.35;
 /// How far under what hides it the drawn part of an ear is good, in face
@@ -99,7 +104,7 @@ fn made(
         given: given.map(|at| &stack.layers[at]),
         above: above.filter(|l| l.plain() && l.tag != far_tag).collect(),
     };
-    let set = far.set();
+    let set = far.set()?;
     Some((at, far.painted(&far_tag, set), set))
 }
 
@@ -124,11 +129,12 @@ impl FarEar<'_> {
     }
 
     /// Where it shows no more in the drawing than what the parts have of it.
-    fn set(&self) -> HiddenEar {
-        let (least, downs) = if self.given.is_some() {
-            (2, 15)
+    /// Missing if that does not look like an ear.
+    fn set(&self) -> Option<HiddenEar> {
+        let (least, downs, sits) = if self.given.is_some() {
+            (2, 15, SITS[0])
         } else {
-            (20, 0)
+            (20, 0, SITS[1])
         };
         let sets = (least..=40).flat_map(|tuck| {
             (-downs..=downs).map(move |down| HiddenEar {
@@ -151,22 +157,33 @@ impl FarEar<'_> {
             .cells()
             .filter(|(_, _, open)| **open > 0.02)
             .map(|(y, x, &open)| {
-                let drawn = self.given.map_or(0.0, |l| l.sample(on_canvas(y, x)));
-                (place(y, x), f64::from(open), drawn)
+                let at = on_canvas(y, x);
+                let drawn = self.given.map_or(0.0, |l| l.sample(at));
+                let ends = self.given.is_some() && self.cover(at) > 0.5;
+                (place(y, x), f64::from(open), drawn, ends)
             })
             .collect();
+        let made = |p, set| {
+            let mirrors = self.twin.mirrors(p, set);
+            self.own.sample(self.a.roll.to_canvas(mirrors))
+        };
         let costs = par::map(&sets, |&set| {
-            let off = open.iter().map(|&(p, open, drawn)| {
-                let mirrors = self.a.roll.to_canvas(self.twin.mirrors(p, set));
-                open * (self.own.sample(mirrors) - drawn).abs()
+            let off = open.iter().map(|&(p, open, drawn, ends)| {
+                // The parts can end where it is hidden.
+                let off = drawn - made(p, set);
+                open * if ends { off.max(0.0) } else { off.abs() }
             });
             // Of what looks alike, the place where drawn ears sit.
-            off.sum::<f64>() + 20.0 * (set.tuck - 1.0).abs() + 50.0 * set.down.abs()
+            off.sum::<f64>() + 20.0 * (set.tuck - sits).abs() + 10.0 * set.down.abs()
         });
         let costs = costs.iter().zip(sets);
-        costs
-            .min_by(|a, b| a.0.total_cmp(b.0))
-            .map_or(HiddenEar::DRAWN, |(_, set)| set)
+        let (_, set) = costs.min_by(|a, b| a.0.total_cmp(b.0))?;
+        let shown = open.iter().filter(|(.., ends)| !ends);
+        let shown = shown.map(|&(p, open, drawn, _)| [open * drawn, open * made(p, set)]);
+        let both = shown.fold([0.0; 2], |[both, all], [a, b]| {
+            [both + a.min(b), all + a.max(b)]
+        });
+        (self.given.is_none() || both[0] > LIKE * both[1]).then_some(set)
     }
 
     /// Where the texels go, as fine as those of the other one.
@@ -576,11 +593,13 @@ mod tests {
 
     #[test]
     fn what_is_drawn_of_a_hidden_ear_tells_where_it_lies() {
+        for (tuck, down) in [(0.4, 0.1), (0.9, 0.1)] {
+            lies_where_it_is_drawn(HiddenEar { tuck, down });
+        }
+    }
+
+    fn lies_where_it_is_drawn(set: HiddenEar) {
         let (stack, mut anchors) = head(25.0);
-        let set = HiddenEar {
-            tuck: 0.4,
-            down: 0.1,
-        };
         let drawn = half_hidden(&stack, &anchors, set);
         let shown = drawn.solid_points(0.5);
         assert!(shown.len() > 200, "{}", shown.len());
@@ -604,6 +623,16 @@ mod tests {
             area(ear),
             area(&drawn)
         );
+    }
+
+    #[test]
+    fn a_scrap_that_does_not_look_like_an_ear_stays_as_it_is() {
+        let (stack, mut anchors) = head(25.0);
+        let scrap = Layer::new("ears-l", [186.0, 132.0, 12.0, 8.0], Rgba8::new(8, 12, EAR));
+        let given = with(&stack, &scrap);
+        let mut stack = given.clone();
+        paint(&mut stack, &mut anchors, &drawing(&given));
+        assert!(stack.layers == given.layers && anchors.hidden_ear.is_none());
     }
 
     #[test]
