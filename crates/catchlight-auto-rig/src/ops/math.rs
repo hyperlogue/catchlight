@@ -1,6 +1,3 @@
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
-
 #[must_use]
 pub fn argmax<T: PartialOrd>(values: &[T]) -> usize {
     first_best(values, |a, b| a > b)
@@ -541,96 +538,6 @@ impl Pchip {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Graph {
-    start: Vec<usize>,
-    links: Vec<(usize, f64)>,
-}
-
-impl Graph {
-    #[must_use]
-    pub fn undirected(nodes: usize, edges: &[(usize, usize, f64)]) -> Self {
-        let mut start = vec![0; nodes + 1];
-        for &(a, b, _) in edges {
-            start[a] += 1;
-            start[b] += 1;
-        }
-        let mut total = 0;
-        for end in &mut start {
-            total += *end;
-            *end = total;
-        }
-        let mut links = vec![(0, 0.0); total];
-        for &(a, b, cost) in edges {
-            for (from, to) in [(a, b), (b, a)] {
-                start[from] -= 1;
-                links[start[from]] = (to, cost);
-            }
-        }
-        Self { start, links }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Paths {
-    pub distance: Vec<f64>,
-    pub previous: Vec<Option<usize>>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Visit {
-    cost: f64,
-    node: usize,
-}
-
-// The heap yields the cheapest visit and, as in scipy, the highest node among equal costs.
-impl Ord for Visit {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let cheaper = other.cost.total_cmp(&self.cost);
-        cheaper.then(self.node.cmp(&other.node))
-    }
-}
-
-impl PartialOrd for Visit {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Visit {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for Visit {}
-
-#[must_use]
-pub fn dijkstra(graph: &Graph, sources: &[usize]) -> Paths {
-    let nodes = graph.start.len() - 1;
-    let mut distance = vec![f64::INFINITY; nodes];
-    let mut previous = vec![None; nodes];
-    let mut heap = BinaryHeap::new();
-    for &node in sources {
-        distance[node] = 0.0;
-        heap.push(Visit { cost: 0.0, node });
-    }
-    while let Some(Visit { cost, node }) = heap.pop() {
-        if distance[node] < cost {
-            continue;
-        }
-        for &(to, step) in &graph.links[graph.start[node]..graph.start[node + 1]] {
-            let cost = cost + step;
-            if distance[to] > cost {
-                distance[to] = cost;
-                previous[to] = Some(node);
-                heap.push(Visit { cost, node: to });
-            }
-        }
-    }
-    Paths { distance, previous }
-}
-
 fn apart<const N: usize>(a: &[f64; N], b: &[f64; N]) -> f64 {
     a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
 }
@@ -835,22 +742,6 @@ mod tests {
         assert_eq!(linspace(1., 2., 1), [1.]);
         assert_eq!([-1., 0.5, 2.].map(smoothstep), [0., 0.5, 1.]);
         assert_eq!(smoothstep_f32(0.25), 0.15625);
-    }
-
-    #[test]
-    fn tied_paths_come_from_the_highest_node() {
-        let edges = [(0, 1, 1.), (0, 2, 1.), (1, 3, 1.), (2, 3, 1.), (3, 4, 2.)];
-        let graph = Graph::undirected(6, &edges);
-        let paths = dijkstra(&graph, &[0]);
-        assert_eq!(paths.distance, [0., 1., 1., 2., 4., f64::INFINITY]);
-        assert_eq!(
-            paths.previous,
-            [None, Some(0), Some(0), Some(2), Some(3), None]
-        );
-        assert_eq!(
-            dijkstra(&graph, &[1, 4]).distance,
-            [1., 0., 2., 1., 0., f64::INFINITY]
-        );
     }
 
     #[test]

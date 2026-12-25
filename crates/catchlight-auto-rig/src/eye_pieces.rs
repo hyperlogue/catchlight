@@ -32,6 +32,10 @@ const RIM: f64 = 0.2;
 /// How far the colour of drawn lines is from the skin's around them.
 const INK: f32 = 40.0;
 
+/// Paint with this alpha looks the same under a second coat of itself. Lines
+/// cut out of a drawing are rarely quite solid.
+const SOLID_INK: u8 = 240;
+
 pub fn separate(layers: &mut Vec<Layer>) {
     for side in SIDES {
         open(layers, side);
@@ -284,9 +288,9 @@ fn split_lashes(layers: &mut Vec<Layer>) {
 /// piece a little way under the solid paint it was cut from.
 pub fn run_under(piece: &Rgba8, whole: &Rgba8) -> Rgba8 {
     let by = (piece.w() / 100).max(2);
-    let near = dilate(&piece.map(|pixel| pixel[3] > 0), &disk(by), 1);
+    let near = dilate(&piece.map(|pixel| pixel[3] > 127), &disk(by), 1);
     let under = whole.zip(&near, |&pixel, &near| {
-        (near && pixel[3] == 255).then_some(pixel)
+        (near && pixel[3] >= SOLID_INK).then_some(pixel)
     });
     piece.zip(&under, |&own, under| match under {
         Some(under) if own[3] == 0 => *under,
@@ -425,6 +429,21 @@ mod tests {
         for (a, b) in count(&given, 2).data().iter().zip(count(&layers, 4).data()) {
             assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 2), "{a:?} {b:?}");
         }
+    }
+
+    #[test]
+    fn a_cut_runs_under_ink_that_is_not_quite_solid() {
+        let whole = Rgba8::from_fn(10, 40, |y, _| [50, 30, 30, if y < 9 { 244 } else { 0 }]);
+        let mut piece = whole.clone();
+        piece.fill_where(&whole.like(|(y, x)| y < 4 && x != 30), [0; 4]);
+        for y in 0..4 {
+            piece[(y, 30)][3] = 9;
+        }
+        let under = run_under(&piece, &whole);
+        let alpha = |y, x| under[(y, x)][3];
+        assert_eq!([alpha(3, 10), alpha(2, 10), alpha(1, 10)], [244, 244, 0]);
+        // It does not grow from a faint trace.
+        assert_eq!([alpha(0, 30), alpha(0, 29)], [9, 0]);
     }
 
     #[test]

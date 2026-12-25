@@ -1,5 +1,3 @@
-use std::f64::consts::SQRT_2;
-
 use glam::DVec2;
 
 use crate::facepaint::eye_opening;
@@ -7,12 +5,10 @@ use crate::grid::{Gray, Grid, Mask};
 use crate::layers::{Layers, Order, Part};
 use crate::ops::color::{delta_e, luma, srgb_to_lab};
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{
-    Graph, Polynomial, dijkstra, interp, linspace, median_f32, median_rgb, range,
-};
-use crate::ops::morph::{cross, dilate, disk, erode, propagate};
+use crate::ops::math::{Polynomial, interp, linspace, median, median_f32, median_rgb, range};
+use crate::ops::morph::{close, dilate, disk, erode, propagate, square};
 use crate::ops::par;
-use crate::ops::sample::distance;
+use crate::ops::sample::{distance, inset, nearest};
 use crate::paint::nc_fill;
 
 const LASH_INK_LUMA: f32 = 0.45;
@@ -21,62 +17,47 @@ const LASH_SKIRT: f64 = 2.0;
 const LID_FILL_SIGMA: f64 = 0.08;
 const LID_SKIN: f32 = 24.0;
 
+/// Which of a lash's `stroke` goes with the upper lid. The wing at the outer
+/// corner does as a whole, down to where it gets as thin as the lower lash.
 #[must_use]
 pub fn stroke_ownership(alpha: &Gray, upper: &Mask, stroke: &Mask) -> Mask {
     let mask = stroke.zip(alpha, |&stroke, &alpha| stroke && alpha > 0.04);
     let Some(window) = mask.bounds() else {
         return upper.clone();
     };
-    let (h, w) = mask.shape();
     let span = (window.w() - 1) as f64;
-    let (left, right) = (window.x0 as f64, (window.x1 - 1) as f64);
-    let central = Mask::from_fn(h, w, |_, x| {
-        x as f64 > left + 0.2 * span && (x as f64) < right - 0.2 * span
-    });
-    let thick = (span * 0.012).max(1.0);
-    let core = distance(&mask).map(|&gap| gap > thick);
-    let central_upper = upper.and(&central);
-    let thick_upper = propagate(
-        &core.and(&central_upper),
-        &core.and(&upper.or(&central.not())),
-        &cross(),
-    );
+    let from = (window.x0 as f64 + 0.3 * span) as usize;
+    let to = (window.x0 as f64 + 0.7 * span) as usize;
+    let middle = mask.like(|(_, x)| (from..=to).contains(&x));
+    let ink = mask.zip(alpha, |&mask, &alpha| mask && alpha >= 0.5);
+    let below = ink.and(&middle).and_not(upper);
+    let mut rows = vec![0.0; to + 1 - from];
+    for (_, x) in below.points() {
+        rows[x - from] += 1.0;
+    }
+    rows.retain(|&rows| rows > 0.0);
+    let lower = if rows.is_empty() { 0.0 } else { median(&rows) };
+    let thick = (0.75 * lower).max(0.012 * span).max(1.0);
 
-    let points = mask.points();
-    let mut ids = mask.map(|_| usize::MAX);
-    for (id, &cell) in points.iter().enumerate() {
-        ids[cell] = id;
-    }
-    let seeds = |seed: &Mask| ids.select(&mask.and(seed));
-    let top = seeds(&central_upper.or(&thick_upper));
-    let bottom = seeds(&central.and_not(upper));
-    if top.is_empty() || bottom.is_empty() {
-        return upper.clone();
-    }
-    let mut edges = Vec::new();
-    for (id, &(y, x)) in points.iter().enumerate() {
-        let neighbours = [
-            (y, x + 1, 1.0),
-            (y + 1, x.wrapping_sub(1), SQRT_2),
-            (y + 1, x, 1.0),
-            (y + 1, x + 1, SQRT_2),
-        ];
-        for (y, x, cost) in neighbours {
-            if y < h && x < w && mask[(y, x)] {
-                edges.push((id, ids[(y, x)], cost));
-            }
-        }
-    }
-    let graph = Graph::undirected(points.len(), &edges);
-    let top = dijkstra(&graph, &top).distance;
-    let bottom = dijkstra(&graph, &bottom).distance;
-    let mut out = upper.clone();
-    for ((cell, top), bottom) in points.into_iter().zip(top).zip(bottom) {
-        if top.is_finite() || bottom.is_finite() {
-            out[cell] = top <= bottom;
-        }
-    }
-    out
+    // Halves that were given apart can leave a gap between them.
+    let gap = (0.01 * span).round_ties_even().max(1.0) as usize;
+    let core = inset(&close(&ink, &disk(gap), 1)).map(|&inset| inset > thick);
+    let core = propagate(&core.and(upper).and(&middle), &core, &square(3));
+    let wing = if core.any() {
+        distance(&core.not())
+            .map(|&away| away <= thick + 1.5)
+            .and(&mask)
+    } else {
+        core
+    };
+    let thin = mask.and_not(&wing).and_not(upper);
+    let lower = propagate(&thin.and(&middle), &thin, &square(3));
+    let hangs = propagate(&middle.and(upper).and(&mask).or(&wing), &mask, &square(3));
+    let owned = upper.or(&wing).or(&hangs.and_not(&lower));
+
+    // The faint rim of a stroke goes with it.
+    let (away, stroke) = nearest(&mask.not());
+    owned.like(|cell| owned[if away[cell] < 3.0 { stroke[cell] } else { cell }])
 }
 
 fn centre(socket: &Part) -> Option<DVec2> {
@@ -258,7 +239,23 @@ pub fn eyelash_split(layers: &mut Layers) {
 
 #[cfg(test)]
 mod tests {
+    use super::stroke_ownership;
+    use crate::grid::Mask;
     use crate::repair::drawn::{DARK, SKIN, layers, oval, paint};
+
+    #[test]
+    fn the_wing_goes_with_the_upper_lash_and_the_thin_line_with_the_lower() {
+        let mask = Mask::from_fn(60, 120, |y, x| {
+            let arch = (10..16).contains(&y) && (10..110).contains(&x);
+            let wing = (10..40).contains(&y) && (104..110).contains(&x);
+            arch || wing || (38..40).contains(&y) && (20..110).contains(&x)
+        });
+        let ink = mask.map(|&ink| f32::from(u8::from(ink)));
+        let upper = mask.like(|(y, _)| y < 25);
+        let owned = stroke_ownership(&ink, &upper, &upper.or(&upper.not()));
+        assert!(owned[(12, 60)] && owned[(30, 107)] && owned[(39, 107)]);
+        assert!(!owned[(38, 60)] && !owned[(39, 95)]);
+    }
 
     #[test]
     fn only_skin_coloured_paint_becomes_a_lid() {
