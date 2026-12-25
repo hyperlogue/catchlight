@@ -10,8 +10,9 @@ use crate::images;
 use crate::mouthsheet::teeth_share;
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::label::largest;
+use crate::ops::label::{label, largest};
 use crate::ops::math::{interp, linspace, percentiles_f32};
+use crate::ops::morph::{dilate, disk};
 use crate::paint::contact;
 use crate::rig::expr::{self, Curve};
 use crate::rig::expression_guides::{
@@ -45,10 +46,6 @@ struct Stroke {
 }
 
 impl Stroke {
-    fn measure(image: &Rgba8, name: &str) -> Result<Self> {
-        Self::trace(&image.map(|p| p[3] > 100), name)
-    }
-
     fn mouth(image: &Rgba8, name: MouthName) -> Result<Self> {
         let label = format!("{name:?} mouth");
         let solid = image.map(|p| p[3] > 100);
@@ -372,6 +369,29 @@ pub fn drawn_mouth(stack: &Stack, anchors: &Anchors) -> Option<MouthGuide> {
     guides.mouth
 }
 
+/// A closed eye in parts: the stroke of its lash alone, the whole lash, and the
+/// crease of the lid if one is drawn above it.
+fn lash_and_fold(mut image: Rgba8) -> (Mask, Rgba8, Option<Rgba8>) {
+    let marks = label(&image.map(|p| p[3] > 25), true);
+    let (areas, windows) = (marks.areas(), marks.windows());
+    let Some(lash) = (0..marks.count).max_by_key(|&i| areas[i]) else {
+        return (image.map(|_| false), image, None);
+    };
+    let stroke = marks.mask(1 + lash);
+    let lash = windows[lash];
+    let above = |mark: usize| windows[mark - 1].y0 + windows[mark - 1].y1 < lash.y0 + lash.y1;
+    let wide = |mark: usize| windows[mark - 1].w() * 3 > lash.w();
+    let fold = (1..=marks.count).any(|mark| above(mark) && wide(mark));
+    let fold = fold.then(|| {
+        let part = dilate(&marks.mask_where(above), &disk(2), 1).and_not(&stroke);
+        let mut fold = image.clone();
+        fold.fill_where(&part.not(), [0; 4]);
+        image.fill_where(&part, [0; 4]);
+        fold
+    });
+    (stroke, image, fold)
+}
+
 impl ExpressionPictures {
     /// Whether there is a closed eye among them.
     #[must_use]
@@ -406,8 +426,9 @@ impl ExpressionPictures {
                     continue;
                 };
                 let name = format!("blink-{side}");
-                let lash_image = images::read(bytes, &name)?;
-                let stroke = Stroke::measure(&lash_image, &name)?;
+                let (stroke, lash_image, fold_image) = lash_and_fold(images::read(bytes, &name)?);
+                let solid = stroke.zip(&lash_image, |&stroke, p| stroke && p[3] > 100);
+                let stroke = Stroke::trace(&solid, &name)?;
                 let reference_height = stack
                     .get(&format!("eye-aperture-{side}"))
                     .ok_or_else(|| refused(format!("{name} needs its eye aperture")))?
@@ -418,7 +439,7 @@ impl ExpressionPictures {
                     ClosedEye {
                         samples: stroke.seam(reference_height),
                         lash_image,
-                        fold_image: None,
+                        fold_image,
                         corners: stroke.corners,
                         reference_height,
                     },
@@ -720,6 +741,32 @@ mod tests {
                 .flatten()
                 .any(|p| (bottom..top).contains(&p.y))
         );
+    }
+
+    #[test]
+    fn a_crease_over_a_shut_eye_is_not_taken_for_its_lash() {
+        type Marks<'a> = &'a [([usize; 2], [usize; 2])];
+        let drawn = |marks: Marks| {
+            Rgba8::from_fn(40, 80, |y, x| {
+                let on = |([y0, y1], [x0, x1]): &([usize; 2], [usize; 2])| {
+                    (*y0..*y1).contains(&y) && (*x0..*x1).contains(&x)
+                };
+                [60, 20, 20, if marks.iter().any(on) { 255 } else { 0 }]
+            })
+        };
+        let lash = ([28, 32], [5, 75]);
+        let (crease, more) = (([8, 10], [15, 65]), ([14, 16], [4, 14]));
+        let (stroke, shut, fold) = lash_and_fold(drawn(&[lash, crease, more]));
+        let alpha = |image: &Rgba8| image.map(|p| p[3]).into_data();
+        assert!(alpha(&shut) == alpha(&drawn(&[lash])));
+        assert!(alpha(&fold.unwrap()) == alpha(&drawn(&[crease, more])));
+        assert_eq!(stroke.count(), 4 * 70);
+
+        let tick = ([20, 24], [70, 74]);
+        let (stroke, shut, fold) = lash_and_fold(drawn(&[lash, tick]));
+        assert!(fold.is_none());
+        assert!(alpha(&shut) == alpha(&drawn(&[lash, tick])));
+        assert_eq!(stroke.count(), 4 * 70);
     }
 
     #[test]
