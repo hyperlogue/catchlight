@@ -5,16 +5,18 @@ use glam::{DVec2, dvec2};
 
 use super::{EAR, Look, On, Rect, Skull};
 
-/// How the drawing shows the ear it hides: how far behind the cheek, in shares
-/// of where a drawn one sits, and how far down from where it mirrors the other
-/// ear, in half face widths.
+/// How the drawing shows the ear it hides behind the cheek.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Set {
+pub struct HiddenEar {
+    /// How far a turn to the front brings it out, where 1 is as far as an ear
+    /// that is drawn.
     pub tuck: f64,
+    /// How far it lies below the mirror image of the other ear, in half face
+    /// widths.
     pub down: f64,
 }
 
-impl Set {
+impl HiddenEar {
     /// Like the ears that are drawn.
     pub const DRAWN: Self = Self {
         tuck: 1.0,
@@ -53,7 +55,7 @@ impl<'a> Twin<'a> {
             across: seen(head.root(side, high))[1],
         };
         for _ in 0..4 {
-            let bounds = twin.bounds(own, Set::DRAWN);
+            let bounds = twin.bounds(own, HiddenEar::DRAWN);
             twin.roots[1] = seen(head.root(side, row(&bounds)));
             twin.wider[1] = head.ear_width(&bounds, 0.0);
         }
@@ -61,12 +63,12 @@ impl<'a> Twin<'a> {
     }
 
     /// How far a turn to the front brings it out from behind the cheek.
-    fn out(&self, set: Set) -> f64 {
+    fn out(&self, set: HiddenEar) -> f64 {
         self.side * set.tuck * EAR * self.head.rest.yaw.abs().sin()
     }
 
     /// The box of the aligned frame it fills for the other one to fill `own`.
-    pub fn bounds(&self, own: &Rect, set: Set) -> Rect {
+    pub fn bounds(&self, own: &Rect, set: HiddenEar) -> Rect {
         let [[from, to], [low, high]] = self.roots;
         let corners = own.corners().map(|p| {
             let off = (p - self.head.origin) / self.head.unit - from;
@@ -79,7 +81,7 @@ impl<'a> Twin<'a> {
     }
 
     /// The place of the other ear that `p` mirrors, both in the aligned frame.
-    pub fn mirrors(&self, p: DVec2, set: Set) -> DVec2 {
+    pub fn mirrors(&self, p: DVec2, set: HiddenEar) -> DVec2 {
         let [[from, to], [low, high]] = self.roots;
         let p = (p - self.head.origin) / self.head.unit;
         let x = high.x + (p.x - low.x) * self.wider[1] + self.out(set);

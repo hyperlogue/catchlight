@@ -19,7 +19,7 @@ pub use self::even::ASIDE;
 use self::even::Even;
 use self::nose::Nose;
 use self::pair::Pair;
-use self::twin::Set;
+use self::twin::HiddenEar;
 use super::frame::{Anchors, Roll, corners, mean};
 use super::layers::{HairPiece, Layer, Rect, SOLID, Stack};
 use crate::layers::Place;
@@ -220,7 +220,7 @@ pub struct Skull {
     /// Missing where the drawing faces the viewer.
     even: Option<Even>,
     /// Where the ear is that the drawing hides, if it was made.
-    hidden_ear: Option<Set>,
+    hidden_ear: Option<HiddenEar>,
     pair: Option<Pair>,
     nose_drawn: Option<Nose>,
     /// How far the mouth is drawn tilted.

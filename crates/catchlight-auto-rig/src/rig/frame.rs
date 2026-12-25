@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use glam::{DVec2, dvec2};
 
 use super::layers::{Layer, Rect, SOLID, Stack};
-use super::skull::twin::Set;
+use super::skull::twin::HiddenEar;
 use super::skull::{ASIDE, Facing, Mark};
 use crate::error::{Result, RigError};
 use crate::ops::filter::{Edge, gaussian_1d};
@@ -113,7 +113,7 @@ pub struct Anchors {
     pub brows: BTreeMap<&'static str, Rect>,
     pub ears: BTreeMap<&'static str, Rect>,
     /// Where the ear is that the drawing hides, if it was made.
-    pub hidden_ear: Option<Set>,
+    pub hidden_ear: Option<HiddenEar>,
     pub nose: Option<Rect>,
     /// The middle of its paint, less what lies near the eyes.
     pub nose_middle: Option<DVec2>,

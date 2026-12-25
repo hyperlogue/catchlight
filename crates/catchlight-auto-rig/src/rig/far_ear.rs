@@ -7,7 +7,7 @@ use super::ear_pieces::{LINE, Paint, lines, over};
 use super::frame::{Anchors, aligned_box};
 use super::layers::{Layer, Rect, SOLID, Stack, premultiplied};
 use super::skull::Skull;
-use super::skull::twin::{Set, Twin};
+use super::skull::twin::{HiddenEar, Twin};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8};
 use crate::ops::filter::{Edge, gaussian, gaussian_1d, grey_closing, maximum};
 use crate::ops::label::{claim, label};
@@ -67,7 +67,7 @@ fn made(
     a: &Anchors,
     sides: [&str; 2],
     picture: &Rgb8,
-) -> Option<(usize, Layer, Set)> {
+) -> Option<(usize, Layer, HiddenEar)> {
     let [near_tag, far_tag] = sides.map(|side| format!("ears-{side}"));
     let near_at = stack.position(&near_tag)?;
     let face_at = stack.position("face")?;
@@ -124,14 +124,14 @@ impl FarEar<'_> {
     }
 
     /// Where it shows no more in the drawing than what the parts have of it.
-    fn set(&self) -> Set {
+    fn set(&self) -> HiddenEar {
         let (least, downs) = if self.given.is_some() {
             (2, 15)
         } else {
             (20, 0)
         };
         let sets = (least..=40).flat_map(|tuck| {
-            (-downs..=downs).map(move |down| Set {
+            (-downs..=downs).map(move |down| HiddenEar {
                 tuck: 0.05 * f64::from(tuck),
                 down: 0.02 * f64::from(down),
             })
@@ -166,11 +166,11 @@ impl FarEar<'_> {
         let costs = costs.iter().zip(sets);
         costs
             .min_by(|a, b| a.0.total_cmp(b.0))
-            .map_or(Set::DRAWN, |(_, set)| set)
+            .map_or(HiddenEar::DRAWN, |(_, set)| set)
     }
 
     /// Where the texels go, as fine as those of the other one.
-    fn sheet(&self, tag: &str, set: Set) -> Layer {
+    fn sheet(&self, tag: &str, set: HiddenEar) -> Layer {
         const PAD: f64 = 2.0;
         let bounds = self
             .a
@@ -192,7 +192,7 @@ impl FarEar<'_> {
 
     /// How far out the drawn outline of this ear lies from that of the mirrored
     /// one, by the rows of the aligned frame.
-    fn beside(&self, set: Set) -> (Vec<f64>, Vec<f64>) {
+    fn beside(&self, set: HiddenEar) -> (Vec<f64>, Vec<f64>) {
         let roll = self.a.roll;
         let Some(given) = self.given else {
             return (vec![0.0], vec![0.0]);
@@ -226,7 +226,7 @@ impl FarEar<'_> {
         (rows, gaussian_1d(&off, 3.0, Edge::Nearest))
     }
 
-    fn painted(&self, tag: &str, set: Set) -> Layer {
+    fn painted(&self, tag: &str, set: HiddenEar) -> Layer {
         let mut layer = self.sheet(tag, set);
         let (h, w) = layer.image.shape();
         let place = |y: usize, x: usize| layer.to_canvas(dvec2(x as f64, y as f64) + 0.5);
@@ -490,7 +490,7 @@ mod tests {
     }
 
     /// What shows of the ear that a head drawn turned by 25 degrees hides.
-    fn half_hidden(stack: &Stack, a: &Anchors, set: Set) -> Layer {
+    fn half_hidden(stack: &Stack, a: &Anchors, set: HiddenEar) -> Layer {
         let skull = Skull::of(stack, a);
         let near = stack.get("ears-r").unwrap();
         let bounds = a.ears["r"];
@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn what_is_drawn_of_a_hidden_ear_tells_where_it_lies() {
         let (stack, mut anchors) = head(25.0);
-        let set = Set {
+        let set = HiddenEar {
             tuck: 0.4,
             down: 0.1,
         };
@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn an_ear_whose_part_ends_early_goes_on_where_the_drawing_shows_it() {
         let (stack, anchors) = head(25.0);
-        let set = Set {
+        let set = HiddenEar {
             tuck: 0.4,
             down: 0.1,
         };

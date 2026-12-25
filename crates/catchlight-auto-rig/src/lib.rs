@@ -49,6 +49,7 @@ pub use rig::fields::{Override, Tuning, TuningKey};
 pub use rig::frame::{Anchors, Eye, Outline, Roll};
 pub use rig::hair::Strand;
 pub use rig::layers::{Layer, Rect, Stack};
+pub use rig::skull::twin::HiddenEar;
 pub use step::Step;
 
 struct Timings(Option<std::time::Instant>);
