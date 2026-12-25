@@ -78,7 +78,10 @@ fn crease(layers: &mut Vec<Layer>, side: &str) {
     let rest = crease.cut_out(&marks.mask_where(|mark| !rim(mark)), &crease.name);
     layers[lash] = layers[lash].over(&moved);
     match rest {
-        Some(rest) => layers[at] = rest,
+        Some(rest) => {
+            let tag = layers[at].tag.clone();
+            layers[at] = Layer { tag, ..rest };
+        }
         None => drop(layers.remove(at)),
     }
 }
@@ -486,8 +489,10 @@ mod tests {
             }),
         ];
         let mut layers = given.clone();
+        layers[1].name = "fold".to_owned();
         separate(&mut layers);
         let [left, lash] = [&layers[1], &layers[2]];
+        assert_eq!((&*left.name, &*left.tag), ("fold", "eyelid-crease-l"));
         assert_eq!(left.place, [45.0, 49.0, 20.0, 1.0]);
         assert_eq!([lash.image[(3, 20)][3], lash.image[(14, 30)][3]], [90, 0]);
         let (before, after) = (composite(&given), composite(&layers));
