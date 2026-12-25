@@ -82,8 +82,11 @@ impl Character {
             )));
         }
         crate::rig::hair_scraps::clear(&mut stack.layers);
-        let stack = crate::rig::whole_limb::split_hands(stack);
-        let anchors = frame::measure(&stack)?;
+        let mut stack = crate::rig::whole_limb::split_hands(stack);
+        let mut anchors = frame::measure(&stack)?;
+        if crate::rig::eye_repair::repair(&mut stack, &picture, &anchors) {
+            anchors = frame::measure(&stack)?;
+        }
         Ok(Self {
             picture,
             stack,

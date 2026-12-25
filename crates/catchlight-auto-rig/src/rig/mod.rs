@@ -10,6 +10,7 @@ pub mod ear_pieces;
 pub mod expr;
 pub mod expression_art;
 pub mod expression_guides;
+pub mod eye_repair;
 mod eyelid;
 pub mod far_ear;
 pub mod fields;
