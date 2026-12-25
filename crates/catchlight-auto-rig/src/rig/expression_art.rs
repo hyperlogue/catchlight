@@ -1079,6 +1079,34 @@ mod tests {
     }
 
     #[test]
+    fn the_halves_of_a_lash_leave_no_gap_when_they_part() {
+        let (mut stack, anchors, picture, pages) = setting(0.12);
+        let ring = |half: std::ops::Range<usize>| {
+            Rgba8::from_fn(240, 260, |y, x| {
+                let (across, down) = ((x as f64 - 129.5) / 130.0, (y as f64 - 119.5) / 120.0);
+                let ink = (0.8..1.0).contains(&across.hypot(down)) && half.contains(&y);
+                [60, 40, 40, if ink { 255 } else { 0 }]
+            })
+        };
+        for (tag, half) in [("eyelash-l", 0..120), ("eyelash-bottom-l", 120..240)] {
+            let at = stack.position(tag).unwrap();
+            stack.layers[at] = Layer::new(tag, [163.0, 84.0, 26.0, 24.0], ring(half));
+        }
+        let shut = crate::ops::pil::encode_rgb_png(&pages.shut).unwrap();
+        let guides = enhance(&stack, &anchors, &picture, None, Some(&shut)).unwrap();
+        let drawn = eyes(stack, &anchors, &guides.closed_eyes.unwrap()).unwrap();
+        let image = |tag: &str| drawn.get(tag).unwrap().image.map(|pixel| pixel[3]);
+        let (upper, lower) = (image("eyelash-l"), image("eyelash-bottom-l"));
+        let whole = ring(0..240).map(|pixel| pixel[3]);
+        assert_eq!(upper.zip(&lower, |a, b| *a.max(b)), whole);
+        // The upper half moves up by two texels.
+        for (y, x) in (0..238).flat_map(|y| (0..260).map(move |x| (y, x))) {
+            let solid = whole[(y, x)].min(whole[(y + 2, x)]);
+            assert!(lower[(y, x)].max(upper[(y + 2, x)]) >= solid, "{y} {x}");
+        }
+    }
+
+    #[test]
     fn closed_eyes_are_drawn_over_the_open_lashes() {
         let (stack, anchors, picture, pages) = setting(0.12);
         let shut = crate::ops::pil::encode_rgb_png(&pages.shut).unwrap();
