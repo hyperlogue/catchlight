@@ -40,6 +40,8 @@ const COARSE: f64 = 250.0;
 const HAZE: f32 = 0.02;
 /// The least area of a piece.
 const LEAST: f64 = 0.004;
+/// The share of that which is enough of a lock whose tip lies on the neck.
+const TIP: f64 = 0.25;
 /// Slivers this thin along an outline are painted on what they lie on.
 const LAP: f64 = 0.05;
 /// A lock behind the head with less than this in view has nothing to swing
@@ -583,7 +585,8 @@ impl Levels {
         let tip = End::of(&self.own, &far).tip;
         let end = self.own.zip(&far, |&own, &far| own && far > tip - 0.06);
         let ends_on = 2 * end.and(&self.body).count() > end.count();
-        falls > draft.cells(LEAST) && (ends_on || falls > 0.12 * below.len() as f64)
+        let least = draft.cells(LEAST);
+        ends_on && falls > TIP * least || falls > least && falls > 0.12 * below.len() as f64
     }
 
     /// Lays it over neck and clothes all the way. What it hides beneath them

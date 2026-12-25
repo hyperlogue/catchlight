@@ -897,6 +897,40 @@ mod tests {
     }
 
     #[test]
+    fn hair_drawn_to_its_tip_over_the_neck_goes_on_beneath_itself_no_farther() {
+        let line = [
+            [190.0, 40.0],
+            [200.0, 110.0],
+            [193.0, 145.0],
+            [174.0, 170.0],
+        ];
+        let mut hair = locks("front hair", [140.0, 20.0, 80.0, 170.0], &[(&line, 24.0)]);
+        let at = |x: usize, y: usize| dvec2(140.0, 20.0) + 0.5 * dvec2(x as f64, y as f64);
+        for (y, x, pixel) in hair.image.cells_mut() {
+            let out = (at(x, y) - dvec2(150.0, 100.0)) / dvec2(50.0, 60.0);
+            if out.length() < 1.0 && y > 120 {
+                *pixel = [0; 4];
+            }
+        }
+        let mut stack = with(hair);
+        let neck = Rgba8::new(80, 60, [230, 190, 170, 255]);
+        let neck = Layer::new("neck", [120.0, 120.0, 60.0, 80.0], neck);
+        stack.layers.insert(stack.position("face").unwrap(), neck);
+        let cut = cutting(Stack::new(stack.world, stack.layers), None);
+        let mut parts = cut.strand([192.0, 140.0]).parts.iter();
+        let under = cut.layer(parts.find(|part| part.ends_with("under")).unwrap());
+        let drawn = cut.before.get("front hair").unwrap();
+        // The jaw hides what lies higher.
+        let mut low = under.solid_points(0.5).into_iter().filter(|p| p.y > 150.0);
+        let around = [-2.0, 0.0, 2.0];
+        let near = |p: DVec2| {
+            let mut steps = around.iter().flat_map(|&x| around.map(|y| dvec2(x, y)));
+            steps.any(|step| drawn.sample(p + step) > 0.5)
+        };
+        assert!(low.clone().count() > 100 && low.all(near));
+    }
+
+    #[test]
     fn what_was_drawn_within_a_layer_of_hair_lies_within_all_its_pieces() {
         let masks = &FRINGE.layer("front hair gloss").masks;
         let pieces = FRINGE.after.layers.iter();
