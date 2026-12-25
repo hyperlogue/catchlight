@@ -11,20 +11,18 @@ use super::{Builder, ENDS, UNIT, nodes};
 use crate::error::{Result, RigError};
 use crate::ops::math::{interp, linspace, median, smoothstep};
 use crate::rig::expr::{self, Closure, Profile};
-use crate::rig::eyelid;
+use crate::rig::eyelid::{self, Slit};
 use crate::rig::fields;
 use crate::rig::frame::Roll;
 use crate::rig::gaze_rotation::{self, Gaze, Travel};
 use crate::rig::layers::{FACE_OUT, Layer, Rect, SOLID, Stack};
-use crate::rig::parts::{Detail, band_mesh};
+use crate::rig::parts::{Detail, band_mesh, row_mesh};
 use crate::rig::skull::{Look, On};
 use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
 
-const LIDS: [(&str, f64, f64, bool); 6] = [
+const LIDS: [(&str, f64, f64, bool); 4] = [
     ("eye-aperture", 0.0, 1.0, false),
-    ("eyelash", 0.88, 1.0, false),
     ("eyelash-shadow", 0.88, 1.0, true),
-    ("eyelash-bottom", 1.0, 0.6, true),
     ("eyelid-crease", 1.0, 0.35, true),
     ("eye-corner", 0.88, 1.0, true),
 ];
@@ -199,52 +197,67 @@ impl<'a> Lids<'a> {
         &self,
         drawn: Option<Profile>,
         target: Option<Profile>,
-        lash: bool,
         squash: f64,
         share: f64,
     ) -> Deform<'a> {
-        let (from, to) = match (drawn, target) {
-            (Some(from), Some(to)) => (from, to),
-            // Without a second drawing the open lash remains visible. Preserve
-            // the stroke weight but tuck the tall outer corner into the blink.
-            (Some(stroke), None) if lash => {
-                let core = self.core(&stroke);
-                let closure = self.closure.clone();
-                return aligned(self.roll, self.axis(&UNIT), move |p, v| {
-                    let old = stroke.centre_at(p.x);
-                    let offset = expr::lash_offset(p.y - old, core, 0.2);
-                    let shut = closure.y(p.x) + offset * squash;
-                    dvec2(p.x, p.y + (shut - p.y) * (1.0 - v[0]))
-                });
-            }
-            (drawn, _) => {
-                let closure = self.closure.clone();
-                return Deform::aligned(self.roll, self.axis(&UNIT), move |points, v| {
-                    let closed = expr::blink(points, &closure, drawn.as_ref(), squash, share);
-                    points
-                        .iter()
-                        .zip(closed)
-                        .map(|(p, shut)| p + (shut - p) * (1.0 - v[0]))
-                        .collect()
-                });
-            }
-        };
-        let core = self.core(&from);
-        let axis = if lash {
-            self.axis(&[0.0, 0.05, 0.1, 0.2, 0.35, 1.0])
-        } else {
-            self.axis(&UNIT)
-        };
-        aligned(self.roll, axis, move |p, v| {
-            let (old, new) = (from.centre_at(p.x), to.centre_at(p.x));
-            let (scale, squeeze) = if lash {
-                (v[0].max(0.2), 0.25 + 0.75 * smoothstep(v[0] / 0.35))
-            } else {
-                (1.0, 1.0)
-            };
-            let offset = expr::lash_offset(p.y - old, core, scale) * squeeze;
-            dvec2(p.x, old * v[0] + new * (1.0 - v[0]) + offset)
+        if let (Some(from), Some(to)) = (&drawn, target) {
+            let from = from.clone();
+            return aligned(self.roll, self.axis(&UNIT), move |p, v| {
+                let by = to.centre_at(p.x) - from.centre_at(p.x);
+                dvec2(p.x, p.y + by * (1.0 - v[0]))
+            });
+        }
+        let closure = self.closure.clone();
+        Deform::aligned(self.roll, self.axis(&UNIT), move |points, v| {
+            let closed = expr::blink(points, &closure, drawn.as_ref(), squash, share);
+            let moved = points.iter().zip(closed);
+            moved
+                .map(|(p, shut)| p + (shut - p) * (1.0 - v[0]))
+                .collect()
         })
+    }
+
+    /// Bends a lash at the edges of the `slit` that it frames and a stroke, twice
+    /// `core` thick, off them.
+    fn framing(&self, part: &mut Part<'_>, slit: &Slit, core: f64) {
+        let bounds = part.bounds(&self.roll);
+        let xs = linspace(bounds.x0, bounds.x1, 129);
+        let rows = |x| {
+            let [top, bottom, _] = slit.at(x);
+            let (above, below) = (top - 2.0 * core, bottom + 2.0 * core);
+            [bounds.y0, above, top, bottom, below, bounds.y1].map(|y| y.clamp(bounds.y0, bounds.y1))
+        };
+        let ys: Vec<Vec<f64>> = (0..6)
+            .map(|row| xs.iter().map(|&x| rows(x)[row]).collect())
+            .collect();
+        part.mesh = row_mesh(part.layer, &self.roll, &xs, &ys);
+    }
+
+    /// Closes a lash with the `slit` it frames, which shuts to a line. Both
+    /// halves of one move alike, so that where they were cut does not show.
+    /// Shut, a stroke as thick as `weight` says covers the line.
+    fn lash(&self, slit: Arc<Slit>, core: f64, weight: f64) -> Deform<'a> {
+        let closure = self.closure.clone();
+        let axis = self.axis(&[0.0, 0.05, 0.1, 0.2, 0.35, 1.0]);
+        self.squinted(aligned(self.roll, axis, move |p, v| {
+            let [top, bottom, lap] = slit.at(p.x);
+            let line = |y: f64| y * v[0] + closure.y(p.x) * (1.0 - v[0]);
+            // It stays as far over the eye as it is drawn.
+            let lap = lap.min(0.5 * core) * (1.0 - v[0]);
+            let [upper, lower] = [(line(top) + lap).min(line(bottom)), line(bottom)];
+            let inside = ((p.y - top) / (bottom - top).max(1e-6)).clamp(0.0, 1.0);
+            let open = smoothstep(v[0] / 0.35);
+            // What stands far off folds away as the eye shuts, and so does what
+            // hangs under it.
+            let [above, below] = [weight, 0.25].map(|shut| shut + (1.0 - shut) * open);
+            let off = |by: f64| {
+                let near = by.clamp(0.0, 2.0 * core);
+                near + (by.max(0.0) - near) * v[0].max(0.2)
+            };
+            let covers = core * above * (1.0 - open);
+            let y = upper + (lower - upper) * inside + covers;
+            dvec2(p.x, y - above * off(top - p.y) + below * off(p.y - bottom))
+        }))
     }
 
     fn opening(&self, target: Option<Profile>, centre: Profile, lash: bool) -> Deform<'a> {
@@ -394,30 +407,48 @@ impl<'a> Builder<'a> {
         let side = lids.side;
         let mut members = Vec::new();
         for (kind, squash, share, fades) in LIDS {
-            let lash = kind == "eyelash";
             let closed = CLOSED_ART.iter().find(|(open, _)| *open == kind);
             let closed = closed.and_then(|(_, closed)| lids.get(closed));
             for mut part in self.take_side(Detail::Feature, &[kind], side) {
                 let drawn = lids.profile(part.layer);
-                if let Some(drawn) = &drawn {
-                    if kind == "eye-aperture" {
-                        lids.band(&mut part, 128, [1, 3, 1], |x| {
-                            (drawn.top_at(x), drawn.bottom_at(x))
-                        });
-                    } else if lash || kind == "eyelash-bottom" {
-                        lids.stroke(&mut part, drawn);
-                    }
+                if let Some(drawn) = drawn.as_ref().filter(|_| kind == "eye-aperture") {
+                    lids.band(&mut part, 128, [1, 3, 1], |x| {
+                        (drawn.top_at(x), drawn.bottom_at(x))
+                    });
                 }
                 let target = closed.and_then(|layer| lids.profile(layer));
-                let closing = lids.closing(drawn, target, lash, squash, share);
+                let closing = lids.closing(drawn, target, squash, share);
                 part.deforms.push(lids.squinted(closing));
                 if closed.is_some() {
-                    part.fades.push(lids.handoff(lash, false));
+                    part.fades.push(lids.handoff(false, false));
                 } else if fades {
                     part.fades.push(lids.fade());
                 }
                 members.push(part);
             }
+        }
+        let opening = lids.get("eye-aperture").or_else(|| lids.get("eyewhite"));
+        let lashes = ["eyelash", "eyelash-bottom"].map(|kind| lids.get(kind));
+        let lashes: Vec<_> = lashes.into_iter().flatten().collect();
+        let slit = opening.and_then(|layer| Slit::of(layer, &lashes, &lids.roll).map(Arc::new));
+        let shut = lids.get("eyelash-closed").is_some();
+        let stroke = lashes.first().and_then(|lash| lids.profile(lash));
+        let core = stroke.map(|stroke| lids.core(&stroke));
+        for mut part in self.take_side(Detail::Feature, &["eyelash", "eyelash-bottom"], side) {
+            if let (Some(core), Some(slit)) = (core, &slit) {
+                lids.framing(&mut part, slit, core);
+                let weight = if shut { 0.25 } else { 0.88 };
+                part.deforms.push(lids.lash(Arc::clone(slit), core, weight));
+            }
+            if part.layer.motion_tag().starts_with("eyelash-bottom") {
+                // By then the upper lash has come down over it.
+                let axis = lids.axis(&[0.0, 0.08, 0.16, 0.24, 0.32, 1.0]);
+                part.fades
+                    .push(Fade::new(axis, |v| smoothstep((v[0] - 0.08) / 0.24)));
+            } else if shut {
+                part.fades.push(lids.handoff(true, false));
+            }
+            members.push(part);
         }
         for (kind, closed) in CLOSED_ART {
             let Some(layer) = lids.get(closed) else {
@@ -634,29 +665,45 @@ mod tests {
     use crate::rig::build::{Rig, document};
 
     #[test]
-    fn a_blink_without_closed_art_keeps_the_stroke_and_tucks_its_tail() {
+    fn a_lash_keeps_to_the_edges_of_the_eye_and_shuts_to_its_stroke() {
         let rig = Rig::new(&character(), None).unwrap();
         let eye = &rig.anchors.eyes["r"];
+        let closure = Closure::of(eye);
         let lids = Lids {
             roll: rig.anchors.roll,
             opening: eye.opening,
             step: 0.25,
-            closure: Closure::of(eye),
+            closure: closure.clone(),
             stack: &rig.stack,
             side: "r",
             open: Param::new("eye_right_open", 0.0, 1.0, 1.0),
             squint: Param::new("eye_right_squint", 0.0, 1.0, 0.0),
         };
-        let stroke = lids.profile(lids.get("eyelash").unwrap()).unwrap();
-        let x = eye.opening.x0;
-        let core = lids.core(&stroke);
-        let points = [0.0, 1.0, 5.0].map(|d| dvec2(x, stroke.centre_at(x) + d * core));
-        let close = lids.closing(Some(stroke), None, true, 0.88, 1.0);
-        assert_eq!((close.field)(&points, &[1.0]), points);
-        let shut = (close.field)(&points, &[0.0]);
-        let weight = shut[1].y - shut[0].y;
-        assert!((weight - 0.88 * core).abs() < 1e-9);
-        assert!(shut[1].y < shut[2].y && shut[2].y - shut[1].y < weight);
+        let [lash, white] = ["eyelash", "eyewhite"].map(|kind| lids.get(kind).unwrap());
+        let slit = Slit::of(white, &[lash], &lids.roll).unwrap();
+        let x = eye.opening.cx();
+        let ([top, bottom, _], core) = (slit.at(x), 1.5);
+        let close = lids.lash(Arc::new(slit), core, 0.88);
+        let ys = [top - 9.0 * core, top - core, top, bottom, bottom + core];
+        let points = ys.map(|y| dvec2(x, y));
+        let closed = |open| -> Vec<f64> {
+            let moved = (close.field)(&points, &[open, 0.0]);
+            moved.iter().map(|p| p.y).collect()
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} for {b}");
+        for (y, rest) in closed(1.0).into_iter().zip(ys) {
+            near(y, rest);
+        }
+        let half = closed(0.5);
+        near(half[3], f64::midpoint(bottom, closure.y(x)));
+        near(half[4] - half[3], core);
+        near(half[2] - half[1], core);
+        assert!((0.0..=0.25 * core).contains(&(half[2] - f64::midpoint(top, closure.y(x)))));
+        let shut = closed(0.0);
+        near(shut[2], shut[3]);
+        near(shut[2] - shut[1], 0.88 * core);
+        near(shut[4] - shut[3], 0.25 * core);
+        assert!(shut[0] < shut[1] && shut[1] - shut[0] < 3.0 * core);
     }
 
     #[test]

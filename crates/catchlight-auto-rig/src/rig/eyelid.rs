@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::expr;
 use super::frame::{Anchors, Roll};
 use super::layers::{Layer, Rect, Stack, onto};
 use super::mouth_art::texels;
 use crate::error::Result;
+use crate::grid::Grid;
+use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, smoothstep};
 
 #[must_use]
@@ -23,6 +26,84 @@ pub fn lower_edge(layer: &Layer, roll: &Roll) -> Option<(Vec<f64>, Vec<f64>)> {
     };
     let edges: (Vec<f64>, Vec<f64>) = xs.iter().enumerate().filter_map(edge).unzip();
     (!edges.0.is_empty()).then_some(edges)
+}
+
+/// What shows of an open eye between its lashes, in each column of the
+/// roll-aligned frame.
+#[derive(Debug, Clone)]
+pub struct Slit {
+    xs: Vec<f64>,
+    top: Vec<f64>,
+    bottom: Vec<f64>,
+    lap: Vec<f64>,
+}
+
+impl Slit {
+    /// Between the `lashes` over an `opening`.
+    pub fn of(opening: &Layer, lashes: &[&Layer], roll: &Roll) -> Option<Self> {
+        let bounds = roll.box_to_aligned(&opening.bbox(0.5)?);
+        let step = bounds.w() / 256.0;
+        let open = |layer| expr::grid(layer, roll, &bounds, step);
+        let (xs, ys, whole) = open(opening);
+        let mut shows = whole.clone();
+        for lash in lashes {
+            shows.zip_apply(&open(lash).2, |open, ink| *open = open.min(1.0 - ink));
+        }
+        let run = |open: &Grid<f64>, column| {
+            let rows: Vec<bool> = (0..ys.len())
+                .map(|row| open[(row, column)] >= 0.5)
+                .collect();
+            longest(&rows)
+        };
+        let mut found = Vec::new();
+        for (column, &x) in xs.iter().enumerate() {
+            let runs = run(&shows, column).zip(run(&whole, column));
+            // Less than that is a chink in the lash.
+            let runs = runs.filter(|(shows, whole)| shows.len() * 5 > whole.len());
+            if let Some((shows, whole)) = runs {
+                let [top, bottom] =
+                    [shows.start, shows.end].map(|row| ys[0] + step * (row as f64 - 0.5));
+                let lap = step * shows.start.saturating_sub(whole.start) as f64;
+                found.push((x, [top, bottom, lap]));
+            }
+        }
+        if found.is_empty() {
+            return None;
+        }
+        // The round corners of the white must not bend the lash.
+        let [top, bottom, lap] = [0, 1, 2].map(|edge| {
+            let (at, drawn): (Vec<_>, Vec<_>) = found.iter().map(|(x, y)| (*x, y[edge])).unzip();
+            let filled: Vec<f64> = xs.iter().map(|&x| interp(x, &at, &drawn)).collect();
+            gaussian_1d(&filled, 8.0, Edge::Nearest)
+        });
+        Some(Self {
+            xs,
+            top,
+            bottom,
+            lap,
+        })
+    }
+
+    /// Where it begins and ends at `x`, and how far the eye goes on under the
+    /// upper lash. Past a corner it is as there.
+    #[must_use]
+    pub fn at(&self, x: f64) -> [f64; 3] {
+        [&self.top, &self.bottom, &self.lap].map(|edge| interp(x, &self.xs, edge))
+    }
+}
+
+/// The longest run of `true`.
+fn longest(row: &[bool]) -> Option<Range<usize>> {
+    let mut best = 0..0;
+    let mut start = 0;
+    for (i, &on) in row.iter().enumerate() {
+        if !on {
+            start = i + 1;
+        } else if i + 1 - start > best.len() {
+            best = start..i + 1;
+        }
+    }
+    (!best.is_empty()).then_some(best)
 }
 
 pub fn with_lower_edges(stack: Stack, anchors: &Anchors) -> Result<Stack> {
@@ -109,6 +190,28 @@ mod tests {
         assert_eq!(stack.layers[edge + 1].tag, "eyelash-r");
         assert!(stack.layers[edge].alpha.data().iter().any(|a| *a > 0.5));
         assert!(stack.get("eyelid-edge-l").is_none());
+    }
+
+    #[test]
+    fn a_slit_lies_between_the_lashes_and_ends_at_the_corners() {
+        let solid = |name, place: [f64; 4]| {
+            let image = Rgba8::new(place[3] as usize, place[2] as usize, [255; 4]);
+            Layer::new(name, place, image)
+        };
+        let opening = solid("eye-aperture-r", [100.0, 100.0, 40.0, 20.0]);
+        let upper = solid("eyelash-r", [96.0, 96.0, 44.0, 10.0]);
+        let lower = solid("eyelash-bottom-r", [100.0, 118.0, 40.0, 6.0]);
+        let roll = Roll {
+            angle: 0.0,
+            pivot: glam::DVec2::ZERO,
+        };
+        let slit = Slit::of(&opening, &[&upper, &lower], &roll).unwrap();
+        for (found, drawn) in slit.at(120.0).into_iter().zip([106.0, 118.0, 6.0]) {
+            assert!((found - drawn).abs() < 0.3, "{found} for {drawn}");
+        }
+        assert_eq!(slit.at(90.0), slit.at(100.0));
+        let whole = solid("eyelash-r", [90.0, 90.0, 60.0, 40.0]);
+        assert!(Slit::of(&opening, &[&whole], &roll).is_none());
     }
 
     #[test]
