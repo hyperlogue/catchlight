@@ -828,19 +828,6 @@ fn repainted(layer: &Layer, place: Place, image: Rgba8) -> Layer {
     }
 }
 
-fn rejoined_lashes(upper: &Layer, lower: &Layer) -> Rgba8 {
-    let at = upper
-        .image
-        .like(|(y, x)| lower.to_texel(upper.centre(y, x)) - 0.5);
-    let below = sample(&unit(&lower.image), &at);
-    unit(&upper.image).zip(&below, |top, under| {
-        let show = under[3] * (1.0 - top[3]);
-        let alpha = top[3] + show;
-        let [r, g, b] = [0, 1, 2].map(|c| (top[c] * top[3] + under[c] * show) / alpha.max(1e-8));
-        [r, g, b, alpha].map(|v| (v * 255.0).round_ties_even() as u8)
-    })
-}
-
 pub fn eyes(
     mut stack: Stack,
     anchors: &Anchors,
@@ -854,10 +841,10 @@ pub fn eyes(
         else {
             continue;
         };
-        let [top, bottom, opening] = [upper, lower, aperture].map(|at| &stack.layers[at]);
-        let whole = rejoined_lashes(top, bottom);
+        let opening = &stack.layers[aperture];
+        let whole = stack.layers[upper].over(&stack.layers[lower]);
         let mut parts = vec![
-            Part::new(&top.tag, top.place, whole.clone()),
+            Part::new(&whole.tag, whole.place, whole.image.clone()),
             Part::new(&opening.tag, opening.place, opening.image.clone()),
         ];
         let face = stack.position("face").map(|at| &stack.layers[at]);
@@ -871,16 +858,15 @@ pub fn eyes(
             head: None,
         };
         eyelash_split(&mut view);
-        let place = top.place;
         for index in [upper, lower] {
             let old = &stack.layers[index];
             if let Some(part) = view.get(&old.tag) {
                 let image = if index == lower {
-                    run_under(&part.image, &whole)
+                    run_under(&part.image, &whole.image)
                 } else {
                     part.image.clone()
                 };
-                stack.layers[index] = repainted(old, place, image);
+                stack.layers[index] = repainted(old, whole.place, image);
             }
         }
     }

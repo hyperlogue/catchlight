@@ -232,6 +232,24 @@ impl Layer {
         self.showing([corner.x, corner.y, size.x, size.y], image)
     }
 
+    /// Both in one picture, this one over `lower`.
+    #[must_use]
+    pub(crate) fn over(&self, lower: &Self) -> Self {
+        let paint = |layer: &Self| {
+            floats(&layer.image).map(|&[r, g, b, a]| [r * a, g * a, b * a, 255.0 * a])
+        };
+        let upper = self.covering(lower.place);
+        let shape = upper.image.shape();
+        let below = onto(&paint(lower), lower.place, upper.place, shape);
+        let image = paint(&upper).zip(&below, |top, under| {
+            let show = 1.0 - top[3] / (255.0 * 255.0);
+            let [r, g, b, a] = [0, 1, 2, 3].map(|c| top[c] + under[c] * show);
+            let share = 255.0 / a.max(1.0);
+            [r * share, g * share, b * share, a / 255.0].map(|v| v.round_ties_even() as u8)
+        });
+        upper.showing(upper.place, image)
+    }
+
     /// Whether it simply covers what is below it.
     pub(crate) fn plain(&self) -> bool {
         self.opacity == 1.0 && self.masks.is_empty() && self.blend == Blend::Normal

@@ -32,6 +32,9 @@ const RIM: f64 = 0.2;
 /// How far the colour of drawn lines is from the skin's around them.
 const INK: f32 = 40.0;
 
+/// How near a line its faint rim lies, in pixels of the picture.
+const LINE_RIM: f64 = 3.0;
+
 /// Paint with this alpha looks the same under a second coat of itself. Lines
 /// cut out of a drawing are rarely quite solid.
 const SOLID_INK: u8 = 240;
@@ -42,8 +45,41 @@ pub fn separate(layers: &mut Vec<Layer>) {
     }
     split_lashes(layers);
     for side in SIDES {
+        crease(layers, side);
         corner(layers, side);
         rim(layers, side);
+    }
+}
+
+/// A crease cut out around a line of the lash keeps the faint rim of that line,
+/// which would stay behind as the lash moves. Hand it on.
+fn crease(layers: &mut Vec<Layer>, side: &str) {
+    let find = |tag: &str| {
+        let tag = format!("{tag}-{side}");
+        layers.iter().position(|l| l.tag == tag && l.plain())
+    };
+    let (Some(at), Some(lash)) = (find("eyelid-crease"), find("eyelash")) else {
+        return;
+    };
+    let crease = &layers[at];
+    let ink = crease
+        .image
+        .like(|(y, x)| layers[lash].sample(crease.centre(y, x)) > SOLID);
+    if !ink.any() {
+        return;
+    }
+    let marks = label(&crease.image.map(|pixel| pixel[3] > 10), true);
+    let near = distance(&ink.not()).map(|&away| away <= LINE_RIM);
+    let (near, whole) = (marks.counts(&near), marks.areas());
+    let rim = |mark: usize| 2 * near[mark - 1] > whole[mark - 1];
+    let Some(moved) = crease.cut_out(&marks.mask_where(rim), &crease.name) else {
+        return;
+    };
+    let rest = crease.cut_out(&marks.mask_where(|mark| !rim(mark)), &crease.name);
+    layers[lash] = layers[lash].over(&moved);
+    match rest {
+        Some(rest) => layers[at] = rest,
+        None => drop(layers.remove(at)),
     }
 }
 
@@ -428,6 +464,35 @@ mod tests {
         let count = |layers: &[Layer], n: usize| composite(&layers[..n]);
         for (a, b) in count(&given, 2).data().iter().zip(count(&layers, 4).data()) {
             assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 2), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn the_faint_rim_of_a_line_of_the_lash_leaves_the_crease() {
+        let drawn = |name: &str, alpha: fn(usize, usize) -> u8| {
+            let image = Rgba8::from_fn(30, 50, |y, x| [50, 30, 30, alpha(y, x)]);
+            Layer::new(name, [25.0, 35.0, 50.0, 30.0], image)
+        };
+        let given = vec![
+            eye().remove(0),
+            drawn("eyelid-crease-l", |y, x| match (y, x) {
+                (3 | 6, 10..40) => 90,
+                (14, 20..40) => 200,
+                _ => 0,
+            }),
+            drawn("eyelash-l", |y, x| match (y, x) {
+                (4 | 5, 10..40) | (20..25, _) => 255,
+                _ => 0,
+            }),
+        ];
+        let mut layers = given.clone();
+        separate(&mut layers);
+        let [left, lash] = [&layers[1], &layers[2]];
+        assert_eq!(left.place, [45.0, 49.0, 20.0, 1.0]);
+        assert_eq!([lash.image[(3, 20)][3], lash.image[(14, 30)][3]], [90, 0]);
+        let (before, after) = (composite(&given), composite(&layers));
+        for (a, b) in before.data().iter().zip(after.data()) {
+            assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 1), "{a:?} {b:?}");
         }
     }
 
