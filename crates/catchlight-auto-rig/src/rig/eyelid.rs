@@ -36,15 +36,27 @@ pub struct Slit {
     top: Vec<f64>,
     bottom: Vec<f64>,
     lap: Vec<f64>,
+    ink: Vec<f64>,
 }
 
 impl Slit {
-    /// Between the `lashes` over an `opening`.
+    /// Between the `lashes` over an `opening`, the upper one first.
     pub fn of(opening: &Layer, lashes: &[&Layer], roll: &Roll) -> Option<Self> {
         let bounds = roll.box_to_aligned(&opening.bbox(0.5)?);
         let step = bounds.w() / 256.0;
         let open = |layer| expr::grid(layer, roll, &bounds, step);
         let (xs, ys, whole) = open(opening);
+        let stroke = lashes.first().and_then(|lash| {
+            let y0 = roll.box_to_aligned(&lash.bbox(0.5)?).y0.min(bounds.y0);
+            Some(expr::grid(lash, roll, &Rect { y0, ..bounds }, step))
+        });
+        // How far the solid ink of the lash goes up from `top`.
+        let ink = |column, top: f64| {
+            let (_, ys, ink) = stroke.as_ref()?;
+            let above = ys.iter().take_while(|y| **y < top).enumerate();
+            let rows: Vec<bool> = above.map(|(row, _)| ink[(row, column)] >= 0.5).collect();
+            Some(top + 0.5 * step - ys[longest(&rows)?.start])
+        };
         let mut shows = whole.clone();
         for lash in lashes {
             shows.zip_apply(&open(lash).2, |open, ink| *open = open.min(1.0 - ink));
@@ -64,14 +76,15 @@ impl Slit {
                 let [top, bottom] =
                     [shows.start, shows.end].map(|row| ys[0] + step * (row as f64 - 0.5));
                 let lap = step * shows.start.saturating_sub(whole.start) as f64;
-                found.push((x, [top, bottom, lap]));
+                let ink = ink(column, top).unwrap_or(0.0);
+                found.push((x, [top, bottom, lap, ink]));
             }
         }
         if found.is_empty() {
             return None;
         }
         // The round corners of the white must not bend the lash.
-        let [top, bottom, lap] = [0, 1, 2].map(|edge| {
+        let [top, bottom, lap, ink] = [0, 1, 2, 3].map(|edge| {
             let (at, drawn): (Vec<_>, Vec<_>) = found.iter().map(|(x, y)| (*x, y[edge])).unzip();
             let filled: Vec<f64> = xs.iter().map(|&x| interp(x, &at, &drawn)).collect();
             gaussian_1d(&filled, 8.0, Edge::Nearest)
@@ -81,14 +94,15 @@ impl Slit {
             top,
             bottom,
             lap,
+            ink,
         })
     }
 
-    /// Where it begins and ends at `x`, and how far the eye goes on under the
-    /// upper lash. Past a corner it is as there.
+    /// Where it begins and ends at `x`, how far the eye goes on under the upper
+    /// lash, and how thick that lash is there. Past a corner it is as there.
     #[must_use]
-    pub fn at(&self, x: f64) -> [f64; 3] {
-        [&self.top, &self.bottom, &self.lap].map(|edge| interp(x, &self.xs, edge))
+    pub fn at(&self, x: f64) -> [f64; 4] {
+        [&self.top, &self.bottom, &self.lap, &self.ink].map(|edge| interp(x, &self.xs, edge))
     }
 }
 
@@ -206,7 +220,7 @@ mod tests {
             pivot: glam::DVec2::ZERO,
         };
         let slit = Slit::of(&opening, &[&upper, &lower], &roll).unwrap();
-        for (found, drawn) in slit.at(120.0).into_iter().zip([106.0, 118.0, 6.0]) {
+        for (found, drawn) in slit.at(120.0).into_iter().zip([106.0, 118.0, 6.0, 10.0]) {
             assert!((found - drawn).abs() < 0.3, "{found} for {drawn}");
         }
         assert_eq!(slit.at(90.0), slit.at(100.0));

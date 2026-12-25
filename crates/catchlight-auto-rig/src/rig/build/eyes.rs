@@ -124,14 +124,15 @@ impl<'a> Lids<'a> {
     }
 
     fn handoff(&self, lash: bool, closed: bool) -> Fade<'a> {
-        // A little overlap keeps the ink solid as the stroke narrows. The
-        // crease can change later, once there is room above the open lash.
-        if lash {
-            let axis = self.axis(&[0.0, 0.045, 0.09, 0.14, LASH_HANDOFF, 1.0]);
-            Fade::new(axis, move |v| {
-                let distance = if closed { LASH_HANDOFF - v[0] } else { v[0] };
-                smoothstep(distance / 0.14)
-            })
+        // The open lash stays solid over the eye until that is all but shut
+        // and the closed one lies there. The crease can change earlier, while
+        // there is still room above the open lash.
+        if lash && closed {
+            let axis = self.axis(&[0.0, 0.1, 0.13, 0.16, LASH_HANDOFF, 1.0]);
+            Fade::new(axis, |v| smoothstep((LASH_HANDOFF - v[0]) / 0.09))
+        } else if lash {
+            let axis = self.axis(&[0.0, 0.02, 0.04, 0.06, 1.0]);
+            Fade::new(axis, |v| smoothstep(v[0] / 0.06))
         } else {
             let axis = self.axis(&[0.0, 0.12, 0.18, 0.24, 0.32, 1.0]);
             Fade::new(axis, move |v| {
@@ -223,7 +224,7 @@ impl<'a> Lids<'a> {
         let bounds = part.bounds(&self.roll);
         let xs = linspace(bounds.x0, bounds.x1, 129);
         let rows = |x| {
-            let [top, bottom, _] = slit.at(x);
+            let [top, bottom, ..] = slit.at(x);
             let (above, below) = (top - 2.0 * core, bottom + 2.0 * core);
             [bounds.y0, above, top, bottom, below, bounds.y1].map(|y| y.clamp(bounds.y0, bounds.y1))
         };
@@ -240,11 +241,8 @@ impl<'a> Lids<'a> {
         let closure = self.closure.clone();
         let axis = self.axis(&[0.0, 0.05, 0.1, 0.2, 0.35, 1.0]);
         self.squinted(aligned(self.roll, axis, move |p, v| {
-            let [top, bottom, lap] = slit.at(p.x);
+            let [top, bottom, lap, ink] = slit.at(p.x);
             let line = |y: f64| y * v[0] + closure.y(p.x) * (1.0 - v[0]);
-            // It stays as far over the eye as it is drawn.
-            let lap = lap.min(0.5 * core) * (1.0 - v[0]);
-            let [upper, lower] = [(line(top) + lap).min(line(bottom)), line(bottom)];
             let inside = ((p.y - top) / (bottom - top).max(1e-6)).clamp(0.0, 1.0);
             let open = smoothstep(v[0] / 0.35);
             // What stands far off folds away as the eye shuts, and so does what
@@ -255,7 +253,16 @@ impl<'a> Lids<'a> {
                 near + (by.max(0.0) - near) * v[0].max(0.2)
             };
             let covers = core * above * (1.0 - open);
-            let y = upper + (lower - upper) * inside + covers;
+            // It stays as far over the eye as it is drawn, and its upper edge
+            // stays above that of the eye.
+            let over = lap.min(0.5 * core) * (1.0 - v[0]);
+            let most = (above * ink.min(2.0 * core) - lap * v[0]).max(0.0);
+            let upper = (line(top) + over).min(line(bottom)) + covers;
+            let upper = upper.min(line(top) + most);
+            // The lower half stays on the edge of the eye until the lids meet.
+            let apart = smoothstep((line(bottom) + covers - upper) / (2.0 * covers).max(1e-6));
+            let lower = line(bottom) + covers * (1.0 - apart);
+            let y = upper + (lower - upper) * inside;
             dvec2(p.x, y - above * off(top - p.y) + below * off(p.y - bottom))
         }))
     }
@@ -682,7 +689,7 @@ mod tests {
         let [lash, white] = ["eyelash", "eyewhite"].map(|kind| lids.get(kind).unwrap());
         let slit = Slit::of(white, &[lash], &lids.roll).unwrap();
         let x = eye.opening.cx();
-        let ([top, bottom, _], core) = (slit.at(x), 1.5);
+        let ([top, bottom, ..], core) = (slit.at(x), 1.5);
         let close = lids.lash(Arc::new(slit), core, 0.88);
         let ys = [top - 9.0 * core, top - core, top, bottom, bottom + core];
         let points = ys.map(|y| dvec2(x, y));
@@ -699,6 +706,8 @@ mod tests {
         near(half[4] - half[3], core);
         near(half[2] - half[1], core);
         assert!((0.0..=0.25 * core).contains(&(half[2] - f64::midpoint(top, closure.y(x)))));
+        let nearly = closed(0.2);
+        near(nearly[3], bottom.mul_add(0.2, 0.8 * closure.y(x)));
         let shut = closed(0.0);
         near(shut[2], shut[3]);
         near(shut[2] - shut[1], 0.88 * core);
@@ -875,7 +884,7 @@ mod tests {
                     puppet.tick(&model, 0.0);
                     let old = opacity(&puppet, "eyelash-r");
                     let new = opacity(&puppet, "eyelash-closed-r");
-                    assert!(old + new >= 0.99 && old.min(new) < 0.8);
+                    assert!(old.max(new) > 0.999, "{open}: {old} {new}");
                 }
                 assert_eq!(opacity(&puppet, "eyelash-closed-r"), 0.0);
             }
