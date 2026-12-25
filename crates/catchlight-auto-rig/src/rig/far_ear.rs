@@ -8,10 +8,10 @@ use super::frame::{Anchors, aligned_box};
 use super::layers::{Layer, Rect, SOLID, Stack, premultiplied};
 use super::skull::Skull;
 use super::skull::twin::{Set, Twin};
-use crate::grid::{Gray, Grid, Mask, Rgba8};
-use crate::ops::filter::{grey_closing, maximum};
+use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8};
+use crate::ops::filter::{Edge, gaussian, gaussian_1d, grey_closing, maximum};
 use crate::ops::label::{claim, label};
-use crate::ops::math::{argmax, median_rgb, smoothstep, smoothstep_f32};
+use crate::ops::math::{arange, argmax, interp, median_rgb, smoothstep, smoothstep_f32};
 use crate::ops::{cv, morph, par, sample};
 
 /// How far a head is turned at least for an ear to hide, in degrees.
@@ -27,10 +27,16 @@ const SHADED: f32 = 1.35;
 /// How far under what hides it the drawn part of an ear is good, in face
 /// widths.
 const SLACK: f64 = 0.04;
+/// The farthest the two outlines of it lie apart, and how deep the rim of the
+/// drawn one is, in face widths.
+const OFF: f64 = 0.08;
+const SOFT: f64 = 0.01;
+/// The most it differs from the drawing where that shows it, in levels.
+const ALIKE: f32 = 50.0;
 
 /// Paints it into `stack` if there is one, beneath what hides it, so that the
 /// drawing stays as it is.
-pub fn paint(stack: &mut Stack, a: &mut Anchors) {
+pub fn paint(stack: &mut Stack, a: &mut Anchors, picture: &Rgb8) {
     if a.facing.to_degrees().abs() < TURNED {
         return;
     }
@@ -39,7 +45,7 @@ pub fn paint(stack: &mut Stack, a: &mut Anchors) {
     } else {
         ["l", "r"]
     };
-    let Some((at, layer, hidden)) = made(stack, a, sides) else {
+    let Some((at, layer, hidden)) = made(stack, a, sides, picture) else {
         return;
     };
     let tag = layer.tag.clone();
@@ -56,7 +62,12 @@ pub fn paint(stack: &mut Stack, a: &mut Anchors) {
 
 /// The hidden ear, the index it goes to and how the drawing shows it, unless
 /// the parts have it. The `sides` are those of the other ear and of this one.
-fn made(stack: &Stack, a: &Anchors, sides: [&str; 2]) -> Option<(usize, Layer, Set)> {
+fn made(
+    stack: &Stack,
+    a: &Anchors,
+    sides: [&str; 2],
+    picture: &Rgb8,
+) -> Option<(usize, Layer, Set)> {
     let [near_tag, far_tag] = sides.map(|side| format!("ears-{side}"));
     let near_at = stack.position(&near_tag)?;
     let face_at = stack.position("face")?;
@@ -80,6 +91,7 @@ fn made(stack: &Stack, a: &Anchors, sides: [&str; 2]) -> Option<(usize, Layer, S
     let above = stack.layers[at..].iter();
     let far = FarEar {
         a,
+        picture,
         twin,
         own,
         bounds,
@@ -93,6 +105,7 @@ fn made(stack: &Stack, a: &Anchors, sides: [&str; 2]) -> Option<(usize, Layer, S
 
 struct FarEar<'a> {
     a: &'a Anchors,
+    picture: &'a Rgb8,
     twin: Twin<'a>,
     /// The other ear, and the box it fills in the aligned frame.
     own: Layer,
@@ -177,15 +190,57 @@ impl FarEar<'_> {
         )
     }
 
+    /// How far out the drawn outline of this ear lies from that of the mirrored
+    /// one, by the rows of the aligned frame.
+    fn beside(&self, set: Set) -> (Vec<f64>, Vec<f64>) {
+        let roll = self.a.roll;
+        let Some(given) = self.given else {
+            return (vec![0.0], vec![0.0]);
+        };
+        let Some(bounds) = aligned_box(Some(given), &roll) else {
+            return (vec![0.0], vec![0.0]);
+        };
+        let side = self.a.facing.signum();
+        let reach = OFF * 2.0 * self.a.unit;
+        let from = if side > 0.0 { bounds.x1 } else { bounds.x0 };
+        let steps = arange(-reach, bounds.w() + reach, 0.1);
+        let edge = |y: f64, on: &dyn Fn(DVec2) -> f64| {
+            let across = steps.iter().map(|&step| dvec2(from - side * step, y));
+            across.into_iter().find(|&p| on(p) > 0.5)
+        };
+        let off = |y: f64| {
+            let drawn = edge(y, &|p| given.sample(roll.to_canvas(p)))?;
+            // Its ends are soft where something covers the rest.
+            let deep = roll.to_canvas(drawn - dvec2(side * SOFT * 2.0 * self.a.unit, 0.0));
+            let shown = given.sample(deep) > 0.95 && self.cover(roll.to_canvas(drawn)) < 0.1;
+            let mirrored = edge(y, &|p| {
+                self.own.sample(roll.to_canvas(self.twin.mirrors(p, set)))
+            })?;
+            (shown && (drawn.x - mirrored.x).abs() < reach).then_some((y, drawn.x - mirrored.x))
+        };
+        let rows = arange(bounds.y0, bounds.y1, 0.5);
+        let (rows, off): (Vec<_>, Vec<_>) = rows.into_iter().filter_map(off).unzip();
+        if rows.is_empty() {
+            return (vec![0.0], vec![0.0]);
+        }
+        (rows, gaussian_1d(&off, 3.0, Edge::Nearest))
+    }
+
     fn painted(&self, tag: &str, set: Set) -> Layer {
         let mut layer = self.sheet(tag, set);
         let (h, w) = layer.image.shape();
         let place = |y: usize, x: usize| layer.to_canvas(dvec2(x as f64, y as f64) + 0.5);
         let hides = Gray::par_from_fn(h, w, |y, x| self.cover(place(y, x)) as f32);
         let paint = premultiplied(&self.own.image);
+        let (rows, beside) = self.beside(set);
         let made = Grid::par_from_fn(h, w, |y, x| {
-            let mirrors = self.twin.mirrors(self.a.roll.to_aligned(place(y, x)), set);
-            read(&self.own, &paint, self.a.roll.to_canvas(mirrors))
+            let p = self.a.roll.to_aligned(place(y, x));
+            let p = p - dvec2(interp(p.y, &rows, &beside), 0.0);
+            read(
+                &self.own,
+                &paint,
+                self.a.roll.to_canvas(self.twin.mirrors(p, set)),
+            )
         });
         // What was drawn stays, and fades beneath what hides the rest.
         let within = sample::distance(&hides.map(|&hides| hides > 0.98));
@@ -201,17 +256,38 @@ impl FarEar<'_> {
             },
         );
         let tone = tone(&drawn, &made, &hides).unwrap_or_else(|| self.tone());
+        let ends = sample::distance(&drawn.map(|pixel| pixel[3] <= 0.5));
+        let made = made.map(|&[r, g, b, alpha]| {
+            let [r, g, b] = [r * tone[0], g * tone[1], b * tone[2]];
+            [r.min(alpha), g.min(alpha), b.min(alpha), alpha]
+        });
+        // It may go on in view from what the parts have, where the drawing does.
+        let goes_on = drawn.like(|at| {
+            let near = self.given.is_some() && ends[at] < slack;
+            f32::from(u8::from(near && self.shows(place(at.0, at.1), made[at])))
+        });
+        let goes_on = gaussian(&goes_on, 1.5);
         let paint = drawn.like(|at| {
             // The rest must not show in the drawing.
             let hidden = smoothstep_f32((hides[at] - 0.9) / 0.08);
-            let [r, g, b, alpha] = made[at];
-            let [r, g, b] = [r * tone[0], g * tone[1], b * tone[2]];
-            let made = [r.min(alpha), g.min(alpha), b.min(alpha), alpha];
-            over(drawn[at], made.map(|v| v * hidden))
+            let shown = smoothstep_f32((goes_on[at] - 0.3) / 0.3);
+            over(drawn[at], made[at].map(|v| v * hidden.max(shown)))
         });
         let paint = closed(&paint, &hides, (0.2 * slack) as usize);
         layer.repaint(paint.map(|&pixel| bytes(pixel)));
         layer
+    }
+
+    /// Whether the drawing shows what was `made` at `p`.
+    fn shows(&self, p: DVec2, made: [f32; 4]) -> bool {
+        let [y, x] = [p.y, p.x].map(|v| v.max(0.0) as usize);
+        let (h, w) = self.picture.shape();
+        if made[3] < 0.5 || y >= h || x >= w {
+            return false;
+        }
+        let seen = self.picture[(y, x)].map(f32::from);
+        let off = |c: usize| (255.0 * made[c] / made[3] - seen[c]).abs();
+        (0..3).all(|c| off(c) < ALIKE)
     }
 
     /// How much lighter this side of the face is than the other.
@@ -413,9 +489,51 @@ mod tests {
         (stack, anchors)
     }
 
+    /// What shows of the ear that a head drawn turned by 25 degrees hides.
+    fn half_hidden(stack: &Stack, a: &Anchors, set: Set) -> Layer {
+        let skull = Skull::of(stack, a);
+        let near = stack.get("ears-r").unwrap();
+        let bounds = a.ears["r"];
+        let twin = Twin::of(&skull, &bounds, &bounds);
+        let paint_of = premultiplied(&near.image);
+        let face = stack.get("face").unwrap();
+        let place = [180.0, 76.0, 32.0, 40.0];
+        let sheet = Layer::new("ears-l", place, Rgba8::new(160, 128, [0; 4]));
+        let shown = Rgba8::from_fn(160, 128, |y, x| {
+            let p = sheet.to_canvas(dvec2(x as f64, y as f64) + 0.5);
+            if face.sample(p) > 0.02 {
+                [0; 4]
+            } else {
+                bytes(read(near, &paint_of, twin.mirrors(p, set)))
+            }
+        });
+        Layer::new("ears-l", place, shown)
+    }
+
+    /// `stack` with `ear` beneath its face.
+    fn with(stack: &Stack, ear: &Layer) -> Stack {
+        let mut layers = stack.layers.clone();
+        layers.insert(stack.position("face").unwrap(), ear.clone());
+        Stack::new(stack.world, layers)
+    }
+
+    /// The drawing of a stack without hair.
+    fn drawing(stack: &Stack) -> Rgb8 {
+        let (h, w) = (stack.world.y as usize, stack.world.x as usize);
+        let layers = stack.layers.iter();
+        let paint: Vec<_> = layers.map(|l| (l, premultiplied(&l.image))).collect();
+        Rgb8::from_fn(h, w, |y, x| {
+            let p = dvec2(x as f64, y as f64) + 0.5;
+            let below = |sum, (layer, paint): &(&Layer, Paint)| over(read(layer, paint, p), sum);
+            let [r, g, b, _] = paint.iter().fold([1.0; 4], below);
+            [r, g, b].map(|v| (255.0 * v + 0.5) as u8)
+        })
+    }
+
     fn painted(yaw: f64) -> (Stack, Anchors) {
         let (mut stack, mut anchors) = head(yaw);
-        paint(&mut stack, &mut anchors);
+        let picture = drawing(&stack);
+        paint(&mut stack, &mut anchors, &picture);
         (stack, anchors)
     }
 
@@ -458,34 +576,17 @@ mod tests {
 
     #[test]
     fn what_is_drawn_of_a_hidden_ear_tells_where_it_lies() {
-        let (mut stack, mut anchors) = head(25.0);
-        let skull = Skull::of(&stack, &anchors);
-        let near = stack.get("ears-r").unwrap();
-        let bounds = anchors.ears["r"];
-        let twin = Twin::of(&skull, &bounds, &bounds);
+        let (stack, mut anchors) = head(25.0);
         let set = Set {
             tuck: 0.4,
             down: 0.1,
         };
-        let paint_of = premultiplied(&near.image);
-        let face = stack.get("face").unwrap();
-        let place = [180.0, 76.0, 32.0, 40.0];
-        let sheet = Layer::new("ears-l", place, Rgba8::new(160, 128, [0; 4]));
-        let drawn = Rgba8::from_fn(160, 128, |y, x| {
-            let p = sheet.to_canvas(dvec2(x as f64, y as f64) + 0.5);
-            if face.sample(p) > 0.02 {
-                [0; 4]
-            } else {
-                bytes(read(near, &paint_of, twin.mirrors(p, set)))
-            }
-        });
-        let drawn = Layer::new("ears-l", place, drawn);
+        let drawn = half_hidden(&stack, &anchors, set);
         let shown = drawn.solid_points(0.5);
         assert!(shown.len() > 200, "{}", shown.len());
-        let at = stack.position("face").unwrap();
-        stack.layers.insert(at, drawn.clone());
-        stack = Stack::new(stack.world, stack.layers);
-        paint(&mut stack, &mut anchors);
+        let mut stack = with(&stack, &drawn);
+        let picture = drawing(&stack);
+        paint(&mut stack, &mut anchors, &picture);
         let found = anchors.hidden_ear.unwrap();
         assert!((found.tuck - set.tuck).abs() < 0.11, "{found:?}");
         assert!((found.down - set.down).abs() < 0.05, "{found:?}");
@@ -506,10 +607,38 @@ mod tests {
     }
 
     #[test]
+    fn an_ear_whose_part_ends_early_goes_on_where_the_drawing_shows_it() {
+        let (stack, anchors) = head(25.0);
+        let set = Set {
+            tuck: 0.4,
+            down: 0.1,
+        };
+        let whole = half_hidden(&stack, &anchors, set);
+        let low = whole.bbox(0.5).unwrap().y1 - 3.0;
+        let mut part = whole.clone();
+        for (y, x, pixel) in part.image.cells_mut() {
+            if whole.to_canvas(dvec2(x as f64, y as f64) + 0.5).y > low {
+                *pixel = [0; 4];
+            }
+        }
+        let gone = whole.solid_points(0.99).into_iter();
+        let gone: Vec<_> = gone.filter(|p| p.y > low + 0.5).collect();
+        for (shown, goes_on) in [(&whole, true), (&part, false)] {
+            let mut stack = with(&stack, &part);
+            let picture = drawing(&with(&head(25.0).0, shown));
+            paint(&mut stack, &mut anchors.clone(), &picture);
+            let ear = stack.get("ears-l").unwrap();
+            let there = gone.iter().filter(|&&p| ear.sample(p) > 0.5).count() as f64;
+            let share = there / gone.len() as f64;
+            assert!(if goes_on { share > 0.8 } else { share < 0.1 }, "{share}");
+        }
+    }
+
+    #[test]
     fn an_ear_that_shows_and_a_head_that_faces_the_viewer_stay_as_they_are() {
         let (stack, mut anchors) = head(3.0);
         let mut after = stack.clone();
-        paint(&mut after, &mut anchors);
+        paint(&mut after, &mut anchors, &drawing(&stack));
         assert!(after.layers == stack.layers && anchors.hidden_ear.is_none());
 
         let (stack, mut anchors) = head(25.0);
@@ -518,7 +647,7 @@ mod tests {
         let ear = Layer::new("ears-l", [190.0, 82.0, 24.0, 30.0], image);
         both.layers.insert(0, ear);
         let mut after = both.clone();
-        paint(&mut after, &mut anchors);
+        paint(&mut after, &mut anchors, &drawing(&both));
         assert!(after.layers == both.layers && anchors.hidden_ear.is_none());
     }
 

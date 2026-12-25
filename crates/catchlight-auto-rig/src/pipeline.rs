@@ -376,7 +376,7 @@ impl Character {
     pub fn rig(mut self, guides: &ExpressionGuides) -> Result<Rig> {
         let mut timing = crate::Timings::start();
         if !self.left_out.has(Step::FarEar) {
-            far_ear::paint(&mut self.stack, &mut self.anchors);
+            far_ear::paint(&mut self.stack, &mut self.anchors, &self.picture);
         }
         let given = Given {
             picture: Some(&self.picture),
