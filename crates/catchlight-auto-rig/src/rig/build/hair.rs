@@ -17,7 +17,8 @@ use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Part};
 use crate::rig::tuck::Tuck;
 use crate::rig::{fields, hair, hair_backing, hair_gloss};
 use crate::step::Step;
-use crate::tags::{HAIR_FILL, HAIR_SHADOW};
+use crate::tags::{self, HAIR_FILL, HAIR_SHADOW};
+use crate::{Result, RigError};
 
 /// The cells of a mesh over still hair, in face widths.
 const HAIR_CELL: f64 = 0.13;
@@ -61,6 +62,32 @@ impl Rig {
     fn hair(&self) -> impl Iterator<Item = &Layer> {
         let layers = self.stack.layers.iter();
         layers.filter(|layer| HairPiece::of(layer).is_some() && !self.rides(layer))
+    }
+
+    /// Refuses to hold hair that is not there.
+    pub(super) fn check_held(&self) -> Result<()> {
+        let whole = |layer: &&Layer| layer.name != HAIR_FILL && self.strand_of(layer).is_none();
+        let whole = self.hair().filter(whole).map(|layer| &*layer.name);
+        let hair: Vec<_> = self
+            .strands
+            .iter()
+            .map(Strand::source)
+            .chain(whole)
+            .collect();
+        for (name, _) in &self.hair_held {
+            if !hair.iter().any(|layer| tags::means(name, layer)) {
+                let why = format!("no hair was cut from {name:?}, so none of it can be held");
+                return Err(RigError::Rig(why));
+            }
+        }
+        Ok(())
+    }
+
+    /// How a caller holds the hair cut from `layer`.
+    fn hair_held(&self, layer: &str) -> Option<hair::Share<'static>> {
+        let mut held = self.hair_held.iter().rev();
+        let (_, held) = held.find(|(name, _)| tags::means(name, layer))?;
+        Some(Arc::clone(&held.0))
     }
 
     pub(super) fn read_tuck(&self) -> Option<Tuck> {
@@ -261,11 +288,10 @@ impl<'a> Builder<'a> {
     fn swings_of(&self, layer: &Layer, points: &[DVec2]) -> Vec<Deform<'a>> {
         let rig = self.rig;
         let sway = |layer: &str| -> Option<hair::Share<'a>> {
-            if let Some(held) = rig.hair_held.get(layer) {
-                return Some(held.0.clone());
-            }
-            let map = rig.hair_sway.get(layer)?;
-            Some(Arc::new(|p| map.share(p)))
+            rig.hair_held(layer).or_else(|| {
+                let map = rig.hair_sway.get(layer)?;
+                Some(Arc::new(|p| map.share(p)))
+            })
         };
         let strand = self.rig.strand_of(layer);
         let free = layer.name == HAIR_FILL || strand.is_some_and(|s| s.swing.is_some());

@@ -143,6 +143,11 @@ pub fn is_painted_by_rig(name: &str) -> bool {
     painted(name) || name.match_indices('-').any(|(at, _)| painted(&name[..at]))
 }
 
+/// Whether `name` means what is called `own`, also with a dash for each space.
+pub(crate) fn means(name: &str, own: &str) -> bool {
+    own == name || own.replace(' ', "-") == name
+}
+
 pub(crate) fn fold(name: &str) -> String {
     name.split(|c: char| matches!(c, '-' | '_') || c.is_whitespace())
         .filter(|word| !word.is_empty())

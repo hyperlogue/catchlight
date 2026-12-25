@@ -66,7 +66,8 @@ pub struct Rig {
     travel: Travel,
     pub(crate) hair_depth: BTreeMap<String, super::hair_depth::Guide>,
     pub(crate) hair_sway: BTreeMap<String, super::hair_sway::Map>,
-    hair_held: BTreeMap<String, Held>,
+    /// The last one for a layer counts.
+    hair_held: Vec<(String, Held)>,
     /// Colours the locks of hair that must not be cut apart.
     pub(crate) hair_strands: Option<Rgba8>,
     pub(crate) strands: Vec<Strand>,
@@ -163,9 +164,10 @@ impl Rig {
     /// well, and hair that swings beside it does not take it along. This goes
     /// before a map from
     /// [`with_hair_sway`](crate::Character::with_hair_sway).
+    /// [`motion`](Self::motion) refuses a `layer` that no hair was cut from.
     pub fn hold_hair(&mut self, layer: &str, share: impl Fn(DVec2) -> f64 + Send + Sync + 'static) {
-        let share = Held(Arc::new(share));
-        self.hair_held.insert(layer.to_owned(), share);
+        let share = Held(Arc::new(move |p| share(p).clamp(0.0, 1.0)));
+        self.hair_held.push((layer.to_owned(), share));
     }
 
     /// How the strands take each other along, as their cut found it or else by
@@ -185,6 +187,7 @@ impl Rig {
     pub fn motion(&self) -> Result<Motion<'_>> {
         let mut timing = crate::Timings::start();
         self.stack.check()?;
+        self.check_held()?;
         if self.touch.is_none() && self.known.touch.get().is_none() {
             let touch = touching(&self.strands, &self.stack, self.anchors.face.w())?;
             self.known.touch.get_or_init(|| touch);
@@ -291,7 +294,7 @@ impl Rig {
             travel,
             hair_depth: BTreeMap::new(),
             hair_sway: BTreeMap::new(),
-            hair_held: BTreeMap::new(),
+            hair_held: Vec::new(),
             hair_strands: None,
             strands: Vec::new(),
             touch: None,

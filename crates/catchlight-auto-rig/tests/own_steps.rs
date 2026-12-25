@@ -218,6 +218,22 @@ fn strands_that_a_caller_cut_swing_in_the_place_of_the_default_ones() {
 }
 
 #[test]
+fn hair_is_held_as_far_as_a_caller_says() {
+    let rig = rigged(character());
+    let held = |layer: &str, share: f64| {
+        let mut rig = rig.clone();
+        rig.hold_hair(layer, move |_| share);
+        rig.model().map(|model| model.to_clm_bytes().unwrap())
+    };
+    let [still, free] = [0.0, 1.0].map(|share| held("front hair", share).unwrap());
+    assert!(still != free);
+    assert!(still == held("front-hair", -3.0).unwrap());
+    assert!(free == held("front-hair", 2.0).unwrap());
+    let error = held("horn", 0.0).unwrap_err().to_string();
+    assert!(error.contains("horn"), "{error}");
+}
+
+#[test]
 fn a_corrected_anchor_outlasts_what_is_measured_after_it() {
     let mut character = character();
     let before = character.anchors().clone();

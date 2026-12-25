@@ -18,7 +18,7 @@ use crate::rig::neck_up::with_neck_under_face;
 use crate::rig::side_face::with_side_face;
 use crate::rig::{cloth, far_ear, hair_sway, whole_limb};
 use crate::step::{LeftOut, Step};
-use crate::{ExpressionPictures, cut, finish, images, parts};
+use crate::{ExpressionPictures, cut, finish, images, parts, tags};
 
 /// The sheets that an image model drew for the
 /// [requests](Character::request) of a character, as PNG or JPEG files.
@@ -277,11 +277,7 @@ impl Character {
         what: &str,
         fits: impl Fn(&Layer) -> bool,
     ) -> Result<(&Layer, Option<Rgba8>)> {
-        let fits = |l: &Layer| {
-            fits(l)
-                && l.tag != "hair-shadow"
-                && (l.name == name || l.name.replace(' ', "-") == name)
-        };
+        let fits = |l: &Layer| fits(l) && l.tag != "hair-shadow" && tags::means(name, &l.name);
         let (layer, map) = self.map_over(name, png, what, fits)?;
         let pixels = map.iter().flat_map(Rgba8::data);
         if pixels
