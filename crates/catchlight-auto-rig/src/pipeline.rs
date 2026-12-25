@@ -106,6 +106,9 @@ impl Character {
     /// names and tags of new layers are checked, and a limb added whole is cut
     /// at its joints, as if they came with the others. After an error the layers
     /// stay, for another edit to mend.
+    ///
+    /// A map goes by the name of its layer. Lay it after a change of that name,
+    /// and a transparent one before the layer is removed.
     pub fn edit_layers(&mut self, edit: impl FnOnce(&mut Vec<Layer>)) -> Result<()> {
         self.stack.edit(edit);
         self.take_in()?;
@@ -249,6 +252,21 @@ impl Character {
             None => self.cloth_sway.remove(&key),
         };
         Ok(self)
+    }
+
+    /// Refuses a map whose layer is gone.
+    fn check_maps(&self) -> Result<()> {
+        let depth = self.hair_depth.keys().map(|name| ("hair depth", &**name));
+        let sway = self.hair_sway.keys().map(|name| ("hair sway", &**name));
+        let cloth = self.cloth_sway.keys().map(|name| ("cloth sway", &**name));
+        let body = self.body_parts.iter().map(|_| ("body parts", "torso"));
+        for (map, name) in depth.chain(sway).chain(cloth).chain(body) {
+            if self.stack.piece(name).is_none() {
+                let why = format!("no layer named {name:?} is left for its {map} map");
+                return Err(RigError::Source(why));
+            }
+        }
+        Ok(())
     }
 
     /// The layer called `name` and its grey map.
@@ -434,6 +452,7 @@ impl Character {
     /// character.
     pub fn uncut(mut self, guides: &ExpressionGuides) -> Result<Rig> {
         let mut timing = crate::Timings::start();
+        self.check_maps()?;
         let before = self.anchors.clone();
         if !self.left_out.has(Step::FarEar) {
             far_ear::paint(&mut self.stack, &mut self.anchors, &self.picture);
@@ -849,6 +868,42 @@ mod tests {
         let before = pieces(laid(before, &cropped(&map)));
         assert!(before.iter().any(|piece| piece.name == "arm-l"));
         assert!(pieces(after) == before);
+    }
+
+    #[test]
+    fn a_map_whose_layer_is_gone_is_refused_by_name() {
+        const GREY: [u8; 4] = [90, 90, 90, 255];
+        const BLUE: [u8; 4] = [0, 0, 255, 255];
+        let stack = character();
+        let reference = expressions::tests::layers(&stack).drawing();
+        let base = Character::from_stack(stack, reference).unwrap();
+        let guides = base.guides(&ExpressionArt::default()).unwrap();
+        let [back, front, torso] = ["back hair", "front hair", "torso"];
+        let map = |name: &str, colour| {
+            let (h, w) = base.stack.piece(name).unwrap().image.shape();
+            pil::encode_png(&Rgba8::new(h, w, colour)).unwrap()
+        };
+        let base = || base.clone();
+        let depth = base().with_hair_depth(back, &map(back, GREY));
+        let sway = base().with_hair_sway(front, &map(front, GREY));
+        let cloth = base().with_cloth_sway(torso, &map(torso, GREY));
+        let body = base().with_body_parts(&map(torso, BLUE));
+        for (map, name, mapped) in [
+            ("hair depth", back, depth),
+            ("hair sway", front, sway),
+            ("cloth sway", torso, cloth),
+            ("body parts", torso, body),
+        ] {
+            let mut mapped = mapped.unwrap();
+            assert!(mapped.clone().uncut(&guides).is_ok(), "{map}");
+            let rename = |layers: &mut Vec<Layer>| {
+                let layer = layers.iter_mut().find(|layer| layer.name == name);
+                layer.unwrap().name = "another".to_owned();
+            };
+            mapped.edit_layers(rename).unwrap();
+            let error = mapped.uncut(&guides).unwrap_err().to_string();
+            assert!(error.contains(map) && error.contains(name), "{error}");
+        }
     }
 
     #[test]
