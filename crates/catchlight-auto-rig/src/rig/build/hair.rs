@@ -9,7 +9,7 @@ use glam::{DVec2, dvec2};
 use super::{BODY_ROLL, Builder, HEAD_ROLL, HEAD_YAW, ROLL_KEYS, Rig};
 use crate::ops::par;
 use crate::rig::body::{Lean, Role};
-use crate::rig::hair::{Strand, Swing};
+use crate::rig::hair::{Side, Strand, Swing};
 use crate::rig::hair_ride::{self, Ride, Slide};
 use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::painted_grid;
@@ -58,6 +58,12 @@ impl Rig {
         self.strands.iter().find(|strand| strand.name == name)
     }
 
+    /// Whether all pieces of `strand` were taken out.
+    fn is_gone(&self, strand: &Strand) -> bool {
+        let mut parts = strand.parts.iter();
+        parts.all(|part| self.stack.piece(part).is_none())
+    }
+
     /// The pieces of hair, without the sheets that go with them.
     fn hair(&self) -> impl Iterator<Item = &Layer> {
         let layers = self.stack.layers.iter();
@@ -95,7 +101,13 @@ impl Rig {
         let mut tuck = Tuck::of(&behind, &self.stack, &self.anchors)?;
         if let Some(touch) = self.touch() {
             let behind = |name: &str| self.strand(name).is_some_and(Strand::hangs_behind);
-            tuck.hold_touching(touch.seams(), behind);
+            let gone = self.strands.iter().filter(|strand| self.is_gone(strand));
+            let gone: Vec<_> = gone
+                .map(|strand| Side::Strand(strand.name.clone()))
+                .collect();
+            let seams = touch.seams().iter();
+            let seams = seams.filter(|seam| !seam.sides.iter().any(|side| gone.contains(side)));
+            tuck.hold_touching(&seams.collect::<Vec<_>>(), behind);
         }
         Some(tuck)
     }
@@ -248,15 +260,15 @@ impl<'a> Builder<'a> {
         (alike, self.hair_turn(piece, behind, depth, held))
     }
 
-    /// How a strand tilts.
-    fn tilts_of(&self, strand: &str) -> Vec<hair::Tilt<'a>> {
+    /// How a strand tilts that is still there.
+    fn tilts_of(&self, strand: &str) -> Option<Vec<hair::Tilt<'a>>> {
         let rig = self.rig;
+        let strand = rig.strand(strand).filter(|strand| !rig.is_gone(strand))?;
         let [mut tilt, lean] = rig.tilts(Role::Head);
-        let held = rig.strand(strand).and_then(|s| rig.strand_held(s));
-        if let Some(held) = held {
+        if let Some(held) = rig.strand_held(strand) {
             tilt.pose = Arc::new(move |p| rig.tilted(p, 1.0).lerp(p, held(p)));
         }
-        vec![tilt, lean]
+        Some(vec![tilt, lean])
     }
 
     /// How places on a layer of hair swing in the group of the head, and what
@@ -718,10 +730,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn what_touches_or_lies_on_held_hair_is_held_with_it() {
-        // A lock hangs down before the clothes, with no line between it and the
-        // hair that goes behind them.
+    /// A lock hangs down before the clothes, with no line between it and the
+    /// hair that goes behind them.
+    fn tucked() -> Rig {
         let lock = Rgba8::from_fn(210, 130, |y, x| match (y, x) {
             (..40, _) | (_, ..16) => [120, 80, 60, 255],
             _ => [0; 4],
@@ -732,7 +743,28 @@ mod tests {
         layers.insert(0, Layer::new("back hair", [85.0, 20.0, 130.0, 210.0], hair));
         layers.insert(1, solid("back-hair-gloss", [180.0, 160.0, 30.0, 12.0]));
         layers.push(Layer::new("front hair", [85.0, 20.0, 130.0, 210.0], lock));
-        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        Rig::new(&Stack::new(character().world, layers), None).unwrap()
+    }
+
+    #[test]
+    fn hair_that_is_gone_holds_no_other_hair() {
+        let rig = tucked();
+        let lock_without = |gone: fn(&Layer) -> bool| {
+            let mut rig = rig.clone();
+            rig.edit_pieces(|pieces| pieces.retain(|piece| !gone(piece)));
+            let at = dvec2(100.0, 170.0);
+            Posed::of(&rig).place(&[("head_roll", 30.0)], "front hair strand 1", at)
+        };
+        let held = lock_without(|_| false);
+        let alone = lock_without(|piece| piece.tag == "back hair");
+        let parted = lock_without(|piece| piece.name == "back hair strand 1");
+        let far = [held, parted].map(|at| at.distance(alone));
+        assert!(far[0] > 5.0 && far[1] < 0.5, "{far:?}");
+    }
+
+    #[test]
+    fn what_touches_or_lies_on_held_hair_is_held_with_it() {
+        let rig = tucked();
         let posed = Posed::of(&rig);
         let piece = |tag: &str, at| {
             let shows = |piece: &&Layer| piece.tag == tag && piece.sample(at) > 0.5;

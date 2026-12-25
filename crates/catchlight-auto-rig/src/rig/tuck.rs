@@ -72,7 +72,7 @@ impl Tuck {
 
     /// Holds strands in front where they touch hair that is held, and those that
     /// touch these. `behind` tells which strands hang behind.
-    pub fn hold_touching(&mut self, seams: &[Seam], behind: impl Fn(&str) -> bool) {
+    pub fn hold_touching(&mut self, seams: &[&Seam], behind: impl Fn(&str) -> bool) {
         let mut more = true;
         while std::mem::take(&mut more) {
             for Seam { at, sides, parted } in seams {
@@ -173,7 +173,7 @@ mod tests {
                 0.0,
             ),
         ];
-        tuck.hold_touching(&seams, |_| false);
+        tuck.hold_touching(&seams.each_ref(), |_| false);
         assert!(tuck.held(Some("lined")).is_none());
         assert!(tuck.held(Some("free")).is_none());
         let held = |strand: Option<&str>, p| tuck.held(strand).unwrap()(p);

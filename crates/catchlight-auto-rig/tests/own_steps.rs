@@ -218,6 +218,17 @@ fn strands_that_a_caller_cut_swing_in_the_place_of_the_default_ones() {
 }
 
 #[test]
+fn a_strand_whose_pieces_are_gone_moves_nothing() {
+    let mut rig = rigged(character());
+    let gone = rig.strands()[1].clone();
+    rig.edit_pieces(|pieces| pieces.retain(|piece| !gone.parts().contains(&piece.name)));
+    let model = rig.model().unwrap();
+    let mut params = model.param_ids().iter().map(ParamId::as_str);
+    let params_of = gone.name().replace(' ', "_") + "_";
+    assert!(params.all(|param| !param.starts_with(&params_of)));
+}
+
+#[test]
 fn hair_is_held_as_far_as_a_caller_says() {
     let rig = rigged(character());
     let held = |layer: &str, share: f64| {

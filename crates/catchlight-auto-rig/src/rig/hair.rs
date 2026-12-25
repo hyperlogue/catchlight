@@ -1360,7 +1360,7 @@ mod tests {
         let strands = [strand.swinging(&a, Feel::HAIR)];
         let touch = touching(&strands, &stack, a.face.w()).unwrap().unwrap();
         let name = Some(strands[0].name());
-        let bends = touch.deforms(name, |_| Vec::new(), |_| None, &[guide[1]]);
+        let bends = touch.deforms(name, |_| Some(Vec::new()), |_| None, &[guide[1]]);
         assert!(bends.len() >= 3);
     }
 

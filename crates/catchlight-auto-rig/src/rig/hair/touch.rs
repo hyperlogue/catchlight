@@ -194,8 +194,9 @@ impl Touch {
     }
 
     /// How much of the motion of each strand `p` has that lies on the strand
-    /// `on`, or on the sheet behind them all.
-    fn shares(&self, on: Option<usize>, p: DVec2) -> Vec<f64> {
+    /// `on`, or on the sheet behind them all. A strand keeps what those that are
+    /// `gone` would take from it.
+    fn shares(&self, on: Option<usize>, gone: &[usize], p: DVec2) -> Vec<f64> {
         let Some(on) = on else {
             return self
                 .strands
@@ -221,26 +222,33 @@ impl Touch {
             }
             left -= drag * (held - self.share(own, q)).max(0.0);
         }
-        shares[on] = left;
+        let gone: f64 = gone.iter().map(|&i| shares[i]).sum();
+        shares[on] = left + gone;
         shares
     }
 
     /// What moves `points` of the strand called `name` with it and with those
     /// around it, or those of the sheet behind them all. `tilts` tells how a
-    /// strand tilts, and `sway` how far each place of a layer swings.
+    /// strand tilts that is still there, and `sway` how far each place of a
+    /// layer swings.
     pub fn deforms<'a>(
         self: &Arc<Self>,
         name: Option<&str>,
-        tilts: impl Fn(&str) -> Vec<Tilt<'a>>,
+        tilts: impl Fn(&str) -> Option<Vec<Tilt<'a>>>,
         sway: impl Fn(&str) -> Option<Share<'a>>,
         points: &[DVec2],
     ) -> Vec<Deform<'a>> {
         let on = name.and_then(|name| self.named(name));
+        let tilts = self.strands.iter().map(|near| tilts(&near.name));
+        let tilts: Vec<_> = tilts.collect();
+        let gone = (0..tilts.len()).filter(|&i| tilts[i].is_none());
+        let gone: Arc<[usize]> = gone.collect();
         let key = |p: DVec2| p.to_array().map(f64::to_bits);
-        let shares = points.iter().map(|&p| (key(p), self.shares(on, p)));
+        let shares = points.iter().map(|&p| (key(p), self.shares(on, &gone, p)));
         let shares: Arc<HashMap<_, _>> = Arc::new(shares.collect());
         let mut found = BTreeMap::<String, Vec<Deform<'a>>>::new();
-        for (i, near) in self.strands.iter().enumerate() {
+        for (i, (near, tilts)) in self.strands.iter().zip(tilts).enumerate() {
+            let Some(tilts) = tilts else { continue };
             let own = on == Some(i);
             if !own && shares.values().all(|shares| shares[i] < SHARE) {
                 continue;
@@ -248,12 +256,13 @@ impl Touch {
             // Hair that is held is not taken along either.
             let held = on.map_or(near, |on| &self.strands[on]);
             let (touch, shares, sway) = (Arc::clone(self), Arc::clone(&shares), sway(&held.layer));
+            let gone = Arc::clone(&gone);
             let share: Share<'a> = Arc::new(move |p| {
                 let known = shares.get(&key(p)).map(|shares| shares[i]);
-                let share = known.unwrap_or_else(|| touch.shares(on, p)[i]);
+                let share = known.unwrap_or_else(|| touch.shares(on, &gone, p)[i]);
                 share * sway.as_ref().map_or(1.0, |sway| sway(p))
             });
-            for deform in near.swing.deforms(&tilts(&near.name), Some(&share)) {
+            for deform in near.swing.deforms(&tilts, Some(&share)) {
                 let param = &deform.axes[0].param;
                 let far = [param.min, param.max].map(|end| {
                     let moved = (deform.field)(points, &[end]).into_iter().zip(points);
@@ -352,7 +361,7 @@ mod tests {
             _ => Some(0),
         });
         let taken = [40, 80, 90, 100, 110, 120, 160].map(|y| {
-            let shares = touch.shares(Some(0), dvec2(58.0, f64::from(y)));
+            let shares = touch.shares(Some(0), &[], dvec2(58.0, f64::from(y)));
             assert!((shares[0] + shares[1] - 1.0).abs() < 0.01);
             shares[1]
         });
@@ -373,7 +382,7 @@ mod tests {
         ];
         let touch = touching(&strands, |_, x| Some(usize::from(x >= 20)));
         for (own, p) in [(0, [-20.0, 100.0]), (0, [50.0, 100.0]), (1, [140.0, 100.0])] {
-            let shares = touch.shares(Some(own), p.into());
+            let shares = touch.shares(Some(own), &[], p.into());
             assert!(shares[own] > 0.3, "{p:?} {shares:?}");
         }
     }
@@ -387,7 +396,7 @@ mod tests {
                 hanging(other, roots[1], 200.0),
             ];
             let touch = touching(&strands, |_, x| Some(usize::from(x >= 60)));
-            touch.shares(Some(0), dvec2(58.0, y))[1]
+            touch.shares(Some(0), &[], dvec2(58.0, y))[1]
         };
         assert!(pull("back hair strand 2", 66.0) > 0.3);
         assert!(pull("front hair strand 1", 66.0) < 0.1);
@@ -413,7 +422,7 @@ mod tests {
                 },
                 150.0,
             );
-            let deforms = touch.deforms(Some(strand), |_| Vec::new(), sway, &[p]);
+            let deforms = touch.deforms(Some(strand), |_| Some(Vec::new()), sway, &[p]);
             let ends = deforms.iter().map(|deform| [deform.axes[0].param.max]);
             let moved = deforms
                 .iter()
@@ -428,6 +437,38 @@ mod tests {
     }
 
     #[test]
+    fn a_strand_beside_one_that_is_gone_moves_as_if_it_were_alone() {
+        let strands = [
+            hanging("hair strand 1", dvec2(50.0, 0.0), 200.0),
+            hanging("hair strand 2", dvec2(70.0, 0.0), 200.0),
+        ];
+        let touch = touching(&strands, |_, x| Some(usize::from(x >= 60)));
+        let [name, gone] = [0, 1].map(|i| &*strands[i].name);
+        let points = [dvec2(58.0, 150.0)];
+        let moved = |deforms: Vec<Deform<'_>>| {
+            let moved = deforms.iter().map(|deform| {
+                let param = &deform.axes[0].param;
+                (
+                    param.id.to_string(),
+                    (deform.field)(&points, &[param.max])[0],
+                )
+            });
+            moved.collect::<BTreeMap<_, _>>()
+        };
+        let beside = |gone: &str| {
+            let tilts = |strand: &str| (strand != gone).then(Vec::new);
+            moved(touch.deforms(Some(name), tilts, |_| None, &points))
+        };
+        let alone = moved(strands[0].swing().unwrap().deforms(&[], None));
+        assert!(beside("").len() > alone.len());
+        let beside = beside(gone);
+        assert!(beside.keys().eq(alone.keys()));
+        for (p, q) in beside.values().zip(alone.values()) {
+            assert!(p.distance(*q) < 1e-3, "{p} {q}");
+        }
+    }
+
+    #[test]
     fn a_strand_that_nothing_shows_of_still_swings() {
         let strands = [
             hanging("hair strand 1", dvec2(50.0, 0.0), 100.0),
@@ -435,7 +476,12 @@ mod tests {
         ];
         let touch = touching(&strands, |_, _| Some(1));
         let points = [dvec2(50.0, 90.0)];
-        let moved = touch.deforms(Some("hair strand 1"), |_| Vec::new(), |_| None, &points);
+        let moved = touch.deforms(
+            Some("hair strand 1"),
+            |_| Some(Vec::new()),
+            |_| None,
+            &points,
+        );
         assert!(moved.len() >= 3);
     }
 }
