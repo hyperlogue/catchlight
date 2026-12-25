@@ -388,10 +388,11 @@ impl<'a> Neck<'a> {
         let (h, w) = light.shape();
         let (pad_x, pad_y) = self.pad;
         let depth = inset(&self.interior);
+        let own = self.interior.and_not(&cast.drawn_on(light, pad_x));
         Grid::from_fn(sheet.0, sheet.1, |row, column| {
             let y = row as f64 - pad_y as f64;
             let on_neck = row.checked_sub(pad_y).zip(column.checked_sub(pad_x));
-            let on_neck = on_neck.filter(|&(y, x)| y < h && x < w && self.interior[(y, x)]);
+            let on_neck = on_neck.filter(|&(y, x)| y < h && x < w && own[(y, x)]);
             let light = on_neck.map_or_else(
                 || cast.at(y, column),
                 |(y, x)| {

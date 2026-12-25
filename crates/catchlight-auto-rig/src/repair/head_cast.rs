@@ -3,6 +3,7 @@ use glam::{DMat3, DVec3};
 use crate::grid::{Grid, Mask};
 use crate::ops::filter::{Edge, gaussian_1d, median_1d};
 use crate::ops::math::{interp, median, range, smoothstep};
+use crate::ops::morph::{dilate, square};
 
 /// Steps of the tone profile from the jaw to the shadow's edge, and the depth
 /// in those steps where its light has fully returned.
@@ -228,10 +229,22 @@ impl HeadCast {
         std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
     }
 
+    /// The ink and the cloth in `light` that lie apart from the jaw, with their
+    /// soft rims. They were drawn on the neck, whose columns start at `left`.
+    pub(super) fn drawn_on(&self, light: &Grid<Light>, left: usize) -> Mask {
+        let excess = light.like(|(y, x)| mean(light[(y, x)]) / mean(self.at(y as f64, left + x)));
+        let marks = excess.like(|(y, x)| {
+            let depth = y as f64 - self.jaw[left + x];
+            depth > 0.4 * self.reach[left + x] && excess[(y, x)] < 0.45
+        });
+        let marks = dilate(&marks, &square(3), 2);
+        marks.zip(&excess, |&mark, &excess| mark && excess < 1.0)
+    }
+
     /// Shares the drawn light between the head's shadow and the neck. The
-    /// artist's own edge and the ink of the jaw stay with the shadow. A mark
-    /// that carries on below the edge, such as a tendon, and all paint further
-    /// down stay on the neck.
+    /// artist's own edge and ink stay with the shadow. A mark that carries on
+    /// below the edge, such as a tendon, and all paint further down stay on
+    /// the neck.
     pub(super) fn own(
         &self,
         drawn: Light,
@@ -248,15 +261,13 @@ impl HeadCast {
         let inside = 1.0 - smoothstep((depth - reach - slack) / slack);
         let excess = mean(drawn) / mean(cast).max(1e-6);
         let share = if excess < 1.0 {
-            // Ink close under the jaw is its own outline. What is as dark farther
-            // down was drawn on the neck.
+            // Ink close under the jaw is its own outline.
             let ink = 1.0 - smoothstep((excess - 0.35) / 0.25);
             let near = 1.0 - smoothstep((depth / reach - 0.6) / 0.3);
-            let apart = smoothstep((depth / reach - 0.3) / 0.2);
             let shows = smoothstep((mean(cast) - 0.1) / 0.15)
                 * smoothstep(depth / slack)
                 * (1.0 - ink * near);
-            inside * (1.0 - self.marked[x] * shows) * (1.0 - ink * apart) * feather
+            inside * (1.0 - self.marked[x] * shows) * feather
         } else {
             feather
         };
