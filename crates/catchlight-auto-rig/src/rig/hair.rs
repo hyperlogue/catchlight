@@ -963,6 +963,20 @@ mod tests {
             ..Layer::new("face-line-l", line.place, line.image)
         };
         stack.layers.insert(at + 1, line);
+        // The skin shows through a speck between two locks as well.
+        let speck = dvec2(197.5, 76.0);
+        let hair = stack.position("front hair").unwrap();
+        let at = stack.layers[hair].to_texel(speck);
+        let image = stack.layers[hair].image.like(|(y, x)| {
+            let off = dvec2(x as f64 + 0.5, y as f64 + 0.5) - at;
+            let shown = stack.layers[hair].image[(y, x)];
+            if off.abs().max_element() < 1.1 {
+                [0; 4]
+            } else {
+                shown
+            }
+        });
+        stack.layers[hair].repaint(image);
         let cutting = cutting(Stack::new(stack.world, stack.layers), None);
         let skin = [230, 190, 170];
         for name in ["face", "face-line-l"] {
@@ -973,6 +987,7 @@ mod tests {
                 [r, g, b]
             };
             assert!((0..3).all(|i| colour(196.5, 78.5)[i] < HAIR[i]), "{name}");
+            assert_eq!(colour(speck.x, speck.y), skin);
             // The lock slides over the skin between that and the cheek.
             assert_eq!([colour(191.0, 78.5), colour(183.0, 98.5)], [skin; 2]);
         }

@@ -239,6 +239,8 @@ impl<'a> Painter<'a> {
         let ears = stack.layers.iter().filter(|l| l.tag.starts_with("ears"));
         let ears = super::sheet::opacity(ears, draft.origin, draft.step, (h, w));
         let skull = super::sheet::opacity(heads(stack), draft.origin, draft.step, (h, w));
+        let face = stack.get("face");
+        let face = super::sheet::opacity(face, draft.origin, draft.step, (h, w));
         let mut on = Mask::new(h, w, false);
         let mut above = Mask::new(h, w, false);
         for side in [-1.0, 1.0] {
@@ -260,7 +262,8 @@ impl<'a> Painter<'a> {
                 let hair = draft.locks[at] != 0 && draft.level[at] == TOP && draft.alpha[at] > 0.97;
                 let near = p.y < top + 0.10 && p.y > top - 0.90;
                 let near = near && p.x * side > (inner - 0.20).max(TEMPLE);
-                *on |= near && (hair || ear[at] > 0.97);
+                // An ear hides what lies behind it, and not the face.
+                *on |= near && (hair || ear[at] > 0.97 && face[at] < 0.02);
             }
         }
         // None of it may come out on a bare cheek as the hair turns away. On a
@@ -268,6 +271,10 @@ impl<'a> Painter<'a> {
         // head turns the other way, it fades toward the cheek like a shadow.
         let cheek = draft.skin.zip(&ears, |&skin, &ear| skin > 0.5 && ear < 0.5);
         let bare = cheek.zip(&draft.drawn, |&cheek, &hair| cheek && hair < 0.5);
+        // A speck that shows between two locks is no cheek. It stays, with hair
+        // right up to it.
+        let speck = (0.01 * draft.face) as usize;
+        let bare = opened(&bare, speck);
         let (bare, beyond) = par::join(|| far_from(&bare), || far_from(&cheek.map(|on| !on)));
         let slip = SLIP * draft.face;
         let shade = Grid::par_from_fn(h, w, |y, x| {
@@ -282,9 +289,12 @@ impl<'a> Painter<'a> {
             smoothstep((bare - from) / (to - from).max(1e-6))
         });
         let on = on.and_not(&shade.map(|&shade| shade <= 0.0));
-        let on = opened(&on, (0.01 * draft.face) as usize);
+        let on = opened(&on, speck);
         let window = around(&on, 0.05 * draft.face + 3.0)?;
         let on = on.crop(window);
+        let whole = morph::close(&on, &morph::ellipse(4 * speck + 1), 1);
+        let specks = morph::dilate(&whole.and_not(&on), &morph::square(3), 1);
+        let deep = sample::inset(&whole);
         let (locks, drawn) = (draft.locks.crop(window), draft.drawn.crop(window));
         let line = draft.line.crop(window);
         let plain = on.like(|at| locks[at] != 0 && drawn[at] > 0.9 && line[at] < 0.16);
@@ -295,8 +305,12 @@ impl<'a> Painter<'a> {
         self.render(&Paint {
             window,
             keep: Gray::new(on.h(), on.w(), 0.0),
-            add: sample::inset(&on).zip(&shade, |&deep, &shade| {
-                (smoothstep(deep / soft) * shade) as f32
+            add: specks.like(|at| {
+                if specks[at] {
+                    0.0
+                } else {
+                    (smoothstep(deep[at] / soft) * shade[at]) as f32
+                }
             }),
             fill: tone.map(|rgb| rgb.map(|v| 0.86 * v)),
             mix: Gray::new(on.h(), on.w(), 1.0),
