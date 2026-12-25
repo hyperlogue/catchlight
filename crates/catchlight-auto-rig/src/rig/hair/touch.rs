@@ -28,7 +28,7 @@ const BESIDE: f64 = 0.03;
 /// How far from its root on hair of another layer fully takes a strand along.
 const ROOT: f64 = 0.3;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Near {
     name: String,
     /// The layer it was cut from.
@@ -42,7 +42,7 @@ struct Near {
 }
 
 /// The strands that swing, and where each of them is.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Touch {
     origin: DVec2,
     step: f64,
@@ -107,6 +107,23 @@ impl Touch {
             fore,
             seams: view.seams.clone(),
         }
+    }
+
+    /// The same with the swings of `now`, unless more than these sets them apart
+    /// from `of`, the strands that it was made of.
+    pub fn with_swings(mut self: Arc<Self>, of: &[Strand], now: &[Strand]) -> Option<Arc<Self>> {
+        let alike = |(a, b): (&Strand, &Strand)| {
+            a.name == b.name && a.parts == b.parts && a.ends == b.ends && a.swings() == b.swings()
+        };
+        if of.len() != now.len() || !of.iter().zip(now).all(alike) {
+            return None;
+        }
+        let swings = now.iter().filter_map(|strand| strand.swing.as_ref());
+        let strands = &mut Arc::make_mut(&mut self).strands;
+        for (near, swing) in strands.iter_mut().zip(swings) {
+            near.swing = Arc::clone(swing);
+        }
+        Some(self)
     }
 
     /// Where the hair meets in view.

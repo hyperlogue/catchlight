@@ -218,6 +218,28 @@ fn strands_that_a_caller_cut_swing_in_the_place_of_the_default_ones() {
 }
 
 #[test]
+fn strands_that_only_swing_in_another_way_keep_what_the_cut_found() {
+    let rig = rigged(character());
+    let given = |change: fn(&mut Swing)| {
+        let mut strands = rig.strands().to_vec();
+        let swings = strands.iter_mut().filter_map(Strand::swing_mut);
+        swings.for_each(change);
+        let mut rig = rig.clone();
+        rig.set_strands(strands);
+        rig.model().unwrap()
+    };
+    let own = rig.model().unwrap();
+    let same = given(|_| ());
+    assert_eq!(same.to_clm_bytes().unwrap(), own.to_clm_bytes().unwrap());
+
+    let slow = given(|swing| swing.feel.period *= 2.0);
+    let (part, bend) = ("front hair strand 1", "front_hair_strand_1_bend_1");
+    let [before, after] = [&own, &slow].map(|model| moved(model, part, bend, 0.1));
+    assert_eq!(before, after);
+    assert_ne!(swung(&slow, bend), swung(&own, bend));
+}
+
+#[test]
 fn a_strand_whose_pieces_are_gone_moves_nothing() {
     let mut rig = rigged(character());
     let gone = rig.strands()[1].clone();

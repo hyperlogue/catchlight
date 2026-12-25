@@ -152,9 +152,12 @@ impl Rig {
     /// [`cut::hair`](crate::cut::hair) finds. What holds a strand comes before
     /// it. Its pieces go in with [`edit_pieces`](Self::edit_pieces), before
     /// this or after it. [`motion`](Self::motion) refuses a strand without them.
+    /// To change how the strands of the default cut swing, give them back.
     pub fn set_strands(&mut self, strands: Vec<Strand>) {
-        self.strands = linked(strands);
-        self.touch = None;
+        let strands = linked(strands);
+        let touch = self.touch.take();
+        self.touch = touch.and_then(|touch| touch.with_swings(&self.strands, &strands));
+        self.strands = strands;
         self.known = Known::default();
     }
 
