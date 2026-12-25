@@ -73,9 +73,11 @@ pub(super) fn aligned<'a>(
 }
 
 impl Rig {
-    /// The keys of a turn. On a head drawn turned, the front is one of them, so
-    /// that both sides are alike there.
-    pub(super) fn yaw_axis(&self) -> Axis {
+    /// The turn of the head, at the angles that the default motion is worked
+    /// out for. On a head drawn turned, the front is one of them, so that both
+    /// sides are alike there.
+    #[must_use]
+    pub fn yaw_axis(&self) -> Axis {
         let mut keys = YAW_KEYS.to_vec();
         if self.skull.evened(0.0) > 0.0 {
             keys.push(self.slider(0.0));
@@ -84,7 +86,9 @@ impl Rig {
         Axis::new(&HEAD_YAW, keys)
     }
 
-    pub(in crate::rig) fn turn_axes(&self) -> [Axis; 2] {
+    /// The same for a turn and a nod together.
+    #[must_use]
+    pub fn turn_axes(&self) -> [Axis; 2] {
         [self.yaw_axis(), Axis::new(&HEAD_PITCH, PITCH_KEYS)]
     }
 
