@@ -2,17 +2,23 @@
 //! from the front. A head drawn turned often looks at the viewer, so that its
 //! eyes are turned in it.
 
+use std::ops::Range;
+
 use glam::{DVec2, dvec2};
 
 use super::{On, Rect, Skull};
 use crate::ops::filter::{Edge, gaussian_1d};
+use crate::ops::label::runs;
 use crate::ops::math::{interp, median, quantile, ramp};
-use crate::rig::layers::{SOLID, Stack};
+use crate::rig::layers::{Layer, SOLID, Stack};
 
 /// The least that an opening counts as high, in widths of the eye.
 const LEAST: f64 = 0.12;
 /// How many places along a line are read.
 const PLACES: usize = 41;
+/// Over how many of them the line of a lash or a brow is smoothed. The two
+/// drawn eyes never match to the last bend, and one line would kink the other.
+const SMOOTH: f64 = 2.5;
 
 /// The row of a line at even shares of the way from its one end to the other.
 #[derive(Debug, Clone)]
@@ -54,6 +60,51 @@ fn shares(points: &[DVec2], [from, to]: [f64; 2]) -> Vec<DVec2> {
     points.iter().map(share).collect()
 }
 
+/// The ink of the stroke of a lash that bounds the eye, followed from its middle
+/// to both ends. Lines above it are left out, and so is what hangs from its
+/// outer end deeper than two strokes.
+fn stroke(lash: &Layer) -> Vec<DVec2> {
+    let solid = lash.solid();
+    let Some(window) = solid.bounds() else {
+        return Vec::new();
+    };
+    let ink = |x: usize| {
+        let column: Vec<bool> = (0..solid.h()).map(|y| solid[(y, x)]).collect();
+        runs(&column)
+    };
+    let third = window.w() / 3;
+    let middle = window.x0 + third..window.x1 - third;
+    let thickest = middle
+        .clone()
+        .flat_map(|x| ink(x).into_iter().map(move |run| (x, run)));
+    let Some(start) = thickest.max_by_key(|(_, run)| run.len()) else {
+        return Vec::new();
+    };
+    // A gap in it is no longer than it is thick.
+    let thick = start.1.len();
+    let follow = |at: &mut (usize, Range<usize>), x: usize| {
+        if x.abs_diff(at.0) > thick {
+            return None;
+        }
+        let touches = |run: &Range<usize>| run.start <= at.1.end && at.1.start <= run.end;
+        let next = ink(x).into_iter().filter(touches).max_by_key(Range::len);
+        let next = next.map(|run| (x, run));
+        *at = next.clone().unwrap_or_else(|| at.clone());
+        Some(next)
+    };
+    let back = (window.x0..start.0).rev().scan(start.clone(), follow);
+    let on = (start.0..window.x1).scan(start, follow);
+    let columns: Vec<_> = back.chain(on).flatten().collect();
+    let deep = columns.iter().filter(|(x, _)| middle.contains(x));
+    let deep: Vec<_> = deep.map(|(_, run)| 2.0 * run.len() as f64).collect();
+    let deep = median(&deep) as usize;
+    let places = columns.into_iter().flat_map(|(x, run)| {
+        let end = run.end.min(run.start + deep);
+        (run.start..end).map(move |y| lash.centre(y, x))
+    });
+    places.collect()
+}
+
 /// An eye on the straight head. Places across it run outwards from the middle of
 /// the face, and shares from the inner end of the lash to the outer one.
 #[derive(Debug, Clone)]
@@ -78,7 +129,7 @@ impl Eye {
         let middle = shares(&[dvec2(iris.cx(), iris.cy())], ends)[0];
         Some(Self {
             ends,
-            upper: Line::read(&lash, 1.0, median),
+            upper: Line::read(&lash, SMOOTH, median),
             lower: Line::read(&opening, 1.0, |rows| quantile(rows, 0.98)),
             open: self::ends(&opening),
             iris: middle,
@@ -156,7 +207,11 @@ impl Pair {
     /// Missing unless both eyes are open.
     pub fn read(head: &Skull, stack: &Stack, middle: f64) -> Option<Self> {
         let places = |kind: &str, (tag, side): (&str, f64), on: On| {
-            let points = stack.get(&format!("{kind}-{tag}"))?.solid_points(SOLID);
+            let layer = stack.get(&format!("{kind}-{tag}"))?;
+            let points = match kind {
+                "eyelash" => stroke(layer),
+                _ => layer.solid_points(SOLID),
+            };
             let outwards = |p| {
                 let p = head.straight_at(head.seen(p), on);
                 dvec2(side * (p.x - middle), p.y)
@@ -184,7 +239,7 @@ impl Pair {
         let [left, right] = SIDES.map(places);
         let points = [left?, right?];
         let ends = points.each_ref().map(|points| ends(points));
-        let lines = [0, 1].map(|i| Line::read(&shares(&points[i], ends[i]), 2.5, median));
+        let lines = [0, 1].map(|i| Line::read(&shares(&points[i], ends[i]), SMOOTH, median));
         // One that hair hides tells little.
         let [left, right] = SIDES.map(|(tag, _)| shown(stack, &format!("eyebrow-{tag}")).powi(2));
         let meet = ends[0][0].max(ends[1][0]) < ends[0][1].min(ends[1][1]);
@@ -269,7 +324,6 @@ mod tests {
     use super::super::tests::head;
     use super::*;
     use crate::grid::Rgba8;
-    use crate::rig::layers::Layer;
 
     const KINDS: [(&str, On); 4] = [
         ("eyewhite", On::Feature),
@@ -354,6 +408,32 @@ mod tests {
                 assert!((0..2).all(|i| apart([now[i], still[i]]) < 1e-9), "{yaw}");
             }
         }
+    }
+
+    #[test]
+    fn lines_over_a_lash_and_its_wing_do_not_bend_the_line_through_it() {
+        let lash = |more: bool| {
+            let image = Rgba8::from_fn(60, 100, |y, x| {
+                let bow = 20 + (x.abs_diff(45) / 6).pow(2) / 3;
+                let line = more && y == bow - 9 && x < 60;
+                let wing = more && x > 80 && y > bow;
+                let on = x >= 10 && (bow..bow + 6).contains(&y) || line || wing;
+                [60, 40, 40, if on { 255 } else { 0 }]
+            });
+            Layer::new("eyelash-l", [0.0, 0.0, 100.0, 60.0], image)
+        };
+        let row = |lash: &Layer, x: f64| {
+            let places = stroke(lash).into_iter().filter(|p| p.x == x);
+            median(&places.map(|p| p.y).collect::<Vec<_>>())
+        };
+        let [plain, drawn] = [false, true].map(lash);
+        assert!(stroke(&drawn).iter().all(|p| p.x > 10.0));
+        for x in 10..100 {
+            let x = f64::from(x) + 0.5;
+            let off = row(&drawn, x) - row(&plain, x);
+            assert!((0.0..=3.0).contains(&off), "{off} at {x}");
+        }
+        assert!(stroke(&Layer::new("eyelash-l", [0.0; 4], Rgba8::new(4, 4, [0; 4]))).is_empty());
     }
 
     #[test]
