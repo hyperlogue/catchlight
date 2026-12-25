@@ -97,7 +97,7 @@ impl fmt::Debug for Deform<'_> {
 }
 
 impl<'a> Deform<'a> {
-    /// `field` moves all points of a mesh at once.
+    /// `field` moves all points of a mesh at once, and gives back as many.
     pub fn new(
         axes: impl Into<Vec<Axis>>,
         field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + Send + Sync + 'a,

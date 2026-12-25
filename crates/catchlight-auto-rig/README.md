@@ -69,12 +69,13 @@ cut::cloth(&mut rig);
 cut::gloss(&mut rig);
 cut::hair_shadow(&mut rig);
 
-// The neck bends evenly from its root up to where the head tilts.
+// The neck keeps still at its root and goes along with the head at the jaw,
+// twice as far up as the pivot of the tilt.
 let (pivot, root) = rig.neck_bend();
 let tilt = Axis::new(&HEAD_ROLL, [-30.0, 0.0, 30.0]);
 let bend = Deform::each([tilt], |p, v| {
-    let up = (root - p.y) / (root - pivot.y);
-    p.lerp(rig.tilted(p, v[0] / 30.0), up.clamp(0.0, 1.0))
+    let up = (root - p.y) / (2.0 * (root - pivot.y));
+    p.lerp(rig.tilted(p, v[0] / 30.0), up.clamp(0.0, 1.0).powi(2))
 });
 let mut motion = rig.motion()?;
 if let Some(neck) = motion.part("neck") {
@@ -89,6 +90,9 @@ std::fs::write("portrait.clm", model.to_clm_bytes()?)?;
 # Ok(())
 # }
 ```
+
+`cut::hair` also paints on what each strand hides. With a cut of your own, the
+hair ends where its layer does, so bring the paint that its swing uncovers.
 
 The documentation of `motion` names the groups that carry the pieces. To take
 all steps but a few, name these to `Character::without` or `--without`.
