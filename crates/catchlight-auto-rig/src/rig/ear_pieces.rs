@@ -10,7 +10,7 @@ use crate::grid::{Gray, Grid, Mask, Window};
 use crate::layers::Place;
 use crate::ops::color::luma;
 use crate::ops::cv;
-use crate::ops::filter::grey_closing;
+use crate::ops::filter::{gaussian, grey_closing};
 use crate::ops::label::{Labels, claim, label, runs};
 use crate::ops::math::{median_rgb, smoothstep_f32};
 use crate::ops::mesh::convex_hull;
@@ -41,6 +41,8 @@ const NOTCH: f64 = 0.01;
 const FADE: f64 = 0.05;
 /// How much darker than its surroundings an outline is.
 const DARK: f64 = 0.12;
+/// How far a cut is evened out, in cells.
+const EVEN: f64 = 1.5;
 
 pub(super) type Paint = Grid<[f32; 4]>;
 
@@ -240,18 +242,36 @@ fn shed(ear: &mut Skin, neck: &mut Skin, lobe: usize, line: usize) {
     let outline = dilate(&parts.map(|&name| name as usize == own), &ellipse(line), 1);
     let outline = outline.zip(&drawn, |&near, &dark| near && dark > DARK);
     let parts = parts.zip(&outline, |&name, &on| if on { own as u32 } else { name });
+    let mut goes = Mask::new(on.h(), on.w(), false);
     for core in (1..=cores.count).filter(|&core| core != own) {
         let part = parts.map(|&name| name as usize == core);
         let all = part.and(&opaque).count().max(1);
         if part.and(&same).count() as f64 > MOST * all as f64 {
-            ear.hand(neck, &part, true);
+            goes = goes.or(&part);
         }
     }
+    // A line of the neck that runs into the outline would stay on it as a nub.
+    let kept = parts.map(|&name| name > 0).and_not(&goes);
+    let nubs = kept.and_not(&open(&kept, &ellipse(line), 1));
+    let goes = goes.or(&nubs.and(&dilate(&goes, &ellipse(2 * line), 1)));
+    // The cut runs evenly along the outline. What is soft of the ear there
+    // lies on the same paint.
+    let kept = parts.map(|&name| if name > 0 { 1.0 } else { 0.0 });
+    let kept = kept.zip(&goes, |&kept: &f32, &goes| if goes { 0.0 } else { kept });
+    let near = |of: &Gray| gaussian(of, EVEN);
+    let (all, kept) = (near(&held.to_gray()), near(&kept));
+    let joint = dilate(&goes, &square(3), 3).and(&held);
+    let paint = ear.paint.clone();
+    ear.hand(neck, &joint, true);
+    ear.set(&joint, |at| {
+        let share = smoothstep_f32(2.0 * kept[at] / all[at].max(1e-3) - 0.5);
+        paint[at].map(|v| v * share)
+    });
     let bits = label(&solid(&ear.paint, 0.02), true);
     let Some(whole) = cores.mask(own).points().first().map(|&at| bits.map[at]) else {
         return;
     };
-    let on_neck = bits.counts(&solid(&neck.paint, 0.5));
+    let on_neck = bits.counts(&solid(&neck.paint, 0.5).or(&joint));
     let areas = bits.areas();
     let scraps = bits.mask_where(|bit| {
         bit != whole as usize && on_neck[bit - 1] as f64 > 0.5 * areas[bit - 1] as f64
@@ -462,12 +482,16 @@ fn write(layer: &mut Layer, skin: &Skin, place: Place, fine: f64) {
     let texels = layer.texels_per_unit();
     let (h, w) = skin.paint.shape();
     let corner = dvec2(layer.place[0] - place[0], layer.place[1] - place[1]);
+    // The faint rim of what went is in no cell.
+    let near = dilate(&skin.changed, &square(3), 1);
+    let rim = near.zip(&skin.paint, |&near, pixel| near && pixel[3] <= 0.0);
     for (y, x, pixel) in layer.image.cells_mut() {
         let cell = (corner + dvec2(x as f64 + 0.5, y as f64 + 0.5) / texels) * fine;
         if cell.min_element() < 0.0 || cell.y >= h as f64 || cell.x >= w as f64 {
             continue;
         }
-        if skin.changed[(cell.y as usize, cell.x as usize)] {
+        let at = (cell.y as usize, cell.x as usize);
+        if skin.changed[at] || rim[at] {
             let [r, g, b, a] = cv::bilinear(&skin.paint, cell.x - 0.5, cell.y - 0.5);
             let full = a.max(1e-4);
             *pixel = [r / full, g / full, b / full, a]
@@ -564,6 +588,27 @@ mod tests {
         let (neck, ear) = (&layers[0], &layers[1]);
         assert!(ear.sample(dvec2(152.0, 108.0)) < 0.01);
         assert!(neck.sample(dvec2(152.0, 108.0)) > 0.99);
+    }
+
+    #[test]
+    fn a_line_of_the_neck_that_runs_into_the_outline_of_a_lobe_stays_with_the_neck() {
+        const INK: [u8; 4] = [60, 30, 25, 255];
+        const CREASE: [usize; 4] = [151, 90, 153, 116];
+        let [neck, ear, face] = head(false, true, false);
+        let crease = |of: &Layer, name: &str| {
+            layer(name, |y, x| {
+                let own = of.image[(y, x)];
+                let line = within(y, x, CREASE).then_some(INK);
+                let rim = name == "ears-l" && within(y, x, [140, 88, 164, 90]);
+                line.or_else(|| rim.then_some(INK))
+                    .or_else(|| (own[3] > 0).then_some(own))
+            })
+        };
+        let layers = gathered([crease(&neck, "neck"), crease(&ear, "ears-l"), face]);
+        for (y, stays) in [(89.0, true), (92.5, false), (95.0, false), (108.0, false)] {
+            let on = layers[1].sample(dvec2(152.0, y));
+            assert!(if stays { on > 0.9 } else { on < 0.05 }, "{y} {on}");
+        }
     }
 
     #[test]
