@@ -258,8 +258,12 @@ fn check_axes<'s>(
     params: &mut BTreeMap<&'s str, &'s Param>,
 ) -> Result<()> {
     for axes in all {
-        let rise = |keys: &[f64]| !keys.is_empty() && keys.is_sorted_by(|a, b| a < b);
-        if !matches!(axes.len(), 1 | 2) || !axes.iter().all(|axis| rise(&axis.keys)) {
+        // As the model stores them, keys that all but meet are the same.
+        let rise = |axis: &Axis| {
+            let keys = axis.positions();
+            !keys.is_empty() && keys.is_sorted_by(|a, b| a < b)
+        };
+        if !matches!(axes.len(), 1 | 2) || !axes.iter().all(rise) {
             return Err(refused(name, "needs one or two axes with keys that rise"));
         }
         for Axis { param, .. } in axes {

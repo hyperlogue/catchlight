@@ -72,18 +72,29 @@ pub(super) fn aligned<'a>(
     })
 }
 
+/// The yaw slider at `keys`, its two ends among them, and at those of `more`
+/// that lie clear of them. A model refuses keys that all but meet, as where the
+/// head does not turn as far as one of them asks for.
+pub(super) fn yaw_keys(keys: &[f64], more: impl IntoIterator<Item = f64>) -> Axis {
+    const APART: f64 = 0.1;
+    let mut keys = keys.to_vec();
+    for key in more {
+        if keys.iter().all(|other| (key - other).abs() > APART) {
+            keys.push(key);
+        }
+    }
+    keys.sort_by(f64::total_cmp);
+    Axis::new(&HEAD_YAW, keys)
+}
+
 impl Rig {
     /// The turn of the head, at the angles that the default motion is worked
     /// out for. On a head drawn turned, the front is one of them, so that both
     /// sides are alike there.
     #[must_use]
     pub fn yaw_axis(&self) -> Axis {
-        let mut keys = YAW_KEYS.to_vec();
-        if self.skull.evened(0.0) > 0.0 {
-            keys.push(self.slider(0.0));
-            keys.sort_by(f64::total_cmp);
-        }
-        Axis::new(&HEAD_YAW, keys)
+        let front = (self.skull.evened(0.0) > 0.0).then(|| self.slider(0.0));
+        yaw_keys(&YAW_KEYS, front)
     }
 
     /// The same for a turn and a nod together.
@@ -235,8 +246,8 @@ mod tests {
 
     use super::*;
     use crate::layers::Place;
-    use crate::rig::build::document;
     use crate::rig::build::tests::{character, solid};
+    use crate::rig::build::{Given, document};
     use crate::rig::fields::Override;
     use crate::rig::fixture::Points;
     use crate::rig::frame::measure;
@@ -276,6 +287,44 @@ mod tests {
         assert_eq!(ends(33.0, &[]), [-1.0, 41.0]);
         let wide = [Override::of("turn_degrees", 40.0).unwrap()];
         assert_eq!(ends(5.0, &wide), [-35.0, 45.0]);
+    }
+
+    #[test]
+    fn a_head_makes_a_model_however_far_it_is_drawn_turned_or_turns() {
+        for (drawn, turns) in [
+            (31.0, 22.0),
+            (-32.0, 22.0),
+            (-34.0, 22.0),
+            (40.0, 22.0),
+            (0.0, 0.0),
+            (0.0, 2.0),
+            (0.0, 3.0),
+            (20.0, 0.0),
+            (-20.0, 60.0),
+        ] {
+            let stack = whole([90.0, 180.0, 120.0, 100.0]);
+            let mut anchors = measure(&stack).unwrap();
+            anchors.facing = f64::to_radians(drawn);
+            let tuning = [Override::of("turn_degrees", turns).unwrap()];
+            let given = Given {
+                tuning: &tuning,
+                ..Given::default()
+            };
+            let rig = Rig::measured(&stack, anchors, Tuning::default(), &given).unwrap();
+            let model = document(&rig).map(|file| Loaded::from_clm_file(&file).map(|_| ()));
+            assert!(matches!(model, Ok(Ok(()))), "{drawn} {turns} {model:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_all_but_meets_another_is_left_out() {
+        let ends = [HEAD_YAW.min, 0.0, HEAD_YAW.max];
+        let keys = |more: &[f64]| yaw_keys(&ends, more.iter().copied()).keys;
+        assert_eq!(keys(&[12.0, -7.0]), [-30.0, -7.0, 0.0, 12.0, 30.0]);
+        assert_eq!(
+            keys(&[30.0 - 1e-9, 1e-11, 9.0, 9.01]),
+            [-30.0, 0.0, 9.0, 30.0]
+        );
     }
 
     /// The fixture with a fringe down to the brows, both ears and all that a

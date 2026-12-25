@@ -4,7 +4,7 @@
 use glam::{DVec2, dvec2};
 
 use super::eyes::cheek_raise;
-use super::turn::PITCH_KEYS;
+use super::turn::{PITCH_KEYS, yaw_keys};
 use super::{Builder, ENDS, HEAD_PITCH, HEAD_YAW, Rig, UNIT, nodes};
 use crate::error::Result;
 use crate::ops::math::{linspace, smoothstep};
@@ -36,11 +36,9 @@ fn cheek_fade(rig: &Rig, right: bool) -> Fade<'_> {
     let side = if right { 1.0 } else { -1.0 };
     let shown = move |yaw: f64| side * rig.look(&[yaw, 0.0]).yaw.to_degrees();
     let from = shown(0.0).max(0.0);
-    let ends = [from, from + HANDOFF].map(|degrees| rig.slider(side * degrees.to_radians()));
-    let mut keys = vec![HEAD_YAW.min, ends[0], ends[1], HEAD_YAW.max];
-    keys.sort_by(f64::total_cmp);
-    keys.dedup();
-    Fade::new([Axis::new(&HEAD_YAW, keys)], move |v| {
+    let handoff = [from, from + HANDOFF].map(|degrees| rig.slider(side * degrees.to_radians()));
+    let axis = yaw_keys(&[HEAD_YAW.min, HEAD_YAW.max], handoff);
+    Fade::new([axis], move |v| {
         1.0 - ((shown(v[0]) - from) / HANDOFF).clamp(0.0, 1.0)
     })
 }

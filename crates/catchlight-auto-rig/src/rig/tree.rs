@@ -71,7 +71,7 @@ impl Axis {
         }
     }
 
-    fn positions(&self) -> Vec<f64> {
+    pub(crate) fn positions(&self) -> Vec<f64> {
         self.keys.iter().map(|&k| self.param.position(k)).collect()
     }
 }
