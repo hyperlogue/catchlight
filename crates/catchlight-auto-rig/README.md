@@ -28,25 +28,70 @@ the model’s `catchlight.tuning` controls where available. Inspect them with
 `catchlight_project::tuning::read`, change one with `select`, or restore its
 default with `reset`. Playback exports contain only the resulting pose and art.
 
-Take the steps one by one to look at the pieces, change them or finish the
-model your own way. `Character::without` and `--without` leave out a `Step`:
+Take the steps one by one to put your own among them. A character goes
+through four values, and you can change each before you make the next:
+
+- `Character`: the layers (`edit_layers`) and what was measured on them
+  (`anchors_mut`)
+- `Rig`: the pieces (`edit_pieces`) that the steps in `cut` make of the layers
+- `motion::Motion`: the functions that carry each point of the pieces, and
+  their springs
+- `catchlight_core::Model`: what the steps in `finish` complete
+
+A step is a plain function, so to swap one you call yours in its place:
 
 ```rust,no_run
-use catchlight_auto_rig::{Character, ExpressionArt, Step, finish};
+use catchlight_auto_rig::motion::{Axis, Deform, Feel, HEAD_ROLL};
+use catchlight_auto_rig::{Character, ExpressionArt, Rig, Strand, cut, finish};
+use glam::dvec2;
+
+/// Lets the back hair swing as one lock, and no other hair.
+fn one_lock(rig: &mut Rig) {
+    let hair = rig.pieces().iter().find(|piece| piece.name == "back hair");
+    let lock = hair.map(|hair| {
+        let [x, y, w, h] = hair.place;
+        let middle = x + w / 2.0;
+        let guide = [dvec2(middle, y), dvec2(middle, y + h)];
+        let lock = Strand::new(hair, 1, vec![hair.name.clone()], &guide);
+        lock.swinging(rig.anchors(), Feel::HAIR)
+    });
+    rig.set_strands(lock.into_iter().collect());
+}
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let character = Character::read_layer_stack("portrait.layers".as_ref())?;
-let character = character.without(Step::ArmOrder);
 let guides = character.guides(&ExpressionArt::default())?;
-let mut rig = character.rig(&guides)?;
-rig.edit_pieces(|pieces| pieces.retain(|piece| piece.name != "headwear"));
-let mut model = rig.model()?;
+let mut rig = character.uncut(&guides)?;
+cut::arms(&mut rig);
+one_lock(&mut rig); // in the place of cut::hair
+cut::limbs(&mut rig);
+cut::cloth(&mut rig);
+cut::gloss(&mut rig);
+cut::hair_shadow(&mut rig);
+
+// The neck bends evenly from its root up to where the head tilts.
+let (pivot, root) = rig.neck_bend();
+let tilt = Axis::new(&HEAD_ROLL, [-30.0, 0.0, 30.0]);
+let bend = Deform::each([tilt], |p, v| {
+    let up = (root - p.y) / (root - pivot.y);
+    p.lerp(rig.tilted(p, v[0] / 30.0), up.clamp(0.0, 1.0))
+});
+let mut motion = rig.motion()?;
+if let Some(neck) = motion.part("neck") {
+    neck.deforms.retain(|deform| deform.axes[0].param != HEAD_ROLL);
+    neck.deforms.push(bend);
+}
+
+let mut model = motion.model()?;
 finish::controls(&mut model, &rig)?;
 finish::thin(&mut model)?;
 std::fs::write("portrait.clm", model.to_clm_bytes()?)?;
 # Ok(())
 # }
 ```
+
+The documentation of `motion` names the groups that carry the pieces. To take
+all steps but a few, name these to `Character::without` or `--without`.
 
 To test changes without building the desktop editor, run
 `cargo run --release -p catchlight-auto-rig --example catchlight-auto-rig -- portrait.layers -o portrait.clp`.

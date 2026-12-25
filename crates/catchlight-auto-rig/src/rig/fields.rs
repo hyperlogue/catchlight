@@ -20,6 +20,7 @@ macro_rules! tuning {
         }
 
         impl Tuning {
+            /// The names of all of them.
             pub const KEYS: &[&str] = &[$(stringify!($field)),*];
 
             /// Every key with its default, its accepted range and what it
@@ -140,6 +141,7 @@ impl Override {
 }
 
 impl Tuning {
+    /// Replaces each value that `overrides` has another one for.
     pub fn apply(&mut self, overrides: &[Override]) {
         for o in overrides {
             if let Some(slot) = self.slot(o.key) {

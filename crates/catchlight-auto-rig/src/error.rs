@@ -1,3 +1,4 @@
+/// Why a character could not be rigged.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum RigError {
@@ -42,4 +43,5 @@ pub enum ServiceFailure {
     Other,
 }
 
+/// What a step gives, or why it could not.
 pub type Result<T> = std::result::Result<T, RigError>;

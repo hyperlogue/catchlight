@@ -1,3 +1,5 @@
+//! The names that say what a layer shows.
+
 pub const CANONICAL: [&str; 47] = [
     "back hair",
     "front hair",

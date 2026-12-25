@@ -1,3 +1,5 @@
+//! Services that redraw a picture by a prompt.
+
 #[cfg(all(feature = "gemini", not(target_arch = "wasm32")))]
 mod gemini;
 #[cfg(all(feature = "gpt", not(target_arch = "wasm32")))]

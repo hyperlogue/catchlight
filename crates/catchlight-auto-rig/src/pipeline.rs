@@ -18,12 +18,15 @@ use crate::rig::{cloth, far_ear, hair_sway};
 use crate::step::{LeftOut, Step};
 use crate::{ExpressionPictures, cut, finish, images};
 
+/// The sheets that an image model drew for the
+/// [requests](Character::request) of a character, as PNG or JPEG files.
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
     pub mouth_sheet: Option<Vec<u8>>,
     pub closed_eyes: Option<Vec<u8>>,
 }
 
+/// A drawing in layers and what was measured on it: where a rig starts.
 #[derive(Debug, Clone)]
 pub struct Character {
     picture: Rgb8,
@@ -265,6 +268,8 @@ impl Character {
         Ok((layer, map_of(dvec2(width, height), name, png, what)?))
     }
 
+    /// What to ask an image model for, unless the character has that drawing or
+    /// no use for it.
     pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
         if self.has_picture(drawing) {
             return Ok(None);
@@ -272,6 +277,7 @@ impl Character {
         expressions::request(drawing, &self.picture, &self.anchors)
     }
 
+    /// Whether the character came with that drawing.
     #[must_use]
     pub fn has_picture(&self, drawing: Drawing) -> bool {
         match drawing {
@@ -280,6 +286,7 @@ impl Character {
         }
     }
 
+    /// The model with every step taken that was not left out.
     pub fn build(self, art: &ExpressionArt) -> Result<Model> {
         let guides = self.guides(art)?;
         self.build_with_guides(&guides)
@@ -331,6 +338,7 @@ impl Character {
         Ok(self.finished(guides)?.1)
     }
 
+    /// [`build`](Self::build) as a Project, with what a person can choose in it.
     pub fn build_project(
         self,
         name: impl Into<String>,

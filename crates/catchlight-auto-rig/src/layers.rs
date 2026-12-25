@@ -1,3 +1,5 @@
+//! A drawing as it was split into layers, before it is rigged.
+
 use std::collections::BTreeMap;
 
 use crate::grid::{Gray, Mask, Rgb, Rgb8, Rgba8, Window};

@@ -16,6 +16,7 @@ const PARTED: f64 = 0.3;
 /// How far a full smile or frown goes past the drawn one.
 const EXPRESSED: f64 = 1.3;
 
+/// The shapes of a mouth that art can be given for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouthName {
@@ -31,6 +32,7 @@ pub enum MouthName {
 }
 
 impl MouthName {
+    /// Every shape.
     pub const ALL: [Self; 9] = [
         Self::Closed,
         Self::ClosedHappy,
@@ -43,6 +45,7 @@ impl MouthName {
         Self::Open,
     ];
 
+    /// Whether its lips meet.
     #[must_use]
     pub const fn is_closed(self) -> bool {
         matches!(self, Self::Closed | Self::ClosedHappy | Self::ClosedSad)

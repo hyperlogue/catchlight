@@ -1,3 +1,5 @@
+//! The shade that one layer of a drawing casts on another.
+
 use crate::grid::{Gray, Grid, Rgba8};
 use crate::layers::{Blend, Layers, Part, Place};
 use crate::ops::{cv, pil};

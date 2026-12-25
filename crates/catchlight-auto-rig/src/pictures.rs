@@ -22,6 +22,7 @@ use crate::rig::frame::{Anchors, Roll, SIDES};
 use crate::rig::layers::{Layer, Rect, SOLID, Stack};
 use crate::{Result, RigError};
 
+/// Drawings of single mouths and blinks, which need no sheet around them.
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionPictures {
     /// Transparent PNGs. Supply Open and either Closed or a closed mouth
@@ -372,6 +373,7 @@ pub fn drawn_mouth(stack: &Stack, anchors: &Anchors) -> Option<MouthGuide> {
 }
 
 impl ExpressionPictures {
+    /// Whether there is a closed eye among them.
     #[must_use]
     pub fn has_blinks(&self) -> bool {
         self.blinks.iter().any(Option::is_some)

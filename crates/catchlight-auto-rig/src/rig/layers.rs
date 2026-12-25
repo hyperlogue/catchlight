@@ -9,6 +9,7 @@ use crate::ops::math::smoothstep;
 use crate::ops::{morph, sample};
 use crate::tags;
 
+/// A box in pixels of the drawing, with y down.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     pub x0: f64,
@@ -18,31 +19,37 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// From its left, top, right and bottom side.
     #[must_use]
     pub const fn new(x0: f64, y0: f64, x1: f64, y1: f64) -> Self {
         Self { x0, y0, x1, y1 }
     }
 
+    /// How wide it is.
     #[must_use]
     pub fn w(&self) -> f64 {
         self.x1 - self.x0
     }
 
+    /// How high it is.
     #[must_use]
     pub fn h(&self) -> f64 {
         self.y1 - self.y0
     }
 
+    /// Halfway between its left and right side.
     #[must_use]
     pub const fn cx(&self) -> f64 {
         f64::midpoint(self.x0, self.x1)
     }
 
+    /// Halfway between its top and bottom.
     #[must_use]
     pub const fn cy(&self) -> f64 {
         f64::midpoint(self.y0, self.y1)
     }
 
+    /// From the top left one on, clockwise in the drawing.
     #[must_use]
     pub const fn corners(&self) -> [DVec2; 4] {
         [
@@ -53,6 +60,7 @@ impl Rect {
         ]
     }
 
+    /// The box around both.
     #[must_use]
     pub const fn union(&self, other: &Self) -> Self {
         Self {
@@ -63,6 +71,8 @@ impl Rect {
         }
     }
 
+    /// Grown on every side by a `fraction` of its size, or by `minimum` if that is
+    /// more.
     #[must_use]
     pub fn pad(&self, fraction: f64, minimum: f64) -> Self {
         let dx = (self.w() * fraction).max(minimum);
@@ -70,6 +80,7 @@ impl Rect {
         Self::new(self.x0 - dx, self.y0 - dy, self.x1 + dx, self.y1 + dy)
     }
 
+    /// The box around `points`, of which there is at least one.
     #[must_use]
     pub fn of(points: &[DVec2]) -> Self {
         assert!(!points.is_empty());
@@ -78,6 +89,7 @@ impl Rect {
         Self::new(lo.x, lo.y, hi.x, hi.y)
     }
 
+    /// The box around all that are there.
     pub fn union_all(boxes: impl IntoIterator<Item = Option<Self>>) -> Option<Self> {
         boxes.into_iter().flatten().reduce(|a, b| a.union(&b))
     }
@@ -132,20 +144,31 @@ impl HairPiece {
     }
 }
 
+/// A layer of the drawing, or a piece that was cut from one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
+    /// Its own among all layers. The part of the model is called after it.
     pub name: String,
+    /// What it shows, such as `face` or `front hair`. The rig goes by that.
     pub tag: String,
+    /// Its place in the paint order, from the back. [`Stack::new`] sets it, and
+    /// so does every edit through a [`Character`](crate::Character) or a
+    /// [`Rig`](crate::Rig).
     pub rank: usize,
     /// Proximal joint in drawing pixels, when measured.
     pub pivot: Option<DVec2>,
     /// Cut out of a larger piece at its joint, with little paint hidden there.
     pub cut: bool,
+    /// Its left and top side, its width and its height in pixels of the
+    /// drawing.
     pub place: Place,
     pub opacity: f64,
     pub blend: Blend,
+    /// The names of the layers it is drawn within, if not everywhere.
     pub masks: Vec<String>,
     pub image: Rgba8,
+    /// Where it counts as painted, from 0 to 1. [`repaint`](Self::repaint)
+    /// keeps it with `image`.
     pub alpha: Grid<f32>,
 }
 
@@ -157,6 +180,7 @@ impl Layer {
         cut.map_or(&self.name, |(source, _)| source)
     }
 
+    /// `image` drawn over `place`, with the standard tag that fits `name`.
     #[must_use]
     pub fn new(name: impl Into<String>, place: Place, image: Rgba8) -> Self {
         let name = name.into();
@@ -236,6 +260,7 @@ impl Layer {
         })
     }
 
+    /// Its tag, or that of the garment whose shade it is.
     #[must_use]
     pub fn motion_tag(&self) -> &str {
         tags::garment_shadow(&self.tag).unwrap_or(&self.tag)
@@ -252,16 +277,19 @@ impl Layer {
         tag.strip_prefix("handwear-")
     }
 
+    /// How many texels wide and high it is.
     #[must_use]
     pub const fn size(&self) -> DVec2 {
         dvec2(self.alpha.w() as f64, self.alpha.h() as f64)
     }
 
+    /// How many texels it has for a pixel of the drawing.
     #[must_use]
     pub fn texels_per_unit(&self) -> DVec2 {
         self.size() / dvec2(self.place[2], self.place[3])
     }
 
+    /// Where a place on the picture, in texels, lies in the drawing.
     #[must_use]
     pub fn to_canvas(&self, texel: DVec2) -> DVec2 {
         dvec2(self.place[0], self.place[1]) + texel / self.texels_per_unit()
@@ -278,6 +306,7 @@ impl Layer {
         [corner.x, corner.y, size.x, size.y]
     }
 
+    /// Where a place in the drawing lies on the picture, in texels.
     #[must_use]
     pub fn to_texel(&self, point: DVec2) -> DVec2 {
         (point - dvec2(self.place[0], self.place[1])) * self.texels_per_unit()
@@ -291,6 +320,7 @@ impl Layer {
         inside.then(|| self.image[(at.y as usize, at.x as usize)])
     }
 
+    /// Where a place in the drawing lies on the picture, from 0 to 1.
     #[must_use]
     pub fn uv(&self, point: DVec2) -> DVec2 {
         self.to_texel(point) / self.size()
@@ -317,6 +347,7 @@ impl Layer {
         })
     }
 
+    /// Where in the drawing its texels lie whose alpha is at least `threshold`.
     #[must_use]
     pub fn solid_points(&self, threshold: f64) -> Vec<DVec2> {
         let threshold = threshold as f32;
@@ -331,6 +362,7 @@ impl Layer {
         points
     }
 
+    /// The box around its texels whose alpha is at least `threshold`.
     #[must_use]
     pub fn bbox(&self, threshold: f64) -> Option<Rect> {
         let threshold = threshold as f32;
@@ -383,6 +415,7 @@ impl Layer {
         Some((window, onto(&paint, place, part, (window.h(), window.w()))))
     }
 
+    /// Its alpha at a place in the drawing, smooth from texel to texel.
     #[must_use]
     pub fn sample(&self, point: DVec2) -> f64 {
         let at = self.to_texel(point) - 0.5;
@@ -404,13 +437,17 @@ impl Layer {
     }
 }
 
+/// The layers of a drawing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stack {
+    /// The size of the drawing in pixels.
     pub world: DVec2,
+    /// From back to front.
     pub layers: Vec<Layer>,
 }
 
 impl Stack {
+    /// Ranks `layers` by their order. `world` is the size of the drawing.
     #[must_use]
     pub fn new(world: DVec2, layers: Vec<Layer>) -> Self {
         let mut stack = Self { world, layers };
@@ -426,6 +463,7 @@ impl Stack {
         }
     }
 
+    /// Takes over what a drawing was split into, but for layers without paint.
     #[must_use]
     pub fn from_layers(layers: &Layers) -> Self {
         let painted = layers
@@ -447,6 +485,8 @@ impl Stack {
         self.layers.iter().find(|layer| layer.name == name)
     }
 
+    /// The place of the first layer with `tag`. For `topwear` that is the torso
+    /// and never a sleeve.
     #[must_use]
     pub fn position(&self, tag: &str) -> Option<usize> {
         // A collar and both sleeves can precede the torso in paint order,
@@ -461,11 +501,13 @@ impl Stack {
         self.layers.iter().position(|layer| layer.tag == tag)
     }
 
+    /// The layer at that [position](Self::position).
     #[must_use]
     pub fn get(&self, tag: &str) -> Option<&Layer> {
         self.position(tag).map(|at| &self.layers[at])
     }
 
+    /// The box around the solid paint of the first layer with each of `tags`.
     #[must_use]
     pub fn bbox(&self, tags: &[&str]) -> Option<Rect> {
         Rect::union_all(tags.iter().map(|tag| self.get(tag)?.bbox(SOLID)))

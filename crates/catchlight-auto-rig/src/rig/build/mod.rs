@@ -140,7 +140,7 @@ impl Rig {
     /// Hair that a caller cut on its own, in the place of what
     /// [`cut::hair`](crate::cut::hair) finds. What holds a strand comes before
     /// it. Its pieces go in with [`edit_pieces`](Self::edit_pieces), before
-    /// this or after it.
+    /// this or after it. [`motion`](Self::motion) refuses a strand without them.
     pub fn set_strands(&mut self, strands: Vec<Strand>) {
         self.strands = linked(strands);
         self.touch = None;

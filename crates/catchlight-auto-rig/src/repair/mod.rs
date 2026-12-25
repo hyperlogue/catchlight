@@ -80,6 +80,7 @@ const AFTER_BLUSH: &[Repair] = &[
     dropped_restore::dropped_restore,
 ];
 
+/// What [`repair`] lifts off the paint under it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     pub blush: bool,
@@ -97,13 +98,16 @@ impl Default for Options {
     }
 }
 
+/// Mends what splitting a drawing into layers broke.
 pub fn repair(layers: &mut Layers, options: Options) {
     with_clothing(layers, options);
 }
 
 use crate::grid::Rgba8;
+/// Garments by name, each as it was drawn and as it was cleaned of shade.
 pub type Clothing = std::collections::BTreeMap<String, (Rgba8, Rgba8)>;
 
+/// [`repair`], which also gives the garments that it cleaned of shade.
 pub fn with_clothing(layers: &mut Layers, options: Options) -> Clothing {
     let openings = hair_openings::Openings::read(layers);
     let blush: &[Repair] = if options.blush {

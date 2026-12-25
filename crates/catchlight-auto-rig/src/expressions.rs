@@ -94,6 +94,7 @@ pub fn decode<T>(
     decode(bytes).map_err(unreadable)
 }
 
+/// A sheet of expressions that an image model can draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawing {
     MouthSheet,
@@ -111,6 +112,7 @@ impl Drawing {
     }
 }
 
+/// What to send an image model for a [`Drawing`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtRequest {
     pub picture: Rgb8,
@@ -119,6 +121,7 @@ pub struct ArtRequest {
 }
 
 impl ArtRequest {
+    /// Its picture as a PNG file.
     pub fn png(&self) -> Result<Vec<u8>> {
         pil::encode_rgb_png(&self.picture)
     }
@@ -133,6 +136,7 @@ impl ArtRequest {
         editor.ask(&self.picture, prompt, self.size)
     }
 
+    /// Asks `editor` for the picture and gives it as a PNG file.
     pub fn draw(&self, editor: &dyn ImageEditor) -> Result<Vec<u8>> {
         self.ask(editor)?.png()
     }

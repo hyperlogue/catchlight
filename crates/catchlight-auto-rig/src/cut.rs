@@ -1,7 +1,8 @@
 //! The steps that take a [`Rig`] apart, in the order in which
 //! [`Character::rig`](crate::Character::rig) takes them. Each finds what it
 //! needs in the rig and is taken once at most. To do one in another way, leave
-//! it out and do yours in its place.
+//! it out and do yours in its place, with [`Rig::edit_pieces`] and, for hair,
+//! [`Rig::set_strands`].
 
 use crate::Rig;
 use crate::rig::body::Lean;

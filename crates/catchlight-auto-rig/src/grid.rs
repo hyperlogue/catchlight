@@ -1,3 +1,5 @@
+//! Pictures, masks and other values in rows, from the top left on.
+
 use std::ops::{Index, IndexMut, Range};
 
 use crate::ops::par;
