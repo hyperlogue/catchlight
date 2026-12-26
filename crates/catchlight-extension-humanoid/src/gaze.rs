@@ -1,6 +1,7 @@
 //! Eyes and a head that turn to look at something: [`Gaze`].
 
 use catchlight_core::Vec2;
+use serde::{Deserialize, Serialize};
 
 use crate::ControlValues;
 
@@ -19,6 +20,35 @@ const EYES: [(&str, &str); 2] = [
     ("eye_left_gaze_x", "eye_left_gaze_y"),
     ("eye_right_gaze_x", "eye_right_gaze_y"),
 ];
+
+/// Where the head points with its yaw and with its pitch at -1 and at +1, by
+/// the gaze that looks the same way. A model whose eyes hold their aim as its
+/// head turns has it: with a gaze of 0 they look on where the drawing does. The
+/// eyes of any other model are set in its head, and a gaze counts from there.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeadGaze {
+    pub yaw: [f32; 2],
+    pub pitch: [f32; 2],
+}
+
+impl HeadGaze {
+    pub(crate) fn is_finite(&self) -> bool {
+        self.yaw.iter().chain(&self.pitch).all(|v| v.is_finite())
+    }
+}
+
+/// Adds the turn of the head to the gaze.
+pub fn add_head(controls: &mut ControlValues) {
+    let [yaw, pitch] = ["head_yaw", "head_pitch"].map(|name| controls.get(name).unwrap_or(0.0));
+    for (x, y) in EYES {
+        for (name, turn) in [(x, yaw), (y, pitch)] {
+            if let Some(gaze) = controls.get(name) {
+                controls.set(name, gaze + turn);
+            }
+        }
+    }
+}
 
 /// Where a character looks, eased so that the eyes dart and the head
 /// follows. Never written to the model: [`Self::pose`] gives a frame's

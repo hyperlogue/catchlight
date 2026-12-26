@@ -13,6 +13,7 @@
 //! let mut controls = controls_from_arkit(arkit);
 //! controls.set("head_yaw", head_yaw);
 //! if let Ok(humanoid) = model.extension::<Humanoid>() {
+//!     humanoid.aim_tracked(&mut controls);
 //!     humanoid.pose(&controls, puppet);
 //! }
 //! puppet.tick(model, 1.0 / 60.0);
@@ -32,7 +33,7 @@ pub use arkit::{ARKIT_BLEND_SHAPES, controls_from_arkit};
 pub use blink::Blink;
 pub use body::{Band, Body, Landmark, Zone};
 pub use controls::{CONTROLS, Control, ControlValues, clamp_control, control, control_range};
-pub use gaze::Gaze;
+pub use gaze::{Gaze, HeadGaze};
 pub use keys::{is_custom_key, is_well_formed_key};
 
 use std::collections::BTreeMap;
@@ -106,7 +107,8 @@ fn value_at([low, mid, high]: [f32; 3], control: f32) -> f32 {
 }
 
 /// A model's control mappings, at most one per control; its marked
-/// zones, each a list of nodes; and its landmarks, each a vertex slot.
+/// zones, each a list of nodes; its landmarks, each a vertex slot; and what a
+/// gaze counts from.
 /// Names are plain strings, so ones from a newer standard survive a round
 /// trip.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -115,6 +117,7 @@ pub struct Humanoid {
     controls: BTreeMap<String, stored::Mapping>,
     zones: BTreeMap<String, Vec<u32>>,
     landmarks: BTreeMap<String, u32>,
+    head_gaze: Option<HeadGaze>,
 }
 
 mod stored {
@@ -132,6 +135,8 @@ mod stored {
         /// Landmark name to an index into the reference table, a slot.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         pub(crate) landmarks: BTreeMap<String, u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(crate) head_gaze: Option<crate::HeadGaze>,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161,7 +166,32 @@ impl Humanoid {
     /// Whether nothing is mapped or marked.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.controls.is_empty() && self.zones.is_empty() && self.landmarks.is_empty()
+        self.controls.is_empty()
+            && self.zones.is_empty()
+            && self.landmarks.is_empty()
+            && self.head_gaze.is_none()
+    }
+
+    /// Where the head points as it turns, if the eyes hold their aim.
+    #[must_use]
+    pub const fn head_gaze(&self) -> Option<HeadGaze> {
+        self.head_gaze
+    }
+
+    /// Says whether the eyes hold their aim as the head turns, by where that
+    /// points. One that is not finite is taken as `None`.
+    pub fn set_head_gaze(&mut self, gaze: Option<HeadGaze>) {
+        self.head_gaze = gaze.filter(HeadGaze::is_finite);
+    }
+
+    /// Makes the gaze in `tracked` count as this model takes it. A tracker
+    /// reads how the eyes lie in the performer's head, so where the model's eyes
+    /// hold their aim, the turn of the performer's head adds to it. Both count a
+    /// turn of 30 degrees as 1.
+    pub fn aim_tracked(&self, tracked: &mut ControlValues) {
+        if self.head_gaze.is_some() {
+            gaze::add_head(tracked);
+        }
     }
 
     /// The nodes marked as `name`, without any removed and not yet
@@ -365,13 +395,13 @@ impl catchlight_core::extension::Official for Humanoid {}
 
 impl Extension for Humanoid {
     const KEY: &'static str = "catchlight.humanoid";
-    /// Version 2 adds zones and landmarks.
-    const VERSION: u32 = 2;
+    /// Version 2 adds zones and landmarks, and version 3 where the head points.
+    const VERSION: u32 = 3;
 
     fn migrate(from: u32, raw: RawExtension) -> Result<RawExtension, MigrationError> {
         match from {
-            // Version 1 has neither, which version 2 reads as none.
-            1 => Ok(raw),
+            // What a later version adds reads as none.
+            1 | 2 => Ok(raw),
             _ => Err(MigrationError::Unknown(from)),
         }
     }
@@ -409,6 +439,7 @@ impl Extension for Humanoid {
             controls: stored.controls,
             zones: stored.zones,
             landmarks: stored.landmarks,
+            head_gaze: stored.head_gaze,
         })
     }
 
@@ -417,6 +448,7 @@ impl Extension for Humanoid {
             controls: self.controls.clone(),
             zones: self.zones.clone(),
             landmarks: self.landmarks.clone(),
+            head_gaze: self.head_gaze,
         };
         RawExtension {
             version: Self::VERSION,

@@ -59,7 +59,9 @@ pub const ARKIT_BLEND_SHAPES: [&str; 52] = [
 
 /// The face controls from `ARKit` blend shape coefficients, each 0..1, which
 /// `shape` looks up by `ARKit` name (0 for a shape the source lacks). Head,
-/// body, leg and blush controls have no blend shape and stay unset.
+/// body, leg and blush controls have no blend shape and stay unset. The gaze
+/// counts from the head, which [`Humanoid::aim_tracked`](crate::Humanoid::aim_tracked)
+/// changes for a model that takes it from the drawing.
 pub fn controls_from_arkit(shape: impl Fn(&str) -> f32) -> ControlValues {
     let mean = |a: &str, b: &str| (shape(a) + shape(b)) / 2.0;
     let mut out = ControlValues::new();

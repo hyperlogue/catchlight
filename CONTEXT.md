@@ -494,6 +494,13 @@ land on, linear between them. The 0 stop need not be the param's default,
 and a stop may lie outside the param's range.
 _Avoid_: binding (that's a param driving a node)
 
+**Gaze**:
+Where the eyes look, by two controls an eye: aside and up. On a model whose
+eyes **hold their aim** it counts from where the drawing looks, so a turn of
+the head alone leaves them on what they look at; on any other model it counts
+from the head.
+_Avoid_: eye position, look direction
+
 **Zone**:
 A stretch of the body the humanoid data marks as a list of nodes, such as
 the head: everything drawn by the parts at or under them, in any pose. Its

@@ -359,7 +359,7 @@ fn zones_and_landmarks_round_trip_through_a_file_as_references() {
     let Some(ExtensionValue::Maintained(raw)) = model.extensions().get(Humanoid::KEY) else {
         panic!("not maintained");
     };
-    assert_eq!(raw.version, 2);
+    assert_eq!(raw.version, Humanoid::VERSION);
     assert_eq!(
         raw.refs,
         [

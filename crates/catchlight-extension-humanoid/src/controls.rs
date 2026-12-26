@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 /// One of the standard humanoid controls. Left and right are the character's
 /// own; positive x is toward the character's left, positive y up. A yaw or a
 /// roll is positive turning or tilting toward the character's left, a pitch
-/// positive looking up. A leg's swing is positive moving its foot toward the
-/// character's left. The arm and leg joints mirror instead: at +1 a
-/// shoulder swings its arm in across the body, and an elbow, a wrist, a knee
-/// or an ankle turns the piece below it toward the body's middle; at -1 each
-/// turns out, away from it.
+/// positive looking up. A gaze counts from the head, or on a model that has a
+/// [`HeadGaze`](crate::HeadGaze), from where the drawing looks. A leg's swing is
+/// positive moving its foot toward the character's left. The arm and leg joints
+/// mirror instead: at +1 a shoulder swings its arm in across the body, and an
+/// elbow, a wrist, a knee or an ankle turns the piece below it toward the body's
+/// middle; at -1 each turns out, away from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Control {
     pub name: &'static str,

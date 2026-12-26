@@ -7,7 +7,7 @@ use catchlight_core::{
     ExtensionValue, Model, ModelNode, ModelNodeKind, ModelParam, MotionResponse, Name, NodeId,
     ParamId, Puppet, ResponseInput, ResponseSource,
 };
-use catchlight_extension_humanoid::{CONTROLS, ControlMapping, ControlValues, Humanoid};
+use catchlight_extension_humanoid::{CONTROLS, ControlMapping, ControlValues, HeadGaze, Humanoid};
 
 fn pid(s: &str) -> ParamId {
     ParamId::new(s).unwrap()
@@ -121,6 +121,37 @@ fn mappings_round_trip_exactly_through_a_file_as_a_json_payload() {
             .to_bits(),
         1
     );
+}
+
+#[test]
+fn where_the_head_points_round_trips_and_older_data_has_none() {
+    use catchlight_core::extension::RawExtension;
+
+    let mut humanoid = Humanoid::default();
+    let Payload::Json(json) = humanoid.encode().payload else {
+        panic!("not JSON");
+    };
+    assert_eq!(json, serde_json::json!({"controls": {}}));
+
+    let head = HeadGaze {
+        yaw: [-1.03, 0.37],
+        pitch: [-0.4, 0.4],
+    };
+    humanoid.set_head_gaze(Some(head));
+    let read = Humanoid::decode(humanoid.encode()).unwrap();
+    assert_eq!(read.head_gaze(), Some(head));
+
+    let yaw = [f32::NAN, 0.7];
+    humanoid.set_head_gaze(Some(HeadGaze { yaw, ..head }));
+    assert_eq!(humanoid.head_gaze(), None);
+
+    let old = RawExtension {
+        version: 2,
+        refs: Vec::new(),
+        payload: Payload::Json(json),
+    };
+    let old = Humanoid::decode(Humanoid::migrate(2, old).unwrap()).unwrap();
+    assert_eq!(old.head_gaze(), None);
 }
 
 #[test]

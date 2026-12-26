@@ -1,7 +1,7 @@
 //! A character that looks about and blinks without being tracked.
 
 use catchlight_core::Vec2;
-use catchlight_extension_humanoid::{Blink, ControlValues, Gaze};
+use catchlight_extension_humanoid::{Blink, ControlValues, Gaze, HeadGaze, Humanoid};
 
 fn posed(gaze: &Gaze) -> ControlValues {
     let mut controls = ControlValues::new();
@@ -165,4 +165,40 @@ fn characters_seeded_by_a_count_do_not_blink_together() {
         most - least > 2.0,
         "the first blinks spread out: {firsts:?}"
     );
+}
+
+#[test]
+fn a_tracked_gaze_counts_from_the_drawing_where_the_eyes_hold_their_aim() {
+    let mut humanoid = Humanoid::default();
+    let aimed = |humanoid: &Humanoid, seen: &[(&'static str, f32)]| {
+        let mut controls: ControlValues = seen.iter().copied().collect();
+        humanoid.aim_tracked(&mut controls);
+        controls
+    };
+    // A head turned to its left and up under eyes that stay on the camera.
+    let seen = [
+        ("eye_left_gaze_x", -0.5),
+        ("eye_right_gaze_x", -0.5),
+        ("eye_right_gaze_y", -0.25),
+        ("head_pitch", 0.25),
+        ("head_yaw", 0.5),
+    ];
+    assert_eq!(aimed(&humanoid, &seen), seen.into_iter().collect());
+
+    humanoid.set_head_gaze(Some(HeadGaze {
+        yaw: [-0.7, 0.7],
+        pitch: [-0.4, 0.4],
+    }));
+    let on_camera = [
+        ("eye_left_gaze_x", 0.0),
+        ("eye_right_gaze_x", 0.0),
+        ("eye_right_gaze_y", 0.0),
+        ("head_pitch", 0.25),
+        ("head_yaw", 0.5),
+    ];
+    assert_eq!(aimed(&humanoid, &seen), on_camera.into_iter().collect());
+    // Without a gaze there is nothing to change, and without a head no turn.
+    for seen in [[("head_yaw", 0.5)], [("eye_left_gaze_x", 0.5)]] {
+        assert_eq!(aimed(&humanoid, &seen), seen.into_iter().collect());
+    }
 }

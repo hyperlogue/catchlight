@@ -5,7 +5,7 @@ use std::path::Path;
 
 use catchlight_core::extension::{Extension, Warning};
 use catchlight_core::{Model, NodeId, SlotId};
-use catchlight_extension_humanoid::{CONTROLS, Humanoid, control_range};
+use catchlight_extension_humanoid::{CONTROLS, HeadGaze, Humanoid, control_range};
 use serde::Serialize;
 
 use crate::{Error, extension, file};
@@ -69,6 +69,8 @@ pub struct Listing {
     pub mappings: Vec<Mapping>,
     pub zones: Vec<ZoneMark>,
     pub landmarks: Vec<LandmarkMark>,
+    /// Where the head points as it turns, on a model whose eyes hold their aim.
+    pub head_gaze: Option<HeadGaze>,
     /// Standard controls with no mapping, in the standard order.
     pub unmapped: Vec<&'static str>,
     pub warnings: Vec<WarningLine>,
@@ -122,6 +124,7 @@ pub fn list(path: &Path) -> Result<Listing, Error> {
         mappings,
         zones,
         landmarks,
+        head_gaze: humanoid.head_gaze(),
         unmapped,
         warnings: warning_lines(extension::warnings(&clm, path, Humanoid::KEY)?),
     })
