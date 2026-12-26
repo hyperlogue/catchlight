@@ -665,9 +665,9 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
             gaze.default.as_str(),
             gaze.range.as_deref().unwrap_or_default()
         ),
-        ("0.6", "0 to 1")
+        ("0.16", "0 to 1")
     );
-    assert_eq!(gaze.limits, "default 0.6 · 0 to 1");
+    assert_eq!(gaze.limits, "default 0.16 · 0 to 1");
     let open = tuning.rows.iter().find(|row| row.range.is_none()).unwrap();
     assert_eq!(
         open.limits,

@@ -55,8 +55,6 @@ tuning! {
     roll_degrees: 15.0,
     /// How far hanging hair keeps upright as the head tilts, in percent.
     hair_roll_hold: 100.0,
-    iris_shift: 5.5,
-    iris_far_shift: 1.5,
     iris_keep_width: 5.0,
     body_roll_degrees: 10.0,
     body_turn_degrees: 30.0,
@@ -65,11 +63,12 @@ tuning! {
     turn_camera: 2.5,
     breath_lift: 1.6,
     breath_widen: 2.0,
-    /// Iris travel sideways, as a share of the room between the iris and
-    /// the eye corner it moves toward.
-    gaze_x: 0.6,
-    /// Iris travel up and down, as a share of the eye opening's height.
-    gaze_y: 0.1,
+    /// How far an iris goes in a look 30 degrees aside, as a share of the
+    /// width of the eye. It stops at the eye's corners.
+    gaze_x: 0.16,
+    /// How far it goes in a look 30 degrees up or down, as a share of the
+    /// eye's height.
+    gaze_y: 0.14,
     /// Brow travel up and down, as a share of the face's half height.
     brow_lift: 0.07,
     /// Extra travel at the brow's inner end, as a share of the face's half
@@ -151,16 +150,12 @@ impl Tuning {
     }
 }
 
+/// How much farther to the side a place of an iris in `region` lies, so that it
+/// keeps some of its width as the eye narrows in a turn.
 #[must_use]
-pub fn iris(region: &Rect, p: DVec2, far: bool, yaw: f64, t: &Tuning) -> DVec2 {
-    let (keep, shift) = if far {
-        (t.iris_keep_width, t.iris_far_shift)
-    } else {
-        (t.iris_keep_width / 5.0, t.iris_shift)
-    };
-    let across = p.x - region.x0 - 0.5 * region.w();
-    let dx = across * keep * yaw.abs() - region.w() * yaw * shift;
-    dvec2(dx / 100.0, 0.0)
+pub fn iris_widens(region: &Rect, x: f64, far: bool, yaw: f64, t: &Tuning) -> f64 {
+    let keep = if far { 1.0 } else { 0.2 } * t.iris_keep_width / 100.0;
+    (x - region.cx()) * keep * yaw.abs()
 }
 
 /// The steps back to where a tilt took something from. Each leaves less than two
@@ -264,7 +259,7 @@ mod tests {
         let t = Tuning::default();
         for p in [dvec2(130.0, 60.0), dvec2(180.0, 140.0), dvec2(90.0, 170.0)] {
             for moved in [
-                iris(&a.face, p, true, 0.0, &t),
+                dvec2(iris_widens(&a.face, p.x, true, 0.0, &t), 0.0),
                 breath(p, &a, 150.0, 40.0, 0.0, &t) - p,
                 roll(dvec2(150.0, 160.0), 0.0, 0.8).place(p) - p,
             ] {

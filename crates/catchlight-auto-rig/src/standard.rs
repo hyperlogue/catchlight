@@ -20,7 +20,7 @@ use catchlight_extension_expressions::{
     Expressions, Group, Setting, Target, authoring as expressions, standard_emotions,
 };
 use catchlight_extension_humanoid::authoring::{self as humanoid, ControlNames, MarkKeys};
-use catchlight_extension_humanoid::{CONTROLS, Humanoid, Landmark, Zone};
+use catchlight_extension_humanoid::{CONTROLS, HeadGaze, Humanoid, Landmark, Zone};
 use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
@@ -44,6 +44,15 @@ pub fn map_controls(model: &mut Model) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Marks where the head points, on a model whose eyes look around.
+pub fn mark_gaze(model: &mut Model, head: HeadGaze) {
+    if let Ok(humanoid) = model.extension_mut::<Humanoid>()
+        && humanoid.mappings().any(|(name, _)| name.contains("_gaze_"))
+    {
+        humanoid.set_head_gaze(Some(head));
+    }
 }
 
 /// Writes the standard emotions with the settings whose controls are mapped.

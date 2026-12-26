@@ -19,12 +19,14 @@ pub fn visemes(model: &mut Model, rig: &Rig) -> Result<()> {
     standard::move_to_controls(model)
 }
 
-/// Maps the standard humanoid controls to the params of the rig, and marks the
-/// zones and landmarks of the body.
+/// Maps the standard humanoid controls to the params of the rig, marks the
+/// zones and landmarks of the body, and says where the head points under eyes
+/// that hold their aim.
 pub fn controls(model: &mut Model, rig: &Rig) -> Result<()> {
     standard::mark_body(model, &standard::Waypoints::of(rig))?;
     standard::name_arm_copies(model)?;
     standard::map_controls(model)?;
+    standard::mark_gaze(model, rig.head_gaze());
     standard::move_to_controls(model)
 }
 

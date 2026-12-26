@@ -3,18 +3,19 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use glam::{DVec2, dvec2};
+use catchlight_extension_humanoid::HeadGaze;
+use glam::dvec2;
 
 use super::face::FACE_TAGS;
-use super::turn::aligned;
-use super::{Builder, ENDS, UNIT, nodes};
+use super::turn::{PITCH_KEYS, aligned};
+use super::{Builder, ENDS, HEAD_PITCH, HEAD_YAW, Rig, UNIT, nodes};
 use crate::error::{Result, RigError};
 use crate::ops::math::{interp, linspace, median, smoothstep};
 use crate::rig::expr::{self, Closure, Profile};
 use crate::rig::eyelid::{self, Slit};
 use crate::rig::fields;
-use crate::rig::frame::Roll;
-use crate::rig::gaze_rotation::{self, Gaze, Travel};
+use crate::rig::frame::{Eye, Roll};
+use crate::rig::gaze_rotation::{self, Aperture, Course, Disc, FULL};
 use crate::rig::layers::{FACE_OUT, Layer, Rect, SOLID, Stack};
 use crate::rig::parts::{Detail, band_mesh, row_mesh};
 use crate::rig::skull::{Look, On};
@@ -288,6 +289,90 @@ impl<'a> Lids<'a> {
     }
 }
 
+/// Where the iris of an eye lies for each turn of the head and each gaze.
+#[derive(Debug, Clone, Copy)]
+struct Sight {
+    right: bool,
+    region: Rect,
+    /// From where it is drawn.
+    own: Course,
+    /// From where it lies as the head faces the viewer, and where the eyes look
+    /// in the drawing, if both eyes are alike there.
+    ahead: Option<(Course, f64)>,
+    /// How far each degree takes it up.
+    rise: f64,
+}
+
+impl Sight {
+    fn of(rig: &Rig, right: bool, eye: &Eye, iris: &Rect) -> Self {
+        let [a, b] = eye.corners.map(|p| p.x);
+        let (left, width) = (a.min(b), (b - a).abs());
+        let (gaze, rise) = (rig.tuning.gaze_x, rig.tuning.gaze_y);
+        let ahead = rig.skull.ahead(right, gaze);
+        let pace = ahead.map_or(gaze / FULL * width, |(course, _)| course.pace);
+        Self {
+            right,
+            region: iris.pad(0.14, 0.0),
+            own: Course {
+                at: iris.cx() - left - 0.5 * width,
+                reach: 0.5 * (width - iris.w()).max(0.0),
+                pace,
+            },
+            ahead,
+            rise: rise / FULL * eye.opening.h(),
+        }
+    }
+
+    /// How far to the viewer's right it goes from where [`Skull::iris`] has it.
+    ///
+    /// [`Skull::iris`]: crate::rig::skull::Skull::iris
+    fn across(&self, rig: &Rig, yaw: f64, gaze: f64) -> f64 {
+        let gaze = FULL * gaze;
+        let own = self.own.by(gaze - (yaw - rig.anchors.facing).to_degrees());
+        self.ahead.map_or(own, |(ahead, looks)| {
+            let ahead = ahead.by(looks + gaze - yaw.to_degrees());
+            own + (ahead - own) * rig.skull.evened(yaw)
+        })
+    }
+
+    /// How much farther to the side a place at `x` lies with the head turned.
+    fn wider(&self, rig: &Rig, x: f64, yaw: f64) -> f64 {
+        // As far as the front evens the face, the turn counts from there.
+        let turned = |yaw| rig.turned(Look { yaw, pitch: 0.0 });
+        let turn = turned(yaw) - rig.skull.evened(yaw) * turned(0.0);
+        let far = (self.region.cx() - rig.anchors.cx) * turn > 0.0;
+        fields::iris_widens(&self.region, x, far, turn, &rig.tuning)
+    }
+
+    /// How far a full gaze takes it to the viewer's left, right, down and up.
+    fn reach(&self) -> [[f64; 2]; 2] {
+        [
+            [-self.own.by(-FULL), self.own.by(FULL)],
+            [self.rise * FULL; 2],
+        ]
+    }
+}
+
+impl Rig {
+    /// Where the head points at both ends of its turn and of its nod, from where
+    /// it is drawn to.
+    pub(crate) fn head_gaze(&self) -> HeadGaze {
+        let ends = |axis: usize, param: &Param| {
+            [param.min, param.max].map(|end| {
+                let mut keys = [0.0; 2];
+                keys[axis] = end;
+                let look = self.look(&keys);
+                let turn = [look.yaw - self.anchors.facing, look.pitch][axis];
+                (turn.to_degrees() / FULL) as f32
+            })
+        };
+        HeadGaze {
+            yaw: ends(0, &HEAD_YAW),
+            pitch: ends(1, &HEAD_PITCH),
+        }
+    }
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn eye(
         &mut self,
@@ -367,31 +452,9 @@ impl<'a> Builder<'a> {
             members.push(part);
         }
 
-        let gaze = Axis::new(&gaze_param(side, "x"), gaze_rotation::KEYS);
-        let iris = eye.iris.map(|iris| {
-            let irises = self.irises(&lids, &mut members, skin);
-            let region = iris.pad(0.14, 0.0);
-            let rig = self.rig;
-            let (roll, right, looks) = (self.a.roll, side == "l", gaze.clone());
-            let turned = self.aligned(rig.turn_axes(), move |p, v| {
-                let look = rig.look(v);
-                // As far as the front evens the face, the turn counts from there.
-                let evened = rig.skull.evened(look.yaw);
-                let yaw = rig.turned(look) - evened * rig.turned(Look::default());
-                let far = (region.cx() - rig.anchors.cx) * yaw > 0.0;
-                let even = rig.skull.iris(roll.to_canvas(p), right, look.yaw);
-                roll.to_aligned(even) + fields::iris(&region, p, far, yaw, &rig.tuning)
-            });
-            let reach = move |yaw: f64| rig.skull.room(right, yaw).unwrap_or_default();
-            let drawn = reach(self.a.facing);
-            let farther = self.aligned([rig.yaw_axis(), looks], move |p, v| {
-                let room = reach(rig.look(&[v[0], 0.0]).yaw);
-                let end = usize::from(v[1] > 0.0);
-                let by = v[1] * (room[end] - drawn[end]) * rig.tuning.gaze_x;
-                dvec2(p.x + by, p.y)
-            });
-            let name = format!("Iris {}", side.to_uppercase());
-            Group::new(name, [farther, turned], (3, 3), nodes(irises))
+        let irises = eye.iris.map(|iris| {
+            let sight = Sight::of(self.rig, side == "l", eye, &iris);
+            self.irises(&lids, sight, &mut members, skin)
         });
         members.sort_by_key(|part| part.layer.rank);
         let (rig, right) = (self.rig, side == "l");
@@ -400,7 +463,7 @@ impl<'a> Builder<'a> {
         });
         let name = format!("Lids {}", side.to_uppercase());
         let mut children = vec![Group::new(name, [alike], (16, 10), nodes(members)).into()];
-        children.extend(iris.map(Node::from));
+        children.extend(nodes(irises.unwrap_or_default()));
         let name = format!("Eye {}", side.to_uppercase());
         Ok(Some(self.feature_group(
             On::Feature,
@@ -507,29 +570,17 @@ impl<'a> Builder<'a> {
         Ok(members)
     }
 
+    /// Each iris moves on two grids that have no slider in common, one for each
+    /// way across the eye, and each holds where it lies in full.
     fn irises(
         &mut self,
         lids: &Lids<'a>,
+        sight: Sight,
         members: &mut [Part<'a>],
         skin: &mut [Node<'a>],
     ) -> Vec<Part<'a>> {
         let side = lids.side;
-        let travel = self.gaze_travel(lids);
-        let drivers = ["x", "y"].map(|axis| gaze_param(side, axis));
-        let mut irises = self.take_side(Detail::Feature, &["irides", "eye-gloss"], side);
-        let aperture = lids.get("eye-aperture");
-        let gaze = aperture.and_then(|layer| Gaze::fit(layer, &irises, &lids.roll, travel));
-        let Some(gaze) = gaze else {
-            let axes = drivers.each_ref().map(|driver| Axis::new(driver, ENDS));
-            for part in &mut irises {
-                let share = gaze_rotation::share(part);
-                part.deforms.push(self.aligned(axes.clone(), move |p, v| {
-                    let shift = travel.at(dvec2(v[0], -v[1])) * share;
-                    p + shift
-                }));
-            }
-            return irises;
-        };
+        let gaze = ["x", "y"].map(|axis| gaze_param(side, axis));
         let nearby = |part: &&mut Part<'_>| {
             let tag = &*part.layer.tag;
             let own = tag.strip_suffix(side).is_some_and(|t| t.ends_with('-'));
@@ -539,11 +590,38 @@ impl<'a> Builder<'a> {
             Node::Part(part) => Some(part),
             Node::Group(_) => None,
         });
-        for part in members.iter_mut().chain(skin.filter(nearby)) {
-            gaze.bind_lid(part, &drivers, &lids.open);
+        let aperture = lids.get("eye-aperture");
+        if let Some(aperture) = aperture.and_then(|layer| Aperture::measure(layer, &lids.roll)) {
+            for part in members.iter_mut().chain(skin.filter(nearby)) {
+                aperture.bind(part, &gaze, &lids.open, sight.reach());
+            }
         }
+        let mut irises = self.take_side(Detail::Feature, &["irides", "eye-gloss"], side);
+        let rig = self.rig;
+        let [aside, up] = gaze_rotation::ways(&lids.roll);
         for part in &mut irises {
-            gaze.bind_iris(part, &drivers);
+            let (disc, share) = (Disc::of(part, &lids.roll), gaze_rotation::share(part));
+            let axes = [rig.yaw_axis(), Axis::new(&gaze[0], gaze_rotation::KEYS)];
+            part.deforms.push(Deform::new(axes, move |points, v| {
+                let yaw = rig.look(&[v[0], 0.0]).yaw;
+                let still = sight.across(rig, yaw, 0.0);
+                let by = still + share * (sight.across(rig, yaw, v[1]) - still);
+                let placed = points.iter().map(|&p| {
+                    let wider = sight.wider(rig, rig.anchors.roll.to_aligned(p).x, yaw);
+                    let even = rig.skull.iris(p, sight.right, yaw);
+                    even + aside * (by + wider) + disc.narrows(p, dvec2(v[1], 0.0))
+                });
+                placed.collect()
+            }));
+            let axes = [
+                Axis::new(&HEAD_PITCH, PITCH_KEYS),
+                Axis::new(&gaze[1], gaze_rotation::KEYS),
+            ];
+            part.deforms.push(Deform::each(axes, move |p, v| {
+                let nod = rig.look(&[0.0, v[0]]).pitch.to_degrees();
+                let by = sight.rise * (share * FULL * v[1] - nod);
+                p + up * by + disc.narrows(p, dvec2(0.0, v[1]))
+            }));
         }
         irises
     }
@@ -587,30 +665,6 @@ impl<'a> Builder<'a> {
             gaps[i - 1] = gaps[i - 1].min(gaps[i] + 0.4 * (xs[i] - xs[i - 1]));
         }
         (!xs.is_empty()).then_some((xs, gaps))
-    }
-
-    /// A share of the room between the iris and each eye corner, so an iris
-    /// near one corner travels less toward it. Up and down are a share of
-    /// the opening's height, since the lids cover the iris there.
-    fn gaze_travel(&self, lids: &Lids<'_>) -> Travel {
-        let height = lids.opening.h() * self.tuning.gaze_y;
-        let skull = &self.rig.skull;
-        if let Some([low, high]) = skull.room(lids.side == "l", self.a.facing) {
-            return Travel {
-                low: dvec2(low * self.tuning.gaze_x, height),
-                high: dvec2(high * self.tuning.gaze_x, height),
-            };
-        }
-        let room = self.a.eyes.get(lids.side).and_then(|eye| {
-            let iris = eye.iris?;
-            let [a, b] = eye.corners;
-            Some(dvec2(iris.x0 - a.x.min(b.x), a.x.max(b.x) - iris.x1).max(DVec2::ZERO))
-        });
-        let room = room.unwrap_or(DVec2::ZERO) * self.tuning.gaze_x;
-        Travel {
-            low: dvec2(room.x, height),
-            high: dvec2(room.y, height),
-        }
     }
 
     fn eye_without_opening(&mut self, side: &str) -> Option<Group<'a>> {
@@ -674,6 +728,7 @@ impl<'a> Builder<'a> {
 #[cfg(test)]
 mod tests {
     use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
+    use glam::DVec2;
 
     use super::*;
     use crate::rig::build::tests::{Posed, character, solid};
@@ -806,6 +861,49 @@ mod tests {
             |side: Vec<(&DVec2, f64)>| mean(&side.into_iter().map(|(_, r)| r).collect::<Vec<_>>());
         let (inner, outer) = (drop(inner), drop(outer));
         assert!(inner < outer && outer < 0.0, "inner {inner}, outer {outer}");
+    }
+
+    #[test]
+    fn a_gaze_is_an_angle_from_where_the_drawing_looks() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let mut motion = rig.motion().unwrap();
+        let iris = motion.part("irides-r").unwrap();
+        let bounds = Rect::of(&iris.mesh.verts);
+        let middle = dvec2(bounds.cx(), bounds.cy());
+        // How far the middle of the iris goes in the head.
+        let by = |axis: usize, head: f64, gaze: f64| {
+            let grid = &iris.deforms[axis];
+            ((grid.field)(&[middle], &[head, gaze])[0] - middle)[axis]
+        };
+        for axis in 0..2 {
+            let step = by(axis, 0.0, 0.1);
+            assert!(step.abs() > 0.1, "{axis}: {step}");
+            for head in [-20.0, 20.0] {
+                let mut slider = [0.0; 2];
+                slider[axis] = head;
+                let look = rig.look(&slider);
+                let turn = [look.yaw - rig.anchors.facing, look.pitch][axis];
+                let turn = turn.to_degrees() / FULL;
+                // It stays in the head if the gaze goes along with that.
+                assert!(by(axis, head, turn).abs() < 1e-6);
+                for gaze in [-0.1, 0.1] {
+                    let same = by(axis, head, gaze) - by(axis, head, 0.0);
+                    assert!((same / step - 10.0 * gaze).abs() < 1e-6, "{axis} {head}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_slider_moves_an_iris_on_one_grid() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let mut motion = rig.motion().unwrap();
+        let grids = &motion.part("irides-r").unwrap().deforms;
+        let sliders = grids.iter().flat_map(|grid| &grid.axes);
+        let sliders: Vec<_> = sliders.map(|axis| &*axis.param.id).collect();
+        let [across, up] = ["eye_right_gaze_x", "eye_right_gaze_y"];
+        assert_eq!(grids.len(), 2);
+        assert_eq!(sliders, ["head_yaw", across, "head_pitch", up]);
     }
 
     #[test]

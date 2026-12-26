@@ -9,7 +9,8 @@ use glam::{DVec2, dvec2};
 use super::{On, Rect, Skull};
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::label::runs;
-use crate::ops::math::{interp, median, quantile, ramp};
+use crate::ops::math::{interp, median, quantile, ramp, smoothstep};
+use crate::rig::gaze_rotation::{Course, FULL};
 use crate::rig::layers::{Layer, SOLID, Stack};
 
 /// The least that an opening counts as high, in widths of the eye.
@@ -19,6 +20,11 @@ const PLACES: usize = 41;
 /// Over how many of them the line of a lash or a brow is smoothed. The two
 /// drawn eyes never match to the last bend, and one line would kink the other.
 const SMOOTH: f64 = 2.5;
+/// How far a look of [`FULL`] takes an iris in a drawing, in widths of the eye.
+const DRAWN: f64 = 0.16;
+/// Eyes drawn within so many degrees of the viewer look at them. The turn of the
+/// head is not read more closely than that.
+const VIEWER: f64 = 8.0;
 
 /// The row of a line at even shares of the way from its one end to the other.
 #[derive(Debug, Clone)]
@@ -315,6 +321,9 @@ impl Skull {
     /// Where a place of an iris goes.
     pub fn iris(&self, p: DVec2, right: bool, yaw: f64) -> DVec2 {
         let share = self.evened(yaw);
+        if share == 0.0 {
+            return p;
+        }
         self.on_eye(p, right, |Pair { alike, ahead, .. }, eye, own| {
             let off = own - dvec2(eye.place(eye.iris.x), eye.iris.y);
             let to = dvec2(alike.place(*ahead), alike.iris.y);
@@ -322,26 +331,28 @@ impl Skull {
         })
     }
 
-    /// How far an iris can go to the left and to the right before it reaches a
-    /// corner of its eye, with the head turned by `yaw`, on the drawing's scale.
+    /// The way of an iris from where it lies on a head that faces the viewer, on
+    /// the drawing's scale, and where both look, in degrees to the viewer's
+    /// right. A full gaze takes them by the share `gaze` of the width of an eye.
     /// Missing where the eyes stay as they are drawn.
-    pub fn room(&self, right: bool, yaw: f64) -> Option<[f64; 2]> {
+    pub fn ahead(&self, right: bool, gaze: f64) -> Option<(Course, f64)> {
         let pair = self.pair.as_ref()?;
-        let eye = &pair.drawn[usize::from(right)];
-        let share = eye.iris.x + (pair.ahead - eye.iris.x) * self.evened(yaw);
-        let half = 0.5 * eye.size.x / eye.width();
+        let (eye, side) = (&pair.drawn[usize::from(right)], SIDES[usize::from(right)].1);
         let ends = eye.ends.map(|x| {
-            let at = dvec2(pair.middle + SIDES[usize::from(right)].1 * x, 0.0);
+            let at = dvec2(pair.middle + side * x, 0.0);
             self.seen_at(at, self.rest, On::Feature).x
         });
-        let width = (ends[1] - ends[0]).abs() * self.unit;
+        let scale = (ends[1] - ends[0]).abs() * self.unit;
         let [from, to] = pair.alike.open;
-        let [inner, outer] = [share - half - from, to - half - share].map(|by| by.max(0.0) * width);
-        Some(if right {
-            [inner, outer]
-        } else {
-            [outer, inner]
-        })
+        let open = to - from;
+        let course = Course {
+            at: side * (pair.ahead - f64::midpoint(from, to)) * scale,
+            reach: 0.5 * (open - eye.size.x / eye.width()).max(0.0) * scale,
+            pace: gaze / FULL * open * scale,
+        };
+        let aside = 0.5 * (pair.drawn[1].iris.x - pair.drawn[0].iris.x) / open;
+        let looks = self.rest.yaw.to_degrees() + aside / DRAWN * FULL;
+        Some((course, looks * smoothstep(looks.abs() / VIEWER - 1.0)))
     }
 }
 
@@ -496,17 +507,17 @@ mod tests {
     }
 
     #[test]
-    fn an_iris_can_go_as_far_as_the_corner_it_is_nearer_to_leaves() {
-        let mut head = head(20.0).0;
-        head.pair = None;
-        assert_eq!(head.room(true, 0.0), None);
-        head.pair = Pair::read(&head, &drawn(&head), 0.0);
-        for right in [false, true] {
-            // Drawn with a glance to the right, and looking ahead.
-            let [back, on] = head.room(right, head.rest.yaw).unwrap();
-            assert!(back > 1.3 * on, "{right} {back} {on}");
-            let [left, right] = head.room(right, 0.0).unwrap();
-            assert!((left / right - 1.0).abs() < 0.1, "{left} {right}");
+    fn eyes_drawn_to_look_at_the_viewer_do_and_others_look_aside() {
+        for yaw in [-20.0, 20.0] {
+            let mut head = head(yaw).0;
+            head.pair = None;
+            assert!(head.ahead(true, 0.16).is_none());
+            head.pair = Pair::read(&head, &drawn(&head), 0.0);
+            let ahead = [false, true].map(|right| head.ahead(right, 0.16).unwrap());
+            // Each is a mirror image of the other, and both look one way.
+            let [left, right] = ahead.map(|(course, _)| course);
+            assert!((left.at + right.at).abs() < 0.1 * right.reach, "{ahead:?}");
+            assert_eq!(ahead[0].1, ahead[1].1);
         }
     }
 }

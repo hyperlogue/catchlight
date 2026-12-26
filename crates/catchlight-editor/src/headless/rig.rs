@@ -21,7 +21,7 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
   --without <step>             leave out a step; repeat it to leave out more:
 {steps}
   --tune <name=value>          replace one value of the rig's tuning, such as
-                               gaze_x=0.3 or turn_degrees=18; repeat it to
+                               gaze_x=0.2 or turn_degrees=18; repeat it to
                                replace more. An unknown name lists them
   --gpt                        draw the mouth shapes and the closed eyes with
                                an OpenAI image model and keep them beside the
