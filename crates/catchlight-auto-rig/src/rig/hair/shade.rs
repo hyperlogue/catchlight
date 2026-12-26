@@ -9,7 +9,8 @@ use crate::grid::{Grid, Mask, Rgb, Rgba8};
 use crate::ops::color::luma;
 use crate::ops::filter::Edge;
 use crate::ops::math::{percentile_f32, smoothstep, smoothstep_f32};
-use crate::ops::{morph, resample, sample};
+use crate::ops::resample::{self, Taps, resample};
+use crate::ops::{morph, sample};
 use crate::rig::layers::Rect;
 
 /// Cells across a face.
@@ -124,7 +125,7 @@ impl Shade {
             .rgb
             .zip(&draft.drawn, |&[r, g, b], &a| [r * a, g * a, b * a, a]);
         let own = resample::gaussian(&sums, 0.05 * draft.face);
-        // What each colour is multiplied by, and what is added to it.
+        // What each colour is multiplied by, then what is added to it.
         let tint = Grid::par_from_fn(h, w, |y, x| {
             let at = (y, x);
             let p = draft.middle(at);
@@ -132,55 +133,37 @@ impl Shade {
             let into = into[at] * low;
             let [r, g, b, a] = own[at];
             if into <= 0.0 || a < 0.01 {
-                return [[1.0; 3], [0.0; 3]];
+                return [1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
             }
             let own = [r, g, b].map(|v| (v / a).max(0.01));
             let tone = self.at(p);
             let brighter = 1.0 - luma(tone) / luma(own);
             let share = into as f32 * smoothstep_f32(brighter / 0.1);
-            let by = std::array::from_fn(|c| 1.0 - share + share * KEEP * tone[c] / own[c]);
-            [by, tone.map(|v| share * (1.0 - KEEP) * v)]
+            std::array::from_fn(|c| {
+                if c < 3 {
+                    1.0 - share + share * KEEP * tone[c] / own[c]
+                } else {
+                    share * (1.0 - KEEP) * tone[c - 3]
+                }
+            })
         });
-        let by = draft.by;
-        let (rows, columns) = image.shape();
-        let shaded = Grid::par_from_fn(rows, columns, |y, x| {
-            let [r, g, b, a] = image[(y, x)];
-            if a == 0 {
-                return [r, g, b, a];
+        let taps = |texels: usize, cells: usize| {
+            let places = (0..texels).map(|i| (i as f64 + 0.5) / draft.by - 0.5);
+            Taps::at(cells, Edge::Nearest, &[1.0], places)
+        };
+        let fine = resample(&tint, &taps(image.h(), h), &taps(image.w(), w));
+        image.zip_apply(&fine, |[rgb @ .., alpha], tint| {
+            if *alpha > 0 {
+                for (c, v) in rgb.iter_mut().enumerate() {
+                    let tinted = f32::from(*v) * tint[c] + 255.0 * tint[c + 3];
+                    *v = (tinted + 0.5).clamp(0.0, 255.0) as u8;
+                }
             }
-            let cell = |i: usize| (i as f64 + 0.5) / by - 0.5;
-            let read = |of: usize| {
-                let part = |x: usize, y: usize| tint[(y.min(h - 1), x.min(w - 1))][of];
-                bilinear(part, cell(x), cell(y))
-            };
-            let (by, add) = (read(0), read(1));
-            let mut out = [r, g, b, a];
-            for (c, v) in out.iter_mut().take(3).enumerate() {
-                *v = (f32::from(*v) * by[c] + 255.0 * add[c] + 0.5).clamp(0.0, 255.0) as u8;
-            }
-            out
         });
-        *image = shaded;
-        draft.rgb.zip_apply(&tint, |rgb, [by, add]| {
+        draft.rgb.zip_apply(&tint, |rgb, tint| {
             for (c, v) in rgb.iter_mut().enumerate() {
-                *v = *v * by[c] + add[c];
+                *v = *v * tint[c] + tint[c + 3];
             }
         });
     }
-}
-
-/// Between the four cells around a place.
-fn bilinear(cells: impl Fn(usize, usize) -> [f32; 3], x: f64, y: f64) -> [f32; 3] {
-    let (x, y) = (x.max(0.0), y.max(0.0));
-    let (left, top) = (x as usize, y as usize);
-    let (fx, fy) = (x.fract() as f32, y.fract() as f32);
-    let [a, b, c, d] = [
-        cells(left, top),
-        cells(left + 1, top),
-        cells(left, top + 1),
-        cells(left + 1, top + 1),
-    ];
-    std::array::from_fn(|i| {
-        (a[i] * (1.0 - fx) + b[i] * fx) * (1.0 - fy) + (c[i] * (1.0 - fx) + d[i] * fx) * fy
-    })
 }

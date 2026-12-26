@@ -498,10 +498,12 @@ impl Hair {
     /// was drawn on the hair behind the head. That hair is brought to one
     /// shade.
     fn drafts(&mut self, stack: &Stack, places: &Places) -> (Vec<Draft>, Option<Shade>) {
-        let mut drafts = Vec::with_capacity(self.parts.len());
-        for part in &mut self.parts {
+        let head = &self.head;
+        let plans = par::map(&self.parts, |part| Draft::laid_out(stack, part, head));
+        let mut drafts = Vec::with_capacity(plans.len());
+        for (part, plan) in self.parts.iter_mut().zip(plans) {
             let over = [places.head, places.neck].map(|place| part.rank >= place);
-            let draft = Draft::new(stack, part, &self.head, &drafts, over);
+            let draft = plan.over(stack, part, head, &drafts, over);
             drafts.push(draft);
         }
         let shade = Shade::read(&drafts);

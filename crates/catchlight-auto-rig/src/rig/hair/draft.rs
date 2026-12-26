@@ -618,19 +618,34 @@ impl Levels {
     }
 }
 
-impl Draft {
-    /// Lays the layer of `part` out over the drafts in `below`. Takes the
-    /// locks that rest out of its `hangs`.
-    pub(super) fn new(
+/// A layer in cells, all of it on top, and which hair the splitter found behind
+/// the head.
+pub(super) struct Plan {
+    draft: Draft,
+    behind: Mask,
+}
+
+impl Plan {
+    /// The layer of `part` over the drafts in `below`. Takes the locks that rest
+    /// out of its `hangs`.
+    pub(super) fn over(
+        self,
         stack: &Stack,
         part: &mut Part,
         head: &Head,
-        below: &[Self],
+        below: &[Draft],
         over: [bool; 2],
-    ) -> Self {
-        let (mut draft, behind) = Self::laid_out(stack, part, head, below, over);
+    ) -> Draft {
+        let Self { mut draft, behind } = self;
         let (hangs, rank) = (&mut part.hangs, part.layer.rank);
         let (origin, step, shape) = (draft.origin, draft.step, draft.locks.shape());
+        draft.over = over;
+        draft.hair = [REAR, BOTTOM].map(|level| {
+            Grid::par_from_fn(shape.0, shape.1, |y, x| {
+                let p = draft.middle((y, x));
+                below.iter().map(|d| d.stays(level, p)).fold(0.0, f32::max)
+            })
+        });
         let on = |kind: &(dyn Fn(&Layer) -> bool + Sync)| {
             opacity(
                 stack.layers.iter().filter(|&l| kind(l)),
@@ -667,16 +682,10 @@ impl Draft {
         stacking::catch(hangs, caught.into_iter().flatten().collect());
         draft
     }
+}
 
-    /// The layer in cells, all of it on top, and which hair the splitter found
-    /// behind the head.
-    fn laid_out(
-        stack: &Stack,
-        part: &Part,
-        head: &Head,
-        below: &[Self],
-        over: [bool; 2],
-    ) -> (Self, Mask) {
+impl Draft {
+    pub(super) fn laid_out(stack: &Stack, part: &Part, head: &Head) -> Plan {
         let (layer, split, strokes) = (&part.layer, &part.split, &part.strokes);
         let texels = layer.texels_per_unit();
         let face = 2.0 * head.half * texels.x;
@@ -727,12 +736,6 @@ impl Draft {
             let cover = opacity(stack.layers.iter().filter(covers), origin, step, (h, w));
             sample::inset(&cover.zip(&alpha, |&a, &b| a.max(b) > 0.5))
         });
-        let hair = [REAR, BOTTOM].map(|level| {
-            Grid::par_from_fn(h, w, |y, x| {
-                let p = origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * step;
-                below.iter().map(|d| d.stays(level, p)).fold(0.0, f32::max)
-            })
-        });
         let nowhere = || Mask::new(h, w, false);
         let clear = || Gray::new(h, w, 0.0);
         let draft = Self {
@@ -754,8 +757,8 @@ impl Draft {
             veil: clear(),
             skin: clear(),
             body: clear(),
-            hair,
-            over,
+            hair: [clear(), clear()],
+            over: [false; 2],
             roof: nowhere(),
             shore,
             line,
@@ -763,7 +766,10 @@ impl Draft {
             far,
             laps: nowhere(),
         };
-        (draft, named.behind)
+        Plan {
+            draft,
+            behind: named.behind,
+        }
     }
 
     /// How much of the layer stays over what is at `level`, at a place on the
