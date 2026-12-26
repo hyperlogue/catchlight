@@ -262,58 +262,60 @@ impl Started {
             cx.set_app_identity(APP_ID, "Catchlight Editor");
             let bench = Bench::over(unshown, cx);
             notifications(&bench, cx);
-            let opened = catchlight_ui::open_window(
+            catchlight_ui::open_window(
                 "Catchlight Editor",
                 Some(MIN_SIZE),
                 cx,
                 |window, cx| Shell::new(bench, files, window, cx),
-            );
-            let outcome = check::Outcome::default();
-            let checked = check.clone();
-            match (opened, check) {
-                (Ok(shell), Some(model)) => {
-                    let check = check::Check::new(model, scratch.clone(), outcome.clone());
-                    shell.update(cx, |shell, cx| shell.begin_check(check, cx));
-                }
-                (Ok(shell), None) => {
-                    let shell = shell.downgrade();
-                    catchlight_ui::on_quit_asked(cx, move |cx| {
-                        if shell.update(cx, |shell, cx| shell.quit_asked(cx)).is_err() {
-                            cx.quit();
+                move |opened, cx| {
+                    let outcome = check::Outcome::default();
+                    let checked = check.clone();
+                    match (opened, check) {
+                        (Ok(shell), Some(model)) => {
+                            let check = check::Check::new(model, scratch.clone(), outcome.clone());
+                            shell.update(cx, |shell, cx| shell.begin_check(check, cx));
                         }
-                    });
-                    return;
-                }
-                (Err(error), None) => {
-                    eprintln!("{NAME}: the window did not open: {error}");
-                    cx.quit();
-                    return;
-                }
-                // Quitting from here never reaches the quit handlers.
-                (Err(error), Some(model)) => {
-                    eprintln!(
-                        "{NAME}: check failed on {}: the window did not open: {error}",
-                        model.display()
-                    );
-                    check::finish(scratch.as_deref(), 1);
-                }
-            }
-            // Registered after the window's own, so the render thread has
-            // let go of the GPU first.
-            cx.on_app_quit(move |_| {
-                if outcome.get().is_none()
-                    && let Some(model) = &checked
-                {
-                    eprintln!(
-                        "{NAME}: check failed on {}: stopped before it finished",
-                        model.display()
-                    );
-                }
-                check::finish(scratch.as_deref(), outcome.get().unwrap_or(1));
-                #[expect(unreachable_code, reason = "the type a quit handler returns")]
-                async {}
-            })
-            .detach();
+                        (Ok(shell), None) => {
+                            let shell = shell.downgrade();
+                            catchlight_ui::on_quit_asked(cx, move |cx| {
+                                if shell.update(cx, |shell, cx| shell.quit_asked(cx)).is_err() {
+                                    cx.quit();
+                                }
+                            });
+                            return;
+                        }
+                        (Err(error), None) => {
+                            eprintln!("{NAME}: the window did not open: {error}");
+                            cx.quit();
+                            return;
+                        }
+                        // Quitting from here never reaches the quit handlers.
+                        (Err(error), Some(model)) => {
+                            eprintln!(
+                                "{NAME}: check failed on {}: the window did not open: {error}",
+                                model.display()
+                            );
+                            check::finish(scratch.as_deref(), 1);
+                        }
+                    }
+                    // Registered after the window's own, so the render thread has
+                    // let go of the GPU first.
+                    cx.on_app_quit(move |_| {
+                        if outcome.get().is_none()
+                            && let Some(model) = &checked
+                        {
+                            eprintln!(
+                                "{NAME}: check failed on {}: stopped before it finished",
+                                model.display()
+                            );
+                        }
+                        check::finish(scratch.as_deref(), outcome.get().unwrap_or(1));
+                        #[expect(unreachable_code, reason = "the type a quit handler returns")]
+                        async {}
+                    })
+                    .detach();
+                },
+            );
         });
         ExitCode::SUCCESS
     }

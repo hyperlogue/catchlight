@@ -137,7 +137,7 @@ pub fn render(menu_bar: MenuBar, window: &mut Window, cx: &mut App) -> impl Into
                             let action: Rc<dyn Action> = Rc::from(item.action);
                             let available = before.as_ref().map_or_else(
                                 || window.is_action_available(action.as_ref(), cx),
-                                |before| window.is_action_available_in(action.as_ref(), before),
+                                |before| window.is_action_available_in(action.as_ref(), before, cx),
                             );
                             let hint = item.shortcut.or_else(|| {
                                 window

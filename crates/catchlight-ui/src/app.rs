@@ -83,22 +83,28 @@ fn quit_goes_ahead(cx: &mut App) -> bool {
 
 /// Opens a window titled `title` showing the view `build` makes. The
 /// person cannot make it smaller than `min_size`, where the platform's
-/// window manager enforces it.
+/// window manager enforces it. The window opens after this returns, and
+/// `opened` then gets its view, or why it did not open.
 pub fn open_window<V: Render>(
     title: &str,
     min_size: Option<Size<Pixels>>,
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
-) -> Result<Entity<V>> {
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+    opened: impl FnOnce(Result<Entity<V>>, &mut App) + 'static,
+) {
     let title = title.to_owned();
     let options = WindowOptions {
         window_min_size: min_size,
         ..WindowOptions::default()
     };
-    let (_, view) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let window = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title(&title);
         window.on_window_should_close(cx, |_, cx| cx.windows().len() > 1 || quit_goes_ahead(cx));
         cx.new(|cx| build(window, cx))
-    })?;
-    Ok(view)
+    });
+    cx.spawn(async move |cx| {
+        let view = window.await.map(|(_, view)| view);
+        cx.update(|cx| opened(view, cx));
+    })
+    .detach();
 }

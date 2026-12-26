@@ -560,13 +560,17 @@ fn main() {
         .init();
     let model = std::env::args_os().nth(1).map(PathBuf::from);
     catchlight_ui::run(move |cx| {
-        let opened =
-            catchlight_ui::open_window("Catchlight Stage", Some(MIN_SIZE), cx, |window, cx| {
-                StageWindow::new(model, window, cx)
-            });
-        if let Err(error) = opened {
-            eprintln!("catchlight-stage: {error}");
-            cx.quit();
-        }
+        catchlight_ui::open_window(
+            "Catchlight Stage",
+            Some(MIN_SIZE),
+            cx,
+            |window, cx| StageWindow::new(model, window, cx),
+            |opened, cx| {
+                if let Err(error) = opened {
+                    eprintln!("catchlight-stage: {error}");
+                    cx.quit();
+                }
+            },
+        );
     });
 }

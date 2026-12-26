@@ -1,3 +1,8 @@
 [alias]
 # Run the in-tree xtask crate. See crates/xtask/src/main.rs.
 xtask = "run --release --package xtask --"
+
+[registry]
+# Skip versions published in the last 7 days so a compromised release has time
+# to be caught and yanked before we resolve it.
+global-min-publish-age = "7 days"

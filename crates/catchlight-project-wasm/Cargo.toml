@@ -18,7 +18,7 @@ wasm-bindgen.workspace = true
 console_error_panic_hook = "0.1"
 js-sys.workspace = true
 # Gives SQLite the clock and randomness it asks its host for.
-sqlite-wasm-rs = { version = "0.6.3", default-features = false, features = ["wasm-bindgen"] }
+sqlite-wasm-rs = { version = "0.7.1", default-features = false, features = ["wasm-bindgen"] }
 
 [lints]
 workspace = true

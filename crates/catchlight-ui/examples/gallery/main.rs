@@ -521,13 +521,20 @@ fn main() {
         .unwrap_or(0);
     run(move |cx| {
         menus::bind(cx);
-        let opened = open_window("Catchlight gallery", None, cx, |window, cx| {
-            window.resize(size(px(1360.0), px(880.0)));
-            Gallery::new(section, window, cx)
-        });
-        if let Err(error) = opened {
-            eprintln!("gallery: {error}");
-            cx.quit();
-        }
+        open_window(
+            "Catchlight gallery",
+            None,
+            cx,
+            move |window, cx| {
+                window.resize(size(px(1360.0), px(880.0)));
+                Gallery::new(section, window, cx)
+            },
+            |opened, cx| {
+                if let Err(error) = opened {
+                    eprintln!("gallery: {error}");
+                    cx.quit();
+                }
+            },
+        );
     });
 }

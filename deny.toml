@@ -21,11 +21,9 @@ ignore = [
     # Unmaintained crates that only Stage links, through gpui and its
     # component kit. None has a reported vulnerability or a release to move
     # to; each goes when gpui drops it.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; via gpui" },
     { id = "RUSTSEC-2024-0384", reason = "instant unmaintained; via gpui-base and gpui-component" },
     { id = "RUSTSEC-2024-0436", reason = "paste unmaintained; via gpui-component" },
     { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile unmaintained; via gpui's reqwest" },
-    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained; via gpui-component -> resvg -> usvg" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5 unmaintained; via gpui -> accesskit_unix" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 unmaintained; via gpui -> accesskit_unix -> atspi" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 unmaintained; via gpui -> accesskit_unix" },
