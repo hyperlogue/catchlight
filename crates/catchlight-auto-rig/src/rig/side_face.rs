@@ -4,10 +4,11 @@
 use glam::{DVec2, dvec2};
 
 use super::frame::{self, Anchors};
-use super::layers::{FACE_COVER, FACE_LINE, FACE_OUT, HEADBACK, Layer, Rect, SOLID, Stack, onto};
+use super::layers::{FACE_COVER, FACE_LINE, FACE_OUT, HEADBACK, Layer, Rect, SOLID, Stack};
 use super::skull::Skull;
 use super::{ear, hair_backing, scalp};
 use crate::grid::{Grid, Mask, Rgb, Rgba8};
+use crate::layers::onto;
 use crate::ops::color::luma;
 use crate::ops::math::smoothstep;
 use crate::ops::{morph, resample, sample};

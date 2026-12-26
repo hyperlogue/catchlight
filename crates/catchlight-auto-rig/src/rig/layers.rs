@@ -3,12 +3,10 @@ use glam::{DVec2, dvec2};
 use super::ear_pieces::over;
 use crate::facepaint::one_colour;
 use crate::grid::{Grid, Mask, Rgba8, Window};
-use crate::layers::{Blend, Layers, Place, check_place};
-use crate::ops::color::linear_u8;
-use crate::ops::filter::Edge;
+use crate::layers::{Blend, Layers, Place, check_place, onto};
+use crate::ops::color::{self, linear_u8};
 use crate::ops::math::smoothstep;
-use crate::ops::resample::{self, Taps, Texel, resample};
-use crate::ops::{morph, sample};
+use crate::ops::{morph, resample, sample};
 use crate::{Result, RigError, tags};
 
 /// A box in pixels of the drawing, with y down.
@@ -581,22 +579,7 @@ pub fn rest_blush(tag: &str, image: &Rgba8) -> f64 {
 
 #[must_use]
 pub fn premultiplied(image: &Rgba8) -> Grid<[f32; 4]> {
-    image.par_map(|pixel| {
-        let [r, g, b, a] = pixel.map(|v| f32::from(v) / 255.0);
-        [r * a, g * a, b * a, a]
-    })
-}
-
-#[must_use]
-pub fn onto<T: Texel>(image: &Grid<T>, from: Place, to: Place, (h, w): (usize, usize)) -> Grid<T> {
-    let taps = |axis: usize, texels: usize, count: usize| {
-        let places = (0..count).map(|i| {
-            let canvas = to[axis] + (i as f64 + 0.5) * to[axis + 2] / count as f64;
-            (canvas - from[axis]) * texels as f64 / from[axis + 2] - 0.5
-        });
-        Taps::at(texels, Edge::Constant, &[1.0], places)
-    };
-    resample(image, &taps(1, image.h(), h), &taps(0, image.w(), w))
+    image.par_map(|&pixel| color::premultiplied(pixel))
 }
 
 #[must_use]

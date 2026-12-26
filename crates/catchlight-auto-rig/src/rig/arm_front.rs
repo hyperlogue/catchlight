@@ -16,7 +16,7 @@ use super::limbs;
 use super::seam::Seam;
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::Blend;
-use crate::ops::{cv, sample};
+use crate::ops::{filter, sample};
 
 const FRONT: &str = "-front";
 const REACH: &str = "-reach";
@@ -263,7 +263,7 @@ fn parts(piece: &Layer, between: &[Layer], sewn: Option<&Seam>) -> [Layer; 3] {
                 .any(|layer| layer.opacity * layer.sample(at(y, x)) > COVERED)
     });
     let solid = Mask::from_fn(h, w, |y, x| piece.image[(y, x)][3] == u8::MAX);
-    let inside = cv::erode(&solid, INSET);
+    let inside = filter::minimum(&solid, (INSET, INSET));
     let mut behind = piece.clone();
     let mut front = piece.clone();
     let mut reach = piece.clone();

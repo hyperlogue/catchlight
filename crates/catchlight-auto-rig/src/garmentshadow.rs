@@ -1,8 +1,9 @@
 //! The shade that one layer of a drawing casts on another.
 
 use crate::grid::{Gray, Grid, Rgba8};
-use crate::layers::{Blend, Layers, Part, Place};
-use crate::ops::{cv, pil, resample};
+use crate::layers::{Blend, Layers, Part, Place, onto};
+use crate::ops::resample;
+use crate::ops::sample::distance;
 use crate::tags;
 
 const CLEAR: f32 = 0.03;
@@ -44,12 +45,9 @@ fn overlaps([x, y, w, h]: Place, [bx, by, bw, bh]: Place) -> bool {
     x < bx + bw && bx < x + w && y < by + bh && by < y + h
 }
 
-fn sample(alpha: &Grid<u8>, place: Place, [left, top, width, height]: Place) -> Gray {
-    let [x, y, w, h] = place;
-    let (sx, sy) = (alpha.w() as f64 / w, alpha.h() as f64 / h);
-    let matrix = [sx, 0.0, (left - x) * sx, 0.0, sy, (top - y) * sy];
-    pil::affine(alpha, matrix, (height as usize, width as usize))
-        .map(|&alpha| f32::from(alpha) / 255.0)
+fn sample(alpha: &Grid<u8>, place: Place, grid: Place) -> Gray {
+    let alpha = alpha.map(|&alpha| f32::from(alpha) / 255.0);
+    onto(&alpha, place, grid, (grid[3] as usize, grid[2] as usize))
 }
 
 fn covered<'a>(
@@ -108,7 +106,7 @@ pub fn contacts(layers: &Layers, mut visit: impl FnMut(Contact)) {
         if !clear.data().contains(&false) {
             continue;
         }
-        let near = cv::distance_l2_3(&clear).map(|&away| away <= reach as f32);
+        let near = distance(&clear).map(|&away| away <= reach);
         let mut exposed = source.map(|_| 1.0_f32);
         let hide = |exposed: &mut Gray, alpha: &Gray| {
             exposed.zip_apply(alpha, |exposed, &alpha| *exposed *= 1.0 - alpha);

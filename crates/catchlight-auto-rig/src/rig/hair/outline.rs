@@ -5,11 +5,11 @@
 use super::far_from;
 use super::sheet::{FACE, Sheet};
 use crate::grid::{Grid, Mask};
-use crate::layers::Blend;
+use crate::layers::{Blend, onto};
 use crate::ops::color::luma;
 use crate::ops::math::smoothstep;
 use crate::ops::{filter, par, sample};
-use crate::rig::layers::{FACE_LINE, HEADBACK, Layer, Stack, onto, premultiplied};
+use crate::rig::layers::{FACE_LINE, HEADBACK, Layer, Stack, premultiplied};
 
 /// How far from the hair the line may lie, in face widths.
 const REACH: f64 = 0.025;

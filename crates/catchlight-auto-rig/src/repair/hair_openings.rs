@@ -1,10 +1,9 @@
 use glam::Vec3;
 
 use super::hair_outline::{coverage, head_tile};
-use crate::figure::cut;
 use crate::grid::{Gray, Mask, Rgba8};
-use crate::layers::{Blend, Layers, Part, Place};
-use crate::ops::filter::{Edge, maximum};
+use crate::layers::{Blend, Layers, Part, Place, cut};
+use crate::ops::filter::maximum;
 use crate::ops::label::runs;
 use crate::ops::math::smoothstep_f32;
 use crate::ops::pil::alpha_composite;
@@ -44,7 +43,7 @@ impl Openings {
         };
         let shape = tile.image.shape();
         let original = cut(&self.rear.image, self.rear.place, tile.place, shape);
-        let weight = tile.sample_grid(self.rear.place, &self.weight, Edge::Constant);
+        let weight = tile.sample_grid(self.rear.place, &self.weight);
         if !weight.cells().any(|(y, x, &w)| {
             w > 0.05 && tile.image[(y, x)][3].saturating_sub(original[(y, x)][3]) > 8
         }) {

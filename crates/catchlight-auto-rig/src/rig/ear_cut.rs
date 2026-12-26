@@ -7,8 +7,10 @@ use std::ops::Range;
 use glam::dvec2;
 
 use super::ear_pieces::{LINE, Paint, lines, over};
-use super::layers::{Layer, Rect, SOLID, onto, premultiplied};
+use super::layers::{Layer, Rect, SOLID, premultiplied};
 use crate::grid::{Grid, Rgba8};
+use crate::layers::onto;
+use crate::ops::color::straight;
 use crate::ops::filter::{Edge, gaussian_1d, median_1d};
 use crate::ops::label::runs;
 use crate::ops::math::{argmax, smoothstep};
@@ -143,7 +145,7 @@ fn part(face: &Layer, given: Option<&Layer>, eyes: f64) -> Option<(Layer, Layer)
                 }
             });
             if let Some(x) = x.checked_sub(pad) {
-                face.image[(top + y, x)] = bytes(kept);
+                face.image[(top + y, x)] = straight(kept);
             }
         }
     }
@@ -158,17 +160,12 @@ fn part(face: &Layer, given: Option<&Layer>, eyes: f64) -> Option<(Layer, Layer)
     let on = |paint: &Paint| onto(paint, cells.place, ear.place, ear.image.shape());
     let (beside, beneath) = (on(&beside), on(&beneath));
     let given = premultiplied(&ear.image);
-    ear.repaint(given.like(|at| bytes(over(beside[at], over(given[at], beneath[at])))));
+    ear.repaint(given.like(|at| straight(over(beside[at], over(given[at], beneath[at])))));
     Some((face, ear))
 }
 
 fn clear(h: usize, w: usize) -> Rgba8 {
     Rgba8::new(h, w, [0; 4])
-}
-
-fn bytes([r, g, b, a]: [f32; 4]) -> [u8; 4] {
-    let full = a.max(1e-4);
-    [r / full, g / full, b / full, a].map(|v| (255.0 * v + 0.5).clamp(0.0, 255.0) as u8)
 }
 
 /// The line of the cheek on the left of a head: in each row how far in it lies,

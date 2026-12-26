@@ -1,6 +1,5 @@
-use crate::figure::cut;
 use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8};
-use crate::layers::{Layers, Part, Region};
+use crate::layers::{Layers, Part, Region, cut, onto};
 use crate::ops::label::label;
 use crate::ops::math::percentile;
 use crate::ops::sample;
@@ -40,7 +39,7 @@ pub fn restore_ears(layers: &mut Layers) {
     let head = Head {
         pixels: cut(head, canvas, window, size),
         drawing: cut(drawing, canvas, window, size),
-        skin: cut(&face.image.alpha(), face.place, window, size).map(|&alpha| alpha > 128),
+        skin: onto(&face.image.alpha_unit(), face.place, window, size).map(|&alpha| alpha > 0.5),
         eye_y: eyes.iter().sum::<f64>() / eyes.len() as f64 - y,
         mouth_y: middle(mouth) - y,
         face_w: fw,

@@ -7,9 +7,9 @@ use std::ops::Range;
 use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
-use super::layers::{HEADBACK, Layer, Stack, onto, premultiplied};
+use super::layers::{HEADBACK, Layer, Stack, premultiplied};
 use crate::grid::{Grid, Rgba8};
-use crate::layers::{MAX_SIDE, Place};
+use crate::layers::{MAX_SIDE, Place, onto};
 use crate::ops::filter::{self, Edge};
 use crate::ops::label::runs;
 use crate::ops::math::{linspace, median, median_f32, median_rgb, smoothstep, smoothstep_f32};

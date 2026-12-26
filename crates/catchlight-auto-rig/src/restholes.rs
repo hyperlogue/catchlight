@@ -1,7 +1,7 @@
 use crate::grid::{Gray, Mask, Rgb8, Window};
 use crate::ops::label::label;
 use crate::ops::morph::{cross, dilate, disk, erode, open, propagate};
-use crate::ops::pil::{self, Filter};
+use crate::ops::resample::shrink;
 use crate::paint::page_colour;
 
 const PAGE_LEVELS: f32 = 12.0;
@@ -25,7 +25,7 @@ pub fn drawn(source: &Rgb8, shape: (usize, usize)) -> Mask {
         let drawn = (0..3).any(|c| (f32::from(pixel[c]) - page[c]).abs() > PAGE_LEVELS);
         f32::from(u8::from(drawn))
     });
-    pil::resize(&off, shape, Filter::Box).map(|&share| share > 0.5)
+    shrink(&off, shape).map(|&share| share > 0.5)
 }
 
 #[must_use]

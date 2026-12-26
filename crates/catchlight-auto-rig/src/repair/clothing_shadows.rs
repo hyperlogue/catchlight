@@ -2,31 +2,14 @@ use std::collections::BTreeMap;
 
 use crate::garmentshadow;
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8};
-use crate::layers::{Blend, Layers, Part, Place};
+use crate::layers::{Blend, Layers, Part, Place, cut, onto};
 use crate::ops::filter::{Edge, gaussian_1d, maximum, median_1d};
 use crate::ops::label::label;
 use crate::ops::math::{interp, interp_or, median, median_f32, median_rgb, quantile, quantile_f32};
 use crate::ops::morph::{cross, dilate};
-use crate::ops::pil;
 use crate::ops::resample::gaussian;
 use crate::ops::sample::distance_1d;
 use crate::tags;
-
-fn register<P: pil::Pixel>(
-    image: &Grid<P>,
-    [x, y, w, h]: Place,
-    [tx, ty, tw, th]: Place,
-    size: (usize, usize),
-) -> Grid<P> {
-    let (sx, sy) = (image.w() as f64 / w, image.h() as f64 / h);
-    let window = [
-        (tx - x) * sx,
-        (ty - y) * sy,
-        (tx + tw - x) * sx,
-        (ty + th - y) * sy,
-    ];
-    pil::extent(image, window, size)
-}
 
 fn level([r, g, b]: [f32; 3]) -> f32 {
     r * 0.2126 + g * 0.7152 + b * 0.0722
@@ -376,7 +359,7 @@ pub fn clothing_shadows(layers: &mut Layers) -> super::Clothing {
             targets[contact.blocker].push(receiver.name.clone());
         }
         let shape = contact.visible.shape();
-        let registered = register(&receiver.image, receiver.place, contact.place, shape);
+        let registered = cut(&receiver.image, receiver.place, contact.place, shape);
         let found = gain(
             &registered.rgb8(),
             &contact.blocker_alpha,
@@ -391,10 +374,12 @@ pub fn clothing_shadows(layers: &mut Layers) -> super::Clothing {
         let held = gains
             .entry(contact.receiver)
             .or_insert_with(|| Rgb::new(h, w, [0.0; 3]));
-        for c in 0..3 {
-            let native = register(&found.channel(c), contact.place, receiver.place, (h, w));
-            held.zip_apply(&native, |held, &value| held[c] = held[c].max(value));
-        }
+        let native = onto(&found, contact.place, receiver.place, (h, w));
+        held.zip_apply(&native, |held, value| {
+            for c in 0..3 {
+                held[c] = held[c].max(value[c]);
+            }
+        });
     });
     let mut clothing = BTreeMap::new();
     for (index, gain) in gains {

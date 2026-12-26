@@ -1,9 +1,8 @@
 use glam::dvec2;
 
 use crate::facepaint::light;
-use crate::figure::cut;
 use crate::grid::{Grid, Rgba8};
-use crate::layers::{Layers, Part};
+use crate::layers::{Layers, Part, cut};
 use crate::ops::color::{linear_u8, srgb};
 use crate::ops::filter::maximum;
 use crate::ops::resample::{gaussian, resize_linear};

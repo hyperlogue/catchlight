@@ -6,8 +6,8 @@ pub use crate::ops::label::{Labels, label};
 pub use crate::ops::math::{convolve_valid, interp, median};
 pub use crate::ops::par::map as par_map;
 pub use crate::ops::pil::{
-    Filter, alpha_composite, decode_rgba, encode_png, encode_rgb_png, on_white, resize, shape,
-    thumbnail, thumbnail_size,
+    alpha_composite, decode_rgba, encode_png, encode_rgb_png, on_white, resize, shape, thumbnail,
+    thumbnail_size,
 };
 pub use crate::ops::sample::nearest;
 

@@ -10,9 +10,9 @@ use std::collections::VecDeque;
 use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
-use super::layers::{HairPiece, Layer, Rect, Stack, onto};
+use super::layers::{HairPiece, Layer, Rect, Stack};
 use crate::grid::{Grid, Mask, Rgba8, Window};
-use crate::layers::{MAX_SIDE, Place};
+use crate::layers::{MAX_SIDE, Place, onto};
 use crate::ops::color::luma;
 use crate::ops::filter::Edge;
 use crate::ops::label::label;

@@ -124,7 +124,7 @@ impl Reply {
                 height,
                 canvas: (canvas_w, canvas_h),
             } => {
-                let page = pil::resize(&picture, (canvas_h, canvas_w), pil::Filter::Lanczos);
+                let page = pil::resize(&picture, (canvas_h, canvas_w));
                 let (top, left) = ((canvas_h - height) / 2, (canvas_w - width) / 2);
                 page.crop(Window {
                     y0: top,

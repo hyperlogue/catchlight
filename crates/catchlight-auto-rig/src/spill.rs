@@ -5,10 +5,11 @@
 use glam::{DVec2, dvec2};
 
 use crate::grid::{Gray, Grid, Mask, Rgb8};
+use crate::layers::onto;
 use crate::ops::label::label;
 use crate::ops::morph::{dilate, erode, square};
 use crate::ops::{par, resample, sample};
-use crate::rig::layers::{Layer, SOLID, onto, premultiplied};
+use crate::rig::layers::{Layer, SOLID, premultiplied};
 
 /// Pixels by which the layers and the drawing may lie apart.
 const APART: isize = 3;

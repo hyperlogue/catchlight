@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::grid::{Gray, Mask, Rgb, Rgb8, Rgba8, Window};
+use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Rgba8, Window};
 use crate::ops::color::{linear, srgb};
 use crate::ops::filter::Edge;
-use crate::ops::{pil, sample};
+use crate::ops::pil::{self, Pixel};
+use crate::ops::resample::{Taps, Texel, resample, resize_lanczos};
 use crate::{Result, RigError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -125,57 +126,64 @@ impl Part {
         ];
     }
 
+    /// What a field over the whole canvas is at each texel.
     #[must_use]
-    pub fn sample_canvas(&self, field: &Gray) -> Gray {
-        self.image.like(|(row, column)| {
-            sample::at(
-                field,
-                self.texel_y(row) - 0.5,
-                self.texel_x(column) - 0.5,
-                Edge::Nearest,
-            ) as f32
-        })
+    pub fn sample_canvas<T: Texel>(&self, field: &Grid<T>) -> Grid<T> {
+        let canvas = [0.0, 0.0, field.w() as f64, field.h() as f64];
+        laid(field, canvas, self.place, self.image.shape(), Edge::Nearest)
     }
 
     #[must_use]
-    pub fn sample_canvas_rgb(&self, field: &Rgb) -> Rgb {
-        self.image.like(|(row, column)| {
-            sample::at_rgb(
-                field,
-                self.texel_y(row) - 0.5,
-                self.texel_x(column) - 0.5,
-                Edge::Nearest,
-            )
-            .map(|v| v as f32)
-        })
-    }
-
-    #[must_use]
-    pub(crate) fn sample_grid(&self, place: Place, field: &Gray, edge: Edge) -> Gray {
-        let [x, y, w, h] = place;
-        let (rows, columns) = (field.h() as f64, field.w() as f64);
-        self.image.like(|(row, column)| {
-            let u = (self.texel_y(row) - y) / h * rows - 0.5;
-            let v = (self.texel_x(column) - x) / w * columns - 0.5;
-            sample::at(field, u, v, edge) as f32
-        })
-    }
-
-    #[must_use]
-    pub(crate) fn sample_grid_rgb(&self, place: Place, field: &Rgb, edge: Edge) -> Rgb {
-        let [x, y, w, h] = place;
-        let (rows, columns) = (field.h() as f64, field.w() as f64);
-        self.image.like(|(row, column)| {
-            let u = (self.texel_y(row) - y) / h * rows - 0.5;
-            let v = (self.texel_x(column) - x) / w * columns - 0.5;
-            sample::at_rgb(field, u, v, edge).map(|c| c as f32)
-        })
+    pub(crate) fn sample_grid<T: Texel>(&self, place: Place, field: &Grid<T>) -> Grid<T> {
+        onto(field, place, self.place, self.image.shape())
     }
 
     #[must_use]
     pub fn sample_alpha(&self, other: &Self) -> Gray {
-        self.sample_grid(other.place, &other.image.alpha_unit(), Edge::Constant)
+        self.sample_grid(other.place, &other.image.alpha_unit())
     }
+}
+
+/// What `image`, which lies at `from`, shows on a grid of `shape` over `to`.
+/// `edge` tells what there is past its own ends.
+#[must_use]
+pub(crate) fn laid<T: Texel>(
+    image: &Grid<T>,
+    from: Place,
+    to: Place,
+    (h, w): (usize, usize),
+    edge: Edge,
+) -> Grid<T> {
+    let taps = |axis: usize, texels: usize, count: usize| {
+        let places = (0..count).map(|i| {
+            let canvas = to[axis] + (i as f64 + 0.5) * to[axis + 2] / count as f64;
+            (canvas - from[axis]) * texels as f64 / from[axis + 2] - 0.5
+        });
+        Taps::at(texels, edge, &[1.0], places)
+    };
+    resample(image, &taps(1, image.h(), h), &taps(0, image.w(), w))
+}
+
+/// The same of an image that is clear past its ends.
+#[must_use]
+pub(crate) fn onto<T: Texel>(
+    image: &Grid<T>,
+    from: Place,
+    to: Place,
+    shape: (usize, usize),
+) -> Grid<T> {
+    laid(image, from, to, shape, Edge::Constant)
+}
+
+/// The same of a picture in bytes.
+#[must_use]
+pub(crate) fn cut<P: Pixel>(
+    image: &Grid<P>,
+    from: Place,
+    to: Place,
+    shape: (usize, usize),
+) -> Grid<P> {
+    onto(&image.map(|pixel| pixel.paint()), from, to, shape).map(|&paint| P::of(paint))
 }
 
 /// A canvas-sized alpha that stores only the window outside which it is zero.
@@ -332,9 +340,9 @@ impl Layers {
         let mut out = Gray::new(self.height, self.width, 0.0);
         for part in names.iter().filter_map(|name| self.get(name)) {
             let (h, w) = canvas_size(part.place);
-            let alpha = pil::resize(&part.image.alpha(), (h, w), pil::Filter::Lanczos);
+            let alpha = resize_lanczos(&part.image.alpha_unit(), (h, w));
             self.over_canvas(part.place, (h, w), |canvas, tile| {
-                out[canvas] = out[canvas].max(f32::from(alpha[tile]) / 255.0);
+                out[canvas] = out[canvas].max(alpha[tile].min(1.0));
             });
         }
         out
@@ -356,17 +364,12 @@ impl Layers {
 
     #[must_use]
     pub fn canvas_rgb(&self, part: &Part) -> Rgb {
-        let premultiplied = part.image.map(|&[r, g, b, a]| {
-            let alpha = f32::from(a) / 255.0;
-            let scale = |v: u8| (f32::from(v) * alpha) as u8;
-            [scale(r), scale(g), scale(b), a]
-        });
         let (h, w) = canvas_size(part.place);
-        let resized = pil::resize(&premultiplied, (h, w), pil::Filter::Lanczos);
+        let resized = pil::resize(&part.image, (h, w));
         let mut out = Rgb::new(self.height, self.width, [0.0; 3]);
         self.over_canvas(part.place, (h, w), |canvas, tile| {
-            let [r, g, b, a] = resized[tile].map(|v| f32::from(v) / 255.0);
-            out[canvas] = [r, g, b].map(|v| v / a.max(1e-6));
+            let [r, g, b, _] = resized[tile].map(|v| f32::from(v) / 255.0);
+            out[canvas] = [r, g, b];
         });
         out
     }
@@ -460,7 +463,7 @@ impl Layers {
     #[must_use]
     pub fn sample_source(&self, part: &Part) -> Option<Rgb> {
         let source = self.source.as_ref()?.to_rgb();
-        Some(part.sample_canvas_rgb(&source))
+        Some(part.sample_canvas(&source))
     }
 
     #[must_use]

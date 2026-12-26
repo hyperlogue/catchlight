@@ -1,5 +1,8 @@
-use glam::DVec2;
+use glam::{DVec2, Vec2Swizzles};
 use spade::{DelaunayTriangulation, HasPosition, Point2, Triangulation, mitigate_underflow};
+
+use super::math::range;
+use crate::grid::Mask;
 
 pub type Triangle = [usize; 3];
 
@@ -82,6 +85,37 @@ pub fn delaunay(points: &[DVec2]) -> Vec<Triangle> {
             (b - a).perp_dot(c - a) > slack * longest
         })
         .collect()
+}
+
+/// Sets the cells of `mask` in a convex shape, and those that it comes up to
+/// half a cell from along their row or column. The middle of a cell has whole
+/// coordinates.
+pub fn fill_convex(mask: &mut Mask, corners: &[DVec2]) {
+    let (h, w) = mask.shape();
+    for (turned, lines, cells) in [(false, h, w), (true, w, h)] {
+        let turn = |p: &DVec2| if turned { p.yx() } else { *p };
+        let corners: Vec<DVec2> = corners.iter().map(turn).collect();
+        let within = |(low, high): (f64, f64), count: usize| {
+            low.ceil().max(0.0) as usize..(high.floor() + 1.0).clamp(0.0, count as f64) as usize
+        };
+        for line in within(range(corners.iter().map(|p| p.y)), lines) {
+            let y = line as f64;
+            let next = corners.iter().cycle().skip(1);
+            let edges = corners.iter().zip(next);
+            let edges = edges.filter(|(a, b)| a.y.min(b.y) <= y && y <= a.y.max(b.y));
+            let (low, high) = range(edges.map(|(a, b)| {
+                let along = if a.y == b.y {
+                    0.0
+                } else {
+                    (y - a.y) / (b.y - a.y)
+                };
+                a.x + (b.x - a.x) * along
+            }));
+            for cell in within((low - 0.5, high + 0.5), cells) {
+                mask[if turned { (cell, line) } else { (line, cell) }] = true;
+            }
+        }
+    }
 }
 
 #[must_use]
@@ -330,6 +364,8 @@ pub fn barycentric(
 
 #[cfg(test)]
 mod tests {
+    use glam::dvec2;
+
     use super::*;
 
     const KITE: [(f64, f64); 5] = [(0.0, 0.0), (4.0, 0.0), (5.0, 3.0), (1.0, 4.0), (2.0, 1.5)];
@@ -340,6 +376,28 @@ mod tests {
         }
         triangles.sort_unstable();
         triangles
+    }
+
+    #[test]
+    fn a_convex_shape_fills_its_cells_and_those_right_beside_it() {
+        let filled = |corners: &[DVec2]| {
+            let mut mask = Mask::new(4, 6, false);
+            fill_convex(&mut mask, corners);
+            let row = |y: usize| mask.row(y).iter().map(|&on| if on { '#' } else { '.' });
+            (0..4).map(|y| row(y).collect()).collect::<Vec<String>>()
+        };
+        let slanted = [dvec2(1.0, 0.0), dvec2(4.0, 1.0), dvec2(3.0, 3.0)];
+        assert_eq!(filled(&slanted), [".##...", "..###.", "..###.", "...#.."]);
+        let past = [
+            dvec2(-3.0, 1.0),
+            dvec2(9.0, 1.0),
+            dvec2(9.0, 9.0),
+            dvec2(-3.0, 9.0),
+        ];
+        assert_eq!(filled(&past), ["......", "######", "######", "######"]);
+        let outside = [dvec2(2.0, -8.0), dvec2(4.0, -2.0), dvec2(1.0, -3.0)];
+        assert_eq!(filled(&outside), ["......"; 4]);
+        assert_eq!(filled(&[]), ["......"; 4]);
     }
 
     #[test]

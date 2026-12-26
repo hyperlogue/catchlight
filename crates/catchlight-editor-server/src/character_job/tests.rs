@@ -668,7 +668,7 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
         let (h, w) = (small(layer.h() as f64), small(layer.w() as f64));
         let [x0, y0] = [0, 1].map(|i| (part["xyxy"][i].as_f64().unwrap() * SCALE).round() as usize);
         part["xyxy"] = serde_json::json!([x0, y0, x0 + w, y0 + h]);
-        let layer = images::resize(&layer, (h, w), images::Filter::Lanczos);
+        let layer = images::resize(&layer, (h, w));
         images.insert(name.clone(), images::encode_png(&layer).unwrap());
     }
     let [h, w] = [0, 1].map(|i| small(info["frame_size"][i].as_f64().unwrap()));
@@ -679,9 +679,7 @@ fn lans_layer_folder(dir: &Path) -> Vec<(String, Vec<u8>)> {
             info: serde_json::to_vec(&info).unwrap(),
             images,
         },
-        drawing: Some(
-            images::encode_png(&images::resize(&drawing, (h, w), images::Filter::Lanczos)).unwrap(),
-        ),
+        drawing: Some(images::encode_png(&images::resize(&drawing, (h, w))).unwrap()),
         head: None,
     };
     let folder = dir.join("lan");

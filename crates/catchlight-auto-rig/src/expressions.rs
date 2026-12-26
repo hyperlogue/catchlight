@@ -5,12 +5,12 @@ use crate::eyesheet::{self, Frame, Marks};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Window};
 use crate::image_edit::{ImageEditor, Reply};
 use crate::images;
-use crate::layers::MAX_SIDE;
+use crate::layers::{MAX_SIDE, onto};
 use crate::mouthsheet;
 use crate::ops::pil;
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::frame::Anchors;
-use crate::rig::layers::{Rect, Stack, onto};
+use crate::rig::layers::{Rect, Stack};
 
 const MAX_PIXELS: usize = 1 << 24;
 const PORTRAIT: usize = 1024;
@@ -61,7 +61,7 @@ fn portrait(reference: &Rgb8, anchors: &Anchors) -> Result<Rgb8> {
     }
     let bound = (PORTRAIT, PORTRAIT);
     let face = reference.crop(window);
-    Ok(pil::thumbnail(&face, bound, pil::Filter::Lanczos))
+    Ok(pil::thumbnail(&face, bound))
 }
 
 pub fn small_enough((h, w): (usize, usize), name: &str) -> Result<()> {

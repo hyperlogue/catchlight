@@ -32,6 +32,20 @@ pub fn srgb_u8(light: f64) -> u8 {
     (255.0 * srgb(light.clamp(0.0, 1.0))).round_ties_even() as u8
 }
 
+/// The colour of a pixel times its alpha, and that, both up to 1.
+#[must_use]
+pub fn premultiplied(pixel: [u8; 4]) -> [f32; 4] {
+    let [r, g, b, a] = pixel.map(|v| f32::from(v) / 255.0);
+    [r * a, g * a, b * a, a]
+}
+
+/// The pixel of a colour times its alpha, and that.
+#[must_use]
+pub fn straight([r, g, b, a]: [f32; 4]) -> [u8; 4] {
+    let full = a.max(1e-4);
+    [r / full, g / full, b / full, a].map(|v| (255.0 * v + 0.5).clamp(0.0, 255.0) as u8)
+}
+
 #[must_use]
 pub fn luminance([r, g, b]: [f64; 3]) -> f64 {
     r * 0.2126 + g * 0.7152 + b * 0.0722

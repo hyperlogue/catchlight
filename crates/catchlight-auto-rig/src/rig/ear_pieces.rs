@@ -5,16 +5,15 @@
 
 use glam::dvec2;
 
-use super::layers::{Layer, Rect, onto, premultiplied};
+use super::layers::{Layer, Rect, premultiplied};
 use crate::grid::{Gray, Grid, Mask, Window};
-use crate::layers::Place;
-use crate::ops::color::luma;
+use crate::layers::{Place, onto};
+use crate::ops::color::{luma, straight};
 use crate::ops::filter::grey_closing;
 use crate::ops::label::{Labels, claim, label, runs};
 use crate::ops::math::{median_rgb, smoothstep_f32};
-use crate::ops::mesh::convex_hull;
+use crate::ops::mesh::{convex_hull, fill_convex};
 use crate::ops::morph::{close, dilate, ellipse, erode, fill_holes, open, square};
-use crate::ops::pil::fill_convex_polygon;
 use crate::ops::resample::{self, gaussian};
 use crate::ops::{par, sample};
 
@@ -330,9 +329,9 @@ fn fill_notches(ear: &mut Skin, face: &mut Skin, wide: usize, most: f64) {
         .map(|(y, x)| dvec2(x as f64, y as f64))
         .collect();
     let hull = convex_hull(&rim).into_iter();
-    let hull: Vec<_> = hull.map(|i| (rim[i].x as i32, rim[i].y as i32)).collect();
+    let hull: Vec<_> = hull.map(|i| rim[i]).collect();
     let mut within = ear.changed.map(|_| false);
-    fill_convex_polygon(&mut within, &hull, true);
+    fill_convex(&mut within, &hull);
     let (areas, within) = (bits.areas(), bits.counts(&within));
     let notches = bits.mask_where(|bit| {
         let area = areas[bit - 1] as f64;
@@ -495,10 +494,7 @@ fn write(layer: &mut Layer, skin: &Skin, place: Place, fine: f64) {
         }
         let at = (cell.y as usize, cell.x as usize);
         if skin.changed[at] || rim[at] {
-            let [r, g, b, a] = resample::bilinear(&skin.paint, cell.x - 0.5, cell.y - 0.5);
-            let full = a.max(1e-4);
-            *pixel = [r / full, g / full, b / full, a]
-                .map(|v| (255.0 * v + 0.5).clamp(0.0, 255.0) as u8);
+            *pixel = straight(resample::bilinear(&skin.paint, cell.x - 0.5, cell.y - 0.5));
         }
     }
     layer.alpha = layer.image.alpha_unit();

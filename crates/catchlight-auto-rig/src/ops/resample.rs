@@ -1,6 +1,7 @@
 //! Pictures on other grids whose rows and columns run along their own, and
 //! smoothed ones.
 
+use std::f64::consts::PI;
 use std::ops::Range;
 
 use super::filter::{Edge, gaussian_kernel};
@@ -166,21 +167,33 @@ impl Taps {
         Self::fours(from, to, near, |d| (2.0 - d).powi(3) / 6.0)
     }
 
-    /// Fewer cells, each of what lies up to a step from its middle, less the
-    /// farther off.
-    fn tents(from: usize, to: usize) -> Self {
+    /// Each cell as `kernel` weighs those up to `reach` steps around it. A step
+    /// is no shorter than a cell.
+    fn windowed(from: usize, to: usize, reach: f64, kernel: impl Fn(f64) -> f64) -> Self {
         let mut taps = Self::new(from);
-        let step = from as f64 / to as f64;
+        let step = (from as f64 / to as f64).max(1.0);
         for middle in centres(from, to) {
-            let first = (middle - step).ceil();
-            let cells = (0..=(2.0 * step) as usize).map(|i| first + i as f64);
-            let shares = cells.map(|cell| (1.0 - (cell - middle).abs() / step).max(0.0));
+            let first = (middle - reach * step).ceil();
+            let cells = (0..=(2.0 * reach * step) as usize).map(|i| first + i as f64);
+            let steps = cells.map(|cell| (cell - middle).abs() / step);
+            let shares = steps.map(|off| if off < reach { kernel(off) } else { 0.0 });
             let shares: Vec<f64> = shares.collect();
             let all: f64 = shares.iter().sum();
             let shares: Vec<f32> = shares.iter().map(|share| (share / all) as f32).collect();
             taps.push(first as isize, &shares, Edge::Reflect);
         }
         taps
+    }
+
+    /// Coarse cells that each take in what lies up to a step from their middle,
+    /// less the farther off.
+    fn tents(from: usize, to: usize) -> Self {
+        Self::windowed(from, to, 1.0, |off| 1.0 - off)
+    }
+
+    fn lanczos(from: usize, to: usize) -> Self {
+        let sinc = |x: f64| if x == 0.0 { 1.0 } else { x.sin() / x };
+        Self::windowed(from, to, 3.0, |off| sinc(PI * off) * sinc(PI * off / 3.0))
     }
 
     /// The mean of all that each of `to` even steps covers.
@@ -426,6 +439,11 @@ pub fn resize_linear<T: Texel>(image: &Grid<T>, shape: (usize, usize)) -> Grid<T
 #[must_use]
 pub fn resize_cubic<T: Texel>(image: &Grid<T>, shape: (usize, usize)) -> Grid<T> {
     resized(image, shape, Taps::cubic)
+}
+
+#[must_use]
+pub fn resize_lanczos<T: Texel>(image: &Grid<T>, shape: (usize, usize)) -> Grid<T> {
+    resized(image, shape, Taps::lanczos)
 }
 
 #[cfg(test)]

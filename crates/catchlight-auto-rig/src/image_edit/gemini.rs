@@ -281,7 +281,7 @@ impl LayerSplitter for GeminiEditor {
         let sent: Vec<Rgb8> = pictures
             .iter()
             .map(|picture| {
-                let sized = pil::resize(picture, (height, width), pil::Filter::Lanczos);
+                let sized = pil::resize(picture, (height, width));
                 page(&sized, frame.canvas)
             })
             .collect();
@@ -470,7 +470,7 @@ mod tests {
 
         let (_, body) = sent(&server.join().unwrap());
         let page = |picture: &Rgb8| {
-            let sized = pil::resize(picture, (10, 4), pil::Filter::Lanczos);
+            let sized = pil::resize(picture, (10, 4));
             let mut page = Rgb8::new(10, 6, [255; 3]);
             page.paste(0, 1, &sized);
             STANDARD.encode(pil::encode_rgb_png(&page).unwrap())

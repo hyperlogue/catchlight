@@ -12,6 +12,7 @@ use crate::ops::label::{Labels, label};
 use crate::ops::math::{
     Polynomial, argmax, interp, linspace, median, percentile_f32, round_to, smoothstep_f32,
 };
+use crate::ops::mesh::fill_convex;
 use crate::ops::{cv, morph, pil, resample};
 use crate::rig::expression_guides::{ClosedEye, Contour};
 use crate::rig::layers::Rect;
@@ -84,7 +85,7 @@ pub fn frame(head: &Rgb8, eyes: &BTreeMap<&'static str, Marks>) -> Result<Frame>
     let scale = (size.0 as f64 / band_w).min(size.1 as f64 / band_h);
     let fit = |side: f64| (side * scale).round_ties_even().max(1.0) as usize;
     let (fit_w, fit_h) = (fit(band_w), fit(band_h));
-    let fitted = pil::resize(&head.crop(window), (fit_h, fit_w), pil::Filter::Lanczos);
+    let fitted = pil::resize(&head.crop(window), (fit_h, fit_w));
     let (left, top) = ((size.0 - fit_w) / 2, (size.1 - fit_h) / 2);
     let mut picture = Rgb8::new(size.1, size.0, [255; 3]);
     picture.paste(top, left, &fitted);
@@ -350,12 +351,8 @@ impl Ink {
 
     /// The share of the open eye that is still there.
     fn unchanged(&self, source: &Rgb8, marks: &Marks, spot: &Spot) -> f64 {
-        let corner = |p: DVec2| {
-            let p = p - spot.origin();
-            (p.x.round_ties_even() as i32, p.y.round_ties_even() as i32)
-        };
         let mut inside = self.clear.map(|_| false);
-        cv::fill_convex_poly(&mut inside, &marks.opening.map(corner), true, 0);
+        fill_convex(&mut inside, &marks.opening.map(|p| p - spot.origin()));
         let before = lab(&source.crop(spot.window).to_rgb());
         let (now, skin) = (lab(&self.rgb), lab(&self.skin));
         let (mut open, mut unchanged) = (0_usize, 0_usize);
@@ -620,7 +617,7 @@ mod tests {
         let sums = sent.picture.data().iter().fold([0_u64; 3], |sum, pixel| {
             std::array::from_fn(|c| sum[c] + u64::from(pixel[c]))
         });
-        assert_eq!(sums, [179_569_748, 150_985_644, 136_450_057]);
+        assert_eq!(sums, [179_570_634, 150_986_509, 136_452_005]);
     }
 
     #[test]

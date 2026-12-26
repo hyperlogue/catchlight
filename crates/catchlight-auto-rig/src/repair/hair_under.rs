@@ -1,5 +1,4 @@
 use crate::layers::Layers;
-use crate::ops::filter::Edge;
 use crate::ops::resample::gaussian;
 
 pub fn paint_under_front_hair(layers: &mut Layers) {
@@ -16,8 +15,8 @@ pub fn paint_under_front_hair(layers: &mut Layers) {
     };
     let inside = back.image.map(|pixel| pixel[3] > 0);
     let outside = inside.not();
-    let mut colour = back.sample_grid_rgb(place, &paint, Edge::Constant);
-    let mut cover = back.sample_grid(place, &alpha, Edge::Constant);
+    let mut colour = back.sample_grid(place, &paint);
+    let mut cover = back.sample_grid(place, &alpha);
     colour.fill_where(&outside, [0.0; 3]);
     cover.fill_where(&outside, 0.0);
     let colour = gaussian(&colour, 2.0);

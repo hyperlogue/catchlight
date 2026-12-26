@@ -6,8 +6,9 @@ use super::frame::Roll;
 use super::layers::{Layer, Rect};
 use crate::grid::{Mask, Rgba8, Window};
 use crate::ops::color::luma;
+use crate::ops::filter::{grey_closing, minimum};
 use crate::ops::math::{arange, linspace};
-use crate::ops::mesh::{FIND_SIMPLEX_TOLERANCE, KdTree, Locator, Triangle, delaunay};
+use crate::ops::mesh::{FIND_SIMPLEX_TOLERANCE, KdTree, Locator, Triangle, delaunay, fill_convex};
 use crate::ops::resample::gaussian;
 use crate::ops::{cv, morph, par};
 
@@ -245,11 +246,7 @@ fn raster<'a>(
 ) -> Mask {
     let mut drawn = Mask::new(h, w, false);
     for t in tris {
-        let corners = t.map(|i| {
-            let p = ((points[i] - 0.5) * 4.0).map(f64::round_ties_even);
-            (p.x as i32, p.y as i32)
-        });
-        cv::fill_convex_poly(&mut drawn, &corners, true, 2);
+        fill_convex(&mut drawn, &t.map(|i| points[i] - 0.5));
     }
     drawn
 }
@@ -327,7 +324,7 @@ pub fn contour_mesh(layer: &Layer, detail: Detail) -> PartMesh {
     let pad = MARGIN + 1;
     let grown = cover.pad(pad, pad, pad, pad, false);
     let grown = morph::dilate(&grown, &morph::cross(), MARGIN);
-    let grown = cv::morph_close(&grown, ((step * 0.6) as usize | 1).max(3));
+    let grown = grey_closing(&grown, &morph::square(((step * 0.6) as usize | 1).max(3)));
     let region = grown.crop(Window {
         y0: pad,
         y1: pad + rows,
@@ -338,7 +335,7 @@ pub fn contour_mesh(layer: &Layer, detail: Detail) -> PartMesh {
         || outline(&grown, MARGIN as f64 / 2.0, step),
         || {
             let hair = detail == Detail::Hair;
-            hair.then(|| lines(layer, &cv::erode(&cover, 5), step))
+            hair.then(|| lines(layer, &minimum(&cover, (5, 5)), step))
         },
     );
     for p in &mut points {

@@ -9,6 +9,7 @@ use super::layers::{Layer, Rect, SOLID, Stack, premultiplied};
 use super::skull::Skull;
 use super::skull::twin::{HiddenEar, Twin};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8};
+use crate::ops::color::straight;
 use crate::ops::filter::{Edge, gaussian_1d, grey_closing, maximum};
 use crate::ops::label::{claim, label};
 use crate::ops::math::{arange, argmax, interp, median_rgb, smoothstep, smoothstep_f32};
@@ -295,7 +296,7 @@ impl FarEar<'_> {
             over(drawn[at], made[at].map(|v| v * hidden.max(shown)))
         });
         let paint = closed(&paint, &hides, (0.2 * slack) as usize);
-        layer.repaint(paint.map(|&pixel| bytes(pixel)));
+        layer.repaint(paint.map(|&pixel| straight(pixel)));
         layer
     }
 
@@ -364,11 +365,6 @@ fn closed(paint: &Paint, hides: &Gray, wide: usize) -> Paint {
 fn read(layer: &Layer, paint: &Paint, p: DVec2) -> [f32; 4] {
     let at = layer.to_texel(p) - 0.5;
     resample::bilinear(paint, at.x, at.y)
-}
-
-fn bytes([r, g, b, a]: [f32; 4]) -> [u8; 4] {
-    let full = a.max(1e-4);
-    [r / full, g / full, b / full, a].map(|v| (255.0 * v + 0.5).clamp(0.0, 255.0) as u8)
 }
 
 /// The colour of the cheek on one side, beside an ear in the rows of `ear`.
@@ -525,7 +521,7 @@ mod tests {
             if face.sample(p) > 0.02 {
                 [0; 4]
             } else {
-                bytes(read(near, &paint_of, twin.mirrors(p, set)))
+                straight(read(near, &paint_of, twin.mirrors(p, set)))
             }
         });
         Layer::new("ears-l", place, shown)

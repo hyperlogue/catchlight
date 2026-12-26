@@ -1,5 +1,5 @@
 use crate::grid::{Gray, Rgba8};
-use crate::layers::{Layers, Part};
+use crate::layers::{Layers, Part, laid};
 use crate::ops::color::max_channel;
 use crate::ops::filter::Edge;
 use crate::ops::math::sum_f32;
@@ -12,8 +12,8 @@ const EYEWHITE_SCLERA_V: f32 = 230.0;
 
 fn plant_rim(source: &Part, lash: &mut Part, rim: &Gray) {
     let alpha = source.image.alpha_unit().zip(rim, |alpha, rim| alpha * rim);
-    let alpha = lash.sample_grid(source.place, &alpha, Edge::Constant);
-    let rgb = lash.sample_grid_rgb(source.place, &source.image.rgb(), Edge::Constant);
+    let alpha = lash.sample_grid(source.place, &alpha);
+    let rgb = lash.sample_grid(source.place, &source.image.rgb());
     for (i, pixel) in lash.image.data_mut().iter_mut().enumerate() {
         let (above, rgb) = (alpha.data()[i], rgb.data()[i]);
         let below = f32::from(pixel[3]) / 255.0;
@@ -77,9 +77,9 @@ pub fn eyewhite_shape(layers: &mut Layers) {
         let size = (2.0 * r * density).round_ties_even().max(2.0) as usize;
         let place = [cx - r, cy - r, 2.0 * r, 2.0 * r];
         let circle = Part::new(&name, place, Rgba8::new(size, size, [0; 4]));
-        let rgb = circle.sample_grid_rgb(white.place, &rgb, Edge::Nearest);
+        let rgb = laid(&rgb, white.place, place, (size, size), Edge::Nearest);
         let valid = circle
-            .sample_grid(white.place, &trusted.to_gray(), Edge::Constant)
+            .sample_grid(white.place, &trusted.to_gray())
             .map(|&share| share > 0.5);
         let fill = nc_fill(&rgb, &valid, 0.12 * size as f64);
         let image = Rgba8::from_fn(size, size, |row, column| {

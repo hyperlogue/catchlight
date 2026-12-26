@@ -6,9 +6,8 @@ use crate::layers::{Layers, Part};
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, grey_closing, median};
 use crate::ops::label::touching;
-use crate::ops::mesh::convex_hull;
+use crate::ops::mesh::{convex_hull, fill_convex};
 use crate::ops::morph::{cross, dilate, disk, square};
-use crate::ops::pil::fill_convex_polygon;
 use crate::ops::resample::{gaussian, resize_linear};
 use crate::paint::nc_fill;
 
@@ -68,12 +67,9 @@ pub fn nose_cut(layers: &mut Layers) {
         .iter()
         .map(|&(y, x)| dvec2(x as f64, y as f64))
         .collect();
-    let hull: Vec<_> = convex_hull(&spots)
-        .into_iter()
-        .map(|i| (points[i].1 as i32, points[i].0 as i32))
-        .collect();
+    let hull: Vec<_> = convex_hull(&spots).into_iter().map(|i| spots[i]).collect();
     let mut nose = Mask::new(h, w, false);
-    fill_convex_polygon(&mut nose, &hull, true);
+    fill_convex(&mut nose, &hull);
     let nose = dilate(&nose, &disk(k / 2), 1);
     let spread = k as f64 / 3.0;
     let mut alpha: Gray = gaussian(&nose.to_gray(), spread).map(|v| (v * 1.5).clamp(0.0, 1.0));

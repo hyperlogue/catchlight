@@ -3,10 +3,11 @@ use std::ops::Range;
 
 use super::expr;
 use super::frame::{Anchors, Roll};
-use super::layers::{Layer, Rect, Stack, onto};
+use super::layers::{Layer, Rect, Stack};
 use super::mouth_art::texels;
 use crate::error::Result;
 use crate::grid::Grid;
+use crate::layers::onto;
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, smoothstep};
 

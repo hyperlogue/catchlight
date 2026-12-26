@@ -1443,7 +1443,7 @@ impl<'a> CharacterJobs<'a> {
         }
         let image = images::decode_rgba(&content(&held.files, &found.content)?)
             .map_err(|e| crate::see_through::refused(&e))?;
-        let small = images::thumbnail(&image, (side, side), images::Filter::Lanczos);
+        let small = images::thumbnail(&image, (side, side));
         let png = images::encode_png(&small).map_err(|e| crate::see_through::refused(&e))?;
         lock(&self.caches().thumbnails).put(cached, png.clone());
         Ok(png)

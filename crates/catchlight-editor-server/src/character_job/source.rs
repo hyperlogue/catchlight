@@ -97,8 +97,7 @@ fn at_canvas(bytes: Vec<u8>, [h, w]: [usize; 2]) -> Result<Vec<u8>, EditorError>
     if drawing.shape() == (h, w) {
         return Ok(bytes);
     }
-    images::encode_png(&images::resize(&drawing, (h, w), images::Filter::Lanczos))
-        .map_err(|e| refused(&e))
+    images::encode_png(&images::resize(&drawing, (h, w))).map_err(|e| refused(&e))
 }
 
 fn read_info(bytes: &[u8]) -> Result<Info, EditorError> {
@@ -167,11 +166,7 @@ pub fn on_canvas(png: &[u8], xyxy: [i64; 4], [h, w]: [usize; 2]) -> Result<Vec<u
     let layer = if fits || box_w < 1 || box_h < 1 {
         layer
     } else {
-        images::resize(
-            &layer,
-            (box_h as usize, box_w as usize),
-            images::Filter::Lanczos,
-        )
+        images::resize(&layer, (box_h as usize, box_w as usize))
     };
     let (left, top) = (xyxy[0], xyxy[1]);
     let canvas: Rgba8 = Grid::from_fn(h, w, |y, x| {
@@ -424,7 +419,7 @@ impl Effective {
             let layer = if layer.shape() == (lh as usize, lw as usize) {
                 layer
             } else {
-                images::resize(&layer, (lh as usize, lw as usize), images::Filter::Lanczos)
+                images::resize(&layer, (lh as usize, lw as usize))
             };
             let (cx0, cy0) = ((-left).max(0) as usize, (-top).max(0) as usize);
             let (cx1, cy1) = (

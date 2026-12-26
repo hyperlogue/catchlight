@@ -1,11 +1,9 @@
-use crate::figure::cut;
 use crate::fringe::THROW_RATIO;
 use crate::grid::{Gray, Grid};
-use crate::layers::{Blend, Layers, Part, Place};
+use crate::layers::{Blend, Layers, Part, Place, cut, onto};
 use crate::ops::color::linear_u8;
 use crate::ops::filter::maximum;
 use crate::ops::resample::gaussian;
-use crate::rig::layers::onto;
 
 const TINT: [u8; 3] = [80, 55, 65];
 const UNSEEN: f64 = 0.23;
@@ -46,8 +44,8 @@ fn strength(
     });
     for part in &layers.parts {
         if MARKS.iter().any(|mark| part.name.starts_with(mark)) {
-            let mark = cut(&part.image.alpha(), part.place, window, (h, w));
-            weight.fill_where(&maximum(&mark, (3, 3)).map(|&alpha| alpha > 8), 0.0);
+            let mark = onto(&part.image.alpha_unit(), part.place, window, (h, w));
+            weight.fill_where(&maximum(&mark, (3, 3)).map(|&alpha| alpha > 0.03), 0.0);
         }
     }
     let sigma = (throw * 0.8).max(1.25);
@@ -70,15 +68,14 @@ pub fn fringe_shadow(layers: &mut Layers) {
     let [width, height] = [window[2], window[3]].map(|v| v.round_ties_even().max(1.0) as usize);
     let [hx, hy, hw, hh] = hair.place;
     let thrown = [hx, hy + throw, hw, hh];
-    let coverage = cut(&hair.image.alpha(), thrown, window, (height, width));
-    let coverage = gaussian(&coverage.map(|&v| f32::from(v)), (throw / 4.0).max(0.5));
-    let unit = coverage.map(|v| v / 255.0);
-    let strength = strength(layers, face, window, &unit, throw)
+    let coverage = onto(&hair.image.alpha_unit(), thrown, window, (height, width));
+    let coverage = gaussian(&coverage, (throw / 4.0).max(0.5));
+    let strength = strength(layers, face, window, &coverage, throw)
         .unwrap_or_else(|| Grid::new(height, width, UNSEEN));
     let opacity = hair.opacity;
     let [r, g, b] = TINT;
     let texture = coverage.zip(&strength, |&coverage, strength| {
-        let alpha = f64::from(coverage) * strength * opacity;
+        let alpha = 255.0 * f64::from(coverage) * strength * opacity;
         [r, g, b, alpha.round_ties_even() as u8]
     });
     let Some(shadow) = layers.get_mut("hair-shadow") else {

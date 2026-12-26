@@ -44,12 +44,12 @@ use self::view::View;
 use super::ear_pieces::over;
 use super::frame::Anchors;
 use super::layers::{
-    FACE_LINE, HAIR_TIPS, HEADBACK, HairPiece, Layer, STRAND, Stack, onto, premultiplied,
+    FACE_LINE, HAIR_TIPS, HEADBACK, HairPiece, Layer, STRAND, Stack, premultiplied,
 };
 use super::parts::PartMesh;
 use crate::error::{Result, RigError};
 use crate::grid::{Grid, Mask, Rgba8};
-use crate::layers::{Blend, Place};
+use crate::layers::{Blend, Place, onto};
 use crate::ops::math::smoothstep;
 use crate::ops::{morph, par, resample, sample};
 use crate::tags::HAIR_FILL;

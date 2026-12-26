@@ -7,9 +7,9 @@ use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
 use super::hair::{FACE, Sheet, Strokes};
-use super::layers::{HairPiece, Layer, Rect, SOLID, Stack, onto};
+use super::layers::{HairPiece, Layer, Rect, SOLID, Stack};
 use crate::grid::{Grid, Mask, Rgb};
-use crate::layers::{Blend, Place};
+use crate::layers::{Blend, Place, onto};
 use crate::ops::color::{linear, linear_u8, luminance, srgb_u8};
 use crate::ops::label::label;
 use crate::ops::math::{median, smoothstep, smoothstep_f32};

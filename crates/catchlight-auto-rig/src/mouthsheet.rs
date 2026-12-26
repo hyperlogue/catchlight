@@ -11,6 +11,7 @@ use crate::ops::math::{
     argmax, interp, linspace, median, median_rgb, percentile_f32, range, round_to, smoothstep,
     smoothstep_f32,
 };
+use crate::ops::mesh::fill_convex;
 use crate::ops::resample::{self, gaussian};
 use crate::ops::{cv, morph, sample};
 use crate::rig::expr::arch;
@@ -515,15 +516,13 @@ impl Cell {
         for (bottom, top) in bottom.iter_mut().zip(&top) {
             *bottom = bottom.max(*top);
         }
-        let corner = |i: usize, y: f64| {
-            let x = lo + i as f64 / LAST as f64 * span;
-            (x.round_ties_even() as i32, y.round_ties_even() as i32)
-        };
-        let upper = top.iter().enumerate().map(|(i, &y)| corner(i, y));
-        let lower = bottom.iter().enumerate().map(|(i, &y)| corner(i, y));
-        let polygon: Vec<(i32, i32)> = upper.chain(lower.rev()).collect();
+        let corner = |edge: &[f64], i: usize| dvec2(lo + i as f64 / LAST as f64 * span, edge[i]);
         let mut keep = mask.clone();
-        cv::fill_poly(&mut keep, &polygon, true);
+        for (i, j) in (0..LAST).map(|i| (i, i + 1)) {
+            let [a, b] = [i, j].map(|i| corner(&top, i));
+            let [c, d] = [j, i].map(|i| corner(&bottom, i));
+            fill_convex(&mut keep, &[a, b, c, d]);
+        }
         let columns = lo.ceil() as usize..hi as usize + 1;
         let shown = mask.any_column();
         let hits = columns.clone().filter(|&x| shown[x]).count();
@@ -813,7 +812,7 @@ pub mod tests {
         assert_near(&corners, &wanted, 1e-9);
         let closed = [10710.0, 4590.0, 4590.0, 39015.0];
         assert_ink(&art.closed_image, (7, 55), closed);
-        let open = [153_589.0, 98181.0, 97989.0, 288_915.0];
+        let open = [151_589.0, 96373.0, 96277.0, 286_875.0];
         assert_ink(&art.open_image, (43, 39), open);
     }
 
