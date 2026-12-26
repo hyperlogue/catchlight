@@ -22,7 +22,7 @@
     "@catchlight/editor-core": "workspace:*",
     "@catchlight/player": "workspace:*",
     "@happy-dom/global-registrator": "^21.0.4",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "happy-dom": "^21.0.4",
     "react": "^19.3.1",

@@ -122,7 +122,7 @@ export function FaceDemo({ player, canvas }: { player: Player; canvas: HTMLCanva
       if (disposed) return;
       setStatus("Loading face tracking…");
       const { FaceLandmarker, FilesetResolver, PoseLandmarker } = await import("@mediapipe/tasks-vision");
-      const files = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm");
+      const files = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm");
       if (disposed) return;
       const [loaded, torso] = await Promise.all([
         FaceLandmarker.createFromOptions(files, {
