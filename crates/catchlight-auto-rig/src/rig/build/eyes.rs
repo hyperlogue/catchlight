@@ -189,7 +189,7 @@ impl<'a> Lids<'a> {
 
     fn stroke(&self, part: &mut Part<'_>, stroke: &Profile) {
         let core = self.core(stroke);
-        self.band(part, 128, [2, 1, 2], |x| {
+        self.band(part, 64, [2, 1, 2], |x| {
             let centre = stroke.centre_at(x);
             (centre - core, centre + core)
         });
@@ -482,7 +482,7 @@ impl<'a> Builder<'a> {
             for mut part in self.take_side(Detail::Feature, &[kind], side) {
                 let drawn = lids.profile(part.layer);
                 if let Some(drawn) = drawn.as_ref().filter(|_| kind == "eye-aperture") {
-                    lids.band(&mut part, 128, [1, 3, 1], |x| {
+                    lids.band(&mut part, 64, [1, 3, 1], |x| {
                         (drawn.top_at(x), drawn.bottom_at(x))
                     });
                 }
@@ -552,7 +552,7 @@ impl<'a> Builder<'a> {
             let edge = Arc::new(move |x| interp(x, &xs, &bottom));
             let unit = lids.opening.w() / 50.0;
             for mut part in self.take_side(Detail::Feature, &["eyelid-edge"], side) {
-                lids.band(&mut part, 256, [1, 3, 1], |x| {
+                lids.band(&mut part, 128, [1, 3, 1], |x| {
                     (edge(x) - unit, edge(x) + unit)
                 });
                 let (edge, closure) = (Arc::clone(&edge), lids.closure.clone());
