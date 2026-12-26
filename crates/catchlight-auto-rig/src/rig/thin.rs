@@ -10,8 +10,9 @@ mod fit;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use catchlight_core::formats::clm::ClmBindingValues;
 use catchlight_core::geometry::EvaluatedGeometry;
-use catchlight_core::{Model, ModelNodeKind, NodeId, ParamId, Pose, Puppet, SlotId};
+use catchlight_core::{Model, ModelBinding, ModelNodeKind, NodeId, ParamId, Pose, Puppet, SlotId};
 use glam::{DAffine2, DVec2, Vec2, dvec2};
 
 use self::collapse::{Sheet, Source, Surface, Thinned, thinned};
@@ -20,7 +21,7 @@ use super::layers::Rect;
 use super::mouth_lead;
 use super::parts::PartMesh;
 use crate::error::Result;
-use crate::grid::Mask;
+use crate::grid::{Mask, Rgba8};
 use crate::ops::mesh::{Locator, Triangle};
 use crate::ops::{morph, par, pil};
 use crate::rigmeasure;
@@ -277,9 +278,9 @@ fn shown(shape: (usize, usize), spots: &[DVec2], tris: &[Triangle]) -> Mask {
     out
 }
 
-/// How a pose carries a new vertex: the vertices' own offsets, and where the
-/// grid's vertices are.
-type Carried<'a> = (Vec<DVec2>, Option<&'a [DVec2]>);
+/// How a pose carries a new vertex: the vertices' own offsets, unless only the
+/// grid moves, and where the grid's vertices are.
+type Carried<'a> = (Option<Vec<DVec2>>, Option<&'a [DVec2]>);
 
 /// What a mesh must keep covered.
 struct Cover<'a> {
@@ -311,17 +312,22 @@ impl Surface for &Cover<'_> {
         if self.mesh.is_grid && source.iter().any(|(_, share)| *share < -1e-6) {
             return None;
         }
+        let still = self.grid.and_then(|(_, locator)| locator.find(at));
         let mut row = Vec::with_capacity(self.carried.len() + 1);
         for (own, grid) in &self.carried {
-            let moved = at + mix(source, own);
-            let there = match self.grid {
-                None => moved,
-                Some((shape, locator)) => {
-                    let (t, w) = locator.find(moved)?;
-                    let verts = grid.unwrap_or(&shape.verts);
-                    let corners = shape.tris[t].iter().zip(w);
-                    corners.map(|(&i, w)| verts[i] * w).sum()
-                }
+            let moved = own.as_ref().map_or(at, |own| at + mix(source, own));
+            let there = if let Some((shape, locator)) = self.grid {
+                let found = if own.is_some() {
+                    locator.find(moved)
+                } else {
+                    still
+                };
+                let (t, w) = found?;
+                let verts = grid.unwrap_or(&shape.verts);
+                let corners = shape.tris[t].iter().zip(w);
+                corners.map(|(&i, w)| verts[i] * w).sum()
+            } else {
+                moved
             };
             row.push((there - at).as_vec2());
         }
@@ -399,6 +405,40 @@ fn probes(tris: &[Triangle], spots: &[DVec2], on: &Mask) -> Vec<(usize, [f64; 3]
     out
 }
 
+/// Where a picture is not of one colour with what is beside it. Nothing is
+/// painted past its border.
+fn edges(picture: &Rgba8) -> Mask {
+    let (h, w) = picture.shape();
+    let mut out = Mask::new(h, w, false);
+    let blank = vec![[0; 4]; w];
+    for y in 0..h {
+        let (row, edges) = (picture.row(y), out.row_mut(y));
+        let above = if y > 0 { picture.row(y - 1) } else { &blank };
+        let below = if y + 1 < h {
+            picture.row(y + 1)
+        } else {
+            &blank
+        };
+        for (edge, (pixel, (a, b))) in edges
+            .iter_mut()
+            .zip(row.iter().zip(above.iter().zip(below)))
+        {
+            *edge = pixel != a || pixel != b;
+        }
+        for (x, two) in row.windows(2).enumerate() {
+            let differ = two[0] != two[1];
+            edges[x] |= differ;
+            edges[x + 1] |= differ;
+        }
+        for x in [0, w.saturating_sub(1)] {
+            if let Some(edge) = edges.get_mut(x) {
+                *edge |= row[x] != [0; 4];
+            }
+        }
+    }
+    out
+}
+
 struct Thinner<'a> {
     model: &'a Model,
     meshes: &'a [Mesh],
@@ -423,21 +463,7 @@ impl Thinner<'_> {
             let picture = pil::decode_rgba(&texture.data)?;
             let paint = picture.map(|pixel| pixel[3] > 0);
             let strong = picture.map(|pixel| pixel[3] > FAINT);
-            let (h, w) = picture.shape();
-            // Nothing is painted past the picture's border.
-            let at = |y: usize, x: usize| {
-                if y < h && x < w {
-                    picture[(y, x)]
-                } else {
-                    [0; 4]
-                }
-            };
-            let edges = Mask::from_fn(h, w, |y, x| {
-                let before = [(y.wrapping_sub(1), x), (y, x.wrapping_sub(1))];
-                let after = [(y + 1, x), (y, x + 1)];
-                let near = before.iter().chain(&after);
-                near.copied().any(|(j, i)| at(j, i) != at(y, x))
-            });
+            let edges = edges(&picture);
             all = Some(match all {
                 None => [paint, strong, edges],
                 Some([p, s, e]) if p.shape() == paint.shape() => {
@@ -479,12 +505,15 @@ impl Thinner<'_> {
     /// What carries a new vertex of a mesh in each pose.
     fn carried(&self, i: usize) -> (Vec<Carried<'_>>, Option<(&PartMesh, &Locator)>) {
         let holder = self.meshes[i].grid;
+        let bindings = self.model.bindings_of_node(&self.meshes[i].id);
+        let bindings = bindings.map(|binding| (binding, self.offsets(binding, &Pose::new())));
+        let bindings: Vec<_> = bindings.collect();
         let carried = self.motion.moved[i].iter().map(|(pose, _)| {
             let grid = holder.and_then(|g| {
                 let mut moved = self.motion.moved[g].iter();
                 moved.find(|(p, _)| p == pose).map(|(_, at)| &at[..])
             });
-            (self.own(i, *pose), grid)
+            (self.own(*pose, &bindings), grid)
         });
         let grid = holder.and_then(|g| {
             let locator = self.locators[g].as_ref()?;
@@ -493,16 +522,39 @@ impl Thinner<'_> {
         (carried.collect(), grid)
     }
 
-    fn own(&self, i: usize, pose: usize) -> Vec<DVec2> {
+    /// How far a binding moves each vertex, unless it moves none.
+    fn offsets(&self, binding: &ModelBinding, at: &Pose) -> Option<Vec<DVec2>> {
+        let offsets = self.model.eval_deform(binding.key(), at)?;
+        let moves = offsets.iter().any(|&by| by != 0.0);
+        moves.then(|| pairs(&offsets))
+    }
+
+    /// How far its own `bindings`, each with what it does at rest, move a mesh in
+    /// a pose.
+    fn own(
+        &self,
+        pose: usize,
+        bindings: &[(&ModelBinding, Option<Vec<DVec2>>)],
+    ) -> Option<Vec<DVec2>> {
+        let pose = &self.motion.poses[pose];
         let mut at = Pose::new();
-        for (param, value) in &self.motion.poses[pose] {
+        for (param, value) in pose {
             at.set(param.clone(), *value);
         }
-        let mut out = vec![DVec2::ZERO; self.meshes[i].shape.verts.len()];
-        for binding in self.model.bindings_of_node(&self.meshes[i].id) {
-            let offsets = self.model.eval_deform(binding.key(), &at);
-            for (sum, offset) in out.iter_mut().zip(pairs(&offsets.unwrap_or_default())) {
-                *sum += offset;
+        let mut out: Option<Vec<DVec2>> = None;
+        for (binding, rest) in bindings {
+            let mut params = pose.iter().map(|(param, _)| param);
+            let offsets = if params.any(|param| binding.params().contains(param)) {
+                self.offsets(binding, &at)
+            } else {
+                rest.clone()
+            };
+            match (&mut out, offsets) {
+                (Some(out), Some(offsets)) => {
+                    out.iter_mut().zip(offsets).for_each(|(sum, by)| *sum += by);
+                }
+                (None, offsets) => out = offsets,
+                _ => {}
             }
         }
         out
@@ -689,25 +741,45 @@ pub fn meshes(model: &mut Model) -> Result<()> {
         }
     }
     drop(thinner);
-    for (mesh, done) in meshes.iter().zip(&thin) {
-        if let Some(done) = done {
-            install(model, mesh, done)?;
+    let both: Vec<_> = meshes.iter().zip(&thin).collect();
+    let changes = par::map(&both, |&(mesh, done)| {
+        let done = done.as_ref()?;
+        Some((done, fitted(model, mesh, done)))
+    });
+    for (mesh, change) in meshes.iter().zip(changes) {
+        if let Some((done, fitted)) = change {
+            install(model, mesh, done, fitted)?;
         }
     }
     Ok(())
 }
 
-fn install(model: &mut Model, mesh: &Mesh, done: &Thinned) -> Result<()> {
+/// The keys of every binding that deforms a mesh, in their order, for its thin
+/// one.
+fn fitted(model: &Model, mesh: &Mesh, done: &Thinned) -> Vec<Vec<f32>> {
+    let fit = mesh.fit(done);
+    let keys = model
+        .bindings_of_node(&mesh.id)
+        .filter_map(|b| match b.values() {
+            ClmBindingValues::Deform(keys) => Some(&keys.cells),
+            _ => None,
+        });
+    let moved = keys.flatten().map(|key| fit.offsets(&pairs(&key.value)));
+    moved
+        .map(|moved| moved.iter().flat_map(|p| p.as_vec2().to_array()).collect())
+        .collect()
+}
+
+fn install(model: &mut Model, mesh: &Mesh, done: &Thinned, fitted: Vec<Vec<f32>>) -> Result<()> {
     let all = |values: &[DVec2]| done.sources.iter().map(|s| mix(s, values)).collect();
     let shape = PartMesh {
         verts: all(&mesh.shape.verts),
         uvs: all(&mesh.shape.uvs),
         tris: done.tris.clone(),
     };
-    let fit = mesh.fit(done);
-    model.set_node_mesh_with(&mesh.id, crate::clm::mesh(&shape), |_, _, offsets| {
-        let moved = fit.offsets(&pairs(offsets)).into_iter();
-        moved.flat_map(|p| p.as_vec2().to_array()).collect()
+    let mut fitted = fitted.into_iter();
+    model.set_node_mesh_with(&mesh.id, crate::clm::mesh(&shape), |_, _, _| {
+        fitted.next().unwrap_or_default()
     })?;
     for (at, source) in done.sources.iter().enumerate() {
         let &[(old, _)] = &source[..] else { continue };

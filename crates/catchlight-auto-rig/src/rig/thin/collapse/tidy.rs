@@ -3,7 +3,10 @@
 
 use glam::DVec2;
 
-use super::{Face, REACH, Sheet, Surface, Vertex, Work, area, least, shares};
+use super::{
+    Face, NARROW, REACH, Sheet, Surface, Vertex, Work, area, folds, least, least_kept, packed,
+    shares,
+};
 use crate::ops::mesh::{KdTree, Locator, Triangle};
 
 /// A triangle with an angle of fewer degrees is a sliver.
@@ -115,6 +118,9 @@ struct Ring {
 
 impl<S: Surface> Work<'_, S> {
     pub(super) fn tidy(&mut self) {
+        self.centred = vec![0; self.verts.len()];
+        let all: Vec<usize> = (0..self.verts.len()).collect();
+        self.changed(&all);
         self.even(2);
         for _ in 0..ROUNDS {
             let dropped = self.drop_spare();
@@ -130,10 +136,17 @@ impl<S: Surface> Work<'_, S> {
         for _ in 0..rounds {
             let mut changed = false;
             for v in 0..self.verts.len() {
-                changed |= self.centre(v).is_some();
+                if self.verts[v].stamp > self.centred[v] {
+                    self.centred[v] = self.clock;
+                    changed |= self.centre(v).is_some();
+                }
             }
             for t in 0..self.tris.len() {
-                changed |= (0..3).any(|side| self.flip(t, side).is_some());
+                let around = self.corners(t).map(|v| self.verts[v].stamp);
+                if around.into_iter().max() > Some(self.flipped[t]) {
+                    self.flipped[t] = self.clock;
+                    changed |= (0..3).any(|side| self.flip(t, side).is_some());
+                }
             }
             if !changed {
                 break;
@@ -207,7 +220,7 @@ impl<S: Surface> Work<'_, S> {
         let source: Vec<_> = corners.into_iter().zip(w).collect();
         let spot = source.iter().map(|&(i, w)| self.sheet.spots[i] * w).sum();
         Some(Vertex {
-            row: self.surface.carry(at, spot, &source)?,
+            row: packed(&self.surface.carry(at, spot, &source)?),
             at,
             spot,
             source,
@@ -262,25 +275,23 @@ impl<S: Surface> Work<'_, S> {
             Some((v, to)) if v == i => to,
             _ => own(i),
         };
-        let turned = |corners: [&Vertex; 3]| {
-            let size = area(corners.map(|p| p.at));
-            let posed = |k: usize| area(corners.map(|p| p.at + p.row[k].as_dvec2()));
-            (0..self.poses).map(|k| posed(k) / size).fold(1.0, f64::min)
-        };
-        let now = new.iter().map(|t| turned(t.map(place)));
-        let now = now.fold(1.0, f64::min);
-        if now < 0.1 {
-            let was = old.iter().map(|&t| turned(self.corners(t).map(own)));
-            if now < was.fold(1.0, f64::min) - 0.02 {
+        let now = new.iter().map(|t| least_kept(t.map(place)));
+        let now = now.fold(1.0, f32::min);
+        if now < NARROW {
+            let was = old.iter().map(|&t| least_kept(self.corners(t).map(own)));
+            if folds(now, was.fold(1.0, f32::min)) {
                 return None;
             }
         }
         let faces: Vec<Face> = new.iter().map(|&t| Face::new(t, place)).collect();
-        let (worst, held) = self.misses(old, &faces, place)?;
+        let probes = || old.iter().flat_map(|&t| self.probes[t].iter().copied());
+        let mut held = Vec::new();
+        let worst = self.misses(probes(), &faces, place, 1.0, |face| held.push(face))?;
         if worst > share {
             let faces = old.iter().map(|&t| Face::new(self.corners(t), own));
-            let was = self.misses(old, &faces.collect::<Vec<_>>(), own);
-            if was.is_some_and(|(was, _)| worst > was) {
+            let faces: Vec<_> = faces.collect();
+            let was = self.misses(probes(), &faces, own, 1.0, |_| ());
+            if was.is_some_and(|was| worst > was) {
                 return None;
             }
         }
@@ -300,6 +311,8 @@ impl<S: Surface> Work<'_, S> {
     /// Puts `new` in place of the triangles `old`.
     fn lay(&mut self, old: &[usize], new: &[Triangle], held: &[usize]) {
         let mut probes = Vec::with_capacity(held.len());
+        let around = old.iter().flat_map(|&t| self.corners(t));
+        self.changed(&around.collect::<Vec<_>>());
         for &t in old {
             for v in self.corners(t) {
                 self.verts[v].fan.retain(|&other| other != t);
@@ -333,7 +346,8 @@ impl<S: Surface> Work<'_, S> {
         }
         let held = self.holds(&fan, &tris, Some((v, &to)), self.leeway(&fan))?;
         self.lay(&fan, &tris, &held);
-        self.verts[v] = Vertex { fan, ..to };
+        let stamp = self.clock;
+        self.verts[v] = Vertex { fan, stamp, ..to };
         Some(())
     }
 

@@ -52,23 +52,113 @@ pub struct Held {
     pub was: (Triangle, [f64; 3]),
 }
 
+/// How many poses are worked out at once.
+const LANES: usize = 8;
+
+/// How far to the side and up something goes in each of that many poses.
+type Pack = [[f32; LANES]; 2];
+
+fn packed(moves: &[Vec2]) -> Vec<Pack> {
+    let pack = |some: &[Vec2]| {
+        let mut pack = Pack::default();
+        for (lane, by) in some.iter().enumerate() {
+            [pack[0][lane], pack[1][lane]] = by.to_array();
+        }
+        pack
+    };
+    moves.chunks(LANES).map(pack).collect()
+}
+
+/// The share of its size below which a triangle is close to turning over.
+const NARROW: f32 = 0.1;
+
+/// Whether a triangle that keeps the share `now` of its size is closer to
+/// turning over than what kept the share `was`.
+fn folds(now: f32, was: f32) -> bool {
+    now < NARROW && now < was - 0.02
+}
+
+/// What share of its size at rest a triangle keeps in each pose.
+fn kept([a, b, c]: [&Vertex; 3]) -> impl Iterator<Item = [f32; LANES]> {
+    let (along, up) = (b.at - a.at, c.at - a.at);
+    let share = along.perp_dot(up).recip() as f32;
+    let (along, up) = (along.as_vec2(), up.as_vec2());
+    let rows = a.row.iter().zip(&b.row).zip(&c.row);
+    rows.map(move |((a, b), c)| {
+        std::array::from_fn(|k| {
+            let along = [along.x + b[0][k] - a[0][k], along.y + b[1][k] - a[1][k]];
+            let up = [up.x + c[0][k] - a[0][k], up.y + c[1][k] - a[1][k]];
+            (along[0] * up[1] - along[1] * up[0]) * share
+        })
+    })
+}
+
+/// The least share of its size at rest that a triangle keeps in any pose.
+fn least_kept(corners: [&Vertex; 3]) -> f32 {
+    let mut least = [f32::INFINITY; LANES];
+    for kept in kept(corners) {
+        for (least, kept) in least.iter_mut().zip(kept) {
+            *least = if kept < *least { kept } else { *least };
+        }
+    }
+    least.into_iter().fold(f32::INFINITY, f32::min)
+}
+
+/// The square of how far the share `w` of three corners is from `want` in the
+/// pose where that counts most.
+#[inline(never)]
+fn farthest([a, b, c]: [&[Pack]; 3], w: [f64; 3], want: &[Pack], weights: &[[f32; LANES]]) -> f32 {
+    let w = w.map(|w| w as f32);
+    let mut worst = [0.0_f32; LANES];
+    for ((((a, b), c), want), weight) in a.iter().zip(b).zip(c).zip(want).zip(weights) {
+        let mut miss = Pack::default();
+        for i in 0..2 {
+            for k in 0..LANES {
+                miss[i][k] = a[i][k] * w[0] + b[i][k] * w[1] + c[i][k] * w[2] - want[i][k];
+            }
+        }
+        for k in 0..LANES {
+            let gap = (miss[0][k] * miss[0][k] + miss[1][k] * miss[1][k]) * weight[k];
+            worst[k] = if gap > worst[k] { gap } else { worst[k] };
+        }
+    }
+    worst.into_iter().fold(0.0, f32::max)
+}
+
 #[derive(Clone)]
 struct Vertex {
     at: DVec2,
     spot: DVec2,
-    row: Vec<Vec2>,
+    row: Vec<Pack>,
     source: Source,
     held: bool,
     gone: bool,
     /// The triangles around it.
     fan: Vec<usize>,
-    /// Offers made before the last change here are stale.
-    stamp: u32,
+    /// When something around it changed last. What was found out before that is
+    /// stale.
+    stamp: usize,
 }
 
 enum Target {
     Old(usize),
     New(Box<Vertex>),
+}
+
+/// What becomes of the triangles around a vertex once it is another.
+struct Merge {
+    /// The other end of an outline edge that goes with it.
+    with: Option<usize>,
+    to: Target,
+    /// The triangles that this changes and, of those that are left, the corners
+    /// before and what they are after.
+    fan: Vec<usize>,
+    was: Vec<Triangle>,
+    faces: Vec<Face>,
+    /// What it costs however the sheet moves, and how far that strays where the
+    /// vertices were that go.
+    fixed: f64,
+    own: f64,
 }
 
 struct Offer {
@@ -77,7 +167,7 @@ struct Offer {
     /// The other end of an outline edge that goes with it.
     with: Option<usize>,
     to: Target,
-    stamp: u32,
+    stamp: usize,
 }
 
 impl PartialEq for Offer {
@@ -145,6 +235,8 @@ const fn is_flat([a, b, c]: Triangle) -> bool {
     a == b || b == c || c == a
 }
 
+/// The name of a vertex that is yet to be added.
+const NEW: usize = usize::MAX;
 /// How many triangles around a merge are worth looking at.
 const MOST: usize = 28;
 /// How far a new corner may lie from the triangle that tells its motion.
@@ -155,12 +247,22 @@ const GROWTH: f64 = 0.02;
 struct Work<'a, S> {
     sheet: &'a Sheet,
     surface: S,
-    poses: usize,
     size: f64,
+    /// Counts the changes.
+    clock: usize,
     verts: Vec<Vertex>,
     tris: Vec<Option<Triangle>>,
     probes: Vec<Vec<Probe>>,
-    wanted: Vec<Vec2>,
+    /// Where each probe belongs in each pose.
+    wanted: Vec<Vec<Pack>>,
+    /// The square of how much a mistake counts in each pose.
+    weights: Vec<[f32; LANES]>,
+    /// The probe on each of the vertices that were given.
+    own: Vec<Option<Probe>>,
+    /// When it was last tried to even out what is around each vertex, and the
+    /// edges of each triangle.
+    centred: Vec<usize>,
+    flipped: Vec<usize>,
     ground: Ground,
     /// Whether the given triangles run the other way around than `tris`.
     turned: bool,
@@ -221,9 +323,9 @@ impl<S: Surface> Work<'_, S> {
         near.iter().filter(|n| far.contains(n)).count()
     }
 
-    /// Whether `v` can become `u` without tearing the sheet.
-    fn joins(&self, v: usize, u: usize) -> bool {
-        let Ok(rim) = self.rim(v) else { return false };
+    /// Whether `v` can become `u` without tearing the sheet. `rim` has its
+    /// neighbours along the outline.
+    fn joins(&self, v: usize, u: usize, rim: Option<[usize; 2]>) -> bool {
         if let Some([next, last]) = rim {
             if u != next && u != last {
                 return false;
@@ -245,14 +347,18 @@ impl<S: Surface> Work<'_, S> {
         self.shared(v, u) == self.verts[v].fan.iter().filter(edge).count()
     }
 
-    /// How far the sheet strays, as a share of the allowed error, when `v`
-    /// and `with` become `to`. None if that is too far or folds it.
-    fn strays(&self, v: usize, with: Option<usize>, to: &Target) -> Option<f64> {
-        let (name, target) = match to {
-            Target::Old(u) => (*u, &self.verts[*u]),
-            Target::New(new) => (usize::MAX, &**new),
-        };
-        let place = |i: usize| if i == name { target } else { &self.verts[i] };
+    /// The vertex that a corner is.
+    fn place<'v>(&'v self, to: &'v Target) -> impl Fn(usize) -> &'v Vertex {
+        move |i| match to {
+            Target::New(new) if i == NEW => new,
+            _ => &self.verts[i],
+        }
+    }
+
+    /// `v` and `with` as `to`, which costs `extra`. None if a triangle turns over
+    /// or all but vanishes.
+    fn merge(&self, v: usize, with: Option<usize>, to: Target, extra: f64) -> Option<Merge> {
+        let name = if let Target::Old(u) = to { u } else { NEW };
         let goes = |i: usize| i == v || Some(i) == with;
         let mut fan = self.verts[v].fan.clone();
         for t in with.into_iter().flat_map(|w| &self.verts[w].fan) {
@@ -260,76 +366,114 @@ impl<S: Surface> Work<'_, S> {
                 fan.push(*t);
             }
         }
-        let mut faces = Vec::with_capacity(MOST);
+        let place = self.place(&to);
+        let mut faces: Vec<Face> = Vec::with_capacity(fan.len());
+        let mut turned = Vec::with_capacity(fan.len());
         for &t in &fan {
-            let old = self.corners(t);
-            let new = old.map(|i| if goes(i) { name } else { i });
-            if is_flat(new) {
+            let was = self.corners(t);
+            let now = was.map(|i| if goes(i) { name } else { i });
+            if is_flat(now) {
                 continue;
             }
-            let (was, now) = (old.map(|i| &self.verts[i]), new.map(place));
-            let (before, at) = (was.map(|p| p.at), now.map(|p| p.at));
-            let (old, size) = (area(before), area(at));
+            let before = was.map(|i| self.verts[i].at);
+            let (old, face) = (area(before), Face::new(now, &place));
             // A thinner corner turns over within the error.
             let thin = (2.0 * self.sheet.error).min(0.7 * old.abs() / longest(before));
-            if size * old <= 0.0 || size.abs() < thin * longest(at) || faces.len() == MOST {
+            let size = face.area;
+            if size * old <= 0.0 || size.abs() < thin * longest(face.at) || faces.len() == MOST {
                 return None;
             }
-            for k in 0..self.poses {
-                let turn =
-                    |c: [&Vertex; 3], size: f64| area(c.map(|p| p.at + p.row[k].as_dvec2())) / size;
-                let posed = turn(now, size);
-                if posed < 0.1 && posed < turn(was, old) - 0.02 {
-                    return None;
-                }
-            }
-            faces.push(Face {
-                corners: new,
-                at,
-                area: size,
-            });
+            faces.push(face);
+            turned.push(was);
         }
         if faces.is_empty() {
             return None;
         }
-        let (worst, _) = self.misses(&fan, &faces, place)?;
         // Between equals, prefer even corners.
         let needle = |face: &Face| 1.0 - face.area.abs() / longest(face.at).powi(2);
-        let needle = faces.iter().map(needle).fold(0.0, f64::max);
-        Some(worst + 0.05 * needle)
+        let needle = 0.05 * faces.iter().map(needle).fold(0.0, f64::max);
+        drop(place);
+        Some(Merge {
+            with,
+            to,
+            fan,
+            was: turned,
+            faces,
+            fixed: extra + needle,
+            own: 0.0,
+        })
     }
 
-    /// How far the probes of the triangles `old` land from their places on
-    /// `faces`, as a share of the allowed error, and the face that holds
-    /// each. None past the allowed error.
+    /// The same with how far the sheet strays at `v` and what goes with it. None
+    /// if that is too far.
+    fn tried(&self, v: usize, merge: Merge) -> Option<Merge> {
+        let own = std::iter::once(v).chain(merge.with);
+        let own = own.filter_map(|v| self.own.get(v).copied().flatten());
+        let own = self.misses(own, &merge.faces, self.place(&merge.to), 1.0, |_| ())?;
+        Some(Merge { own, ..merge })
+    }
+
+    /// What a merge costs: how far the sheet then strays, as a share of the
+    /// allowed error, and what is fixed. None if that is as much as `most`, or if
+    /// a triangle turns over.
+    fn cost(&self, merge: &Merge, most: f64) -> Option<f64> {
+        let place = self.place(&merge.to);
+        if merge.own + merge.fixed >= most {
+            return None;
+        }
+        let probes = merge
+            .fan
+            .iter()
+            .flat_map(|&t| self.probes[t].iter().copied());
+        let most_astray = (most - merge.fixed).min(1.0);
+        let astray = self.misses(probes, &merge.faces, &place, most_astray, |_| ())?;
+        let turns = |(face, was): (&Face, &Triangle)| {
+            let now = face.corners.map(&place);
+            least_kept(now) < NARROW && {
+                let was = kept(was.map(|i| &self.verts[i]));
+                kept(now)
+                    .zip(was)
+                    .any(|(now, was)| now.iter().zip(&was).any(|(&now, &was)| folds(now, was)))
+            }
+        };
+        let folded = merge.faces.iter().zip(&merge.was).any(turns);
+        let cost = astray.max(merge.own) + merge.fixed;
+        (!folded && cost < most).then_some(cost)
+    }
+
+    /// How far `probes` land from their places on `faces`, as a share of the
+    /// allowed error. None if that is more than `most`. `found` gets to know
+    /// the face that holds each.
     fn misses<'v>(
         &self,
-        old: &[usize],
+        probes: impl Iterator<Item = Probe>,
         faces: &[Face],
         place: impl Fn(usize) -> &'v Vertex,
-    ) -> Option<(f64, Vec<usize>)> {
-        let limit = (self.sheet.error * self.sheet.error) as f32;
+        most: f64,
+        mut found: impl FnMut(usize),
+    ) -> Option<f64> {
+        if most < 0.0 {
+            return None;
+        }
+        let limit = (most * self.sheet.error).powi(2) as f32;
         let mut worst = 0.0_f32;
-        let mut held = Vec::new();
-        for probe in old.iter().flat_map(|&t| &self.probes[t]) {
+        for probe in probes {
             let (face, w) = holder(faces, probe.at)?;
-            let [a, b, c] = faces[face].corners.map(|i| &place(i).row[..]);
-            let w = w.map(|w| w as f32);
-            let want = &self.wanted[probe.index * self.poses..][..self.poses];
-            for (k, &weight) in self.sheet.weights.iter().enumerate() {
-                let gap = a[k] * w[0] + b[k] * w[1] + c[k] * w[2] - want[k];
-                worst = worst.max((gap * weight).length_squared());
-            }
+            let rows = faces[face].corners.map(|i| &place(i).row[..]);
+            let miss = farthest(rows, w, &self.wanted[probe.index], &self.weights);
+            worst = worst.max(miss);
             if worst > limit {
                 return None;
             }
-            held.push(face);
+            found(face);
         }
-        Some((f64::from(worst).sqrt() / self.sheet.error, held))
+        Some(f64::from(worst).sqrt() / self.sheet.error)
     }
 
     /// The corner that can stand for both ends of the outline edge `a`-`b`:
     /// where the edges before and after it meet outside.
+    ///
+    /// What moves it is yet to be found.
     fn outside(&self, a: usize, b: usize) -> Option<Vertex> {
         if self.verts[a].held || self.verts[b].held || self.shared(a, b) != 1 {
             return None;
@@ -382,7 +526,7 @@ impl<S: Surface> Work<'_, S> {
             }
         }
         Some(Vertex {
-            row: self.surface.carry(at, spot, &source)?,
+            row: Vec::new(),
             at,
             spot,
             source,
@@ -398,57 +542,80 @@ impl<S: Surface> Work<'_, S> {
         if vertex.gone || vertex.held {
             return None;
         }
-        let mut best: Option<Offer> = None;
-        let mut hold = |cost: f64, with: Option<usize>, to: Target| {
-            if best.as_ref().is_none_or(|best| cost < best.cost) {
-                best = Some(Offer {
+        let rim = self.rim(v).ok()?;
+        let near = self.neighbours(v).into_iter();
+        let merges = near.filter(|&u| self.joins(v, u, rim));
+        let merges = merges.filter_map(|u| self.merge(v, None, Target::Old(u), 0.0));
+        let merges = merges.filter_map(|merge| self.tried(v, merge));
+        let mut merges: Vec<_> = merges.enumerate().collect();
+        // The sheet strays most where a vertex goes, as a rule. So the first of
+        // these is the best, and the others are soon done with.
+        merges.sort_by(|(_, a), (_, b)| (a.own + a.fixed).total_cmp(&(b.own + b.fixed)));
+        let mut best: Option<(usize, Offer)> = None;
+        let take = |best: &mut Option<(usize, Offer)>, (at, merge): (usize, Merge)| {
+            // Of two that cost the same, it is the first around the vertex.
+            let most = best.as_ref().map_or(f64::INFINITY, |(held, best)| {
+                if at < *held {
+                    best.cost.next_up()
+                } else {
+                    best.cost
+                }
+            });
+            if let Some(cost) = self.cost(&merge, most) {
+                let offer = Offer {
                     cost,
                     from: v,
-                    with,
-                    to,
+                    with: merge.with,
+                    to: merge.to,
                     stamp: vertex.stamp,
-                });
+                };
+                *best = Some((at, offer));
             }
         };
-        for u in self.neighbours(v) {
-            let to = Target::Old(u);
-            if self.joins(v, u)
-                && let Some(cost) = self.strays(v, None, &to)
-            {
-                hold(cost, None, to);
-            }
+        for merge in merges {
+            take(&mut best, merge);
         }
-        if let Ok(Some([next, _])) = self.rim(v)
+        if let Some([next, _]) = rim
             && let Some(new) = self.outside(v, next)
         {
             let grown = area([vertex.at, new.at, self.verts[next].at]).abs() / self.size;
-            let to = Target::New(Box::new(new));
-            if let Some(cost) = self.strays(v, Some(next), &to) {
-                hold(cost + grown / GROWTH, Some(next), to);
+            let merge = self.merge(v, Some(next), Target::New(Box::new(new)), grown / GROWTH);
+            let cheap = |merge: &Merge| {
+                best.as_ref()
+                    .is_none_or(|(_, best)| merge.fixed < best.cost)
+            };
+            if let Some(mut merge) = merge.filter(cheap)
+                && let Target::New(new) = &mut merge.to
+                && let Some(row) = self.surface.carry(new.at, new.spot, &new.source)
+            {
+                new.row = packed(&row);
+                if let Some(merge) = self.tried(v, merge) {
+                    take(&mut best, (usize::MAX, merge));
+                }
             }
         }
-        best
+        best.map(|(_, offer)| offer)
     }
 
     /// Whether nothing that `offer` rests on has changed since.
     fn stands(&self, offer: &Offer) -> bool {
-        let kept = |i: usize| !self.verts[i].gone;
-        let ends = match &offer.to {
-            Target::Old(u) => kept(*u) && self.joins(offer.from, *u),
-            Target::New(_) => offer.with.is_some_and(|w| {
-                kept(w) && self.shared(offer.from, w) == 1 && self.meet(offer.from, w, &offer.to)
-            }),
-        };
-        ends && self.strays(offer.from, offer.with, &offer.to).is_some()
+        let (v, there) = (offer.from, |i: usize| !self.verts[i].gone);
+        match (&offer.to, offer.with) {
+            (Target::Old(u), _) => there(*u) && self.rim(v).is_ok_and(|rim| self.joins(v, *u, rim)),
+            (Target::New(new), Some(w)) => {
+                let merge =
+                    || self.tried(v, self.merge(v, Some(w), Target::New(new.clone()), 0.0)?);
+                there(w)
+                    && self.shared(v, w) == 1
+                    && self.outside(v, w).is_some_and(|now| now.at == new.at)
+                    && merge().is_some_and(|merge| self.cost(&merge, f64::INFINITY).is_some())
+            }
+            _ => false,
+        }
     }
 
-    /// Whether the outline edges beside `a`-`b` still run into `to`.
-    fn meet(&self, a: usize, b: usize, to: &Target) -> bool {
-        let Target::New(new) = to else { return false };
-        self.outside(a, b).is_some_and(|now| now.at == new.at)
-    }
-
-    fn merge(&mut self, offer: Offer) -> Vec<usize> {
+    /// Takes an offer and gives the vertices around it.
+    fn accept(&mut self, offer: Offer) -> Vec<usize> {
         let Offer { from, with, to, .. } = offer;
         let gone: Vec<usize> = std::iter::once(from).chain(with).collect();
         let mut ring: Vec<usize> = gone.iter().flat_map(|&v| self.neighbours(v)).collect();
@@ -523,7 +690,7 @@ pub fn thinned(sheet: &Sheet, surface: impl Surface) -> Thinned {
     let verts = (0..sheet.rest.len()).map(|i| Vertex {
         at: sheet.rest[i],
         spot: sheet.spots[i],
-        row: row(i).to_vec(),
+        row: packed(row(i)),
         source: vec![(i, 1.0)],
         held: sheet.held[i],
         gone: false,
@@ -534,17 +701,28 @@ pub fn thinned(sheet: &Sheet, surface: impl Surface) -> Thinned {
     let size: f64 = (0..sheet.tris.len()).map(|t| area(corners(t))).sum();
     let turned = size < 0.0;
     let around = |&[a, b, c]: &Triangle| if turned { [a, c, b] } else { [a, b, c] };
+    let weights = sheet.weights.chunks(LANES).map(|some| {
+        let mut weights = [0.0; LANES];
+        for (square, weight) in weights.iter_mut().zip(some) {
+            *square = weight * weight;
+        }
+        weights
+    });
     let mut work = Work {
         sheet,
         surface,
-        poses,
         size: size.abs(),
+        clock: 0,
         ground: Ground::new(sheet),
         turned,
         verts: verts.collect(),
         tris: sheet.tris.iter().map(around).map(Some).collect(),
         probes: vec![Vec::new(); sheet.tris.len()],
-        wanted: Vec::with_capacity(sheet.probes.len() * poses),
+        wanted: Vec::with_capacity(sheet.probes.len()),
+        weights: weights.collect(),
+        own: vec![None; sheet.rest.len()],
+        centred: Vec::new(),
+        flipped: vec![0; sheet.tris.len()],
     };
     for (t, tri) in sheet.tris.iter().enumerate() {
         for &v in tri {
@@ -554,10 +732,14 @@ pub fn thinned(sheet: &Sheet, surface: impl Surface) -> Thinned {
     for (index, &(t, w)) in sheet.probes.iter().enumerate() {
         let [a, b, c] = sheet.tris[t].map(row);
         let at = corners(t).iter().zip(w).map(|(&p, w)| p * w).sum();
+        let probe = Probe { at, index };
+        for (v, _) in sheet.tris[t].iter().zip(w).filter(|(_, w)| *w == 1.0) {
+            work.own[*v] = Some(probe);
+        }
         let w = w.map(|w| w as f32);
         let moved = (0..poses).map(|k| a[k] * w[0] + b[k] * w[1] + c[k] * w[2]);
-        work.wanted.extend(moved);
-        work.probes[t].push(Probe { at, index });
+        work.wanted.push(packed(&moved.collect::<Vec<_>>()));
+        work.probes[t].push(probe);
     }
     let mut offers: BinaryHeap<_> = (0..work.verts.len())
         .filter_map(|v| work.offer(v))
@@ -568,20 +750,26 @@ pub fn thinned(sheet: &Sheet, surface: impl Surface) -> Thinned {
             continue;
         }
         let around = if work.stands(&offer) {
-            work.merge(offer)
+            work.accept(offer)
         } else {
             vec![v]
         };
-        for i in around {
-            work.verts[i].stamp += 1;
-            offers.extend(work.offer(i));
-        }
+        work.changed(&around);
+        offers.extend(around.iter().filter_map(|&i| work.offer(i)));
     }
     work.tidy();
     work.finish()
 }
 
 impl<S> Work<'_, S> {
+    /// Marks what was found out about these as stale.
+    fn changed(&mut self, verts: &[usize]) {
+        self.clock += 1;
+        for &v in verts {
+            self.verts[v].stamp = self.clock;
+        }
+    }
+
     fn finish(mut self) -> Thinned {
         let mut place = vec![0; self.verts.len()];
         let mut sources = Vec::new();
