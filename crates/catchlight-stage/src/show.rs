@@ -274,6 +274,7 @@ impl Stage {
             last = now;
             if let Some(performance) = &mut self.running {
                 inputs.clone_from(&self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
+                performance.aim(&mut inputs.controls);
                 match performance.draw(dt, &inputs) {
                     Ok(()) => {
                         if let Some(obs) = &mut obs {

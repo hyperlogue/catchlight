@@ -4,7 +4,7 @@ use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
 use catchlight_core::{Model, ModelFormat, NodeId, Puppet, load_model};
 use catchlight_extension_animations::{AnimationPlayer, LiveInputs, Rig};
 use catchlight_extension_expressions::{EMOTIONS, Expressions, Group, LIP_SYNC_VISEMES, Target};
-use catchlight_extension_humanoid::{Humanoid, control};
+use catchlight_extension_humanoid::{ControlValues, HeadGaze, Humanoid, control};
 use catchlight_stage::obs::Gpu;
 use catchlight_stage::performance::Performance;
 use catchlight_stage::shot::{Shot, Subject, Subjects};
@@ -45,6 +45,40 @@ fn a_live_control_moves_the_drawn_puppet() {
     inputs.controls.set("head_yaw", 1.0);
     let turned = drawn(&mut performance, &inputs);
     assert_ne!(rest, turned);
+}
+
+#[test]
+fn eyes_that_hold_their_aim_stay_on_what_the_performer_looks_at() {
+    let gpu = gpu();
+    // Their eyes on the camera and their head turned from it.
+    let tracked: ControlValues = [
+        ("head_yaw", 0.6),
+        ("eye_left_gaze_x", -0.6),
+        ("eye_right_gaze_x", -0.6),
+    ]
+    .into_iter()
+    .collect();
+    let mut model = lan();
+    for (head, gaze) in [
+        (None, -0.6),
+        (
+            Some(HeadGaze {
+                yaw: [-0.7, 0.7],
+                pitch: [-0.4, 0.4],
+            }),
+            0.0,
+        ),
+    ] {
+        let humanoid = model.extension_mut::<Humanoid>().unwrap();
+        humanoid.set_head_gaze(head);
+        let performance = Performance::new(model.clone(), &gpu.device, &gpu.queue, 32, 32).unwrap();
+        let mut aimed = tracked.clone();
+        performance.aim(&mut aimed);
+        assert_eq!(aimed.get("eye_left_gaze_x"), Some(gaze));
+        assert_eq!(aimed.get("eye_right_gaze_x"), Some(gaze));
+        assert_eq!(aimed.get("head_yaw"), Some(0.6));
+        assert_eq!(aimed.get("eye_left_gaze_y"), None);
+    }
 }
 
 #[test]

@@ -4,6 +4,7 @@
 use catchlight_core::geometry::{EvaluatedGeometry, GeometryError};
 use catchlight_core::{Model, Puppet};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
+use catchlight_extension_humanoid::{ControlValues, Humanoid};
 use catchlight_wgpu::{
     CameraMotion, CameraTransition, Framing, PrepareOptions, RenderCache, RenderContext,
     RenderList, RendererError, WgpuRenderer, create_orthographic_camera_at,
@@ -333,6 +334,13 @@ impl Performance {
     #[must_use]
     pub const fn gpu(&self) -> (&wgpu::Device, &wgpu::Queue) {
         (&self.context.renderer.device, &self.context.renderer.queue)
+    }
+
+    /// Makes the gaze that tracking reads count as the model it poses takes it.
+    pub fn aim(&self, tracked: &mut ControlValues) {
+        if let Ok(humanoid) = self.lead().0.extension::<Humanoid>() {
+            humanoid.aim_tracked(tracked);
+        }
     }
 
     /// Poses the puppet for a frame `dt` seconds after the last and draws it.
