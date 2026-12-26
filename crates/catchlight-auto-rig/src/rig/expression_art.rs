@@ -555,7 +555,7 @@ impl<'a> Fit<'a> {
             if inside {
                 1.0
             } else {
-                1.0 - smoothstep(contour.nearest(*p).0 / texel) as f32
+                1.0 - smoothstep(contour.distance(*p, texel) / texel) as f32
             }
         });
         let mut cavity = sample(paint, &shell);

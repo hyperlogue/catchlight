@@ -199,7 +199,17 @@ impl KdTree {
 
     #[must_use]
     pub fn nearest(&self, p: DVec2) -> (f64, usize) {
-        let mut best = (f64::INFINITY, self.points.len());
+        self.nearer(p, f64::INFINITY)
+    }
+
+    /// How far the nearest point is, or `most` if none is as near.
+    #[must_use]
+    pub fn distance(&self, p: DVec2, most: f64) -> f64 {
+        self.nearer(p, most).0
+    }
+
+    fn nearer(&self, p: DVec2, most: f64) -> (f64, usize) {
+        let mut best = (most * most, self.points.len());
         if !self.nodes.is_empty() && p.is_finite() {
             self.search(0, p, &mut best);
         }

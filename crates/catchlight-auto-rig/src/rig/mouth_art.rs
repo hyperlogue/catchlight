@@ -429,7 +429,15 @@ impl Sheet {
         let shade = |&p: &DVec2| {
             let (top, bottom, seam) = hole.edges(p.x);
             let u = (p.x - centre) / (width / 2.0);
-            let (to_top, to_bottom) = (tops.nearest(p).0, bottoms.nearest(p).0);
+            // No farther than straight up and down.
+            let [to_top, to_bottom] = [(&tops, top), (&bottoms, bottom)].map(|(edge, y)| {
+                let most = if u.abs() < 1.0 {
+                    (p.y - y).abs()
+                } else {
+                    f64::INFINITY
+                };
+                edge.distance(p, most)
+            });
             let distance = to_top.min(to_bottom);
             let inside = p.y >= top && p.y <= bottom && u.abs() <= 1.0;
             let taper = (1.0 - u * u).clamp(0.0, 1.0).sqrt();
