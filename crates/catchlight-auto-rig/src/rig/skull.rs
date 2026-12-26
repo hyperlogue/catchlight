@@ -24,7 +24,7 @@ use super::frame::{Anchors, Roll, corners, mean};
 use super::layers::{HairPiece, Layer, Rect, SOLID, Stack};
 use crate::layers::Place;
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{interp, linspace, median, ramp, smoothstep};
+use crate::ops::math::{crossing, interp, linspace, median, ramp, smoothstep};
 use crate::ops::mesh::Triangle;
 use crate::ops::morph;
 
@@ -422,16 +422,11 @@ impl Skull {
     /// Which place of a row the drawing shows at `seen`.
     fn straight(&self, seen: f64, depth: impl Fn(f64) -> f64) -> f64 {
         let (sin, cos) = self.rest.yaw.sin_cos();
-        let (mut low, mut high) = (-4.0, 4.0);
-        for _ in 0..36 {
-            let x = f64::midpoint(low, high);
-            if x * cos + depth(x) * sin < seen {
-                low = x;
-            } else {
-                high = x;
-            }
+        let ends = [-4.0, 4.0];
+        if sin == 0.0 {
+            return seen.clamp(ends[0], ends[1]);
         }
-        f64::midpoint(low, high)
+        crossing(ends, |x| x * cos + depth(x) * sin - seen)
     }
 
     /// The place of the straight head that the drawing shows at `seen`.
@@ -539,17 +534,11 @@ impl Skull {
     /// Where an ear in row `y` of either `side` stands out from the head: where
     /// the outline of the face passes.
     fn root(&self, side: f64, y: f64) -> DVec2 {
-        let (mut low, mut high) = (0.0, 1.5);
-        for _ in 0..30 {
-            let x = f64::midpoint(low, high);
+        let past = |x: f64| {
             let out = dvec2(side * x, y) - self.middle();
-            if out.length() < self.edge(out).distance(self.middle()) {
-                low = x;
-            } else {
-                high = x;
-            }
-        }
-        dvec2(side * low, y)
+            out.length() - self.edge(out).distance(self.middle())
+        };
+        dvec2(side * crossing([0.0, 1.5], past), y)
     }
 
     /// Where the places of an ear go. It is flat, stands out from the head

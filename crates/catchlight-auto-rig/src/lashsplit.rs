@@ -135,7 +135,7 @@ fn skin(layers: &Layers) -> Option<[f32; 3]> {
     let face = &layers.get("face")?.image;
     let solid = face.map(|pixel| pixel[3] > 250);
     let found = face.rgb().select(&solid);
-    let lab = par::range(found.len(), |i| srgb_to_lab(found[i]));
+    let lab = par::each(&found, |&rgb| srgb_to_lab(rgb));
     (!lab.is_empty()).then(|| median_rgb(&lab))
 }
 

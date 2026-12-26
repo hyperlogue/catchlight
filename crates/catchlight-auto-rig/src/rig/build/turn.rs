@@ -1,10 +1,12 @@
 //! Where each place of the head goes in a turn and a nod.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use glam::DVec2;
 
 use super::{Builder, HEAD_PITCH, HEAD_YAW, Rig, nodes};
+use crate::ops::math::crossing;
 use crate::ops::par;
 use crate::rig::fields::Tuning;
 use crate::rig::frame::Roll;
@@ -13,7 +15,7 @@ use crate::rig::hair_sway::Map;
 use crate::rig::layers::HairPiece;
 use crate::rig::parts::draped;
 use crate::rig::skull::{Look, On};
-use crate::rig::tree::{Axis, Deform, Group, Node, Part};
+use crate::rig::tree::{Axis, Deform, Group, Node, Part, poses};
 
 /// The inner keys sit nearer the front, where the far ear's path bends most.
 pub(super) const YAW_KEYS: [f64; 5] = [-30.0, -13.0, 0.0, 13.0, 30.0];
@@ -123,16 +125,9 @@ impl Rig {
     /// The value of the yaw slider that turns the head to `yaw`, or as near to
     /// it as it goes.
     pub(super) fn slider(&self, yaw: f64) -> f64 {
-        let (mut low, mut high) = (HEAD_YAW.min, HEAD_YAW.max);
-        for _ in 0..40 {
-            let middle = f64::midpoint(low, high);
-            if self.look(&[middle, 0.0]).yaw < yaw {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        f64::midpoint(low, high)
+        crossing([HEAD_YAW.min, HEAD_YAW.max], |at| {
+            self.look(&[at, 0.0]).yaw - yaw
+        })
     }
 
     /// How far `look` turns the head from the drawing, in shares of a full turn
@@ -167,7 +162,7 @@ impl<'a> Builder<'a> {
         let rig = self.rig;
         Deform::new(rig.turn_axes(), move |points, v| {
             let to = field(rig, rig.look(v));
-            par::range(points.len(), |i| to(points[i]))
+            par::each(points, |&p| to(p))
         })
     }
 
@@ -207,22 +202,32 @@ impl<'a> Builder<'a> {
         depth: Option<&'a Guide>,
         held: Option<&'a Map>,
     ) -> Deform<'a> {
-        let behind = Arc::new(behind);
-        let mut turned = self.turned(move |rig, look| {
-            let behind = Arc::clone(&behind);
-            move |p| match piece {
-                HairPiece::Ponytail => rig.skull.tail(p, look),
-                _ => rig.skull.hair(p, look, behind(p)),
-            }
-        });
         let rig = self.rig;
-        if let Some(depth) = depth {
-            let hair = turned;
-            turned = Deform::new(rig.turn_axes(), move |points, v| {
-                let front = rig.skull.at_depth(rig.look(v), 1.0);
-                depth.project(points, |points| (hair.field)(points, v), front)
-            });
-        }
+        let turned = move |p, look| match piece {
+            HairPiece::Ponytail => rig.skull.tail(p, look),
+            _ => rig.skull.hair(p, look, behind(p)),
+        };
+        let turned = if let Some(depth) = depth {
+            let shifts = move |v: &[f64]| {
+                let look = rig.look(v);
+                depth.shifts(|p| turned(p, look), rig.skull.at_depth(look, 1.0))
+            };
+            // All hair that turns alike shares them.
+            let poses = poses(&rig.turn_axes());
+            let known = par::map(&poses, |v| shifts(v));
+            Deform::new(rig.turn_axes(), move |points, v| {
+                let at = poses.iter().position(|pose| pose == v);
+                let shifts =
+                    at.map_or_else(|| Cow::Owned(shifts(v)), |at| Cow::Borrowed(&known[at]));
+                points.iter().map(|&p| shifts.moved(p)).collect()
+            })
+        } else {
+            let turned = Arc::new(turned);
+            self.turned(move |_, look| {
+                let turned = Arc::clone(&turned);
+                move |p| turned(p, look)
+            })
+        };
         let Some(map) = held else { return turned };
         Deform::new(rig.turn_axes(), move |points, v| {
             let look = rig.look(v);

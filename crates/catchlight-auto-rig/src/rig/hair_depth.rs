@@ -96,24 +96,26 @@ impl Guide {
         }
     }
 
-    /// Moves `points` by the map. `base` places what it leaves open.
-    pub fn project(
-        &self,
-        points: &[DVec2],
-        base: impl Fn(&[DVec2]) -> Vec<DVec2>,
-        front: DVec2,
-    ) -> Vec<DVec2> {
+    /// How far the map moves hair in a turn that moves what lies one unit in
+    /// front of the axis by `front`. `base` places what it leaves open.
+    pub fn shifts(&self, base: impl Fn(DVec2) -> DVec2, front: DVec2) -> Shifts {
         let (cols, rows) = self.cells;
         let (grid, ..) = lattice(&self.frame, cols, rows, &[]);
-        let mut low = Vec::with_capacity(grid.len());
-        for (&p, q) in grid.iter().zip(base(&grid)) {
+        let shift = |&p: &DVec2| {
             let uv = (p - self.origin) * self.scale - 0.5;
             let [weight, depth] = sample::at_rgb(&self.field, uv.y, uv.x, filter::Edge::Nearest);
             // The visible rear surface is closer to the axis than the
             // tips of the fringe projecting in front of the brows.
             let z = if depth < 0. { depth * 0.77 } else { depth };
-            low.push((q - p) * (1. - weight) + front * z);
-        }
+            let open = 1. - weight;
+            let own = if open > 1e-9 {
+                (base(p) - p) * open
+            } else {
+                DVec2::ZERO
+            };
+            own + front * z
+        };
+        let mut low: Vec<_> = grid.iter().map(shift).collect();
 
         // Bound each component of the displacement over both axes of
         // the rectangular lattice. Sweeps along its rows and columns give
@@ -141,16 +143,28 @@ impl Guide {
                 }
             }
         }
-        let shifts = Grid::from_fn(rows + 1, stride, |y, x| {
-            let i = y * stride + x;
-            ((low[i] + high[i]) * 0.5).to_array()
-        });
-        let corner = dvec2(self.frame.x0, self.frame.y0);
-        let cell = dvec2(self.frame.w() / cols as f64, self.frame.h() / rows as f64);
-        let moved = |&p: &DVec2| {
-            let at = (p - corner) / cell;
-            p + DVec2::from(sample::at_rgb(&shifts, at.y, at.x, filter::Edge::Nearest))
-        };
-        points.iter().map(moved).collect()
+        Shifts {
+            corner: dvec2(self.frame.x0, self.frame.y0),
+            cell: dvec2(self.frame.w() / cols as f64, self.frame.h() / rows as f64),
+            by: Grid::from_fn(rows + 1, stride, |y, x| {
+                let i = y * stride + x;
+                ((low[i] + high[i]) * 0.5).to_array()
+            }),
+        }
+    }
+}
+
+/// How far each place moves in one pose.
+#[derive(Debug, Clone)]
+pub struct Shifts {
+    corner: DVec2,
+    cell: DVec2,
+    by: Grid<[f64; 2]>,
+}
+
+impl Shifts {
+    pub fn moved(&self, p: DVec2) -> DVec2 {
+        let at = (p - self.corner) / self.cell;
+        p + DVec2::from(sample::at_rgb(&self.by, at.y, at.x, filter::Edge::Nearest))
     }
 }

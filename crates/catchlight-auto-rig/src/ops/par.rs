@@ -11,17 +11,37 @@ pub fn map<T, R>(items: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
     items.iter().map(f).collect()
 }
 
-/// `f` of `0..n`, handed out in runs, for work as small as a pixel's.
+/// `f` of each cell of a grid, handed out in runs, for work as small as a
+/// pixel's.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn range<R: Send>(n: usize, f: impl Fn(usize) -> R + Send + Sync) -> Vec<R> {
+pub fn cells<R: Send>(h: usize, w: usize, f: impl Fn((usize, usize)) -> R + Send + Sync) -> Vec<R> {
     use rayon::prelude::*;
-    let items = (0..n).into_par_iter().with_min_len(1024);
-    items.map(f).collect()
+    let items = (0..h * w).into_par_iter().with_min_len(1024);
+    // One division for each run and not for each cell.
+    let next = |next: &mut Option<(usize, usize)>, i| {
+        let (y, x) = next.unwrap_or_else(|| (i / w, i % w));
+        *next = Some(if x + 1 < w { (y, x + 1) } else { (y + 1, 0) });
+        f((y, x))
+    };
+    items.map_init(|| None, next).collect()
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn range<R>(n: usize, f: impl Fn(usize) -> R) -> Vec<R> {
-    (0..n).map(f).collect()
+pub fn cells<R>(h: usize, w: usize, f: impl Fn((usize, usize)) -> R) -> Vec<R> {
+    let cells = (0..h).flat_map(|y| (0..w).map(move |x| (y, x)));
+    cells.map(f).collect()
+}
+
+/// `f` of each item, handed out in runs like [`cells`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Send + Sync) -> Vec<R> {
+    use rayon::prelude::*;
+    items.par_iter().with_min_len(1024).map(f).collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn each<T, R>(items: &[T], f: impl Fn(&T) -> R) -> Vec<R> {
+    items.iter().map(f).collect()
 }
 
 /// Runs `f` on every `size` items of `data`, with scratch space it can reuse.

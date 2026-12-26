@@ -10,7 +10,7 @@ use crate::ops::color::{linear, luma, srgb};
 use crate::ops::cv::{self, Border};
 use crate::ops::filter::{self, Edge, gaussian_1d, median_1d};
 use crate::ops::math::quantile_f32;
-use crate::ops::{morph, par, sample};
+use crate::ops::{morph, sample};
 use crate::rig::ear_pieces::Paint;
 use crate::rig::layers::{Layer, Stack};
 
@@ -336,8 +336,8 @@ impl Outline {
     fn of(iris: &Iris, inked: &Mask, fine: f64) -> Self {
         let (h, w) = inked.shape();
         let last = dvec2(w as f64, h as f64) - 1.0;
-        let found = par::range(360, |degree| {
-            let way = DVec2::from_angle((degree as f64).to_radians());
+        let found = (0..360).map(|degree| {
+            let way = DVec2::from_angle(f64::from(degree).to_radians());
             let cell = |far: f64| {
                 let at = (iris.middle + far * way).clamp(DVec2::ZERO, last);
                 (at.y as usize, at.x as usize)
@@ -352,7 +352,7 @@ impl Outline {
             let steep = way.y.abs().atan2(way.x.abs()).to_degrees() >= STEEP;
             (end, wide.filter(|_| !steep).unwrap_or(0.0))
         });
-        let (ends, widths): (Vec<f64>, Vec<f64>) = found.into_iter().unzip();
+        let (ends, widths): (Vec<f64>, Vec<f64>) = found.unzip();
         // Of three turns the middle one goes on past both of its ends.
         let widths = median_1d(&widths.repeat(3), EVEN, Edge::Nearest);
         let widths = gaussian_1d(&widths, SMOOTH, Edge::Nearest);

@@ -200,13 +200,7 @@ impl Rig {
             let tuck = self.read_tuck();
             self.known.tuck.get_or_init(|| tuck);
         }
-        let builder = Builder {
-            rig: self,
-            a: &self.anchors,
-            tuning: &self.tuning,
-            stack: &self.stack,
-            claimed: BTreeSet::new(),
-        };
+        let builder = Builder::new(self);
         let (root, welds) = builder.body()?;
         timing.stage("motion");
         Ok(Motion::new(self, root, welds, self.springs()))
@@ -337,9 +331,22 @@ struct Builder<'a> {
     tuning: &'a Tuning,
     stack: &'a Stack,
     claimed: BTreeSet<&'a str>,
+    /// How hair turns with the head, by the name of all that turns the same way.
+    turns: BTreeMap<&'a str, Deform<'a>>,
 }
 
 impl<'a> Builder<'a> {
+    const fn new(rig: &'a Rig) -> Self {
+        Self {
+            rig,
+            a: &rig.anchors,
+            tuning: &rig.tuning,
+            stack: &rig.stack,
+            claimed: BTreeSet::new(),
+            turns: BTreeMap::new(),
+        }
+    }
+
     fn part(&mut self, layer: &'a Layer, detail: Detail) -> Part<'a> {
         self.claimed.insert(&layer.name);
         Part::new(layer, Self::part_mesh(layer, detail, self.a.face.h()))

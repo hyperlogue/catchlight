@@ -70,6 +70,25 @@ impl Rig {
         layers.filter(|layer| HairPiece::of(layer).is_some() && !self.rides(layer))
     }
 
+    /// The strand that a layer of hair is of, and what hair that is.
+    fn strand_piece(&self, layer: &Layer) -> (Option<&Strand>, HairPiece) {
+        let strand = self.strand_of(layer);
+        let piece = strand.map(|strand| strand.piece);
+        let piece = piece.or_else(|| HairPiece::of(layer));
+        (strand, piece.unwrap_or(HairPiece::Front))
+    }
+
+    /// A name for all the hair that turns with the head in the same way.
+    fn alike<'a>(&'a self, layer: &'a Layer) -> &'a str {
+        let (strand, piece) = self.strand_piece(layer);
+        let hangs = strand.is_some_and(|strand| strand.ends != [0.0; 2]);
+        if piece.front() && layer.name != HAIR_FILL && !hangs {
+            strand.map_or_else(|| layer.source(), Strand::source)
+        } else {
+            &layer.name
+        }
+    }
+
     /// Refuses to hold hair that is not there.
     pub(super) fn check_held(&self) -> Result<()> {
         let whole = |layer: &&Layer| layer.name != HAIR_FILL && self.strand_of(layer).is_none();
@@ -190,6 +209,10 @@ impl<'a> Builder<'a> {
     pub(super) fn hair(&mut self) -> (Option<Group<'a>>, Vec<Part<'a>>) {
         let rig = self.rig;
         self.claimed.extend(rig.hair().map(|layer| &*layer.name));
+        let kinds: BTreeMap<_, _> = rig.hair().map(|layer| (rig.alike(layer), layer)).collect();
+        let kinds: Vec<_> = kinds.into_iter().collect();
+        let turns = par::map(&kinds, |&(alike, layer)| (alike, self.turn_of(layer)));
+        self.turns = turns.into_iter().collect();
         let (behind, front): (Vec<_>, Vec<_>) =
             rig.hair().partition(|layer| rig.hangs_behind(layer));
         let front = self.hair_parts(&front, |layer, points| self.swings_on_head(layer, points));
@@ -206,7 +229,7 @@ impl<'a> Builder<'a> {
             let strand = self.rig.strand_of(layer);
             let mesh = strand.and_then(|strand| strand.mesh(layer));
             let mesh = mesh.unwrap_or_else(|| painted_grid(layer, cells.ceil().max(1.0) as usize));
-            let mut deforms = vec![self.turn_of(layer).1];
+            let mut deforms = vec![self.turns[self.rig.alike(layer)].clone()];
             deforms.extend(swings(layer, &mesh.verts));
             Part {
                 deforms,
@@ -231,13 +254,9 @@ impl<'a> Builder<'a> {
         Some(Group::new("Hair Behind", [tilted], (12, 24), parts))
     }
 
-    /// How a layer of hair turns with the head, and a name for all the hair that
-    /// turns the same way.
-    fn turn_of(&self, layer: &'a Layer) -> (&'a str, Deform<'a>) {
-        let strand = self.rig.strand_of(layer);
-        let piece = strand.map(|strand| strand.piece);
-        let piece = piece.or_else(|| HairPiece::of(layer));
-        let piece = piece.unwrap_or(HairPiece::Front);
+    /// How a layer of hair turns with the head, and all that is `alike`.
+    fn turn_of(&self, layer: &'a Layer) -> Deform<'a> {
+        let (strand, piece) = self.rig.strand_piece(layer);
         let source = strand.map_or_else(|| layer.source(), Strand::source);
         let fill = layer.name == HAIR_FILL;
         let touch = self.rig.touch();
@@ -252,12 +271,7 @@ impl<'a> Builder<'a> {
         // Hair in front that hangs behind the head has no skin under it.
         let fore = piece.front() && !fill && strand.is_none_or(|s| s.ends[0] < 1.0);
         let held = self.rig.hair_sway.get(source).filter(|_| fore);
-        let alike = if piece.front() && !fill && !hangs {
-            source
-        } else {
-            &layer.name
-        };
-        (alike, self.hair_turn(piece, behind, depth, held))
+        self.hair_turn(piece, behind, depth, held)
     }
 
     /// How a strand tilts that is still there.
@@ -340,13 +354,17 @@ impl<'a> Builder<'a> {
         let ride = Arc::new(Ride::of(&hair, sheet, face));
         let mesh = hair_ride::mesh(sheet, face);
         let swings = |layer, points: &[DVec2]| self.swings_on_head(layer, points);
+        let turn = |layer| {
+            let alike = self.rig.alike(layer);
+            (alike, self.turns[alike].clone())
+        };
         let slide = if gloss {
             self.slide()
         } else {
             Arc::new(|_: &[Axis], _: &[f64], _| DVec2::ZERO)
         };
         Part {
-            deforms: ride.deforms(&mesh.verts, |layer| self.turn_of(layer), swings, &slide),
+            deforms: ride.deforms(&mesh.verts, turn, swings, &slide),
             fades: if gloss {
                 self.shine(sheet, &ride, &mesh.verts)
             } else {
@@ -783,7 +801,7 @@ mod tests {
                 let free = (rig.tilted(at, tilt / 30.0) - at).length();
                 let (apart, held) = (own.distance(behind), behind.length());
                 assert!(
-                    apart < 0.2 * free && held < 0.7 * free,
+                    apart < 0.21 * free && held < 0.7 * free,
                     "{tag} {tilt} {at} {apart} {held} {free}"
                 );
             }

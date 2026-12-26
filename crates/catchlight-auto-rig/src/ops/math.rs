@@ -42,6 +42,45 @@ pub fn smoothstep_f32(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Where between two places `f` rises from below 0 to above it, or the end that
+/// is nearer to that. Of several such places it is always the same one.
+pub fn crossing([mut low, mut high]: [f64; 2], f: impl Fn(f64) -> f64) -> f64 {
+    let close = 1e-11 * (high - low);
+    for _ in 0..7 {
+        let middle = f64::midpoint(low, high);
+        if f(middle) < 0.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let (mut below, mut above) = (f(low), f(high));
+    if below >= 0.0 || above <= 0.0 {
+        return if below >= 0.0 { low } else { high };
+    }
+    // False position. An end that stays where it is counts half as much the
+    // next time, or it would stay for good.
+    let (mut at, mut rose) = (low, None);
+    for _ in 0..60 {
+        let next = low - below * (high - low) / (above - below);
+        let there = f(next);
+        if there == 0.0 || (next - at).abs() < close {
+            return next;
+        }
+        let rises = there > 0.0;
+        if rises {
+            (high, above) = (next, there);
+        } else {
+            (low, below) = (next, there);
+        }
+        if rose == Some(rises) {
+            *(if rises { &mut below } else { &mut above }) *= 0.5;
+        }
+        (at, rose) = (next, Some(rises));
+    }
+    at
+}
+
 #[must_use]
 pub fn round_to(value: f64, digits: i32) -> f64 {
     let scale = 10.0_f64.powi(digits);
@@ -660,6 +699,39 @@ mod tests {
                 1.4285714285714286,
             ],
         );
+    }
+
+    #[test]
+    fn a_crossing_is_found_where_halving_finds_it() {
+        let halved = |[mut low, mut high]: [f64; 2], f: &dyn Fn(f64) -> f64| {
+            for _ in 0..60 {
+                let middle = f64::midpoint(low, high);
+                if f(middle) < 0.0 {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            low
+        };
+        let bent = |x: f64| x + 0.8 * (1.0 - x.abs()).max(0.0) - 0.3;
+        let steep = |x: f64| (x - 1.0).powi(5) + 1e-3 * (x - 1.0);
+        let twice = |x: f64| x * (x - 0.5) * (x + 0.7);
+        let step = |x: f64| if x < 0.123 { -1.0 } else { 3.0 };
+        let all: [&dyn Fn(f64) -> f64; 7] = [
+            &bent,
+            &steep,
+            &twice,
+            &step,
+            &|x| x - 9.0,
+            &|x| x + 9.0,
+            &|x| x,
+        ];
+        for f in all {
+            let ends = [-4.0, 4.0];
+            let (found, wanted) = (crossing(ends, f), halved(ends, f));
+            assert!((found - wanted).abs() < 1e-9, "{found} {wanted}");
+        }
     }
 
     #[test]

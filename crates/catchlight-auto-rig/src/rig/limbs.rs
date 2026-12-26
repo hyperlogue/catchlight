@@ -6,7 +6,7 @@ use super::layers::{SOLID, Stack};
 use super::legs::{HIP_SWING, Stance};
 use super::seam::Seam;
 use super::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
-use crate::ops::math::smoothstep;
+use crate::ops::math::{crossing, smoothstep};
 
 #[derive(Clone, Copy)]
 struct Segment {
@@ -205,16 +205,7 @@ impl Fold {
             return full;
         }
         let target = knee + ease * ((reach - knee) / ease).tanh();
-        let (mut low, mut high) = (0.0, 1.0);
-        for _ in 0..40 {
-            let by = f64::midpoint(low, high);
-            if self.reach(scaled(by)) > target {
-                high = by;
-            } else {
-                low = by;
-            }
-        }
-        scaled(low)
+        scaled(crossing([0.0, 1.0], |by| self.reach(scaled(by)) - target))
     }
 }
 

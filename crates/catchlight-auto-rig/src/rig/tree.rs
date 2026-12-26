@@ -139,30 +139,19 @@ impl<'a> Deform<'a> {
         })
     }
 
-    /// The points at every combination of keys.
-    fn poses(&self, points: &[DVec2]) -> Vec<Vec<DVec2>> {
+    /// How far it moves the points at every combination of keys.
+    fn offsets(&self, points: &[DVec2]) -> Vec<Vec<DVec2>> {
         par::map(&poses(&self.axes), |values| {
-            let posed = (self.field)(points, values);
+            let mut posed = (self.field)(points, values);
             assert_eq!(posed.len(), points.len(), "a deform places every point");
+            for (p, rest) in posed.iter_mut().zip(points) {
+                *p -= *rest;
+            }
             posed
         })
     }
 
-    fn offsets(&self, points: &[DVec2]) -> Vec<Vec<DVec2>> {
-        let mut out = self.poses(points);
-        for posed in &mut out {
-            for (p, rest) in posed.iter_mut().zip(points) {
-                *p -= *rest;
-            }
-        }
-        out
-    }
-
-    fn sample(&self, points: &[DVec2]) -> (Vec<Axis>, ClmCells<Vec<f32>>) {
-        self.sample_offsets(self.offsets(points))
-    }
-
-    fn sample_offsets(&self, mut probes: Vec<Vec<DVec2>>) -> (Vec<Axis>, ClmCells<Vec<f32>>) {
+    fn sample(&self, mut probes: Vec<Vec<DVec2>>) -> Sample {
         for offset in probes.iter_mut().flatten() {
             *offset = offset.as_vec2().as_dvec2();
         }
@@ -371,64 +360,72 @@ pub fn opacity(fade: &Fade<'_>) -> ClmCells<f32> {
     })
 }
 
-fn envelope(points: &[DVec2], deforms: &[Deform<'_>]) -> Rect {
-    let mut bounds = Rect::of(points);
-    for posed in deforms.iter().flat_map(|deform| deform.poses(points)) {
-        bounds = bounds.union(&Rect::of(&posed));
-    }
-    bounds
+/// The keys a deform needs, and how far it moves each point at those.
+type Sample = (Vec<Axis>, ClmCells<Vec<f32>>);
+
+/// The mesh of a group, how far what it holds reaches, and how that moves.
+struct Placed {
+    verts: Vec<DVec2>,
+    tris: Vec<Triangle>,
+    reach: Rect,
+    samples: Vec<Sample>,
+    /// For each child that shows.
+    held: Vec<Held>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Placed {
-    pub verts: Vec<DVec2>,
-    pub tris: Vec<Triangle>,
-    pub reach: Rect,
-    pub groups: Vec<Self>,
+enum Held {
+    Group(Placed),
+    Part(Rect, Vec<Sample>),
 }
 
 const PAD: f64 = 0.06;
 const PAD_LEAST: f64 = 3.0;
 
-type Samples = Vec<(Vec<Axis>, ClmCells<Vec<f32>>)>;
-
-fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<Placed> {
-    // Record groups in the same pre-order that add_group visits them.
-    let slot = samples.as_deref_mut().map(|out| {
-        out.push(Vec::new());
-        out.len() - 1
+/// The box around `points` wherever the deforms take them, and what these do.
+/// Those that work `together` can move a point by all that each moves it.
+fn moved(points: &[DVec2], deforms: &[Deform<'_>], together: bool) -> (Rect, Vec<Sample>) {
+    let mut reach = Rect::of(points);
+    let mut ends: Vec<_> = points.iter().map(|&p| [p; 2]).collect();
+    let samples = deforms.iter().map(|deform| {
+        let poses = deform.offsets(points);
+        for (at, (&p, [low, high])) in points.iter().zip(&mut ends).enumerate() {
+            let offsets = poses.iter().map(|offsets| offsets[at]);
+            let least = offsets.clone().fold(DVec2::INFINITY, DVec2::min);
+            let most = offsets.fold(DVec2::NEG_INFINITY, DVec2::max);
+            if together {
+                *low += least;
+                *high += most;
+            } else {
+                *low = low.min(p + least);
+                *high = high.max(p + most);
+            }
+        }
+        deform.sample(poses)
     });
-    let mut groups = Vec::new();
-    let mut bounds = Vec::with_capacity(group.children.len());
-    for child in group.children.iter().filter(|child| child.shows()) {
-        bounds.push(Some(match child {
-            Node::Group(child) => {
-                let placed = layout(child, samples.as_deref_mut())?;
-                let reach = placed.reach;
-                groups.push(placed);
-                reach
-            }
-            Node::Part(part)
-                if group.cells == Group::TRIANGLE || HairPiece::of(part.layer).is_some() =>
-            {
-                // A row can slide under several controls at once, and several
-                // springs swing a strand. Sum the ranges of each vertex so that
-                // it can never leave the grid.
-                let points = &part.mesh.verts;
-                let mut ends: Vec<_> = points.iter().map(|&p| [p; 2]).collect();
-                for deform in &part.deforms {
-                    let poses = deform.offsets(points);
-                    for (at, [low, high]) in ends.iter_mut().enumerate() {
-                        let offsets = poses.iter().map(|offsets| offsets[at]);
-                        *low += offsets.clone().fold(DVec2::INFINITY, DVec2::min);
-                        *high += offsets.fold(DVec2::NEG_INFINITY, DVec2::max);
-                    }
-                }
-                Rect::of(ends.as_flattened())
-            }
-            Node::Part(part) => envelope(&part.mesh.verts, &part.deforms),
-        }));
+    let samples = samples.collect();
+    if !ends.is_empty() {
+        reach = reach.union(&Rect::of(ends.as_flattened()));
     }
+    (reach, samples)
+}
+
+fn layout(group: &Group<'_>) -> Result<Placed> {
+    let shown: Vec<_> = group.children.iter().filter(|c| c.shows()).collect();
+    let held = par::map(&shown, |child| match child {
+        Node::Group(child) => Ok(Held::Group(layout(child)?)),
+        Node::Part(part) => {
+            // A row can slide under several controls at once, and several
+            // springs swing a strand. It can never leave the grid.
+            let together = group.cells == Group::TRIANGLE || HairPiece::of(part.layer).is_some();
+            let (reach, samples) = moved(&part.mesh.verts, &part.deforms, together);
+            Ok(Held::Part(reach, samples))
+        }
+    });
+    let held = held.into_iter().collect::<Result<Vec<_>>>()?;
+    let bounds = held.iter().map(|held| match held {
+        Held::Group(placed) => Some(placed.reach),
+        Held::Part(reach, _) => Some(*reach),
+    });
     let frame = Rect::union_all(bounds)
         .ok_or_else(|| RigError::Rig(format!("{} has nothing to deform", group.name)))?
         .pad(PAD, PAD_LEAST);
@@ -447,27 +444,13 @@ fn layout(group: &Group<'_>, mut samples: Option<&mut Vec<Samples>>) -> Result<P
         }
         Some(points) => guided_lattice(&frame, cols, rows, points),
     };
-    let reach = if let (Some(out), Some(index)) = (samples, slot) {
-        let mut reach = Rect::of(&verts);
-        for deform in &group.deforms {
-            let mut posed = deform.poses(&verts);
-            for points in &mut posed {
-                reach = reach.union(&Rect::of(points));
-                for (p, rest) in points.iter_mut().zip(&verts) {
-                    *p -= *rest;
-                }
-            }
-            out[index].push(deform.sample_offsets(posed));
-        }
-        reach
-    } else {
-        envelope(&verts, &group.deforms)
-    };
+    let (reach, samples) = moved(&verts, &group.deforms, false);
     Ok(Placed {
         verts,
         tris,
         reach,
-        groups,
+        samples,
+        held,
     })
 }
 
@@ -533,9 +516,7 @@ pub fn flatten(root: &Group<'_>, stack: &Stack) -> Result<Model> {
         z_order: 0.0,
         id: None,
     });
-    let mut samples = Vec::new();
-    let placed = layout(root, Some(&mut samples))?;
-    model.add_group(root, &placed, 0, stack, &mut samples.into_iter())?;
+    model.add_group(root, layout(root)?, 0, stack)?;
     Ok(model)
 }
 
@@ -546,11 +527,7 @@ impl Model {
         }
     }
 
-    fn add_deforms(
-        &mut self,
-        node: usize,
-        samples: impl IntoIterator<Item = (Vec<Axis>, ClmCells<Vec<f32>>)>,
-    ) {
+    fn add_deforms(&mut self, node: usize, samples: Vec<Sample>) {
         for (axes, cells) in samples {
             for axis in &axes {
                 self.note(&axis.param);
@@ -566,10 +543,9 @@ impl Model {
     fn add_group(
         &mut self,
         group: &Group<'_>,
-        placed: &Placed,
+        placed: Placed,
         parent: usize,
         stack: &Stack,
-        samples: &mut impl Iterator<Item = Samples>,
     ) -> Result<()> {
         let node = self.nodes.len();
         self.nodes.push(clm::Node {
@@ -580,7 +556,7 @@ impl Model {
                     .map(|&p| to_world(p, stack.world))
                     .collect(),
                 uvs: vec![DVec2::ZERO; placed.verts.len()],
-                tris: placed.tris.clone(),
+                tris: placed.tris,
             }),
             parent: Some(parent),
             name: group.name.clone(),
@@ -596,27 +572,23 @@ impl Model {
                 group.name
             )));
         }
-        let prepared = samples.next().unwrap_or_default();
-        if prepared.is_empty() {
-            self.add_deforms(node, group.deforms.iter().map(|d| d.sample(&placed.verts)));
-        } else {
-            self.add_deforms(node, prepared);
-        }
-        let mut groups = placed.groups.iter();
-        for child in group.children.iter().filter(|child| child.shows()) {
-            match child {
-                Node::Group(child) => {
-                    if let Some(placed) = groups.next() {
-                        self.add_group(child, placed, node, stack, samples)?;
-                    }
+        self.add_deforms(node, placed.samples);
+        let shown = group.children.iter().filter(|child| child.shows());
+        for (child, held) in shown.zip(placed.held) {
+            match (child, held) {
+                (Node::Group(child), Held::Group(placed)) => {
+                    self.add_group(child, placed, node, stack)?;
                 }
-                Node::Part(part) => self.add_part(part, node, stack),
+                (Node::Part(part), Held::Part(_, samples)) => {
+                    self.add_part(part, samples, node, stack);
+                }
+                _ => {}
             }
         }
         Ok(())
     }
 
-    fn add_part(&mut self, part: &Part<'_>, parent: usize, stack: &Stack) {
+    fn add_part(&mut self, part: &Part<'_>, samples: Vec<Sample>, parent: usize, stack: &Stack) {
         let layer = part.layer;
         let mesh = &part.mesh;
         let node = self.nodes.len();
@@ -641,7 +613,7 @@ impl Model {
             z_order: rank - (stack.layers.len() as f64 - 1.0),
             id: None,
         });
-        self.add_deforms(node, part.deforms.iter().map(|d| d.sample(&mesh.verts)));
+        self.add_deforms(node, samples);
         for fade in &part.fades {
             for axis in &fade.axes {
                 self.note(&axis.param);
@@ -837,8 +809,10 @@ mod tests {
         moving.deforms.push(shift(&YAW, &[-30.0, 30.0], 1.0));
         let inner = Group::new("Inner", [], (1, 1), vec![moving.into()]);
         let mut outer = Group::new("Outer", [], (1, 1), vec![inner.into()]);
-        let placed = layout(&outer, None).unwrap();
-        let held = &placed.groups[0].reach;
+        let placed = layout(&outer).unwrap();
+        let Held::Group(Placed { reach: held, .. }) = &placed.held[0] else {
+            unreachable!()
+        };
         assert!((held.x0 - (-20.0 - 64.0 * 0.06)).abs() < 1e-9);
         assert!((held.y1 - 17.0).abs() < 1e-9);
         assert!(placed.reach.x0 < held.x0);
@@ -847,9 +821,9 @@ mod tests {
         outer
             .children
             .push(Group::new("Empty", [], (1, 1), vec![]).into());
-        assert_eq!(layout(&outer, None).unwrap().verts.len(), 5);
+        assert_eq!(layout(&outer).unwrap().verts.len(), 5);
         outer.children.remove(0);
-        assert!(layout(&outer, None).is_err());
+        assert!(layout(&outer).is_err());
     }
 
     #[test]
@@ -860,7 +834,7 @@ mod tests {
             moving.deforms.push(shift(&YAW, &[-30.0, 30.0], 1.0));
             moving.deforms.push(shift(&YAW, &[-30.0, 30.0], 1.0));
             let group = Group::new("Head", [], (1, 1), vec![moving.into()]);
-            let frame = layout(&group, None).unwrap().reach;
+            let frame = layout(&group).unwrap().reach;
             assert!(frame.x1 > reach && frame.x1 < reach + 12.0, "{frame:?}");
         }
     }

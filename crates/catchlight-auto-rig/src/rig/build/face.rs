@@ -280,7 +280,6 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
 
     use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
 
@@ -436,13 +435,7 @@ mod tests {
         stack.layers.push(shadow);
         let stack = Stack::new(stack.world, stack.layers);
         let rig = Rig::new(&stack, None).unwrap();
-        let mut builder = Builder {
-            rig: &rig,
-            a: &rig.anchors,
-            tuning: &rig.tuning,
-            stack: &rig.stack,
-            claimed: BTreeSet::new(),
-        };
+        let mut builder = Builder::new(&rig);
         let cast = builder.jaw_shadow().unwrap();
         let Node::Part(part) = &cast.children[0] else {
             unreachable!()

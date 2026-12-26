@@ -173,7 +173,7 @@ impl<T> Grid<T> {
     where
         T: Send,
     {
-        let data = par::range(h * w, |i| f(i / w, i % w));
+        let data = par::cells(h, w, |(y, x)| f(y, x));
         Self { h, w, data }
     }
 
@@ -185,7 +185,7 @@ impl<T> Grid<T> {
         Grid {
             h: self.h,
             w: self.w,
-            data: par::range(self.data.len(), |i| f(&self.data[i])),
+            data: par::each(&self.data, f),
         }
     }
 
