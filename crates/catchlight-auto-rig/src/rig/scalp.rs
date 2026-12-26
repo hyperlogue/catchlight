@@ -6,7 +6,7 @@ use super::frame::Anchors;
 use super::layers::HairPiece;
 use super::layers::{Layer, Stack};
 use super::skull::Skull;
-use crate::grid::Rgba8;
+use crate::grid::Grid;
 use crate::layers::Blend;
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
@@ -255,9 +255,9 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, skull: &Skull) -> Option<Layer> 
     let size = high - low;
     let origin = face.to_canvas(low);
     let place = [origin.x, origin.y, size.x / scale.x, size.y / scale.y];
-    let mut added = 0usize;
-    let mut covered = 0usize;
-    let image = Rgba8::from_fn(size.y as usize, size.x as usize, |y, x| {
+    // Each texel and, for one of the head that nothing showed, whether hair
+    // covers it.
+    let cells = Grid::par_from_fn(size.y as usize, size.x as usize, |y, x| {
         let at = low + dvec2(x as f64 + 0.5, y as f64 + 0.5);
         let original = (at.x >= 0.0 && at.y >= 0.0 && at.x < face.size().x && at.y < face.size().y)
             .then_some((at.y as usize, at.x as usize));
@@ -268,19 +268,15 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, skull: &Skull) -> Option<Layer> 
         let end = dome.centre.y + (0.06 + 0.77 * flank) * a.rx;
         let fade = smoothstep((end - p.y) / (0.16 * a.rx)) * dome.undrawn(p);
         if fade == 0.0 {
-            return old;
+            return (old, None);
         }
         let d = dome.depth(p);
         let cover = (d / texel + 0.5).clamp(0.0, 1.0);
         if cover == 0.0 && old[3] == 0 {
-            return old;
+            return (old, None);
         }
-        if cover > 0.8 && old[3] < 26 {
-            added += 1;
-            if hair.iter().any(|l| l.sample(world) > 0.94) {
-                covered += 1;
-            }
-        }
+        let new = cover > 0.8 && old[3] < 26;
+        let covered = new.then(|| hair.iter().any(|l| l.sample(world) > 0.94));
         let old_depth = original.map_or(0.0, |i| inside[i] / scale.x);
         let repair = smoothstep((0.083 * a.rx - old_depth) / (0.06 * a.rx));
         let rim = ((width - d) / texel + 0.5).clamp(0.0, 1.0) as f32;
@@ -295,11 +291,18 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, skull: &Skull) -> Option<Layer> 
             value.round() as u8
         });
         let alpha = f64::from(old[3]) + fade * (cover * 255.0 - f64::from(old[3]));
-        [rgb[0], rgb[1], rgb[2], alpha.round() as u8]
+        ([rgb[0], rgb[1], rgb[2], alpha.round() as u8], covered)
     });
+    let added = cells.data().iter().filter(|cell| cell.1.is_some()).count();
+    let covered = cells
+        .data()
+        .iter()
+        .filter(|cell| cell.1 == Some(true))
+        .count();
     if added < 5 || covered as f64 / (added as f64) < 0.80 {
         return None;
     }
+    let image = cells.map(|cell| cell.0);
     Some(Layer {
         place,
         alpha: image.alpha_unit(),
@@ -311,6 +314,7 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, skull: &Skull) -> Option<Layer> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grid::Rgba8;
     use crate::rig::frame::{measure, tests::portrait};
 
     fn cut() -> Stack {

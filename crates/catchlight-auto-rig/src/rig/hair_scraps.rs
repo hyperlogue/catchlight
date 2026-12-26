@@ -2,10 +2,7 @@
 //! brows and the nose. The hair hides them at rest, and bares them as it moves
 //! off the face. Bits of the cheek's outline on a lid would leave the cheek.
 
-use glam::DVec2;
-
-use super::hair::opacity;
-use super::layers::{HairPiece, Layer, SOLID};
+use super::layers::{HairPiece, Layer, SOLID, opacity};
 use crate::grid::Rgba8;
 use crate::layers::Blend;
 use crate::ops::color::luma;
@@ -62,10 +59,8 @@ fn without(layer: &Layer, above: &[Layer], inner: &Layer, skin: f32) -> Option<R
         return None;
     }
     let hair = above.iter().filter(|layer| HairPiece::of(layer).is_some());
-    let fine = layer.texels_per_unit();
-    let [x, y, ..] = layer.place;
-    let hidden = opacity(hair, DVec2::new(x, y), fine.recip(), ink.shape());
-    let inner = opacity([inner], DVec2::new(x, y), fine.recip(), ink.shape());
+    let hidden = opacity(hair, layer.place, ink.shape());
+    let inner = opacity([inner], layer.place, ink.shape());
     let outline = bits.sums(&ink.zip(&inner, |&ink, &inner| ink * (1.0 - inner)));
     let all = bits.sums(&ink);
     let hidden = bits.sums(&ink.zip(&hidden, |&ink, &hidden| ink * hidden));
@@ -78,7 +73,7 @@ fn without(layer: &Layer, above: &[Layer], inner: &Layer, skin: f32) -> Option<R
     if !scraps.any() {
         return None;
     }
-    let rim = (RIM * fine.max_element()).ceil() as usize;
+    let rim = (RIM * layer.texels_per_unit().max_element()).ceil() as usize;
     let mut image = layer.image.clone();
     image.fill_where(&morph::dilate(&scraps, &morph::square(3), rim), [0; 4]);
     Some(image)

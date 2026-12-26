@@ -6,12 +6,12 @@ use std::f64::consts::FRAC_PI_2;
 use glam::{DVec2, dvec2};
 
 use super::super::frame::Anchors;
-use super::super::layers::{FACE_LINE, FACE_OUT, HEADBACK, HairPiece, Layer, Stack, premultiplied};
+use super::super::layers::{
+    FACE_LINE, FACE_OUT, HEADBACK, HairPiece, Layer, Stack, opacity, premultiplied, span,
+};
 use crate::grid::{Gray, Grid, Mask, Rgb};
-use crate::layers::Blend;
-use crate::ops::filter::{self, Edge};
-use crate::ops::resample::{self, Taps};
-use crate::ops::{color, morph, par, sample};
+use crate::layers::{Blend, Place};
+use crate::ops::{color, filter, morph, par, resample, sample};
 
 /// Working pixels across a face. The numbers of the splitter hold at this
 /// scale only.
@@ -33,6 +33,12 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// Where it lies on the canvas.
+    pub fn place(&self) -> Place {
+        let step = DVec2::splat(1.0 / self.scale);
+        span(self.origin, step, self.alpha.shape())
+    }
+
     pub fn read(layer: &Layer, face: f64) -> Self {
         let [x, y, w, h] = layer.place;
         let scale = FACE / face;
@@ -312,42 +318,6 @@ pub fn heads(stack: &Stack) -> impl Iterator<Item = &Layer> {
     layers.filter(|layer| layer.tag == "face" || layer.tag == HEADBACK)
 }
 
-/// How opaque the chosen layers are together at each cell of a grid laid on
-/// the canvas from `origin` with `step` between its cells.
-pub fn opacity<'a>(
-    layers: impl IntoIterator<Item = &'a Layer>,
-    origin: DVec2,
-    step: DVec2,
-    (h, w): (usize, usize),
-) -> Gray {
-    let layers: Vec<_> = layers.into_iter().collect();
-    let read = par::map(&layers, |layer| {
-        let texels = layer.texels_per_unit();
-        // A finer drawing is smoothed down to the grid's own detail.
-        let ratio = (texels * step).max_element();
-        let kernel = if ratio > 1.5 {
-            filter::gaussian_kernel(0.4 * ratio, 0)
-        } else {
-            vec![1.0]
-        };
-        let corner = dvec2(layer.place[0], layer.place[1]);
-        let taps = |cells: usize, count: usize, k: usize| {
-            let places = (0..count).map(|i| {
-                let p = origin[k] + (i as f64 + 0.5) * step[k];
-                (p - corner[k]) * texels[k] - 0.5
-            });
-            Taps::at(cells, Edge::Constant, &kernel, places)
-        };
-        let (rows, columns) = layer.alpha.shape();
-        resample::resample(&layer.alpha, &taps(rows, h, 1), &taps(columns, w, 0))
-    });
-    let mut out = Grid::new(h, w, 0.0_f32);
-    for alpha in read {
-        out.zip_apply(&alpha, |out, &a| *out = out.max(a));
-    }
-    out
-}
-
 /// How opaque skin, the neck and the clothes are under a sheet of hair.
 pub struct Cover {
     /// The ears are skin too.
@@ -361,14 +331,14 @@ pub struct Cover {
 
 impl Cover {
     pub fn read(stack: &Stack, sheet: &Sheet) -> Self {
-        let step = DVec2::splat(1.0 / sheet.scale);
+        let (place, shape) = (sheet.place(), sheet.alpha.shape());
         let of = |kind: Under| {
             let layers = stack.layers.iter().filter(|l| Under::of(l) == Some(kind));
-            opacity(layers, sheet.origin, step, sheet.alpha.shape())
+            opacity(layers, place, shape)
         };
         let ears = stack.layers.iter().filter(|l| l.tag.starts_with("ear"));
-        let ears = opacity(ears, sheet.origin, step, sheet.alpha.shape());
-        let head = opacity(heads(stack), sheet.origin, step, sheet.alpha.shape());
+        let ears = opacity(ears, place, shape);
+        let head = opacity(heads(stack), place, shape);
         let (skin, (neck, body)) = par::join(
             || of(Under::Skin),
             || par::join(|| of(Under::Neck), || of(Under::Body)),

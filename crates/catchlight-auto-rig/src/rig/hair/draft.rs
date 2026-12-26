@@ -9,16 +9,17 @@ use std::collections::BTreeMap;
 
 use glam::{DVec2, dvec2};
 
-use super::sheet::{FACE, Head, Sheet, Strokes, Under, opacity};
+use super::sheet::{FACE, Head, Sheet, Strokes, Under};
 use super::split::{Split, commonest};
 use super::stacking::{self, Hang};
 use super::zones::BEHIND;
 use super::{Part, far_from, grown, opened};
 use crate::grid::{Gray, Grid, Mask, Rgb, Window};
+use crate::layers::Place;
 use crate::ops::label::label;
 use crate::ops::math::{median, smoothstep};
 use crate::ops::{filter, morph, par, resample, sample};
-use crate::rig::layers::{HairPiece, Layer, Stack, premultiplied};
+use crate::rig::layers::{HairPiece, Layer, Stack, opacity, premultiplied, span};
 
 /// Over everything the layer lies over.
 pub const TOP: u8 = 0;
@@ -638,7 +639,7 @@ impl Plan {
     ) -> Draft {
         let Self { mut draft, behind } = self;
         let (hangs, rank) = (&mut part.hangs, part.layer.rank);
-        let (origin, step, shape) = (draft.origin, draft.step, draft.locks.shape());
+        let (place, shape) = (draft.place(), draft.locks.shape());
         draft.over = over;
         draft.hair = [REAR, BOTTOM].map(|level| {
             Grid::par_from_fn(shape.0, shape.1, |y, x| {
@@ -647,12 +648,7 @@ impl Plan {
             })
         });
         let on = |kind: &(dyn Fn(&Layer) -> bool + Sync)| {
-            opacity(
-                stack.layers.iter().filter(|&l| kind(l)),
-                origin,
-                step,
-                shape,
-            )
+            opacity(stack.layers.iter().filter(|&l| kind(l)), place, shape)
         };
         draft.gather_wisps();
         let body = on(&|l| Under::of(l) == Some(Under::Body));
@@ -724,6 +720,7 @@ impl Draft {
         let apart = Mask::from_fn(h, w, |y, x| {
             split.zones.tapered[pixel((y, x), split.far.shape())]
         });
+        let place = span(origin, step, (h, w));
         let shore = [None, Some(Under::Skin), Some(Under::Body)].map(|most| {
             let covers = |l: &&Layer| {
                 is_hair(l) && l.rank > layer.rank
@@ -733,7 +730,7 @@ impl Draft {
                         Some(_) => true,
                     })
             };
-            let cover = opacity(stack.layers.iter().filter(covers), origin, step, (h, w));
+            let cover = opacity(stack.layers.iter().filter(covers), place, (h, w));
             sample::inset(&cover.zip(&alpha, |&a, &b| a.max(b) > 0.5))
         });
         let nowhere = || Mask::new(h, w, false);
@@ -783,6 +780,11 @@ impl Draft {
             own => own < level,
         };
         if over { self.alpha[at] } else { 0.0 }
+    }
+
+    /// Where it lies on the canvas.
+    pub fn place(&self) -> Place {
+        span(self.origin, self.step, self.locks.shape())
     }
 
     /// The cell at a place on the canvas.

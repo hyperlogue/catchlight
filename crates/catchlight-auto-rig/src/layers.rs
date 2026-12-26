@@ -130,7 +130,13 @@ impl Part {
     #[must_use]
     pub fn sample_canvas<T: Texel>(&self, field: &Grid<T>) -> Grid<T> {
         let canvas = [0.0, 0.0, field.w() as f64, field.h() as f64];
-        laid(field, canvas, self.place, self.image.shape(), Edge::Nearest)
+        laid(
+            field,
+            canvas,
+            self.place,
+            self.image.shape(),
+            (&[1.0], Edge::Nearest),
+        )
     }
 
     #[must_use]
@@ -144,22 +150,22 @@ impl Part {
     }
 }
 
-/// What `image`, which lies at `from`, shows on a grid of `shape` over `to`.
-/// `edge` tells what there is past its own ends.
+/// What `image`, which lies at `from`, shows on a grid of `shape` over `to`
+/// after `kernel` has smoothed it. `edge` tells what there is past its own ends.
 #[must_use]
 pub(crate) fn laid<T: Texel>(
     image: &Grid<T>,
     from: Place,
     to: Place,
     (h, w): (usize, usize),
-    edge: Edge,
+    (kernel, edge): (&[f32], Edge),
 ) -> Grid<T> {
     let taps = |axis: usize, texels: usize, count: usize| {
         let places = (0..count).map(|i| {
             let canvas = to[axis] + (i as f64 + 0.5) * to[axis + 2] / count as f64;
             (canvas - from[axis]) * texels as f64 / from[axis + 2] - 0.5
         });
-        Taps::at(texels, edge, &[1.0], places)
+        Taps::at(texels, edge, kernel, places)
     };
     resample(image, &taps(1, image.h(), h), &taps(0, image.w(), w))
 }
@@ -172,7 +178,7 @@ pub(crate) fn onto<T: Texel>(
     to: Place,
     shape: (usize, usize),
 ) -> Grid<T> {
-    laid(image, from, to, shape, Edge::Constant)
+    laid(image, from, to, shape, (&[1.0], Edge::Constant))
 }
 
 /// The same of a picture in bytes.
@@ -462,8 +468,22 @@ impl Layers {
 
     #[must_use]
     pub fn sample_source(&self, part: &Part) -> Option<Rgb> {
-        let source = self.source.as_ref()?.to_rgb();
-        Some(part.sample_canvas(&source))
+        let source = self.source.as_ref().filter(|source| !source.is_empty())?;
+        // Only what lies around the part, down to the pixels beside it.
+        let ends = |axis: usize, count: usize| {
+            let [low, high] = [
+                part.place[axis] - 1.0,
+                part.place[axis] + part.place[axis + 2] + 2.0,
+            ];
+            let low = (low.max(0.0) as usize).min(count - 1);
+            (low, (high.max(0.0) as usize).clamp(low + 1, count))
+        };
+        let ((x0, x1), (y0, y1)) = (ends(0, source.w()), ends(1, source.h()));
+        let window = Window { y0, y1, x0, x1 };
+        let near = source.crop(window).to_rgb();
+        let place = [x0, y0, x1 - x0, y1 - y0].map(|v| v as f64);
+        let edge = (&[1.0][..], Edge::Nearest);
+        Some(laid(&near, place, part.place, part.image.shape(), edge))
     }
 
     #[must_use]

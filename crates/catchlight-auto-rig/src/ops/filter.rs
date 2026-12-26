@@ -239,15 +239,27 @@ pub fn median_1d(values: &[f64], size: usize, edge: Edge) -> Vec<f64> {
     median(&line(values), (1, size), edge).into_data()
 }
 
-fn merge<T: Copy>(a: &[T], b: &[T], pick: impl Fn(T, T) -> T) -> Vec<T> {
-    a.iter().zip(b).map(|(&a, &b)| pick(a, b)).collect()
+/// What the window filters compare.
+pub trait Level: Copy + Default + Send + Sync {}
+impl<T: Copy + Default + Send + Sync> Level for T {}
+
+fn merge<T: Level>(a: &[T], b: &[T], pick: impl Fn(T, T) -> T + Sync + Send) -> Vec<T> {
+    const RUN: usize = 4096;
+    let mut out = vec![T::default(); a.len().min(b.len())];
+    par::runs(&mut out, RUN, |i, out| {
+        let pairs = a[i * RUN..].iter().zip(&b[i * RUN..]);
+        for (out, (&a, &b)) in out.iter_mut().zip(pairs) {
+            *out = pick(a, b);
+        }
+    });
+    out
 }
 
-fn slide<T: Copy>(
+fn slide<T: Level>(
     mut data: Vec<T>,
     lag: usize,
     size: usize,
-    pick: impl Fn(T, T) -> T + Copy,
+    pick: impl Fn(T, T) -> T + Copy + Sync + Send,
 ) -> Vec<T> {
     let mut span = 1;
     while span < size {
@@ -258,12 +270,12 @@ fn slide<T: Copy>(
     data
 }
 
-fn window<T: Copy + Default>(
+fn window<T: Level>(
     grid: &Grid<T>,
     (size_y, size_x): (usize, usize),
     before: (usize, usize),
     edge: Edge,
-    pick: impl Fn(T, T) -> T + Copy,
+    pick: impl Fn(T, T) -> T + Copy + Sync + Send,
 ) -> Grid<T> {
     if grid.is_empty() || size_y * size_x <= 1 {
         return grid.clone();
@@ -281,12 +293,12 @@ fn window<T: Copy + Default>(
     out
 }
 
-pub fn footprint<T: Copy + Default>(
+pub fn footprint<T: Level>(
     grid: &Grid<T>,
     shape: &Mask,
     before: (usize, usize),
     edge: Edge,
-    pick: impl Fn(T, T) -> T + Copy,
+    pick: impl Fn(T, T) -> T + Copy + Sync + Send,
 ) -> Grid<T> {
     let (h, w) = shape.shape();
     if shape.count() == h * w {
@@ -309,8 +321,7 @@ pub fn footprint<T: Copy + Default>(
         levels.push(next);
     }
     let mut out = grid.clone();
-    for y in 0..grid.h() {
-        let row = out.row_mut(y);
+    par::runs(out.data_mut(), grid.w(), |y, row| {
         for (nth, (dy, run)) in runs.iter().enumerate() {
             let level = run.len().ilog2();
             let from = &levels[level as usize][(y + dy) * width..];
@@ -320,7 +331,7 @@ pub fn footprint<T: Copy + Default>(
                 *out = if nth == 0 { found } else { pick(*out, found) };
             }
         }
-    }
+    });
     out
 }
 
@@ -338,17 +349,17 @@ fn smaller<T: PartialOrd>(a: T, b: T) -> T {
 }
 
 #[must_use]
-pub fn maximum<T: Copy + Default + PartialOrd>(grid: &Grid<T>, size: (usize, usize)) -> Grid<T> {
+pub fn maximum<T: Level + PartialOrd>(grid: &Grid<T>, size: (usize, usize)) -> Grid<T> {
     window(grid, size, (size.0 / 2, size.1 / 2), Edge::Reflect, larger)
 }
 
 #[must_use]
-pub fn minimum<T: Copy + Default + PartialOrd>(grid: &Grid<T>, size: (usize, usize)) -> Grid<T> {
+pub fn minimum<T: Level + PartialOrd>(grid: &Grid<T>, size: (usize, usize)) -> Grid<T> {
     window(grid, size, (size.0 / 2, size.1 / 2), Edge::Reflect, smaller)
 }
 
 #[must_use]
-pub fn grey_closing<T: Copy + Default + PartialOrd>(grid: &Grid<T>, shape: &Mask) -> Grid<T> {
+pub fn grey_closing<T: Level + PartialOrd>(grid: &Grid<T>, shape: &Mask) -> Grid<T> {
     let (h, w) = shape.shape();
     let before = ((h - 1) / 2, (w - 1) / 2);
     let spread = footprint(grid, &flipped(shape), before, Edge::Reflect, larger);

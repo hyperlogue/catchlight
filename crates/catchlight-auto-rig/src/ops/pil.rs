@@ -64,8 +64,10 @@ const fn div_255(value: u32) -> u32 {
 }
 
 fn over(below: [u8; 4], above: [u8; 4]) -> [u8; 4] {
-    if above[3] == 0 {
-        return below;
+    match above[3] {
+        0 => return below,
+        255 => return above,
+        _ => {}
     }
     let alpha = u32::from(above[3]);
     let total = alpha * 255 + u32::from(below[3]) * (255 - alpha);
@@ -91,9 +93,10 @@ pub fn alpha_composite(page: &mut Rgba8, image: &Rgba8, (y0, x0): (usize, usize)
 
 #[must_use]
 pub fn on_white(image: &Rgba8) -> Rgb8 {
-    let mut page = Rgba8::new(image.h(), image.w(), [255; 4]);
-    alpha_composite(&mut page, image, (0, 0));
-    page.rgb8()
+    image.par_map(|&pixel| {
+        let [r, g, b, _] = over([255; 4], pixel);
+        [r, g, b]
+    })
 }
 
 fn encode(

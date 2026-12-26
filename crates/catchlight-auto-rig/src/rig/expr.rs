@@ -43,7 +43,7 @@ pub fn grid(
 ) -> (Vec<f64>, Vec<f64>, Grid<f64>) {
     let xs = math::arange(bounds.x0, bounds.x1 + step, step);
     let ys = math::arange(bounds.y0, bounds.y1 + step, step);
-    let alpha = Grid::from_fn(ys.len(), xs.len(), |y, x| {
+    let alpha = Grid::par_from_fn(ys.len(), xs.len(), |y, x| {
         layer.sample(roll.to_canvas(dvec2(xs[x], ys[y])))
     });
     (xs, ys, alpha)

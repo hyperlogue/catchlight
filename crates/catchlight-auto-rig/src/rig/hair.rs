@@ -27,7 +27,7 @@ use std::sync::Arc;
 use glam::{DVec2, dvec2};
 
 pub use ribbon::Line;
-pub(super) use sheet::{FACE, Sheet, Strokes, body, opacity};
+pub(super) use sheet::{FACE, Sheet, Strokes, body};
 pub use sway::{Feel, Followed, Held, Hold, Share, Swing, Tilt};
 pub use touch::Touch;
 pub use view::{Seam, Side};

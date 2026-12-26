@@ -4,12 +4,11 @@ use glam::{DVec2, dvec2};
 
 use super::Strand;
 use super::draft::Draft;
-use super::sheet::opacity;
 use crate::grid::{Gray, Grid, Mask};
 use crate::layers::Blend;
 use crate::ops::math::smoothstep;
 use crate::ops::{par, resample, sample};
-use crate::rig::layers::{HairPiece, Layer, Rect, Stack};
+use crate::rig::layers::{HairPiece, Layer, Rect, Stack, opacity, span};
 
 /// Cells across a face.
 pub const CELLS: f64 = 100.0;
@@ -103,7 +102,8 @@ impl View {
         let place = |y: usize, x: usize| origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * step;
 
         let plain = |l: &&Layer| l.opacity >= 1.0 && l.blend == Blend::Normal && l.masks.is_empty();
-        let on = |layers: Vec<&Layer>| opacity(layers, origin, DVec2::splat(step), shape);
+        let cells = span(origin, DVec2::splat(step), shape);
+        let on = |layers: Vec<&Layer>| opacity(layers, cells, shape);
         let (own, other) = par::join(
             || on(hair.to_vec()),
             || {

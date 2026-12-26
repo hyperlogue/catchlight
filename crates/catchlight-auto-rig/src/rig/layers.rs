@@ -2,11 +2,12 @@ use glam::{DVec2, dvec2};
 
 use super::ear_pieces::over;
 use crate::facepaint::one_colour;
-use crate::grid::{Grid, Mask, Rgba8, Window};
-use crate::layers::{Blend, Layers, Place, check_place, onto};
+use crate::grid::{Gray, Grid, Mask, Rgba8, Window};
+use crate::layers::{Blend, Layers, Place, check_place, laid, onto};
 use crate::ops::color::{self, linear_u8};
+use crate::ops::filter::{Edge, gaussian_kernel};
 use crate::ops::math::smoothstep;
-use crate::ops::{morph, resample, sample};
+use crate::ops::{morph, par, resample, sample};
 use crate::{Result, RigError, tags};
 
 /// A box in pixels of the drawing, with y down.
@@ -580,6 +581,43 @@ pub fn rest_blush(tag: &str, image: &Rgba8) -> f64 {
 #[must_use]
 pub fn premultiplied(image: &Rgba8) -> Grid<[f32; 4]> {
     image.par_map(|&pixel| color::premultiplied(pixel))
+}
+
+/// How opaque the pictures of `layers` are together on a grid of `shape` over
+/// `place`, however faintly they are drawn.
+pub fn opacity<'a>(
+    layers: impl IntoIterator<Item = &'a Layer>,
+    place: Place,
+    (h, w): (usize, usize),
+) -> Gray {
+    let layers: Vec<_> = layers.into_iter().collect();
+    let read = par::map(&layers, |layer| {
+        let step = dvec2(place[2] / w as f64, place[3] / h as f64);
+        // A finer drawing is smoothed down to the grid's own detail.
+        let ratio = (layer.texels_per_unit() * step).max_element();
+        let kernel = if ratio > 1.5 {
+            gaussian_kernel(0.4 * ratio, 0)
+        } else {
+            vec![1.0]
+        };
+        laid(
+            &layer.alpha,
+            layer.place,
+            place,
+            (h, w),
+            (&kernel, Edge::Constant),
+        )
+    });
+    let mut out = Gray::new(h, w, 0.0);
+    for alpha in read {
+        out.zip_apply(&alpha, |out, &alpha| *out = out.max(alpha));
+    }
+    out
+}
+
+/// The canvas under a grid of `shape` from `origin`, `step` from cell to cell.
+pub fn span(origin: DVec2, step: DVec2, (h, w): (usize, usize)) -> Place {
+    [origin.x, origin.y, w as f64 * step.x, h as f64 * step.y]
 }
 
 #[must_use]

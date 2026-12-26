@@ -92,12 +92,17 @@ impl Character {
     ) -> Result<Self> {
         let mut timing = crate::Timings::start();
         let [w, h] = layout.world;
-        let picture = images::read_on_white(drawing, "drawing")?;
+        layout.check()?;
+        let files = layout.read_files(&read)?;
+        let (picture, textures) = par::join(
+            || images::read_on_white(drawing, "drawing"),
+            || par::map(&files, |data| pil::decode_rgba(data)),
+        );
+        let picture = picture?;
         if picture.shape() != (h, w) {
             return Err(RigError::Source("drawing and layer canvases differ".into()));
         }
-        layout.check()?;
-        let (mut layers, mut originals) = layout.read_layers(&read)?;
+        let (mut layers, mut originals) = layout.layers(textures)?;
         parts::check(&layers)?;
         let joints = layout.joints()?;
         whole_limb::separate(&mut layers, &mut originals, &joints)?;
@@ -186,12 +191,12 @@ impl Layout {
         Ok(())
     }
 
-    /// The layers, and by their names what the artwork gave as the originals
-    /// of some.
-    fn read_layers<'a>(
+    /// The files of its layers, each with its original after it. Refuses those
+    /// too large to rig.
+    fn read_files<'a>(
         &self,
         read: &impl Fn(&str) -> Result<Cow<'a, [u8]>>,
-    ) -> Result<(Vec<Layer>, BTreeMap<String, Layer>)> {
+    ) -> Result<Vec<Cow<'a, [u8]>>> {
         let mut pixels = 0;
         let mut files = Vec::new();
         for key in self
@@ -207,11 +212,17 @@ impl Layout {
             pixels += rows * cols;
             files.push(data);
         }
-        let textures = par::map(&files, |data| pil::decode_rgba(data));
-        let mut textures = textures
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?
-            .into_iter();
+        Ok(files)
+    }
+
+    /// The layers, and by their names what the artwork gave as the originals
+    /// of some, from the pictures in its files.
+    fn layers(
+        &self,
+        textures: Vec<Result<Rgba8>>,
+    ) -> Result<(Vec<Layer>, BTreeMap<String, Layer>)> {
+        let textures = textures.into_iter().collect::<Result<Vec<_>>>()?;
+        let mut textures = textures.into_iter();
         let mut layers = Vec::new();
         let mut originals = BTreeMap::new();
         for piece in &self.layers {

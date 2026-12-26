@@ -11,10 +11,10 @@
 
 use glam::{DVec2, dvec2};
 
-use super::layers::{Layer, Stack};
+use super::layers::{Layer, Stack, opacity, span};
 use super::limbs;
 use super::seam::Seam;
-use crate::grid::{Grid, Mask, Rgba8};
+use crate::grid::{Grid, Rgba8};
 use crate::layers::Blend;
 use crate::ops::{filter, sample};
 
@@ -119,10 +119,9 @@ fn clear(
         let arm = arms.iter().find(|(arm, _)| arm.sample(p) > COVERED);
         arm.map(|&(_, shoulder)| p.distance(shoulder))
     };
-    let painted = Mask::from_fn(h, w, |y, x| layer.image[(y, x)][3] > 0);
-    let covered = Mask::par_from_fn(h, w, |y, x| {
-        painted[(y, x)] && below(at(y as f64, x as f64)).is_some()
-    });
+    let painted = layer.image.map(|pixel| pixel[3] > 0);
+    let covered = opacity(arms.iter().map(|(arm, _)| *arm), layer.place, (h, w));
+    let covered = painted.zip(&covered, |&on, &alpha| on && f64::from(alpha) > COVERED);
     if !covered.any() {
         return None;
     }
@@ -140,11 +139,11 @@ fn clear(
     let around = most.ceil() as usize + 1;
     let (high, wide) = (window.h() + 2 * around, window.w() + 2 * around);
     let [top, left] = [window.y0, window.x0].map(|v| v as f64 - around as f64);
-    let drawn = Mask::par_from_fn(high, wide, |y, x| {
-        let p = at(y as f64 + top, x as f64 + left);
-        let mut body = trunk.iter().chain(arms.iter().map(|(arm, _)| arm));
-        body.any(|layer| layer.opacity * layer.sample(p) > 0.5)
-    });
+    let corner = layer.to_canvas(dvec2(left, top));
+    let place = span(corner, layer.texels_per_unit().recip(), (high, wide));
+    let body = trunk.iter().chain(arms.iter().map(|(arm, _)| arm)).copied();
+    let body = body.filter(|layer| layer.opacity > 0.5);
+    let drawn = opacity(body, place, (high, wide)).map(|&alpha| alpha > 0.5);
     let free = sample::inset(&drawn);
     let mut image = layer.image.clone();
     let mut changed = false;
@@ -246,23 +245,20 @@ fn shades_piece(shade: &Layer, piece: &str) -> bool {
 /// three keep the piece's whole silhouette as their geometry, so they mesh
 /// alike.
 fn parts(piece: &Layer, between: &[Layer], sewn: Option<&Seam>) -> [Layer; 3] {
-    let covers: Vec<&Layer> = between
-        .iter()
-        .filter(|layer| layer.blend == Blend::Normal && layer.arm_side().is_none())
-        .collect();
-    let (h, w) = (piece.image.h(), piece.image.w());
+    let covers = between.iter().filter(|layer| {
+        layer.blend == Blend::Normal && layer.opacity > COVERED && layer.arm_side().is_none()
+    });
+    let (h, w) = piece.image.shape();
     let at = |y: usize, x: usize| piece.centre(y, x);
     // A cover's soft edge must keep drawing over the arm, so the split is
     // hard. The other parts also paint the solid arm under the visible part,
     // so however a small render filters the cut, nothing shows through it.
     // They leave out the arm's soft outline there, which would thicken.
-    let hidden = Mask::from_fn(h, w, |y, x| {
-        piece.image[(y, x)][3] > 0
-            && covers
-                .iter()
-                .any(|layer| layer.opacity * layer.sample(at(y, x)) > COVERED)
+    let hidden = opacity(covers, piece.place, (h, w));
+    let hidden = piece.image.zip(&hidden, |pixel, &alpha| {
+        pixel[3] > 0 && f64::from(alpha) > COVERED
     });
-    let solid = Mask::from_fn(h, w, |y, x| piece.image[(y, x)][3] == u8::MAX);
+    let solid = piece.image.map(|pixel| pixel[3] == u8::MAX);
     let inside = filter::minimum(&solid, (INSET, INSET));
     let mut behind = piece.clone();
     let mut front = piece.clone();

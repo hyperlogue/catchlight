@@ -1,11 +1,12 @@
 //! What the layers of a figure make at rest, beside the drawing they were cut
 //! from.
 
-use glam::dvec2;
+use glam::{DVec2, dvec2};
 
-use super::hair::opacity;
 use super::jaw_shadow::CHEST;
-use super::layers::{FACE_LINE, FACE_OUT, HEADBACK, HairPiece, Layer, Stack, rest_blush};
+use super::layers::{
+    FACE_LINE, FACE_OUT, HEADBACK, HairPiece, Layer, Stack, opacity, rest_blush, span,
+};
 use crate::grid::{Grid, Rgb, Rgb8, Window};
 use crate::layers::{Blend, Place};
 use crate::ops::color::linear_u8;
@@ -129,7 +130,8 @@ fn light(
     if !layer.masks.is_empty() {
         let masks = layer.masks.iter().filter_map(|mask| stack.piece(mask));
         let corner = dvec2(to[0] + at.x0 as f64, to[1] + at.y0 as f64);
-        let clip = opacity(masks, corner, glam::DVec2::ONE, paint.shape());
+        let shape = paint.shape();
+        let clip = opacity(masks, span(corner, DVec2::ONE, shape), shape);
         paint.fill_where(&clip.map(|&clip| clip <= 0.5), [0.0; 4]);
     }
     Some((at, paint))

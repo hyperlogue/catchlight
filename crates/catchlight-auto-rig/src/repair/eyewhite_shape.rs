@@ -77,7 +77,13 @@ pub fn eyewhite_shape(layers: &mut Layers) {
         let size = (2.0 * r * density).round_ties_even().max(2.0) as usize;
         let place = [cx - r, cy - r, 2.0 * r, 2.0 * r];
         let circle = Part::new(&name, place, Rgba8::new(size, size, [0; 4]));
-        let rgb = laid(&rgb, white.place, place, (size, size), Edge::Nearest);
+        let rgb = laid(
+            &rgb,
+            white.place,
+            place,
+            (size, size),
+            (&[1.0], Edge::Nearest),
+        );
         let valid = circle
             .sample_grid(white.place, &trusted.to_gray())
             .map(|&share| share > 0.5);

@@ -284,9 +284,9 @@ fn shed(ear: &mut Skin, neck: &mut Skin, lobe: usize, line: usize) {
 /// How much darker each cell is than what surrounds it, in lines up to twice
 /// as wide as `line`.
 pub(super) fn lines(paint: &Paint, line: usize) -> Grid<f64> {
-    let light = paint.map(|&[r, g, b, a]| f64::from(luma([r, g, b].map(|v| v + 1.0 - a))));
+    let light = paint.map(|&[r, g, b, a]| luma([r, g, b].map(|v| v + 1.0 - a)));
     let clear = grey_closing(&light, &ellipse(line));
-    clear.zip(&light, |clear, light| clear - light)
+    clear.zip(&light, |clear, light| f64::from(clear - light))
 }
 
 /// Takes small loose bits off an ear that the drawing hides.

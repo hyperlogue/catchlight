@@ -7,9 +7,9 @@ use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
 use super::hair::{FACE, Sheet, Strokes};
-use super::layers::{HairPiece, Layer, Rect, SOLID, Stack};
+use super::layers::{HairPiece, Layer, Rect, SOLID, Stack, opacity};
 use crate::grid::{Grid, Mask, Rgb};
-use crate::layers::{Blend, Place, onto};
+use crate::layers::{Blend, Place};
 use crate::ops::color::{linear, linear_u8, luminance, srgb_u8};
 use crate::ops::label::label;
 use crate::ops::math::{median, smoothstep, smoothstep_f32};
@@ -151,15 +151,8 @@ fn above_the_eyes(hair: &[&Layer], a: &Anchors) -> Option<Layer> {
 
 /// Where anything at all is drawn on the cells of `sheet`.
 fn drawn(stack: &Stack, sheet: &Sheet) -> Mask {
-    let (h, w) = sheet.alpha.shape();
-    let size = dvec2(w as f64, h as f64) / sheet.scale;
-    let place = [sheet.origin.x, sheet.origin.y, size.x, size.y];
-    let mut drawn = Mask::new(h, w, false);
-    for layer in stack.layers.iter().filter(|layer| layer.plain()) {
-        let alpha = onto(&layer.alpha, layer.place, place, (h, w));
-        drawn.zip_apply(&alpha, |drawn, &alpha| *drawn |= alpha > 0.6);
-    }
-    drawn
+    let layers = stack.layers.iter().filter(|layer| layer.plain());
+    opacity(layers, sheet.place(), sheet.alpha.shape()).map(|&alpha| alpha > 0.6)
 }
 
 /// The light of the hair at `start` without gloss: that of its strand above or

@@ -1,7 +1,7 @@
 use glam::{DVec2, dvec2};
 
-use super::layers::{Layer, SOLID};
-use crate::grid::{Grid, Mask};
+use super::layers::{Layer, SOLID, opacity, span};
+use crate::grid::Grid;
 use crate::ops::math::smoothstep;
 use crate::ops::sample;
 
@@ -46,16 +46,18 @@ impl Seam {
         let size = dvec2(bounds.x1.ceil(), bounds.y1.ceil()) + pad - corner;
         let (h, w) = (size.y as usize, size.x as usize);
         let at = |y: usize, x: usize| corner + dvec2(x as f64, y as f64) + 0.5;
-        let apart = Mask::from_fn(h, w, |y, x| body.sample(at(y, x)) < SOLID);
+        let place = span(corner, DVec2::ONE, (h, w));
+        let solid = |layer| opacity([layer], place, (h, w)).map(|&a| f64::from(a) >= SOLID);
+        let apart = solid(body).not();
         if apart.count() == h * w {
             return None;
         }
         let gap = sample::distance(&apart);
         let touch = (TOUCH * body.place[2]).max(1.5);
-        let sewn = Mask::from_fn(h, w, |y, x| {
-            let p = at(y, x);
-            let along = (p - shoulder).dot(bone) / bone.length_squared();
-            sleeve.sample(p) >= SOLID && (along <= 0.0 || along <= ARMPIT && gap[(y, x)] <= touch)
+        let sleeve = solid(sleeve);
+        let sewn = sleeve.like(|(y, x)| {
+            let along = (at(y, x) - shoulder).dot(bone) / bone.length_squared();
+            sleeve[(y, x)] && (along <= 0.0 || along <= ARMPIT && gap[(y, x)] <= touch)
         });
         if !sewn.any() {
             return None;

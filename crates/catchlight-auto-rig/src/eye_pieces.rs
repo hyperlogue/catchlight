@@ -16,7 +16,7 @@ use crate::ops::sample::distance;
 use crate::paint::nc_fill;
 use crate::repair::lid_crease;
 use crate::rig::frame::SIDES;
-use crate::rig::layers::{Layer, Rect, SOLID};
+use crate::rig::layers::{Layer, Rect, SOLID, opacity};
 
 /// How far the white reaches past the drawn opening, as a share of the
 /// opening's height: further than the lids part at their widest.
@@ -72,9 +72,8 @@ fn crease(layers: &mut Vec<Layer>, side: &str) {
         return;
     };
     let crease = &layers[at];
-    let ink = crease
-        .image
-        .like(|(y, x)| layers[lash].sample(crease.centre(y, x)) > SOLID);
+    let ink = opacity([&layers[lash]], crease.place, crease.image.shape());
+    let ink = ink.map(|&alpha| f64::from(alpha) > SOLID);
     if !ink.any() {
         return;
     }

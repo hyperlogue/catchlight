@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use glam::{DVec2, dvec2};
 
-use super::hair::opacity;
-use super::layers::{Layer, Rect};
+use super::layers::{Layer, Rect, opacity, span};
 use super::parts::{PartMesh, draped, lattice};
 use super::tree::{Axis, Deform};
 use crate::grid::Grid;
@@ -53,9 +52,8 @@ impl<'a> Ride<'a> {
         let [x, y, w, h] = sheet.place;
         let origin = dvec2(x, y) - AROUND * face;
         let [w, h] = [w, h].map(|side| ((side / face + 2.0 * AROUND) * CELLS).ceil() as usize);
-        let paint = par::map(hair, |layer| {
-            opacity([*layer], origin, DVec2::splat(cell), (h, w))
-        });
+        let place = span(origin, DVec2::splat(cell), (h, w));
+        let paint = par::map(hair, |layer| opacity([*layer], place, (h, w)));
         let mut top = Grid::new(h, w, hair.len());
         for (at, paint) in paint.iter().enumerate() {
             top.fill_where(&paint.map(|&alpha| alpha > 0.5), at);

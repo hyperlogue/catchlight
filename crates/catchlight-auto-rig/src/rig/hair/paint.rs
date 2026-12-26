@@ -22,7 +22,7 @@ use crate::ops::label::label;
 use crate::ops::math::{median_rgb, smoothstep, smoothstep_f32};
 use crate::ops::resample::{self, Taps, resample};
 use crate::ops::{morph, par, sample};
-use crate::rig::layers::{Layer, Stack};
+use crate::rig::layers::{Layer, Stack, opacity};
 
 /// How far a lock goes on sideways under its neighbours, and up under the
 /// hair it comes out from.
@@ -242,10 +242,10 @@ impl<'a> Painter<'a> {
         let (h, w) = draft.locks.shape();
         let places = Grid::par_from_fn(h, w, |y, x| head.at(draft.middle((y, x))));
         let ears = stack.layers.iter().filter(|l| l.tag.starts_with("ears"));
-        let ears = super::sheet::opacity(ears, draft.origin, draft.step, (h, w));
-        let skull = super::sheet::opacity(heads(stack), draft.origin, draft.step, (h, w));
+        let ears = opacity(ears, draft.place(), (h, w));
+        let skull = opacity(heads(stack), draft.place(), (h, w));
         let face = stack.get("face");
-        let face = super::sheet::opacity(face, draft.origin, draft.step, (h, w));
+        let face = opacity(face, draft.place(), (h, w));
         let mut on = Mask::new(h, w, false);
         let mut above = Mask::new(h, w, false);
         for side in [-1.0, 1.0] {

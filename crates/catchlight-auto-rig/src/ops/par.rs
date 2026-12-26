@@ -72,6 +72,11 @@ pub fn chunks<T, S>(
     }
 }
 
+/// Runs `f` on every `size` items of `data`.
+pub fn runs<T: Send>(data: &mut [T], size: usize, f: impl Fn(usize, &mut [T]) + Send + Sync) {
+    chunks(data, size, || (), |(), i, run| f(i, run));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn join<A: Send, B: Send>(
     a: impl FnOnce() -> A + Send,

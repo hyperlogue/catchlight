@@ -5,9 +5,10 @@ use glam::{DVec2, dvec2};
 
 use super::super::layers::{HairPiece, Layer, Stack};
 use super::grown;
-use super::sheet::{Sheet, opacity};
+use super::sheet::Sheet;
 use crate::grid::{Grid, Rgba8};
 use crate::ops::filter;
+use crate::rig::layers::opacity;
 
 /// How far a colour is from grey at least, and how far apart two of them are.
 const VIVID: u8 = 80;
@@ -112,8 +113,7 @@ impl Given {
         let above = stack.layers.iter().filter(|l| {
             HairPiece::of(l).is_some() && l.rank > layer.rank && !l.tag.contains("shadow")
         });
-        let step = DVec2::splat(1.0 / sheet.scale);
-        let roof = opacity(above, sheet.origin, step, (h, w)).map(|&a| a > 0.3);
+        let roof = opacity(above, sheet.place(), (h, w)).map(|&a| a > 0.3);
         let roof = grown(&roof, MISS / 2);
         let solid = sheet.solid();
         around(&Grid::par_from_fn(h, w, |y, x| {

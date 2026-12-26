@@ -1,8 +1,7 @@
 use glam::{DVec2, dvec2};
 
 use super::frame::SIDES;
-use super::layers::{Layer, SOLID, Stack};
-use crate::grid::Mask;
+use super::layers::{Layer, SOLID, Stack, opacity, span};
 use crate::layers::Blend;
 use crate::ops::label::runs;
 use crate::ops::math::{interp, linspace, median, quantile};
@@ -323,14 +322,11 @@ fn extended(layer: &Layer, above: &[Layer]) -> Layer {
     let (h, w) = image.shape();
     let [x0, y0, ..] = layer.place;
     let corner = dvec2(x0, y0) - dvec2(by as f64, by as f64) / scale;
-    let at = |y: usize, x: usize| corner + dvec2(x as f64 + 0.5, y as f64 + 0.5) / scale;
-    let covers: Vec<&Layer> = above
+    let place = span(corner, scale.recip(), (h, w));
+    let covers = above
         .iter()
-        .filter(|cover| cover.blend == Blend::Normal && cover.opacity >= OPAQUE)
-        .collect();
-    let hidden = Mask::from_fn(h, w, |y, x| {
-        covers.iter().any(|cover| cover.sample(at(y, x)) >= OPAQUE)
-    });
+        .filter(|cover| cover.blend == Blend::Normal && cover.opacity >= OPAQUE);
+    let hidden = opacity(covers, place, (h, w)).map(|&alpha| f64::from(alpha) >= OPAQUE);
     let mut grew = false;
     for _ in 0..by {
         let mut grown = Vec::new();
@@ -367,8 +363,7 @@ fn extended(layer: &Layer, above: &[Layer]) -> Layer {
     if !grew {
         return layer.clone();
     }
-    let size = dvec2(w as f64, h as f64) / scale;
-    layer.showing([corner.x, corner.y, size.x, size.y], image)
+    layer.showing(place, image)
 }
 
 fn ink_span(layer: &Layer, y: f64) -> Option<[f64; 2]> {
