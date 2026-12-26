@@ -5,8 +5,8 @@ use crate::figure::cut;
 use crate::grid::{Grid, Rgba8};
 use crate::layers::{Layers, Part};
 use crate::ops::color::{linear_u8, srgb};
-use crate::ops::cv::resize_linear;
-use crate::ops::filter::{gaussian, gaussian_rgb, maximum};
+use crate::ops::filter::maximum;
+use crate::ops::resample::{gaussian, resize_linear};
 use crate::rig::layers::rest_blush;
 
 pub fn cheek_paint(layers: &mut Layers) {
@@ -83,17 +83,18 @@ pub fn cheek_paint(layers: &mut Layers) {
         *gap = gap.map(|v| v * *support);
     }
     let sigma = (span * 0.026).max(0.8);
+    let support = support.map(|&v| v as f32);
     let mass = gaussian(&support, sigma);
-    let soft = gaussian_rgb(&gap, sigma);
-    let change = Grid::from_fn(h, w, |y, x| {
-        let i = (y, x);
-        soft[i].map(|v| v / mass[i].max(0.001) * support[i].min(mass[i]))
+    let soft = gaussian(&gap.map(|v| v.map(|v| v as f32)), sigma);
+    let change = soft.like(|i| {
+        let share = support[i].min(mass[i]) / mass[i].max(0.001);
+        soft[i].map(|v| v * share)
     });
     let change = resize_linear(&change, face.image.shape());
     let image = &mut layers.parts[index].image;
     image.zip_apply(&change, |pixel, change| {
         for c in 0..3 {
-            let value = f64::from(pixel[c]) + change[c];
+            let value = f32::from(pixel[c]) + change[c];
             pixel[c] = value.clamp(0.0, 255.0).round_ties_even() as u8;
         }
     });

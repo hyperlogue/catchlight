@@ -2,10 +2,10 @@
 //! on the paint beneath them.
 
 use super::outline::Hidden;
-use crate::grid::{Grid, Mask, Rgb, Rgba8, Window};
+use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8, Window};
 use crate::ops::color::luma;
 use crate::ops::math::{percentile_f32, smoothstep};
-use crate::ops::{filter, par, sample};
+use crate::ops::{par, resample, sample};
 use crate::rig::layers::Layer;
 
 /// How far paint goes on under a piece, in face heights, and the share of
@@ -50,7 +50,7 @@ pub fn cut(
     unit: f64,
 ) -> Vec<Layer> {
     // The faint edge of the drawing goes with the piece beside it.
-    let (_, nearest) = sample::nearest(&pieces.map(|&piece| piece == 0));
+    let nearest = sample::nearest_cell(&pieces.map(|&piece| piece == 0));
     let order = layer.image.zip(&nearest, |pixel, &at| {
         let rank = names.iter().position(|(name, _)| *name == pieces[at]);
         if pixel[3] > 0 {
@@ -116,7 +116,7 @@ struct Piece<'a> {
     /// How far each cell is from it, and by how much its hidden outline is
     /// farther, in texels.
     away: Grid<f64>,
-    within: Grid<f64>,
+    within: Gray,
 }
 
 impl<'a> Piece<'a> {
@@ -136,7 +136,7 @@ impl<'a> Piece<'a> {
             let [depth, sure] = outline
                 .as_ref()
                 .map_or([0.0; 2], |outline| outline.at(y, x));
-            (part + sure * (depth * unit - part)).min(through - INSET * unit)
+            (part + sure * (depth * unit - part)).min(through - INSET * unit) as f32
         });
         Some(Self {
             layer,
@@ -146,7 +146,7 @@ impl<'a> Piece<'a> {
             own,
             over,
             away,
-            within: filter::gaussian(&within, EVEN * unit),
+            within: resample::gaussian(&within, EVEN * unit),
         })
     }
 
@@ -177,7 +177,7 @@ impl<'a> Piece<'a> {
             return tone;
         }
         let sewn = sleeve.map(|&sleeve| f32::from(u8::from(sleeve)));
-        let sewn = filter::blur_rgb(&sample::spread(&rgb, &sewn), WEAVE * self.unit);
+        let sewn = resample::gaussian(&sample::spread(&rgb, &sewn), WEAVE * self.unit);
         let like = |a: [f32; 3], b: [f32; 3], reach: f32| {
             let apart: f32 = a.into_iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
             (-apart / (3.0 * reach * reach)).exp()
@@ -212,12 +212,13 @@ impl<'a> Piece<'a> {
         Grid::par_from_fn(h, w, |y, x| {
             let here = (y, x);
             let away = self.away[here];
-            if !self.over[here] || !self.solid(here) || away >= depth || within[here] <= -1.0 {
+            let lies = f64::from(within[here]);
+            if !self.over[here] || !self.solid(here) || away >= depth || lies <= -1.0 {
                 return None;
             }
             let down = within[((y + 1).min(h - 1), x)] - within[(y.saturating_sub(1), x)];
             let across = within[(y, (x + 1).min(w - 1))] - within[(y, x.saturating_sub(1))];
-            let within = within[here] / (0.5 * down.hypot(across)).max(0.2);
+            let within = lies / f64::from(0.5 * down.hypot(across)).max(0.2);
             let line = (LINE * self.unit - within + 0.5).clamp(0.0, 1.0) as f32;
             let shade = if ink < FAINT {
                 1.0 - line * (1.0 - ink)

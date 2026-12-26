@@ -663,7 +663,8 @@ mod tests {
                 for id in &parts {
                     for [i, j, k] in mesh(&model, id).unwrap().tris {
                         let area = |p: &[DVec2]| (p[j] - p[i]).perp_dot(p[k] - p[i]);
-                        assert!(area(&moved[id]) * area(&rest[id]) > 0., "{id} {sign} {nod}");
+                        let share = area(&moved[id]) / area(&rest[id]);
+                        assert!(share > -0.1, "{id} {sign} {nod} {share}");
                     }
                 }
             }

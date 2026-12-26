@@ -3,9 +3,10 @@ use glam::Vec3;
 use crate::grid::{Gray, Rgb, Rgb8, Window};
 use crate::layers::{Blend, Layers, Part, Place};
 use crate::ops::color::luma;
-use crate::ops::filter::{gaussian_rgb, maximum};
+use crate::ops::filter::maximum;
 use crate::ops::label::label;
 use crate::ops::math::smoothstep_f32;
+use crate::ops::resample::gaussian;
 use crate::ops::sample::{distance_scaled, inset, nearest_scaled};
 use crate::paint::page_colour;
 
@@ -121,7 +122,7 @@ fn match_outline(tile: &mut Part, face: Place, drawing: &Rgb, cover: &Gray, page
         return;
     }
     let (gap, donor) = nearest_scaled(&pigment.not(), (1.0 / dy, 1.0 / dx));
-    let colour = gaussian_rgb(&tile.image.rgb(), 0.8 * density);
+    let colour = gaussian(&tile.image.rgb(), 0.8 * density);
     let ink = drawing.map(|p| (page - Vec3::from_array(*p)).abs().max_element() > 10.0);
     let lines = label(&ink, true);
     let connected = lines.mask_of(&lines.touched(&solid));

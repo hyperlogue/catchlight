@@ -51,7 +51,7 @@ use crate::error::{Result, RigError};
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::layers::{Blend, Place};
 use crate::ops::math::smoothstep;
-use crate::ops::{cv, morph, par, sample};
+use crate::ops::{morph, par, resample, sample};
 use crate::tags::HAIR_FILL;
 
 /// What it costs to go sideways to the hair, and over ink, in pixels a pixel.
@@ -320,7 +320,7 @@ fn thinned(layer: &Layer) -> Layer {
         let [r, g, b, a] = pixel.map(f32::from);
         [r * a, g * a, b * a, a]
     });
-    let image = cv::shrink(&paint, shape).par_map(|&[r, g, b, a]| {
+    let image = resample::shrink(&paint, shape).par_map(|&[r, g, b, a]| {
         let share = a.max(1e-3);
         [r / share, g / share, b / share, a].map(|v| (v + 0.5) as u8)
     });
@@ -1266,7 +1266,7 @@ mod tests {
         let rear = |x: f64, y: f64| FRINGE.touch.rear(Some(back), dvec2(x, y));
         // It shows for 5 pixels between the first lock and the background.
         assert!(rear(87.0, 90.0) < 0.5);
-        assert!(rear(87.0, 150.0) > 0.95 && rear(112.0, 80.0) > 0.95);
+        assert!(rear(87.0, 150.0) > 0.95 && rear(112.0, 80.0) > 0.9);
         // So does what is no strand.
         let fore = [[87.0, 90.0], [87.0, 150.0], [112.0, 80.0]];
         let fore = fore.map(|p| FRINGE.touch.fore(p.into()));

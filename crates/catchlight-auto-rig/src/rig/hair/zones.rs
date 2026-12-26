@@ -383,7 +383,7 @@ impl<'a> Around<'a> {
     /// if its strands run straight into their outline, as they go on beneath.
     fn weights(&self, stretches: &Stretches) -> Grid<f64> {
         let Stretches { found, areas, .. } = stretches;
-        let (_, cover) = sample::nearest(&self.cover.not());
+        let cover = sample::nearest_cell(&self.cover.not());
         let mut runs = vec![0.0; found.count];
         for (y, x, &name) in found.map.cells().filter(|(.., name)| **name > 0) {
             let to = cover[(y, x)];

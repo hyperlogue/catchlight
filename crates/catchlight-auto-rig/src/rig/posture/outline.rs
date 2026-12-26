@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 
 use glam::{DVec2, dvec2};
 
-use crate::grid::{Grid, Mask};
+use crate::grid::{Gray, Grid, Mask};
 use crate::ops::label::label;
 use crate::ops::math::smoothstep;
-use crate::ops::{filter, morph, par, sample};
+use crate::ops::{filter, morph, par, resample, sample};
 
 /// Cells to a face height.
 const CELLS: f64 = 90.0;
@@ -55,8 +55,9 @@ impl Hidden {
             away.fold(f64::INFINITY, f64::min)
         };
 
-        let level = sample::distance(&figure).zip(&sample::distance(&figure.not()), |a, b| a - b);
-        let level = filter::gaussian(&level, 0.02 / step);
+        let away = sample::distance(&figure.not());
+        let level = sample::distance(&figure).zip(&away, |inside, away| (inside - away) as f32);
+        let level = resample::gaussian(&level, 0.02 / step);
         let mut told: Vec<(f64, DVec2, DVec2)> = Vec::new();
         for (y, x) in edge.points() {
             let p = place(y, x);
@@ -156,11 +157,11 @@ fn middles(mask: &Mask) -> Vec<DVec2> {
 }
 
 /// The way up at a cell.
-fn inward(level: &Grid<f64>, y: usize, x: usize) -> DVec2 {
+fn inward(level: &Gray, y: usize, x: usize) -> DVec2 {
     let (h, w) = level.shape();
     let across = level[(y, (x + 1).min(w - 1))] - level[(y, x.saturating_sub(1))];
     let down = level[((y + 1).min(h - 1), x)] - level[(y.saturating_sub(1), x)];
-    dvec2(across, down).normalize_or_zero()
+    dvec2(across.into(), down.into()).normalize_or_zero()
 }
 
 /// A thin plate bent as little as it can be to pass through some points.

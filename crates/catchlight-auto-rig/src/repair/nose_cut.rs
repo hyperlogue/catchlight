@@ -4,12 +4,12 @@ use crate::facepaint::{UNDERPAINT_WINDOW, eye_opening, repaint};
 use crate::grid::{Gray, Grid, Mask};
 use crate::layers::{Layers, Part};
 use crate::ops::color::luma;
-use crate::ops::filter::{Edge, gaussian, grey_closing, median};
+use crate::ops::filter::{Edge, grey_closing, median};
 use crate::ops::label::touching;
 use crate::ops::mesh::convex_hull;
 use crate::ops::morph::{cross, dilate, disk, square};
 use crate::ops::pil::fill_convex_polygon;
-use crate::ops::sample::zoom;
+use crate::ops::resample::{gaussian, resize_linear};
 use crate::paint::nc_fill;
 
 const NOSE_RELIEF: f32 = 20.0;
@@ -58,7 +58,7 @@ pub fn nose_cut(layers: &mut Layers) {
         luma[(y * SKIN_STEP, x * SKIN_STEP)]
     });
     let size = 6 * k / SKIN_STEP + 1;
-    let skin = zoom(&median(&small, (size, size), Edge::Reflect), h, w);
+    let skin = resize_linear(&median(&small, (size, size), Edge::Reflect), (h, w));
     let marks = Mask::from_fn(h, w, |y, x| {
         let i = (y, x);
         strokes[i] || (between[i] && skin[i] - luma[i] > NOSE_SHADE)

@@ -1,10 +1,10 @@
 use crate::grid::{Mask, Rgba8};
 use crate::layers::{Layers, Order, Part, Region};
 use crate::ops::color::max_channel;
-use crate::ops::filter::gaussian;
 use crate::ops::label::label;
 use crate::ops::math::{argmax, median_f32, polyfit, polyval};
 use crate::ops::morph::{disk, open};
+use crate::ops::resample::gaussian;
 use crate::paint::nc_fill;
 
 const RECOVER_STRAND: f64 = 0.02;
@@ -93,7 +93,7 @@ fn recovered_eyewhite(layers: &Layers, lash: &Part, iris: &Part) -> Option<Rgba8
     let alpha = gaussian(&opening.to_gray(), 0.7);
     Some(opening.like(|at| {
         let [r, g, b] = if trusted[at] { rgb[at] } else { fill[at] };
-        [r, g, b, alpha[at] * 255.0].map(|v| v.clamp(0.0, 255.0) as u8)
+        [r, g, b, alpha[at] * 255.0].map(|v| v.round() as u8)
     }))
 }
 

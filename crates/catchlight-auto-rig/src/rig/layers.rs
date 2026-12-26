@@ -5,8 +5,9 @@ use crate::facepaint::one_colour;
 use crate::grid::{Grid, Mask, Rgba8, Window};
 use crate::layers::{Blend, Layers, Place, check_place};
 use crate::ops::color::linear_u8;
-use crate::ops::cv::{self, Texel};
+use crate::ops::filter::Edge;
 use crate::ops::math::smoothstep;
+use crate::ops::resample::{self, Taps, Texel, resample};
 use crate::ops::{morph, sample};
 use crate::{Result, RigError, tags};
 
@@ -436,7 +437,7 @@ impl Layer {
         let cells = [place[3] / step.y, place[2] / step.x];
         let [rows, columns] = cells.map(|n| n.round().max(1.0) as usize);
         let paint = if rows < paint.h() {
-            cv::shrink(&paint, (rows, columns))
+            resample::shrink(&paint, (rows, columns))
         } else {
             paint
         };
@@ -588,13 +589,14 @@ pub fn premultiplied(image: &Rgba8) -> Grid<[f32; 4]> {
 
 #[must_use]
 pub fn onto<T: Texel>(image: &Grid<T>, from: Place, to: Place, (h, w): (usize, usize)) -> Grid<T> {
-    let map = |axis: usize, texels: usize, count: usize, i: usize| {
-        let canvas = to[axis] + (i as f64 + 0.5) / (count as f64 / to[axis + 2]);
-        ((canvas - from[axis]) * (texels as f64 / from[axis + 2]) - 0.5) as f32
+    let taps = |axis: usize, texels: usize, count: usize| {
+        let places = (0..count).map(|i| {
+            let canvas = to[axis] + (i as f64 + 0.5) * to[axis + 2] / count as f64;
+            (canvas - from[axis]) * texels as f64 / from[axis + 2] - 0.5
+        });
+        Taps::at(texels, Edge::Constant, &[1.0], places)
     };
-    let xs: Vec<f64> = (0..w).map(|x| map(0, image.w(), w, x).into()).collect();
-    let ys: Vec<f64> = (0..h).map(|y| map(1, image.h(), h, y).into()).collect();
-    Grid::par_from_fn(h, w, |y, x| cv::bilinear(image, xs[x], ys[y]))
+    resample(image, &taps(1, image.h(), h), &taps(0, image.w(), w))
 }
 
 #[must_use]

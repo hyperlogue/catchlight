@@ -7,4 +7,5 @@ pub mod mesh;
 pub mod morph;
 pub mod par;
 pub mod pil;
+pub mod resample;
 pub mod sample;

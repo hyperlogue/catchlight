@@ -1,9 +1,9 @@
 use crate::grid::{Gray, Rgba8};
 use crate::layers::{Layers, Part};
 use crate::ops::color::luma;
-use crate::ops::filter::gaussian;
 use crate::ops::math::{median_rgb, percentiles_f32};
 use crate::ops::morph::{disk, erode};
+use crate::ops::resample::gaussian;
 
 const OVER_FACE_HAIR: [&str; 3] = ["front hair", "side hair", "hair"];
 const UNDERLAY_INSET: f64 = 2.0;
@@ -68,9 +68,9 @@ pub fn hair_underlay(layers: &mut Layers) {
     let under = gaussian(&inner.to_gray(), 0.75 * scale);
     let [r, g, b] = shade.map(|v| v as u8);
     back.image.zip_apply(&under, |pixel, &under| {
-        let under = under * 255.0;
-        if under > f32::from(pixel[3]) {
-            *pixel = [r, g, b, pixel[3].max(under as u8)];
+        let under = (under * 255.0).round() as u8;
+        if under > pixel[3] {
+            *pixel = [r, g, b, under];
         }
     });
 }

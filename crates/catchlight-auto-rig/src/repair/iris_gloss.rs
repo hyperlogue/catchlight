@@ -4,7 +4,7 @@ use crate::ops::color::{max_channel, min_channel};
 use crate::ops::label::label;
 use crate::ops::math::median_rgb;
 use crate::ops::morph::{dilate, disk};
-use crate::ops::sample::nearest;
+use crate::ops::sample;
 use crate::paint::polar_fill;
 
 const GLOSS_V: f32 = 235.0;
@@ -69,7 +69,7 @@ pub fn iris_gloss(layers: &mut Layers) {
         let hole = dilate(&keep, &disk(grow), 1);
         let base = polar_fill(&rgb, &inner.and_not(&hole), centre, rx, ry);
 
-        let (_, source) = nearest(&keep.not());
+        let source = sample::nearest_cell(&keep.not());
         let gloss = rgb.like(|at| {
             let lit = core[source[at]];
             let floor = max_channel(base[at]);

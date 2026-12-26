@@ -3,8 +3,9 @@ use glam::{DVec2, dvec2};
 use crate::grid::{Rgb8, Rgba8};
 use crate::layers::{Layers, Part};
 use crate::ops::color::luma;
-use crate::ops::filter::{Edge, gaussian};
+use crate::ops::filter::Edge;
 use crate::ops::math::{linspace, median, median_rgb, smoothstep};
+use crate::ops::resample::gaussian;
 use crate::ops::{morph, sample};
 
 struct Stroke {
@@ -84,7 +85,9 @@ fn recover(face: &Part, source: &Rgb8, eyes: [DVec2; 2]) -> Option<(Rgba8, [f64;
     let solid = morph::fill_holes(&image.map(|p| p[3] >= 128));
     let inside = sample::distance(&solid);
     let outside = sample::distance(&solid.not());
-    let depth = inside.zip(&outside, |&i, &o| if i > 0.0 { i - 0.5 } else { 0.5 - o });
+    let depth = inside.zip(&outside, |&i, &o| {
+        (if i > 0.0 { i - 0.5 } else { 0.5 - o }) as f32
+    });
     let smooth = gaussian(&depth, (0.012 * span * scale.min_element()).clamp(0.6, 2.5));
     let mut probes = Vec::new();
     let mut seen = [0usize; 2];
@@ -100,8 +103,8 @@ fn recover(face: &Part, source: &Rgb8, eyes: [DVec2; 2]) -> Option<(Rgba8, [f64;
         let side = usize::from((at - eyes).dot(across) > 0.0);
         seen[side] += 1;
         let n = dvec2(
-            smooth[(row, col + 1)] - smooth[(row, col - 1)],
-            smooth[(row + 1, col)] - smooth[(row - 1, col)],
+            f64::from(smooth[(row, col + 1)] - smooth[(row, col - 1)]),
+            f64::from(smooth[(row + 1, col)] - smooth[(row - 1, col)]),
         );
         let normal = (n * scale).normalize_or_zero();
         let edge = at - 0.5 * normal / (normal * scale).length().max(1e-5);
@@ -134,10 +137,10 @@ fn recover(face: &Part, source: &Rgb8, eyes: [DVec2; 2]) -> Option<(Rgba8, [f64;
     if !donors.any() {
         return None;
     }
-    let (_, nearest) = sample::nearest(&donors.not());
+    let nearest = sample::nearest_cell(&donors.not());
     let painted = image.like(|at @ (y, x)| {
         let old = image[at];
-        let d = soft[at] * unit;
+        let d = f64::from(soft[at]) * unit;
         let fade = smoothstep(((canvas(y, x) - eyes).dot(down) / span + 0.035) / 0.12);
         let line = ((inner - d) / unit + 0.5).clamp(0.0, 1.0);
         let coverage = fade * ((d - outer) / unit + 0.5).clamp(0.0, 1.0);

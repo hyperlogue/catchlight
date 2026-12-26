@@ -1,7 +1,7 @@
 use crate::layers::Layers;
 use crate::ops::color::{luma, max_channel, min_channel};
-use crate::ops::filter::{blur_rgb, gaussian};
 use crate::ops::morph::{dilate, disk};
+use crate::ops::resample::gaussian;
 use crate::paint::nc_fill;
 
 const OCCLUDERS: [&str; 8] = [
@@ -41,7 +41,7 @@ pub fn back_hair_deghost(layers: &mut Layers) {
     });
     let rgb = hair.image.rgb();
     let scale = hair.image.w() as f64 / hair.place[2];
-    let base = blur_rgb(&rgb, 25.0 * scale / 5.0);
+    let base = gaussian(&rgb, 25.0 * scale / 5.0);
     let target = nc_fill(&rgb, &valid, 90.0 * scale / 5.0);
     for (i, pixel) in hair.image.data_mut().iter_mut().enumerate() {
         let (rgb, base, target) = (rgb.data()[i], base.data()[i], target.data()[i]);

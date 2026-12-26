@@ -15,8 +15,7 @@ use super::parts::PartMesh;
 use super::posture::{cut, map};
 use crate::grid::{Gray, Grid, Mask, Rgba8};
 use crate::layers::Place;
-use crate::ops::cv::{self, Border};
-use crate::ops::{filter, par, sample};
+use crate::ops::{filter, par, resample, sample};
 
 /// From which grey on cloth is loose, and how bright its free end is at least.
 const LOOSE: f64 = 0.1;
@@ -186,10 +185,10 @@ impl<'a> View<'a> {
             let map = garments.get(usize::from(shown[(y, x)]));
             map.map_or(0.0, |(_, map)| map.at(place(y, x)) as f32)
         });
-        let grey = cv::gaussian_blur(&grey, 0.8, Border::Reflect101);
+        let grey = resample::gaussian(&grey, 0.8);
         let grey = grey.zip(&shown, |&grey, &shown| {
             if shown < none {
-                (grey * 255.0) as u8
+                (grey * 255.0).round() as u8
             } else {
                 0
             }
@@ -580,7 +579,7 @@ fn shares(grey: &Grid<u8>, own: &Mask, most: u8, cell: f64) -> (Gray, DVec2) {
             }
         }
     }
-    let (_, nearest) = sample::nearest(&sums.map(|sum| sum.1 == 0.0));
+    let nearest = sample::nearest_cell(&sums.map(|sum| sum.1 == 0.0));
     let least = LOOSE * 255.0;
     let shares = nearest.map(|&at| {
         let (sum, count) = sums[at];
@@ -588,7 +587,7 @@ fn shares(grey: &Grid<u8>, own: &Mask, most: u8, cell: f64) -> (Gray, DVec2) {
         ((grey - least) / (f64::from(most) - least).max(1.0)).clamp(0.0, 1.0) as f32
     });
     let corner = dvec2(window.x0 as f64, window.y0 as f64) - cell;
-    (cv::gaussian_blur(&shares, 0.8, Border::Reflect101), corner)
+    (resample::gaussian(&shares, 0.8), corner)
 }
 
 #[cfg(test)]

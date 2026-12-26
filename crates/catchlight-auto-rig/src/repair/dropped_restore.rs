@@ -3,10 +3,11 @@ use std::ops::Range;
 use crate::figure::figure_mask;
 use crate::grid::{Grid, Mask};
 use crate::layers::{Blend, Layers};
-use crate::ops::filter::{Edge, gaussian};
+use crate::ops::filter::Edge;
 use crate::ops::label::label;
 use crate::ops::math::argmax;
 use crate::ops::morph::{dilate, disk, open};
+use crate::ops::resample::gaussian;
 use crate::ops::sample::{at, at_rgb};
 
 const DROPPED_DIFF: f32 = 56.0;
@@ -98,7 +99,7 @@ pub fn dropped_restore(layers: &mut Layers) {
                     let mixed = f32::from(pixel[c]) * (1.0 - weight) + drawn[c] * weight;
                     pixel[c] = mixed.clamp(0.0, 255.0) as u8;
                 }
-                pixel[3] = pixel[3].max((weight * 255.0) as u8);
+                pixel[3] = pixel[3].max((weight * 255.0).round() as u8);
             }
         }
     }

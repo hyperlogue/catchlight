@@ -1,10 +1,11 @@
-use crate::grid::{Grid, Mask, Real, Rgb, Rgba8, Window};
+use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8, Window};
 use crate::layers::{Layers, Order};
 use crate::ops::color::{delta_e, srgb_to_lab_grid};
-use crate::ops::filter::{gaussian, grey_closing, grey_closing_1d};
+use crate::ops::filter::{grey_closing, grey_closing_1d};
 use crate::ops::label::{largest, touching};
 use crate::ops::math::{median_rgb, pad_odd};
 use crate::ops::morph::{close, dilate, disk, erode, fill_holes, rect};
+use crate::ops::resample::gaussian;
 use crate::ops::sample::distance;
 use crate::paint::{column_span, corner_line, nc_fill};
 
@@ -78,10 +79,9 @@ fn down_to_line(aperture: &Mask, ink: &Mask, lightness: &Grid<f32>) -> Mask {
     })
 }
 
-fn feathered<T: Real>(cover: &Grid<T>) -> Grid<u8> {
+fn feathered(cover: &Gray) -> Grid<u8> {
     cover.zip(&gaussian(cover, 0.8), |cover, soft| {
-        let cover = T::from_f64(cover.to_f64().max(soft.to_f64()) * 255.0);
-        cover.to_f64().clamp(0.0, 255.0) as u8
+        (cover.max(*soft) * 255.0).clamp(0.0, 255.0) as u8
     })
 }
 
@@ -235,7 +235,7 @@ impl Drawn {
     fn rim(&self, rim: &Mask) -> Rgba8 {
         let fade = rim.zip(&self.depth, |&rim, depth| {
             if rim {
-                ((self.band + 1.0 - depth) / self.band).clamp(0.0, 1.0)
+                ((self.band + 1.0 - depth) / self.band).clamp(0.0, 1.0) as f32
             } else {
                 0.0
             }
@@ -386,8 +386,8 @@ mod tests {
             ("mouth", [2_731_742, 2_162_490, 1_988_043, 1_687_335]),
             ("mouth-cavity", [1_367_660, 486_802, 524_575, 1_472_370]),
             ("mouth-rim", [2_731_742, 2_162_490, 1_988_043, 13_668]),
-            ("mouth-tongue", [2_832_679, 1_402_976, 1_446_516, 382_225]),
-            ("mouth-teeth", [3_084_412, 3_086_559, 3_021_402, 93_914]),
+            ("mouth-tongue", [2_829_958, 1_402_953, 1_445_789, 382_225]),
+            ("mouth-teeth", [3_081_416, 3_086_559, 3_019_728, 93914]),
             ("mouth-lower", [2_731_742, 2_162_490, 1_988_043, 990_930]),
             ("mouth-upper", [2_731_742, 2_162_490, 1_988_043, 731_595]),
         ] {

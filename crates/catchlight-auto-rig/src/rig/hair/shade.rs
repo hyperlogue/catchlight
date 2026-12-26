@@ -7,10 +7,9 @@ use super::draft::{Draft, TOP};
 use super::sheet::Head;
 use crate::grid::{Grid, Mask, Rgb, Rgba8};
 use crate::ops::color::luma;
-use crate::ops::cv::{self, Border};
 use crate::ops::filter::Edge;
 use crate::ops::math::{percentile_f32, smoothstep, smoothstep_f32};
-use crate::ops::{morph, sample};
+use crate::ops::{morph, resample, sample};
 use crate::rig::layers::Rect;
 
 /// Cells across a face.
@@ -87,7 +86,7 @@ impl Shade {
             let by = (most / luma(rgb).max(1e-3)).min(1.0);
             rgb.map(|v| v * by)
         });
-        let rgb = cv::gaussian_blur(&sample::spread(&near, &weight), 4.0, Border::Reflect101);
+        let rgb = resample::gaussian(&sample::spread(&near, &weight), 4.0);
         Some(Self { origin, step, rgb })
     }
 
@@ -124,7 +123,7 @@ impl Shade {
         let sums = draft
             .rgb
             .zip(&draft.drawn, |&[r, g, b], &a| [r * a, g * a, b * a, a]);
-        let own = cv::gaussian_blur(&sums, 0.05 * draft.face, Border::Reflect101);
+        let own = resample::gaussian(&sums, 0.05 * draft.face);
         // What each colour is multiplied by, and what is added to it.
         let tint = Grid::par_from_fn(h, w, |y, x| {
             let at = (y, x);

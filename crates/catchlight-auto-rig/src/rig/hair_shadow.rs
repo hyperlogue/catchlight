@@ -9,8 +9,9 @@ use super::rest_view::{RestView, Top, Under};
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Window};
 use crate::layers::Blend;
 use crate::ops::color::{luminance, srgb, srgb_u8};
+use crate::ops::label::label;
 use crate::ops::math::smoothstep;
-use crate::ops::{filter, label::label, morph, par, sample};
+use crate::ops::{filter, morph, par, resample, sample};
 use crate::tags::HAIR_SHADOW;
 
 /// The share of the light that shade leaves at most. What leaves less than the
@@ -231,7 +232,7 @@ impl Dark {
             std::array::from_fn(|c| (drawn[c] / laid[c].max(BLACK)).min(1.0))
         });
         let shaded = found.and(&self.dark).to_gray();
-        let colour = filter::gaussian_rgb(&sample::spread(&left, &shaded), 2.0);
+        let colour = resample::gaussian(&sample::spread(&left, &shaded), 2.0);
         let away = sample::distance(&found.not());
         let dense = away.like(|at| {
             let full = 1.0 - luminance(colour[at].map(f64::from));

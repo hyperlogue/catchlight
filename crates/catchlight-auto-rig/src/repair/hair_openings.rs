@@ -4,10 +4,11 @@ use super::hair_outline::{coverage, head_tile};
 use crate::figure::cut;
 use crate::grid::{Gray, Mask, Rgba8};
 use crate::layers::{Blend, Layers, Part, Place};
-use crate::ops::filter::{Edge, gaussian_axes, maximum};
+use crate::ops::filter::{Edge, maximum};
 use crate::ops::label::runs;
 use crate::ops::math::smoothstep_f32;
 use crate::ops::pil::alpha_composite;
+use crate::ops::resample::gaussian_axes;
 
 pub(super) struct Openings {
     rear: Part,

@@ -11,8 +11,9 @@ use super::layers::{HairPiece, Layer, Rect, SOLID, Stack, onto};
 use crate::grid::{Grid, Mask, Rgb};
 use crate::layers::{Blend, Place};
 use crate::ops::color::{linear, linear_u8, luminance, srgb_u8};
+use crate::ops::label::label;
 use crate::ops::math::{median, smoothstep, smoothstep_f32};
-use crate::ops::{cv, filter, label::label, morph, sample};
+use crate::ops::{cv, filter, morph, resample, sample};
 use crate::tags;
 
 const TAG: &str = "front-hair-gloss";
@@ -106,7 +107,7 @@ pub fn find(stack: &Stack, a: &Anchors) -> Option<Ring> {
         sample::distance(&drawn(stack, &sheet)),
     ];
     // Past the hair, its tone goes on as the nearest has it.
-    let nearest = sample::nearest(&plain.map(Option::is_none)).1;
+    let nearest = sample::nearest_cell(&plain.map(Option::is_none));
     let level = |v: f32| srgb_u8(f64::from(v));
     let tone = nearest.map(|&at| plain[at].unwrap_or_default().map(level));
     let tone = cv::median_blur(&tone, 2 * (PATCH * FACE / 2.0) as usize + 1);
@@ -280,7 +281,7 @@ impl Ring {
         for (y, x, pixel) in part.cells_mut() {
             let (y, x) = window.at((y, x));
             let at = (layer.centre(y, x) - self.origin) * self.scale - 0.5;
-            let [r, g, b, goes] = cv::bilinear(&self.under, at.x, at.y);
+            let [r, g, b, goes] = resample::bilinear(&self.under, at.x, at.y);
             let under = [r, g, b];
             let light = [pixel[0], pixel[1], pixel[2]].map(|v| linear_u8(v) as f32);
             let brighter = brightness(light) / brightness(under).max(1e-4) - 1.0;

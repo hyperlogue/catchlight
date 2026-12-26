@@ -1,6 +1,6 @@
 use crate::grid::Grid;
 use crate::layers::{Blend, Layers, Part, Place};
-use crate::ops::filter::gaussian;
+use crate::ops::resample::gaussian;
 
 const SHADOW_RECIPES: [(&str, &str, &str, usize, f64, f32); 5] = [
     ("hair-shadow", "front hair", "face", 6, 1.5, 0.19),

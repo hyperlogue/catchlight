@@ -15,14 +15,13 @@ use crate::eye_pieces::run_under;
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8};
 use crate::lashsplit::eyelash_split;
 use crate::layers::{Layers, Part, Place};
-use crate::ops::cv;
-use crate::ops::filter::{blur, gaussian_rgb};
 use crate::ops::label::largest;
 use crate::ops::math::{
     Polynomial, interp, linspace, median_f32, median_rgb, quantile_f32, range, smoothstep,
 };
 use crate::ops::mesh::KdTree;
-use crate::ops::{morph, sample as distances};
+use crate::ops::resample::{bilinear, gaussian};
+use crate::ops::{morph, sample};
 use crate::paint::{column_span, nc_fill};
 
 const MOUTH_SMOOTHING: f64 = 0.004;
@@ -66,7 +65,7 @@ fn unmultiplied(mut rgba: Paint) -> Paint {
 
 fn smooth_mouth(image: &Rgba8, reference_width: f64) -> Paint {
     let sigma = (reference_width * MOUTH_SMOOTHING).max(0.6);
-    unmultiplied(gaussian_rgb(&premultiplied(&unit(image)), sigma))
+    unmultiplied(gaussian(&premultiplied(&unit(image)), sigma))
 }
 
 fn layer(template: &Layer, rgba: &Paint, place: Place, name: &str, masks: &[&str]) -> Layer {
@@ -79,8 +78,8 @@ fn layer(template: &Layer, rgba: &Paint, place: Place, name: &str, masks: &[&str
 }
 
 fn sample(rgba: &Paint, at: &Grid<DVec2>) -> Paint {
-    let axis = |axis: usize| at.map(|p| p[axis] as f32);
-    unmultiplied(cv::remap(&premultiplied(rgba), &axis(0), &axis(1)))
+    let paint = premultiplied(rgba);
+    unmultiplied(at.par_map(|at| bilinear(&paint, at.x, at.y)))
 }
 
 fn colours(rgba: &Paint) -> Rgb {
@@ -228,7 +227,7 @@ fn teeth_paint(rgb: &Rgb, teeth: &Mask) -> Paint {
 // the lower lip may leave it. Past its ends the outline runs on down, as
 // steeply as it ends, and past its drawn edge its colours run on blurred.
 fn tongue_paint(rgb: &Rgb, tongue: &Mask, feather: f64, sigma: f64) -> Paint {
-    let depth = distances::distance(tongue);
+    let depth = sample::distance(tongue);
     let deepest = depth.data().iter().copied().fold(0.0, f64::max);
     let edge = (2.0 * feather).min(deepest / 2.0);
     let own = depth.map(|&depth| depth > edge);
@@ -248,10 +247,10 @@ fn tongue_paint(rgb: &Rgb, tongue: &Mask, feather: f64, sigma: f64) -> Paint {
         };
         y as f64 >= top
     });
-    let soft = blur(&under.to_gray(), 2.0 * feather);
+    let soft = gaussian(&under.to_gray(), 2.0 * feather);
     let sharp = 2.0 * feather * TAU.sqrt();
     let (near, far) = (nc_fill(rgb, &own, feather), nc_fill(rgb, &own, sigma));
-    let beyond = distances::distance(&own.not());
+    let beyond = sample::distance(&own.not());
     rgb.like(|at| {
         let far = [0, 1, 2].map(|c| far[at][c] - near[at][c]);
         let fade = smoothstep(beyond[at] / sigma) as f32;
@@ -344,7 +343,7 @@ impl<'a> Sheet<'a> {
     /// cavity is.
     fn tongue(&self, teeth: &Mask) -> Mask {
         let least = self.art.line_width + feather(self.art);
-        let within = distances::distance(&self.inside);
+        let within = sample::distance(&self.inside);
         let deep = teeth.zip(&within, |&tooth, &within| !tooth && within > least);
         let pink = deep.zip(&self.rgb, |&deep, &[r, g, _]| deep && r > 0.58 && g > 0.27);
         let pink = largest(&pink);
@@ -365,7 +364,7 @@ impl<'a> Sheet<'a> {
                 "mouth artwork needs a visible cavity behind teeth and tongue".to_owned(),
             ));
         }
-        let within = distances::distance(&self.inside);
+        let within = sample::distance(&self.inside);
         let mut clean = bare.zip(&within, |&bare, &depth| bare && depth > 3.0);
         if !clean.any() {
             clean = bare;
@@ -1129,13 +1128,13 @@ mod tests {
             ),
             (
                 "eyelid-fold-closed-l",
-                [156.28003, 86.05875, 39.29812, 18.64691],
-                [49557.2, 37820.0, 33907.6, 66511.0],
+                [156.28003, 86.05483, 39.29812, 18.6521],
+                [53372.1, 40731.4, 36517.8, 71631.0],
             ),
             (
                 "eyelash-closed-l",
-                [156.28003, 86.05875, 39.29812, 18.64691],
-                [154_685.7, 76153.0, 76153.0, 606_844.0],
+                [156.28003, 86.05483, 39.29812, 18.6521],
+                [158_110.8, 77839.2, 77839.2, 620_281.0],
             ),
         ] {
             let layer = &drawn.layers[drawn.position(name).unwrap()];

@@ -9,13 +9,13 @@ use super::layers::{Layer, Rect, onto, premultiplied};
 use crate::grid::{Gray, Grid, Mask, Window};
 use crate::layers::Place;
 use crate::ops::color::luma;
-use crate::ops::cv;
-use crate::ops::filter::{gaussian, grey_closing};
+use crate::ops::filter::grey_closing;
 use crate::ops::label::{Labels, claim, label, runs};
 use crate::ops::math::{median_rgb, smoothstep_f32};
 use crate::ops::mesh::convex_hull;
 use crate::ops::morph::{close, dilate, ellipse, erode, fill_holes, open, square};
 use crate::ops::pil::fill_convex_polygon;
+use crate::ops::resample::{self, gaussian};
 use crate::ops::{par, sample};
 
 /// The most any colour differs in a copy.
@@ -103,7 +103,7 @@ impl Skin {
     fn mend(&mut self, joint: &Mask, wide: usize) {
         let full = grey_closing(&self.paint.map(|pixel| pixel[3]), &square(wide | 1));
         // Faint paint has next to no color of its own.
-        let (_, nearest) = sample::nearest(&self.paint.map(|pixel| pixel[3] <= 0.5));
+        let nearest = sample::nearest_cell(&self.paint.map(|pixel| pixel[3] <= 0.5));
         let color = |pixel: [f32; 4]| pixel.map(|v| v / pixel[3].max(1e-3));
         for at in joint.points() {
             let [.., alpha] = self.paint[at];
@@ -467,7 +467,7 @@ fn tidy(neck: &mut Skin, hidden: &Gray, line: usize) {
     let areas = holes.areas();
     let holes = holes.mask_where(|hole| areas[hole - 1] < 12 * line * line);
     let holes = holes.zip(hidden, |&hole, &a| hole && a >= VEILED);
-    let (_, nearest) = sample::nearest(&body.not());
+    let nearest = sample::nearest_cell(&body.not());
     let paint = neck.paint.clone();
     neck.set(&holes, |at| paint[nearest[at]]);
 }
@@ -495,7 +495,7 @@ fn write(layer: &mut Layer, skin: &Skin, place: Place, fine: f64) {
         }
         let at = (cell.y as usize, cell.x as usize);
         if skin.changed[at] || rim[at] {
-            let [r, g, b, a] = cv::bilinear(&skin.paint, cell.x - 0.5, cell.y - 0.5);
+            let [r, g, b, a] = resample::bilinear(&skin.paint, cell.x - 0.5, cell.y - 0.5);
             let full = a.max(1e-4);
             *pixel = [r / full, g / full, b / full, a]
                 .map(|v| (255.0 * v + 0.5).clamp(0.0, 255.0) as u8);

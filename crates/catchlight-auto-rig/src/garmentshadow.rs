@@ -2,7 +2,7 @@
 
 use crate::grid::{Gray, Grid, Rgba8};
 use crate::layers::{Blend, Layers, Part, Place};
-use crate::ops::{cv, pil};
+use crate::ops::{cv, pil, resample};
 use crate::tags;
 
 const CLEAR: f32 = 0.03;
@@ -161,7 +161,7 @@ pub fn texture(
     let dropped = [x, y + length, w, h];
     let grid = bounds(dropped, 3.0 * soften);
     let projected = sample(alpha, dropped, grid);
-    let blurred = cv::gaussian_blur(&projected, soften, cv::Border::Zero);
+    let blurred = resample::gaussian(&projected, soften);
     let pixels = blurred.map(|&alpha| [84, 65, 77, (alpha * 51.0).round_ties_even() as u8]);
     (pixels, grid)
 }

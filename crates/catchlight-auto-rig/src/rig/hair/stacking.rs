@@ -10,10 +10,10 @@ use super::sheet::{FACE, Sheet, Strokes};
 use super::split::{Split, commonest};
 use super::zones::BEHIND;
 use super::{far_from, line_lengths};
-use crate::grid::{Grid, Mask};
+use crate::grid::{Gray, Grid, Mask};
 use crate::ops::filter::{self, Edge};
 use crate::ops::math::{interp, linspace};
-use crate::ops::{par, sample};
+use crate::ops::{par, resample, sample};
 
 /// What it says for a lock that its outline goes straight on where the border
 /// to another one ends, that its tip ends on that one, and that it is cut off
@@ -208,7 +208,7 @@ fn smoothed(mut points: Vec<DVec2>) -> Vec<DVec2> {
 /// open ground: 1 for the first, -1 for the second. The other one has a corner
 /// there, for it goes on behind. Of each lock and of the ground this takes the
 /// share around each place.
-fn goes_straight(borders: [&Mask; 2], [own, other, open]: [&Grid<f64>; 3]) -> f64 {
+fn goes_straight(borders: [&Mask; 2], [own, other, open]: [&Gray; 3]) -> f64 {
     let (mut sum, mut count) = (0.0, 0.0);
     let cells = borders
         .into_iter()
@@ -216,7 +216,7 @@ fn goes_straight(borders: [&Mask; 2], [own, other, open]: [&Grid<f64>; 3]) -> f6
     for (at, _) in cells.filter(|(_, on)| **on) {
         let (own, other, open) = (own.data()[at], other.data()[at], open.data()[at]);
         if open > 0.12 && own + other + open > 0.9 {
-            sum += ((own - other) / open).clamp(-1.0, 1.0);
+            sum += f64::from(((own - other) / open).clamp(-1.0, 1.0));
             count += 1.0;
         }
     }
@@ -225,7 +225,7 @@ fn goes_straight(borders: [&Mask; 2], [own, other, open]: [&Grid<f64>; 3]) -> f6
 
 /// What speaks for the first of two touching locks lying on the second, and
 /// how long the border between them is.
-fn evidence(split: &Split, light: &Grid<f64>) -> BTreeMap<(u32, u32), (f64, f64)> {
+fn evidence(split: &Split, light: &Gray) -> BTreeMap<(u32, u32), (f64, f64)> {
     let windows = split.windows();
     let names: Vec<usize> = (0..windows.len()).collect();
     let found = par::map(&names, |&i| {
@@ -239,10 +239,7 @@ fn evidence(split: &Split, light: &Grid<f64>) -> BTreeMap<(u32, u32), (f64, f64)
         let light = light.crop(window);
         let own = labels.map(|&held| held == name);
         let (out, deep) = (far_from(&own), sample::distance(&own));
-        let blurred = |of: &Mask| {
-            let of = of.map(|&on| f64::from(u8::from(on)));
-            filter::gaussian(&of, 4.0)
-        };
+        let blurred = |of: &Mask| resample::gaussian(&of.to_gray(), 4.0);
         let soft = blurred(&own);
         let open = blurred(&labels.map(|&held| held == 0));
         let mut others: Vec<u32> = labels
@@ -261,7 +258,7 @@ fn evidence(split: &Split, light: &Grid<f64>) -> BTreeMap<(u32, u32), (f64, f64)
                 let (mut sum, mut count) = (0.0, 0.0);
                 for (at, _) in of.data().iter().enumerate().filter(|(_, on)| **on) {
                     if near.data()[at] < 6.0 && deep.data()[at] > 1.8 {
-                        sum += light.data()[at];
+                        sum += f64::from(light.data()[at]);
                         count += 1.0;
                     }
                 }
@@ -308,7 +305,7 @@ fn evidence(split: &Split, light: &Grid<f64>) -> BTreeMap<(u32, u32), (f64, f64)
 }
 
 /// The locks from back to front, honouring the strongest evidence first.
-fn order(split: &Split, light: &Grid<f64>) -> Vec<u32> {
+fn order(split: &Split, light: &Gray) -> Vec<u32> {
     let found = evidence(split, light);
     let mut found: Vec<_> = found.into_iter().collect();
     let weight = |&(_, (score, border)): &(_, (f64, f64))| score.abs() * border.sqrt();
@@ -338,7 +335,7 @@ fn order(split: &Split, light: &Grid<f64>) -> Vec<u32> {
     let mut prior = vec![(0.0, 0.0, f64::INFINITY); count + 1];
     for (at, &name) in split.labels.data().iter().enumerate() {
         let held = &mut prior[name as usize];
-        held.0 += light.data()[at];
+        held.0 += f64::from(light.data()[at]);
         held.1 += 1.0;
         held.2 = held.2.min(split.far.data()[at]);
     }
@@ -373,8 +370,7 @@ fn order(split: &Split, light: &Grid<f64>) -> Vec<u32> {
 /// How each lock hangs, by name, and all of them from back to front.
 pub fn read(split: &Split, sheet: &Sheet, strokes: &Strokes) -> (BTreeMap<u32, Hang>, Vec<u32>) {
     let names: Vec<u32> = (1..=split.count as u32).collect();
-    let light = strokes.light.map(|&v| f64::from(v));
-    let soft = filter::gaussian(&light, 1.0);
+    let soft = resample::gaussian(&strokes.light, 1.0);
     let (hangs, order) = par::join(
         || par::map(&names, |&name| Hang::read(name, split, sheet)),
         || order(split, &soft),

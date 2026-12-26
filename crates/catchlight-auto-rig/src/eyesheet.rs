@@ -7,13 +7,12 @@ use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Rgba8, Window};
 use crate::image_edit::legal_size;
 use crate::mouthsheet::{stroke_centres, unmixed};
 use crate::ops::color::{cv_lab, delta_e};
-use crate::ops::cv::{self, Border};
 use crate::ops::filter::{Edge, median_1d};
 use crate::ops::label::{Labels, label};
 use crate::ops::math::{
     Polynomial, argmax, interp, linspace, median, percentile_f32, round_to, smoothstep_f32,
 };
-use crate::ops::{morph, pil};
+use crate::ops::{cv, morph, pil, resample};
 use crate::rig::expression_guides::{ClosedEye, Contour};
 use crate::rig::layers::Rect;
 
@@ -178,11 +177,7 @@ fn ground(sheet: &Rgb8, window: Window, width: f64) -> Rgb {
         x0: window.x0 - outer.x0,
         x1: window.x1 - outer.x0,
     };
-    cv::gaussian_blur(
-        &ground.crop(inner).to_rgb(),
-        (0.03 * width).max(1.0),
-        Border::Reflect101,
-    )
+    resample::gaussian(&ground.crop(inner).to_rgb(), (0.03 * width).max(1.0))
 }
 
 fn kept_hair(rgb: &Rgb, before: &Rgb, hair: &Mask, span: &[bool], width: f64) -> Mask {
@@ -636,10 +631,10 @@ mod tests {
         for (side, samples, corners, lash, fold) in [
             (
                 "l",
-                [0.195645, 0.260692, 0.088502],
-                [71.31, 91.631_888, 293.0, 91.782_485],
-                [153_595.0, 75616.0, 75616.0, 602_565.0],
-                [49210.0, 37555.0, 33670.0, 66045.0],
+                [0.195605, 0.260556, 0.08841],
+                [71.31, 91.629525, 293.0, 91.809416],
+                [157_040.0, 77312.0, 77312.0, 616_080.0],
+                [53010.0, 40455.0, 36270.0, 71145.0],
             ),
             (
                 "r",

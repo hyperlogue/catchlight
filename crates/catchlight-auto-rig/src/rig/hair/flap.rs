@@ -3,8 +3,8 @@
 
 use super::paths::distance;
 use crate::grid::{Gray, Grid, Mask};
-use crate::ops::cv::{self, Border as Edge};
 use crate::ops::math::smoothstep;
+use crate::ops::resample;
 
 /// How much a flap widens at most from cell to cell along the border, where
 /// the hair runs into what covers it.
@@ -54,7 +54,7 @@ impl Border {
                 0.0
             }
         });
-        let blur = |of: &Gray| cv::gaussian_blur(of, 2.0, Edge::Reflect101);
+        let blur = |of: &Gray| resample::gaussian(of, 2.0);
         let [sum, on] = [&sum, &on].map(blur);
         let deep = Gray::from_fn(h, w, |y, x| {
             let from = near[(y, x)];

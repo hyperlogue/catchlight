@@ -1,10 +1,11 @@
 use crate::grid::{Gray, Grid, Mask, Rgb, Window};
 use crate::layers::{Blend, Cover, Layers, Part, Region};
 use crate::ops::color::delta_e;
-use crate::ops::filter::{Edge, gaussian};
+use crate::ops::filter::Edge;
 use crate::ops::math::{argmin, kmeans2};
 use crate::ops::morph::{dilate, disk};
 use crate::ops::par;
+use crate::ops::resample::gaussian;
 use crate::ops::sample::{at, at_rgb};
 use crate::paint::nc_fill;
 use crate::restholes::{self, Hole};

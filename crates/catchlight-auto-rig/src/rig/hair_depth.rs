@@ -3,7 +3,8 @@ use glam::{DVec2, dvec2};
 use super::layers::{Layer, Rect};
 use super::parts::lattice;
 use crate::grid::{Grid, Rgba8};
-use crate::ops::{filter, math::smoothstep, sample};
+use crate::ops::math::smoothstep;
+use crate::ops::{filter, resample, sample};
 
 /// A registered depth map stores confidence and signed depth times confidence.
 /// Premultiplication keeps unpainted RGB out of transitions.
@@ -43,18 +44,16 @@ impl Guide {
             cell[1] += z * a;
             cell[2] += 1.;
         }
+        let means = sums.map(|[weight, depth, count]| [weight, depth].map(|v| (v / count) as f32));
         let smooth = |width: f64| {
             let sigma = width * radius * scale;
-            let channel = |k: usize| {
-                let values = sums.map(|v| v[k] / v[2]);
-                filter::gaussian_axes(&values, sigma.y.min(16.), sigma.x.min(16.))
-            };
-            (channel(0), channel(1))
+            let [down, across] = [sigma.y, sigma.x].map(|sigma| sigma.min(16.));
+            resample::gaussian_axes(&means, down, across).map(|v| v.map(f64::from))
         };
         // Confidence needs a broad join to the inferred surface. Inside
         // the guide a one-cell footprint removes sub-mesh noise without
         // flattening depth ramps along individual locks.
-        let (alpha, depth) = smooth(0.20);
+        let broad = smooth(0.20);
         let relief = (light > dark).then(|| smooth(1. / Self::CELLS_PER_RADIUS));
         // A fully painted patch can be narrower than the transition into
         // the rest of a sheet. Carry its plane through the edge of the
@@ -65,12 +64,12 @@ impl Guide {
             .contains(&false)
             .then(|| sample::distance_scaled(&outside, (1. / scale.y, 1. / scale.x)));
         let field = Grid::from_fn(rows, cols, |j, i| {
-            let a = alpha[(j, i)];
-            let broad = depth[(j, i)] / a.max(1e-9);
-            let z = relief.as_ref().map_or(broad, |(support, value)| {
+            let [a, depth] = broad[(j, i)];
+            let broad = depth / a.max(1e-9);
+            let z = relief.as_ref().map_or(broad, |relief| {
                 // Outside the paint, the narrow estimate loses support first.
-                let near = support[(j, i)];
-                let local = value[(j, i)] / near.max(1e-9);
+                let [near, depth] = relief[(j, i)];
+                let local = depth / near.max(1e-9);
                 broad + (local - broad) * smoothstep(near / a.max(1e-9))
             });
             let plateau = edge

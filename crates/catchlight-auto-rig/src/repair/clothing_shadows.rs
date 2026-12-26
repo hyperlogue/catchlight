@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 use crate::garmentshadow;
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8};
 use crate::layers::{Blend, Layers, Part, Place};
-use crate::ops::filter::{Edge, gaussian, gaussian_1d, maximum, median_1d};
+use crate::ops::filter::{Edge, gaussian_1d, maximum, median_1d};
 use crate::ops::label::label;
 use crate::ops::math::{interp, interp_or, median, median_f32, median_rgb, quantile, quantile_f32};
 use crate::ops::morph::{cross, dilate};
 use crate::ops::pil;
+use crate::ops::resample::gaussian;
 use crate::ops::sample::distance_1d;
 use crate::tags;
 
@@ -337,8 +338,10 @@ impl Band<'_> {
             agreement * f64::from(receiver)
         });
         let sigma = (0.6 * radius).max(1.0);
-        let smooth = gaussian(&fraction.zip(&mask, |a, b| a * b), sigma);
-        let weight = gaussian(&mask, sigma);
+        let seen = fraction.zip(&mask, |&share, &mask| {
+            [share * mask, mask].map(|v| v as f32)
+        });
+        let smooth = gaussian(&seen, sigma).map(|&[share, mask]| f64::from(share / mask.max(1e-6)));
         for y in 0..h {
             for x in 0..w {
                 let at = (y, x);
@@ -346,7 +349,7 @@ impl Band<'_> {
                 let mut share = fraction[at];
                 if share > 0.05 {
                     let interior = ((-past - radius * 0.6) / radius).clamp(0.0, 1.0);
-                    share += 0.85 * interior * (smooth[at] / weight[at].max(1e-6) - share);
+                    share += 0.85 * interior * (smooth[at] - share);
                 }
                 if share > 0.92 {
                     share = 1.0;

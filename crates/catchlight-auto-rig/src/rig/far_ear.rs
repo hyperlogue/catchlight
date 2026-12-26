@@ -9,10 +9,11 @@ use super::layers::{Layer, Rect, SOLID, Stack, premultiplied};
 use super::skull::Skull;
 use super::skull::twin::{HiddenEar, Twin};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8};
-use crate::ops::filter::{Edge, gaussian, gaussian_1d, grey_closing, maximum};
+use crate::ops::filter::{Edge, gaussian_1d, grey_closing, maximum};
 use crate::ops::label::{claim, label};
 use crate::ops::math::{arange, argmax, interp, median_rgb, smoothstep, smoothstep_f32};
-use crate::ops::{cv, morph, par, sample};
+use crate::ops::resample::{self, gaussian};
+use crate::ops::{morph, par, sample};
 
 /// How far a head is turned at least for an ear to hide, in degrees.
 const TURNED: f64 = 5.0;
@@ -343,7 +344,7 @@ fn closed(paint: &Paint, hides: &Gray, wide: usize) -> Paint {
     let by = 2 * wide;
     let full = grey_closing(&alpha.pad(by, by, by, by, 0.0), &morph::square(by + 1));
     let full = alpha.like(|(y, x)| full[(y + by, x + by)]);
-    let (_, nearest) = sample::nearest(&alpha.map(|&alpha| alpha <= 0.9));
+    let nearest = sample::nearest_cell(&alpha.map(|&alpha| alpha <= 0.9));
     paint.like(|at| {
         if hides[at] < 0.3 || full[at] <= alpha[at] {
             return paint[at];
@@ -362,7 +363,7 @@ fn closed(paint: &Paint, hides: &Gray, wide: usize) -> Paint {
 
 fn read(layer: &Layer, paint: &Paint, p: DVec2) -> [f32; 4] {
     let at = layer.to_texel(p) - 0.5;
-    cv::bilinear(paint, at.x, at.y)
+    resample::bilinear(paint, at.x, at.y)
 }
 
 fn bytes([r, g, b, a]: [f32; 4]) -> [u8; 4] {

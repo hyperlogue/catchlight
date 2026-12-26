@@ -2,7 +2,7 @@ use crate::figure::{PAGE_TOLERANCE, figure_mask};
 use crate::grid::{Gray, Mask, Rgb8};
 use crate::layers::Layers;
 use crate::ops::morph::{cross, erode};
-use crate::ops::sample::nearest;
+use crate::ops::sample;
 
 const CORE_ERODE: usize = 2;
 const FIGURE_MIN: f64 = 0.01;
@@ -18,7 +18,7 @@ fn silhouette_matte(drawing: &Rgb8) -> Option<(Gray, Mask)> {
     if !core.any() {
         return None;
     }
-    let (_, inside) = nearest(&core.not());
+    let inside = sample::nearest_cell(&core.not());
     let mut matte = distance.zip(&inside, |&own, &cell| {
         (own / distance[cell].max(f32::from(PAGE_TOLERANCE))).clamp(0.0, 1.0)
     });

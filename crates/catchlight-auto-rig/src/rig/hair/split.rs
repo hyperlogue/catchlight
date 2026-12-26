@@ -14,7 +14,7 @@ use super::{ACROSS, INK, borders, grown, opened};
 use crate::grid::{Grid, Mask, Window};
 use crate::ops::label::{label, root};
 use crate::ops::math::{linspace, quantile, range};
-use crate::ops::{filter, morph, sample};
+use crate::ops::{filter, morph, resample, sample};
 
 /// How far a tip stands clear before it is an end of its own.
 const RISE: f64 = 0.085;
@@ -147,7 +147,7 @@ fn downward(flow: &Grid<DVec2>, far: &Grid<f64>, zones: &Grid<u8>) -> Grid<DVec2
     let mut out = flow.clone();
     let known = finite(far);
     let kernel = filter::gaussian_kernel(2.0, 0);
-    let smooth = |grid| filter::separable(&grid, &kernel, &kernel);
+    let smooth = |grid| resample::separable(&grid, &kernel, &kernel);
     let (h, w) = flow.shape();
     for zone in [OVER, BEHIND] {
         let own = zones.zip(&known, |&held, &known| known && held == zone);
@@ -179,7 +179,7 @@ fn downward(flow: &Grid<DVec2>, far: &Grid<f64>, zones: &Grid<u8>) -> Grid<DVec2
 fn ends(free: &Mask, far: &Grid<f64>) -> (Grid<u32>, u32) {
     let on = free.zip(far, |&free, far| free && far.is_finite());
     let kernel = filter::gaussian_kernel(0.7, 0);
-    let smooth = |grid| filter::separable(&grid, &kernel, &kernel);
+    let smooth = |grid| resample::separable(&grid, &kernel, &kernel);
     let share = smooth(on.to_gray());
     let sum = smooth(on.zip(far, |&on, &far| if on { far as f32 } else { 0.0 }));
     let far = on.like(|at| {

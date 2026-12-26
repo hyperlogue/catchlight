@@ -15,10 +15,9 @@ use super::stacking::{self, Hang};
 use super::zones::BEHIND;
 use super::{Part, far_from, grown, opened};
 use crate::grid::{Gray, Grid, Mask, Rgb, Window};
-use crate::ops::cv::{self, Border};
 use crate::ops::label::label;
 use crate::ops::math::{median, smoothstep};
-use crate::ops::{filter, morph, par, sample};
+use crate::ops::{filter, morph, par, resample, sample};
 use crate::rig::layers::{HairPiece, Layer, Stack, premultiplied};
 
 /// Over everything the layer lies over.
@@ -127,7 +126,7 @@ fn means(layer: &Layer, by: f64) -> Grid<[f32; 4]> {
     if by < 1.0 {
         let parts = by.recip().round() as usize;
         let paint = premultiplied(image);
-        return cv::resize_linear(&paint, (parts * image.h(), parts * image.w()));
+        return resample::resize_linear(&paint, (parts * image.h(), parts * image.w()));
     }
     let by = by as usize;
     let (h, w) = (image.h().div_ceil(by), image.w().div_ceil(by));
@@ -245,7 +244,7 @@ fn winners(
         let own = names
             .crop(window)
             .map(|&held| f32::from(u8::from(held == name)));
-        let own = cv::gaussian_blur(&own, sigma, Border::Reflect101);
+        let own = resample::gaussian(&own, sigma);
         let span = |at: &[f64], from: usize, to: usize| {
             let end = |v: usize| at.partition_point(|&at| at < v as f64 - 0.5);
             end(from)..end(to)
@@ -373,12 +372,12 @@ fn named(
     creep(&mut names, &sheet.alpha.map(|&a| a > 0.03), steps);
     // Only solid hair has a zone. Faint paint beside it goes along.
     let zoned = names.zip(&split.zones.map, |&name, &zone| name != 0 && zone != 0);
-    let (_, nearest) = sample::nearest(&zoned.not());
+    let nearest = sample::nearest_cell(&zoned.not());
     let behind = nearest.map(|&at| {
         let hidden = split.zones.under[at] || split.zones.map[at] == BEHIND;
         f32::from(u8::from(names[at] > 0 && hidden))
     });
-    let (_, nearest) = sample::nearest(&names.map(|&name| name == 0));
+    let nearest = sample::nearest_cell(&names.map(|&name| name == 0));
     let full = nearest.map(|&at| names[at]);
     let own = |n: usize| (0..n).map(|i| i as f64).collect::<Vec<_>>();
     let (mut full, _) = winners(&full, (&own(full.h()), &own(full.w())), 1.6);
@@ -396,7 +395,7 @@ fn named(
     let rows: Vec<_> = (0..h).map(|y| pixel(y, 1)).collect();
     let columns: Vec<_> = (0..w).map(|x| pixel(x, 0)).collect();
     let (locks, shares) = winners(&full, (&rows, &columns), 0.8);
-    let behind = cv::gaussian_blur(&behind, 1.6, Border::Reflect101);
+    let behind = resample::gaussian(&behind, 1.6);
     let behind = Grid::par_from_fn(h, w, |y, x| {
         sample::at(&behind, rows[y], columns[x], filter::Edge::Nearest) > 0.5
     });
@@ -446,7 +445,7 @@ impl Levels {
         if !own.and(&behind).any() {
             return None;
         }
-        let blur = |mask: &Mask| cv::gaussian_blur(&mask.to_gray(), sigma, Border::Reflect101);
+        let blur = |mask: &Mask| resample::gaussian(&mask.to_gray(), sigma);
         let all = blur(&own);
         let covers = |cover: &Gray, hair: &Gray| {
             let cover = cover
@@ -564,7 +563,7 @@ impl Levels {
     /// Faint cells go along with the nearest ones that have paint.
     fn settle(&mut self) {
         if self.own.any() {
-            let (_, nearest) = sample::nearest(&self.own.not());
+            let nearest = sample::nearest_cell(&self.own.not());
             self.level = nearest.map(|&at| self.level[at]);
         }
         self.own = self.own.and(&self.held);
@@ -647,7 +646,7 @@ impl Draft {
             draft.body = on(&|l| matches!(Under::of(l), Some(Under::Neck | Under::Body)));
 
             let roof = on(&|l| is_hair(l) && l.rank > rank);
-            let roof = cv::gaussian_blur(&roof, 1.5, Border::Reflect101).map(|&a| a > 0.92);
+            let roof = resample::gaussian(&roof, 1.5).map(|&a| a > 0.92);
             let roof = morph::close(&roof, &morph::square(5), 1);
             draft.roof = morph::open(&roof, &morph::square(7), 1);
             draft.find_levels(&behind, hangs);
@@ -881,7 +880,7 @@ impl Draft {
             let off = hidden && away[at] > NEAR * face && head.at(self.middle(at)).y > -0.5;
             f32::from(u8::from(off))
         });
-        let off = cv::gaussian_blur(&off, (0.008 * face).max(1.0), Border::Reflect101);
+        let off = resample::gaussian(&off, (0.008 * face).max(1.0));
         for ((alpha, &off), &still) in self
             .alpha
             .data_mut()

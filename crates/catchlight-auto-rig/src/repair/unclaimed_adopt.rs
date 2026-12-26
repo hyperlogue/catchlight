@@ -3,10 +3,10 @@ use std::ops::Range;
 use crate::figure::{PAGE_TOLERANCE, figure_mask};
 use crate::grid::{Gray, Mask, Rgba8, Window};
 use crate::layers::{Layers, Order, Part, Region};
-use crate::ops::filter::gaussian;
 use crate::ops::label::{label, runs};
 use crate::ops::math::{interp, median};
 use crate::ops::morph::{close_1d, dilate, disk, open};
+use crate::ops::resample::gaussian;
 
 const UNCLAIMED_COVER: f32 = 0.25;
 const UNCLAIMED_OPEN: usize = 2;
@@ -170,7 +170,7 @@ pub fn unclaimed_adopt(layers: &mut Layers) {
     }
     let alpha = part.sample_canvas(&alpha);
     part.image.zip_apply(&alpha, |pixel, &alpha| {
-        pixel[3] = (alpha * 255.0).clamp(0.0, 255.0) as u8;
+        pixel[3] = (alpha * 255.0).round() as u8;
     });
     part.region = Some(Region::Body);
     part.before = Some("topwear".to_owned());
@@ -219,9 +219,9 @@ mod tests {
         assert_eq!(
             seen,
             [
-                ("bottomwear", [39.0, 59.0, 42.0, 15.0], 414),
-                ("trouser-r", [39.0, 72.0, 18.0, 59.0], 670),
-                ("trouser-l", [63.0, 72.0, 18.0, 59.0], 670),
+                ("bottomwear", [39.0, 59.0, 42.0, 15.0], 426),
+                ("trouser-r", [39.0, 72.0, 18.0, 59.0], 672),
+                ("trouser-l", [63.0, 72.0, 18.0, 59.0], 672),
             ]
         );
     }

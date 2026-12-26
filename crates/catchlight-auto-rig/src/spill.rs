@@ -5,10 +5,9 @@
 use glam::{DVec2, dvec2};
 
 use crate::grid::{Gray, Grid, Mask, Rgb8};
-use crate::ops::cv::{self, Border};
 use crate::ops::label::label;
 use crate::ops::morph::{dilate, erode, square};
-use crate::ops::{par, sample};
+use crate::ops::{par, resample, sample};
 use crate::rig::layers::{Layer, SOLID, onto, premultiplied};
 
 /// Pixels by which the layers and the drawing may lie apart.
@@ -173,7 +172,7 @@ fn take_out(layer: &mut Layer, gone: &Gray, corner: DVec2) {
     for (y, x, pixel) in image.cells_mut() {
         if pixel[3] > 0 {
             let p = layer.centre(y, x) - corner - 0.5;
-            let keep = 1.0 - cv::bilinear(gone, p.x, p.y);
+            let keep = 1.0 - resample::bilinear(gone, p.x, p.y);
             pixel[3] = (f32::from(pixel[3]) * keep).round() as u8;
         }
     }
@@ -222,8 +221,8 @@ fn compared(
             [0.0; 4]
         }
     });
-    let ground = cv::gaussian_blur(&ground, 5.0, Border::Reflect101);
-    let (_, nearest) = sample::nearest(&free.not());
+    let ground = resample::gaussian(&ground, 5.0);
+    let nearest = sample::nearest_cell(&free.not());
     Grid::par_from_fn(rows, columns, |y, x| {
         if !loose[(y, x)] {
             return Fit::default();

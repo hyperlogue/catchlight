@@ -3,8 +3,9 @@ pub mod contact;
 use std::f64::consts::TAU;
 
 use crate::grid::{Grid, Mask, Rgb, Rgb8, Rgba8};
-use crate::ops::filter::{Edge, blur, blur_rgb};
+use crate::ops::filter::Edge;
 use crate::ops::math::{interp_periodic, median_rgb};
+use crate::ops::resample::gaussian;
 use crate::ops::sample;
 
 const POLAR_RHO: usize = 256;
@@ -24,8 +25,8 @@ pub fn nc_fill(rgb: &Rgb, valid: &Mask, sigma: f64) -> Rgb {
     let mut left = weight.map(|_| 1.0_f32);
     let mut sigma = sigma;
     while left.data().iter().any(|&v| v != 0.0) {
-        let colour = blur_rgb(&seen, sigma);
-        let density = blur(&weight, sigma);
+        let colour = gaussian(&seen, sigma);
+        let density = gaussian(&weight, sigma);
         for (((out, left), colour), &density) in out
             .data_mut()
             .iter_mut()

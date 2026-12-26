@@ -138,7 +138,7 @@ fn wedge(
     if wedge.count() as f64 > WEDGE * unit * unit {
         return None;
     }
-    let (_, behind) = sample::nearest(&pieces.map(|&piece| piece == 0 || piece >= name));
+    let behind = sample::nearest_cell(&pieces.map(|&piece| piece == 0 || piece >= name));
     let behind = behind[*end.points().first()?];
     Some((wedge, pieces[behind]))
 }

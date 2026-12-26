@@ -9,9 +9,8 @@ use super::skull::Skull;
 use super::{ear, hair_backing, scalp};
 use crate::grid::{Grid, Mask, Rgb, Rgba8};
 use crate::ops::color::luma;
-use crate::ops::cv::{self, Border};
 use crate::ops::math::smoothstep;
-use crate::ops::{morph, sample};
+use crate::ops::{morph, resample, sample};
 
 /// How far below the ears' lobes the head behind the face closes, as a share of
 /// the way from their middle down to the lobes.
@@ -256,7 +255,7 @@ fn cut_to_ball(side: &Rgba8, inside: &Grid<f64>, ball: &Mask, band: f64, sx: f64
     });
     let depth = sample::distance(&within);
     let stroke = inside.map(|&d| !(d > 0.0 && d <= 1.2 * sx));
-    let (_, nearest) = sample::nearest(&stroke);
+    let nearest = sample::nearest_cell(&stroke);
     let mut image = side.clone();
     let (h, w) = (image.h(), image.w());
     for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
@@ -285,12 +284,12 @@ fn cut_to_ball(side: &Rgba8, inside: &Grid<f64>, ball: &Mask, band: f64, sx: f64
 
 /// The face's skin colours carried out over its edge band.
 fn flat_skin(face: &Rgba8, inside: &Grid<f64>, depth: f64, sx: f64) -> Rgb {
-    let (_, nearest) = sample::nearest(&inside.map(|&d| d <= depth));
+    let nearest = sample::nearest_cell(&inside.map(|&d| d <= depth));
     let colours: Rgb = nearest.map(|&at| {
         let [r, g, b, _] = face[at];
         [r, g, b].map(f32::from)
     });
-    cv::gaussian_blur(&colours, 2.0 * sx, Border::Reflect101)
+    resample::gaussian(&colours, 2.0 * sx)
 }
 
 fn side_face(face: &Rgba8, skin: &Rgb, inside: &Grid<f64>, depth: f64, sx: f64) -> Rgba8 {
@@ -324,7 +323,7 @@ fn outside_face(face: &Layer, bounds: &Rect) -> Layer {
     );
     let filled = morph::fill_holes(&face.alpha.map(|&alpha| alpha >= 0.5)).to_gray();
     let outside = onto(&filled, face.place, place, size).map(|&v| 1.0 - v);
-    let image = outside.map(|&v| [0, 0, 0, (v * 255.0) as u8]);
+    let image = outside.map(|&v| [0, 0, 0, (v * 255.0).round() as u8]);
     Layer {
         opacity: 0.0,
         alpha: outside,

@@ -4,9 +4,8 @@
 use super::ends::{self, Drawn};
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::ops::color::luma;
-use crate::ops::cv::{self, Border};
 use crate::ops::label::{claim, label};
-use crate::ops::{filter, morph, par, sample};
+use crate::ops::{filter, morph, par, resample, sample};
 use crate::rig::layers::Layer;
 
 /// What a texel shows. Zero is nothing at all, 1 the head and neck.
@@ -149,7 +148,7 @@ fn flat(map: &Rgba8, unit: f64) -> Grid<u8> {
     for (&name, mask) in names.iter().zip(&sure) {
         flat.fill_where(mask, name);
     }
-    let (_, nearest) = sample::nearest(&flat.map(|&name| name == 0));
+    let nearest = sample::nearest_cell(&flat.map(|&name| name == 0));
     nearest.par_map(|&at| flat[at])
 }
 
@@ -228,7 +227,7 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, band: f64, unit: f64) -> Gri
     let light = layer.image.crop(window);
     let light = light.par_map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)));
     let blurred = par::map(&[0.7, 1.0, 6.0], |sigma| {
-        cv::gaussian_blur(&light, sigma * fine, Border::Reflect101)
+        resample::gaussian(&light, sigma * fine)
     });
     let dark = blurred[2].zip(&blurred[0], |&around, &here| (around - here).max(0.0));
     let strokes = label(&dark.map(|&dark| dark > INK), true);
@@ -305,7 +304,7 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, band: f64, unit: f64) -> Gri
         let lined = morph::dilate(&lined, &morph::square(3), 1);
         let grown = Grid::from_fn(h, w, |y, x| lined[(y, x)] && behind((y, x)));
         let grown = own.or(&grown).map(|&on| f32::from(u8::from(on)));
-        let grown = cv::gaussian_blur(&grown, 1.5, Border::Reflect101);
+        let grown = resample::gaussian(&grown, 1.5);
         let grown = Grid::from_fn(h, w, |y, x| grown[(y, x)] > 0.5 && behind((y, x)));
         claimed.fill_where(&grown, name);
     }
@@ -323,7 +322,7 @@ fn evened(pieces: &Grid<u32>, held: &Mask, unit: f64) -> Grid<u32> {
     let names: Vec<u32> = (u32::from(REST)..=last).collect();
     let shares = par::map(&names, |&name| {
         let own = pieces.map(|&piece| f32::from(u8::from(piece == name)));
-        cv::gaussian_blur(&own, EVEN * unit, Border::Reflect101)
+        resample::gaussian(&own, EVEN * unit)
     });
     let evened = Grid::par_from_fn(h, w, |y, x| {
         let at = (y, x);
@@ -347,7 +346,7 @@ fn without_specks(pieces: &Grid<u32>, unit: f64) -> Grid<u32> {
         let small = patches.mask_where(|i| (areas[i - 1] as f64) < SPECK * unit * unit);
         specks = specks.or(&small);
     }
-    let (_, nearest) = sample::nearest(&specks);
+    let nearest = sample::nearest_cell(&specks);
     pieces.zip(
         &nearest,
         |&piece, &at| {

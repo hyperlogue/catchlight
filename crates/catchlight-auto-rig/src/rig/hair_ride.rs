@@ -64,7 +64,7 @@ impl<'a> Ride<'a> {
         let locks = par::map(&hair, |&(at, layer)| {
             let hidden = top.map(|&top| top != at);
             let shows = hidden.not().any();
-            shows.then(|| (layer, sample::nearest(&hidden).1))
+            shows.then(|| (layer, sample::nearest_cell(&hidden)))
         });
         let locks = locks.into_iter().flatten().collect();
         Self {

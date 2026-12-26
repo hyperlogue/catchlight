@@ -3,8 +3,9 @@ use crate::fringe::THROW_RATIO;
 use crate::grid::{Gray, Grid};
 use crate::layers::{Blend, Layers, Part, Place};
 use crate::ops::color::linear_u8;
-use crate::ops::filter::{gaussian, maximum};
-use crate::ops::sample::shift;
+use crate::ops::filter::maximum;
+use crate::ops::resample::gaussian;
+use crate::rig::layers::onto;
 
 const TINT: [u8; 3] = [80, 55, 65];
 const UNSEEN: f64 = 0.23;
@@ -31,7 +32,9 @@ fn strength(
         }
         dark / full.max(1e-6)
     });
-    let silhouette = shift(coverage, -throw * h as f64 / window[3], 0.0);
+    let [left, top, width, height] = window;
+    let above = [left, top - throw, width, height];
+    let silhouette = onto(coverage, above, window, (h, w));
     let mut weight = Gray::from_fn(h, w, |y, x| {
         let i = (y, x);
         let seen = skin[i][3] > 248
@@ -48,15 +51,13 @@ fn strength(
         }
     }
     let sigma = (throw * 0.8).max(1.25);
-    let mass = gaussian(&weight, sigma);
-    let measured = Grid::from_fn(h, w, |y, x| {
-        let i = (y, x);
+    let measured = weight.like(|i| {
         let found = alpha[i] / f64::from(coverage[i].max(0.18));
-        f64::from(weight[i]) * found.clamp(0.04, 0.52)
+        [weight[i] * found.clamp(0.04, 0.52) as f32, weight[i]]
     });
-    Some(gaussian(&measured, sigma).zip(&mass, |total, &mass| {
-        (total + 0.012 * UNSEEN) / f64::from(mass + 0.012)
-    }))
+    let share =
+        |&[total, mass]: &[f32; 2]| (f64::from(total) + 0.012 * UNSEEN) / f64::from(mass + 0.012);
+    Some(gaussian(&measured, sigma).map(share))
 }
 
 pub fn fringe_shadow(layers: &mut Layers) {

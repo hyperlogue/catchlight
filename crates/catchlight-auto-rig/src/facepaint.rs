@@ -3,13 +3,13 @@ use glam::{DVec2, dvec2};
 use crate::grid::{Grid, Mask, Rgb, Rgba8, Window};
 use crate::layers::{Layers, Part};
 use crate::ops::color::{delta_e, linear, linear_u8, luminance, srgb, srgb_to_lab, srgb_u8};
-use crate::ops::filter::gaussian;
 use crate::ops::label::touching;
 use crate::ops::math::{
     linspace, lstsq, median, median_f32, median_rgb, percentile, quantile, smoothstep,
 };
 use crate::ops::morph::{cross, dilate};
-use crate::ops::sample::{distance, zoom_grid};
+use crate::ops::resample::{gaussian, resize_linear};
+use crate::ops::sample::distance;
 use crate::paint::nc_fill;
 
 pub type Light = Grid<[f64; 3]>;
@@ -121,8 +121,8 @@ pub fn split_shadow(image: &Rgba8, covered: &Mask) -> Option<(Rgba8, Option<Rgba
             cast = found;
         }
     }
-    let strength = cast.or(&covered).map(|&set| f64::from(u8::from(set)));
-    let strength = gaussian(&strength, CAST_FEATHER * span_w).map(|&v| (2.0 * v).clamp(0.0, 1.0));
+    let strength = gaussian(&cast.or(&covered).to_gray(), CAST_FEATHER * span_w);
+    let strength = strength.map(|&v| f64::from((2.0 * v).clamp(0.0, 1.0)));
     let cast = shown.zip(&strength, |&shown, &v| shown && v > 0.0);
     let near = dilate(&cast, &cross(), 2);
     let lit = Mask::from_fn(h, w, |y, x| {
@@ -201,7 +201,7 @@ fn fill(values: &Light, valid: &Mask, sigma: f64) -> Rgb {
     }
     let mean = sums.map(|&(sum, count)| sum.map(|v| (v / f64::from(count.max(1))) as f32));
     let seen = sums.map(|&(_, count)| count > 0);
-    zoom_grid(&nc_fill(&mean, &seen, sigma / k as f64), h, w)
+    resize_linear(&nc_fill(&mean, &seen, sigma / k as f64), (h, w))
 }
 
 #[must_use]
@@ -354,14 +354,10 @@ impl Face {
             }
         });
         let sigma = (0.006 * width).max(1.0);
-        let mass = gaussian(&lit.map(|&lit| f64::from(u8::from(lit > 0.5))), sigma);
+        let mass = gaussian(&lit.map(|&lit| lit > 0.5).to_gray(), sigma);
         let smooth = |value: &dyn Fn((usize, usize)) -> f64| {
-            let held = |y, x| {
-                let at = (y, x);
-                if lit[at] > 0.5 { value(at) } else { 0.0 }
-            };
-            let held = gaussian(&Grid::from_fn(h, w, held), sigma);
-            held.zip(&mass, |v, mass| v / mass.max(1e-3))
+            let held = lit.like(|at| if lit[at] > 0.5 { value(at) as f32 } else { 0.0 });
+            gaussian(&held, sigma).zip(&mass, |v, mass| f64::from(v / mass.max(1e-3)))
         };
         Some(Self {
             excess: smooth(&|at| skin_green - green[at]),
@@ -457,8 +453,10 @@ impl Face {
         } else {
             1.0
         };
-        let shade = gaussian(&dim.map(|v| (v / own).clamp(0.0, 1.0)), self.sigma);
-        let background = bare.zip(&shade, |bare, shade| bare.map(|v| srgb(v * shade)));
+        let shade = gaussian(&dim.map(|v| (v / own).clamp(0.0, 1.0) as f32), self.sigma);
+        let background = bare.zip(&shade, |bare, &shade| {
+            bare.map(|v| srgb(v * f64::from(shade)))
+        });
         Some(lift(base, &background, &weight))
     }
 }

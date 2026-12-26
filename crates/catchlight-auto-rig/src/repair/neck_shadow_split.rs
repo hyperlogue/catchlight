@@ -1,7 +1,7 @@
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8, Window};
 use crate::layers::{Blend, Layers, Part};
 use crate::ops::color::{linear, linear_u8, luma, srgb};
-use crate::ops::filter::{Edge, gaussian_1d, gaussian_axes, per_channel};
+use crate::ops::filter::{Edge, gaussian_1d, line, per_channel};
 use crate::ops::label::label;
 use crate::ops::math::{
     gradient, interp, median, median_f32, median_rgb, percentile_f32, smoothstep,
@@ -205,7 +205,8 @@ fn lit_columns(tex: &Rgb, band: &Mask, face: [f32; 3]) -> Option<Grid<Light>> {
         }
     }
     let sigma = (0.05 * w as f64).max(1.0);
-    Some(per_channel(&lit, |row| gaussian_axes(row, 0.0, sigma)))
+    let smooth = |row: &Grid<f64>| line(&gaussian_1d(row.data(), sigma, Edge::Reflect));
+    Some(per_channel(&lit, smooth))
 }
 
 fn neck_interior(img: &Rgba8, margin: f64) -> Mask {

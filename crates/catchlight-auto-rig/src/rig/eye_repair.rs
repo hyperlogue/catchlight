@@ -16,9 +16,8 @@ use super::frame::{Anchors, SIDES};
 use super::layers::{Layer, Rect, Stack, premultiplied};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8, Window};
 use crate::layers::Place;
-use crate::ops::cv::{self, Border};
-use crate::ops::par;
 use crate::ops::sample::Cubic;
+use crate::ops::{par, resample};
 
 /// The share of the open eye in view that the given opening has to lack.
 const LACKING: f64 = 0.04;
@@ -90,7 +89,7 @@ fn repaired(
         lid.repaint(lid.image.par_like(|(y, x)| {
             let [r, g, b, alpha] = lid.image[(y, x)];
             let cell = cells.to_cell(lid.centre(y, x));
-            let open = cv::bilinear(&new.parted, cell.x, cell.y);
+            let open = resample::bilinear(&new.parted, cell.x, cell.y);
             [r, g, b, (f32::from(alpha) * (1.0 - open)).round() as u8]
         }));
         Some(lid)
@@ -183,7 +182,7 @@ impl Cells {
         move |at| {
             near.as_ref().map_or([0.0; 4], |(paint, near)| {
                 let at = near.to_texel(self.to_canvas(at)) - 0.5;
-                cv::bilinear(paint, at.x, at.y)
+                resample::bilinear(paint, at.x, at.y)
             })
         }
     }
@@ -236,12 +235,12 @@ impl Cells {
     /// The picture of a layer at `place` that shows `paint`, which is times its
     /// alpha.
     fn texture(&self, paint: &Paint, place: Place, (h, w): (usize, usize)) -> Rgba8 {
-        let paint = cv::gaussian_blur(paint, SMOOTH, Border::Reflect101);
+        let paint = resample::gaussian(paint, SMOOTH);
         let step = dvec2(place[2] / w as f64, place[3] / h as f64);
         Grid::par_from_fn(h, w, |y, x| {
             let texel = dvec2(x as f64, y as f64) + 0.5;
             let at = self.to_cell(dvec2(place[0], place[1]) + texel * step);
-            let [r, g, b, alpha] = cv::bilinear(&paint, at.x, at.y);
+            let [r, g, b, alpha] = resample::bilinear(&paint, at.x, at.y);
             let full = alpha.max(1e-3);
             [r / full, g / full, b / full, alpha].map(|v| (255.0 * v).round() as u8)
         })
@@ -251,7 +250,7 @@ impl Cells {
 /// `mask` with a soft edge: blurred over so many cells, and then made `gain` times
 /// as steep.
 fn softened(mask: &Mask, blur: f64, gain: f32) -> Gray {
-    let soft = cv::gaussian_blur(&mask.to_gray(), blur, Border::Reflect101);
+    let soft = resample::gaussian(&mask.to_gray(), blur);
     soft.map(|v| ((v - 0.5) * gain + 0.5).clamp(0.0, 1.0))
 }
 

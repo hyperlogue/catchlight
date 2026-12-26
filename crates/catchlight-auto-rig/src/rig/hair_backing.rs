@@ -770,7 +770,7 @@ fn tones(stack: &Stack, index: usize, maps: &Maps) -> Option<Grid<[f64; 3]>> {
 fn spread(sums: &Grid<[f64; 4]>) -> Grid<[f64; 3]> {
     let (h, w) = sums.shape();
     let known = sums.map(|sum| sum[3] > 0.0);
-    let (_, nearest) = sample::nearest(&known.not());
+    let nearest = sample::nearest_cell(&known.not());
     let mut tones = Grid::from_fn(h, w, |y, x| {
         let sum = sums[nearest[(y, x)]];
         [0, 1, 2].map(|c| sum[c] / sum[3].max(1.0))

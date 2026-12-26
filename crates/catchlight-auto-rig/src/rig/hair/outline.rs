@@ -7,9 +7,8 @@ use super::sheet::{FACE, Sheet};
 use crate::grid::{Grid, Mask};
 use crate::layers::Blend;
 use crate::ops::color::luma;
-use crate::ops::filter;
 use crate::ops::math::smoothstep;
-use crate::ops::{par, sample};
+use crate::ops::{filter, par, sample};
 use crate::rig::layers::{FACE_LINE, HEADBACK, Layer, Stack, onto, premultiplied};
 
 /// How far from the hair the line may lie, in face widths.

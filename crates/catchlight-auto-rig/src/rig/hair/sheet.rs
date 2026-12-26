@@ -9,8 +9,9 @@ use super::super::frame::Anchors;
 use super::super::layers::{FACE_LINE, FACE_OUT, HEADBACK, HairPiece, Layer, Stack, premultiplied};
 use crate::grid::{Gray, Grid, Mask, Rgb};
 use crate::layers::Blend;
-use crate::ops::cv::{self, Border};
-use crate::ops::{color, filter, morph, par, sample};
+use crate::ops::filter::{self, Edge};
+use crate::ops::resample::{self, Taps};
+use crate::ops::{color, morph, par, sample};
 
 /// Working pixels across a face. The numbers of the splitter hold at this
 /// scale only.
@@ -39,16 +40,16 @@ impl Sheet {
         let paint = premultiplied(&layer.image);
         let shape = (size(h), size(w));
         let paint = if shape.1 < layer.image.w() {
-            cv::shrink(&paint, shape)
+            resample::shrink(&paint, shape)
         } else {
-            cv::resize_cubic(&paint, shape)
+            resample::resize_cubic(&paint, shape)
         };
         let paint = paint.map(|p| p.map(|v| v.clamp(0.0, 1.0)));
         let paint = paint.pad(PAD, PAD, PAD, PAD, [0.0; 4]);
         let alpha = paint.map(|p| p[3]);
         // Colours in soft edges come from the solid paint next to them.
         let firm = if alpha.data().iter().any(|&a| a > 0.6) {
-            sample::nearest(&alpha.map(|&a| a <= 0.6)).1
+            sample::nearest_cell(&alpha.map(|&a| a <= 0.6))
         } else {
             alpha.like(|at| at)
         };
@@ -141,15 +142,15 @@ pub struct Strokes {
 
 fn smooth(grid: &Gray, sigma: f64) -> Gray {
     let kernel = filter::gaussian_kernel(sigma, 0);
-    filter::separable(grid, &kernel, &kernel)
+    resample::separable(grid, &kernel, &kernel)
 }
 
 /// First derivatives across and down.
 fn slopes(grid: &Gray, sigma: f64) -> [Gray; 2] {
     let [flat, slope] = [0, 1].map(|order| filter::gaussian_kernel(sigma, order));
     let (across, down) = par::join(
-        || filter::separable(grid, &flat, &slope),
-        || filter::separable(grid, &slope, &flat),
+        || resample::separable(grid, &flat, &slope),
+        || resample::separable(grid, &slope, &flat),
     );
     [across, down]
 }
@@ -158,9 +159,9 @@ fn slopes(grid: &Gray, sigma: f64) -> [Gray; 2] {
 fn ridges(light: &Gray) -> Grid<[f32; 2]> {
     let scales = par::map(&[1.0, 1.5, 2.2], |&sigma: &f64| {
         let [k0, k1, k2] = [0, 1, 2].map(|order| filter::gaussian_kernel(sigma, order));
-        let xx = filter::separable(light, &k0, &k2);
-        let yy = filter::separable(light, &k2, &k0);
-        let xy = filter::separable(light, &k1, &k1);
+        let xx = resample::separable(light, &k0, &k2);
+        let yy = resample::separable(light, &k2, &k0);
+        let xy = resample::separable(light, &k1, &k1);
         let unit = (sigma * sigma) as f32;
         light.par_like(|at| {
             let [xx, yy, xy] = [&xx, &yy, &xy].map(|grid| grid[at] * unit);
@@ -206,7 +207,7 @@ fn steps(lab: &[Gray; 3], alpha: &Gray) -> Gray {
 /// The way the hair runs, from its ink and its outline.
 fn flow(ridges: &Grid<[f32; 2]>, alpha: &Gray) -> (Grid<DVec2>, Grid<f64>) {
     let soft = smooth(alpha, 1.5);
-    let sobel = |down: [f32; 3], across: [f32; 3]| filter::separable(&soft, &down, &across);
+    let sobel = |down: [f32; 3], across: [f32; 3]| resample::separable(&soft, &down, &across);
     let (side, slope) = ([1.0, 2.0, 1.0], [-1.0, 0.0, 1.0]);
     let (dx, dy) = (sobel(side, slope), sobel(slope, side));
     // Twice the angle, so that both ways along a line agree.
@@ -321,16 +322,24 @@ pub fn opacity<'a>(
 ) -> Gray {
     let layers: Vec<_> = layers.into_iter().collect();
     let read = par::map(&layers, |layer| {
+        let texels = layer.texels_per_unit();
         // A finer drawing is smoothed down to the grid's own detail.
-        let ratio = (layer.texels_per_unit() * step).max_element();
-        let soft =
-            (ratio > 1.5).then(|| cv::gaussian_blur(&layer.alpha, 0.4 * ratio, Border::Reflect101));
-        let alpha = soft.as_ref().unwrap_or(&layer.alpha);
-        Grid::par_from_fn(h, w, |y, x| {
-            let p = origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * step;
-            let at = layer.to_texel(p) - 0.5;
-            cv::bilinear(alpha, at.x, at.y)
-        })
+        let ratio = (texels * step).max_element();
+        let kernel = if ratio > 1.5 {
+            filter::gaussian_kernel(0.4 * ratio, 0)
+        } else {
+            vec![1.0]
+        };
+        let corner = dvec2(layer.place[0], layer.place[1]);
+        let taps = |cells: usize, count: usize, k: usize| {
+            let places = (0..count).map(|i| {
+                let p = origin[k] + (i as f64 + 0.5) * step[k];
+                (p - corner[k]) * texels[k] - 0.5
+            });
+            Taps::at(cells, Edge::Constant, &kernel, places)
+        };
+        let (rows, columns) = layer.alpha.shape();
+        resample::resample(&layer.alpha, &taps(rows, h, 1), &taps(columns, w, 0))
     });
     let mut out = Grid::new(h, w, 0.0_f32);
     for alpha in read {

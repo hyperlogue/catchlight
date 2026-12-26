@@ -1,46 +1,42 @@
 use super::filter::Edge;
-use super::{cv, par};
+use super::{par, resample};
 use crate::grid::{Gray, Grid, Mask, Real, Rgb, Window};
 
-fn place(at: f64, n: usize, edge: Edge) -> Option<([usize; 2], [f64; 2])> {
-    let last = n.checked_sub(1)? as f64;
+/// The two cells beside a place and the share of the second. None where a grid
+/// is blank.
+fn place(at: f64, n: usize, edge: Edge) -> Option<(usize, usize, f64)> {
+    let last = n.checked_sub(1)?;
     let edge = match edge {
-        Edge::Constant if !(0.0..=last).contains(&at) => return None,
+        Edge::Constant if !(0.0..=last as f64).contains(&at) => return None,
         Edge::Constant => Edge::Nearest,
         other => other,
     };
-    let start = at.floor();
-    let fraction = at - start;
-    let start = start as isize;
-    let cells = [
-        edge.index(start, n)?,
-        edge.index(start.saturating_add(1), n)?,
-    ];
-    Some((cells, [1.0 - fraction, fraction]))
+    // `floor` is a call where the processor may not have it.
+    let cut = at as isize;
+    let start = cut - isize::from(cut as f64 > at);
+    let share = at - start as f64;
+    if (0..last as isize).contains(&start) {
+        return Some((start as usize, start as usize + 1, share));
+    }
+    let next = edge.index(start.saturating_add(1), n)?;
+    Some((edge.index(start, n)?, next, share))
 }
 
-fn blend(
-    y: f64,
-    x: f64,
-    (h, w): (usize, usize),
-    edge: Edge,
-    v: impl Fn(usize, usize) -> f64,
-) -> f64 {
-    let (Some((ys, wy)), Some((xs, wx))) = (place(y, h, edge), place(x, w, edge)) else {
-        return 0.0;
-    };
-    let mut total = 0.0;
-    for i in 0..2 {
-        for j in 0..2 {
-            total += v(ys[i], xs[j]) * wy[i] * wx[j];
-        }
-    }
-    total
+/// What a grid holds in the four cells around a place, and the share of each.
+fn around<T: Copy>(grid: &Grid<T>, (y, x): (f64, f64), edge: Edge) -> Option<([T; 4], [f64; 4])> {
+    let (up, down, y) = place(y, grid.h(), edge)?;
+    let (left, right, x) = place(x, grid.w(), edge)?;
+    Some((
+        [(up, left), (up, right), (down, left), (down, right)].map(|at| grid[at]),
+        [(1.0 - y) * (1.0 - x), (1.0 - y) * x, y * (1.0 - x), y * x],
+    ))
 }
 
 #[must_use]
 pub fn at<T: Real>(grid: &Grid<T>, y: f64, x: f64, edge: Edge) -> f64 {
-    blend(y, x, grid.shape(), edge, |y, x| grid[(y, x)].to_f64())
+    around(grid, (y, x), edge).map_or(0.0, |(cells, shares)| {
+        (0..4).map(|i| cells[i].to_f64() * shares[i]).sum()
+    })
 }
 
 #[must_use]
@@ -50,7 +46,9 @@ pub fn at_rgb<T: Real, const N: usize>(
     x: f64,
     edge: Edge,
 ) -> [f64; N] {
-    std::array::from_fn(|c| blend(y, x, grid.shape(), edge, |y, x| grid[(y, x)][c].to_f64()))
+    around(grid, (y, x), edge).map_or([0.0; N], |(cells, shares)| {
+        std::array::from_fn(|k| (0..4).map(|i| cells[i][k].to_f64() * shares[i]).sum())
+    })
 }
 
 #[must_use]
@@ -132,120 +130,98 @@ fn spline_rows(grid: &mut Grid<f64>) {
     }
 }
 
-#[must_use]
-pub fn zoom<T: Real>(grid: &Grid<T>, h: usize, w: usize) -> Grid<T> {
-    if grid.shape() == (h, w) {
-        return grid.clone();
-    }
-    let ratio = |from: usize, to: usize| {
-        if to > 1 {
-            (from as f64 - 1.0) / (to as f64 - 1.0)
-        } else {
-            1.0
-        }
-    };
-    let (ry, rx) = (ratio(grid.h(), h), ratio(grid.w(), w));
-    Grid::from_fn(h, w, |y, x| {
-        T::from_f64(at(grid, y as f64 * ry, x as f64 * rx, Edge::Constant))
-    })
-}
-
-#[must_use]
-pub fn zoom_grid<T: Real, const N: usize>(grid: &Grid<[T; N]>, h: usize, w: usize) -> Grid<[T; N]> {
-    if grid.shape() == (h, w) {
-        return grid.clone();
-    }
-    let (ry, rx) = (grid.h() as f64 / h as f64, grid.w() as f64 / w as f64);
-    Grid::from_fn(h, w, |y, x| {
-        let (y, x) = ((y as f64 + 0.5) * ry - 0.5, (x as f64 + 0.5) * rx - 0.5);
-        at_rgb(grid, y, x, Edge::Nearest).map(T::from_f64)
-    })
-}
-
-#[must_use]
-pub fn shift<T: Real>(grid: &Grid<T>, dy: f64, dx: f64) -> Grid<T> {
-    grid.like(|(y, x)| T::from_f64(at(grid, y as f64 - dy, x as f64 - dx, Edge::Constant)))
-}
-
+/// A cell that a mask leaves out: of its column, the nearest to a row.
 #[derive(Debug, Clone, Copy)]
 struct Site {
-    x: usize,
-    y: i32,
+    cell: (i32, i32),
+    /// Where it lies along the row, and the square of how far it is from that.
+    x: f64,
     off: f64,
 }
 
-fn features(mask: &Mask, (sy, sx): (f64, f64)) -> Grid<(i32, i32)> {
+/// What `give` makes of the cell nearest to each that `mask` leaves out, and of
+/// the square of how far that is. Without such a cell it is one before the
+/// first row, as in scipy.
+fn transform<T: Copy + Send>(
+    mask: &Mask,
+    (sy, sx): (f64, f64),
+    blank: T,
+    give: impl Fn((i32, i32), f64) -> T + Send + Sync,
+) -> Grid<T> {
+    /// Farther than any row.
+    const FAR: i32 = 1 << 29;
     let (h, w) = mask.shape();
-    let mut rows = Grid::new(h, w, -1_i32);
-    let mut above = vec![-1_i32; w];
+    let mut rows = Grid::new(h, w, 0_i32);
+    let mut near = vec![-FAR; w];
     for y in 0..h {
         let cells = rows.row_mut(y).iter_mut().zip(mask.row(y));
-        for ((row, &set), above) in cells.zip(&mut above) {
-            *above = if set { *above } else { y as i32 };
-            *row = *above;
+        for ((row, &on), near) in cells.zip(&mut near) {
+            *near = if on { *near } else { y as i32 };
+            *row = *near;
         }
     }
-    let mut below = vec![-1_i32; w];
+    near.fill(FAR);
     for y in (0..h).rev() {
         let at = y as i32;
-        for (row, below) in rows.row_mut(y).iter_mut().zip(&mut below) {
-            let above = *row;
-            let nearer = *below >= 0 && (above < 0 || *below - at < at - above);
-            *below = if above == at { at } else { *below };
-            *row = if above != at && nearer { *below } else { above };
+        for (row, near) in rows.row_mut(y).iter_mut().zip(&mut near) {
+            *near = if *row == at { at } else { *near };
+            *row = if *near - at < at - *row { *near } else { *row };
         }
     }
-    let mut out = Grid::new(h, w, (-1, 0));
+    let mut out = Grid::new(h, w, blank);
     let sites = || Vec::<Site>::with_capacity(w);
     par::chunks(out.data_mut(), w, sites, |sites, y, out| {
-        let at = y as i32;
+        let (at, row) = (y as i32, rows.row(y));
+        let site = |(y, x): (i32, i32)| Site {
+            cell: (y, x),
+            x: f64::from(x) * sx,
+            off: (f64::from(y - at) * sy).powi(2),
+        };
         sites.clear();
-        for (x, &row) in rows.row(y).iter().enumerate() {
-            if row < 0 {
+        let own = |x: usize| row.get(x) == Some(&at);
+        for (x, &near) in row.iter().enumerate() {
+            // Of a run along the row only the ends are the nearest to others.
+            let within = x > 0 && own(x - 1) && own(x) && own(x + 1);
+            if within || !(0..h as i32).contains(&near) {
                 continue;
             }
-            let off = (f64::from(row - at) * sy).powi(2);
+            let next = site((near, x as i32));
             while let [.., u, v] = sites[..] {
-                let a = (v.x - u.x) as f64 * sx;
-                let b = (x - v.x) as f64 * sx;
+                let (a, b) = (v.x - u.x, next.x - v.x);
                 let c = a + b;
-                if c * v.off - b * u.off - a * off - a * b * c <= 0.0 {
+                if c * v.off - b * u.off - a * next.off - a * b * c <= 0.0 {
                     break;
                 }
                 sites.pop();
             }
-            sites.push(Site { x, y: row, off });
+            sites.push(next);
         }
-        let Some((&first, rest)) = sites.split_first() else {
-            return;
-        };
-        let (mut held, mut rest) = (first, rest.iter().copied().peekable());
-        let far = |site: Site, x: usize| site.off + ((site.x as f64 - x as f64) * sx).powi(2);
-        for (x, out) in out.iter_mut().enumerate() {
-            let mut best = far(held, x);
-            while let Some(next) = rest.peek().copied() {
-                let reach = far(next, x);
-                if best <= reach {
-                    break;
-                }
-                (held, best) = (next, reach);
-                rest.next();
+        if sites.is_empty() {
+            sites.push(site((-1, 0)));
+        }
+        let mut from = 0;
+        for (i, held) in sites.iter().enumerate() {
+            let to = sites.get(i + 1).map_or(w, |next| {
+                // Between two as near, the first.
+                let bend = (next.off - held.off) / (next.x - held.x);
+                let even = 0.5 * (held.x + next.x + bend) / sx;
+                (even.floor() + 1.0).clamp(from as f64, w as f64) as usize
+            });
+            for (x, out) in (from as i32..).zip(&mut out[from..to]) {
+                *out = give(held.cell, held.off + (f64::from(x) * sx - held.x).powi(2));
             }
-            *out = (held.y, held.x as i32);
+            from = to;
+        }
+        for ((x, out), &near) in (0..).zip(out).zip(row) {
+            if near == at {
+                *out = give((at, x), 0.0);
+            }
         }
     });
     out
 }
 
-fn distances(found: &Grid<(i32, i32)>, (sy, sx): (f64, f64)) -> Grid<f64> {
-    found.par_like(|(y, x)| {
-        let (fy, fx) = found[(y, x)];
-        let dy = (f64::from(fy) - y as f64) * sy;
-        let dx = (f64::from(fx) - x as f64) * sx;
-        (dy * dy + dx * dx).sqrt()
-    })
-}
-
+/// How far each cell is from the nearest that `mask` leaves out.
 #[must_use]
 pub fn distance(mask: &Mask) -> Grid<f64> {
     distance_scaled(mask, (1.0, 1.0))
@@ -263,7 +239,7 @@ pub fn inset(mask: &Mask) -> Grid<f64> {
 
 #[must_use]
 pub fn distance_scaled(mask: &Mask, sampling: (f64, f64)) -> Grid<f64> {
-    distances(&features(mask, sampling), sampling)
+    transform(mask, sampling, 0.0, |_, far| far.sqrt())
 }
 
 #[must_use]
@@ -271,23 +247,37 @@ pub fn distance_1d(mask: &[bool]) -> Vec<f64> {
     distance(&Grid::from_fn(mask.len(), 1, |x, _| mask[x])).into_data()
 }
 
+/// The nearest cell to each that `mask` leaves out. Without one that is the
+/// first of the last row, which numpy reads for scipy's row -1.
+#[must_use]
+pub fn nearest_cell(mask: &Mask) -> Grid<(usize, usize)> {
+    let cell = named(mask.h());
+    transform(mask, (1.0, 1.0), (0, 0), |at, _| cell(at))
+}
+
+/// How far that is, and the cell.
 #[must_use]
 pub fn nearest(mask: &Mask) -> (Grid<f64>, Grid<(usize, usize)>) {
     nearest_scaled(mask, (1.0, 1.0))
 }
 
-// A mask with no false cell yields scipy's row -1, which numpy indexing reads as the last row.
 #[must_use]
 pub fn nearest_scaled(mask: &Mask, sampling: (f64, f64)) -> (Grid<f64>, Grid<(usize, usize)>) {
-    let found = features(mask, sampling);
-    let last = mask.h().saturating_sub(1);
-    let cells = found.par_map(|&(y, x)| {
+    let cell = named(mask.h());
+    let both = transform(mask, sampling, (0.0, (0, 0)), |at, far| {
+        (far.sqrt(), cell(at))
+    });
+    (both.map(|both| both.0), both.map(|both| both.1))
+}
+
+fn named(h: usize) -> impl Fn((i32, i32)) -> (usize, usize) {
+    let last = h.saturating_sub(1);
+    move |(y, x)| {
         (
             usize::try_from(y).unwrap_or(last),
             usize::try_from(x).unwrap_or(0),
         )
-    });
-    (distances(&found, sampling), cells)
+    }
 }
 
 /// Colours spread smoothly from where they have weight over all the rest.
@@ -317,7 +307,7 @@ pub fn spread(rgb: &Rgb, weight: &Gray) -> Rgb {
     let shape = levels.last().map_or((0, 0), Grid::shape);
     let mut out: Rgb = Grid::new(shape.0, shape.1, mean);
     for fine in levels.iter().rev().skip(1) {
-        let wide = cv::resize_linear(&out, (2 * out.h(), 2 * out.w()));
+        let wide = resample::resize_linear(&out, (2 * out.h(), 2 * out.w()));
         out = fine.par_like(|at| {
             let ([r, g, b, w], up) = (fine[at], wide[at]);
             let share = (4.0 * w).clamp(0.0, 1.0);
@@ -373,23 +363,6 @@ mod tests {
             ],
             &[2.0, 1.5574594256064105, 8.49260860983584, 8.999999808588182],
         );
-    }
-
-    #[test]
-    fn resizing_and_shifting() {
-        let b = grid(&B);
-        close(
-            zoom(&b, 3, 5).data(),
-            &[
-                1., 1.5, 2., 2.5, 3., 2.5, 3.25, 4., 4.75, 5.5, 4., 5., 6., 7., 8.,
-            ],
-        );
-        let cells = zoom_grid(&b.map(|&v| [v]), 4, 4).map(|v| v[0]);
-        close(
-            &cells.data()[..8],
-            &[1., 1.625, 2.375, 3., 1.75, 2.53125, 3.46875, 4.25],
-        );
-        close(shift(&b, 0.25, -1.0).data(), &[0., 0., 0., 5., 6.75, 0.]);
     }
 
     #[test]

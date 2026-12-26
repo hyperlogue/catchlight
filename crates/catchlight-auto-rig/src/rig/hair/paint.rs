@@ -4,8 +4,9 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
+use std::ops::Range;
 
-use glam::{DVec2, dvec2};
+use glam::{DVec2, Vec2, dvec2};
 
 use super::draft::{BOTTOM, CAP, Draft, End, REAR, TOP};
 use super::flap::Border as Edging;
@@ -16,10 +17,10 @@ use super::stacking::Hang;
 use super::{far_from, grown, line_lengths, opened};
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8, Window};
 use crate::layers::Place;
-use crate::ops::cv::{self, Border};
 use crate::ops::filter::{Edge, maximum};
 use crate::ops::label::label;
 use crate::ops::math::{median_rgb, smoothstep, smoothstep_f32};
+use crate::ops::resample::{self, Taps, resample};
 use crate::ops::{morph, par, sample};
 use crate::rig::layers::{Layer, Stack};
 
@@ -126,7 +127,7 @@ impl Paint {
 }
 
 fn blur(grid: &Gray, sigma: f64) -> Gray {
-    cv::gaussian_blur(grid, sigma, Border::Reflect101)
+    resample::gaussian(grid, sigma)
 }
 
 fn blend(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 3] {
@@ -344,28 +345,31 @@ impl<'a> Painter<'a> {
         };
         let (y0, y1) = texels([part.y0, part.y1].map(|y| window.y0 + y), image.h());
         let (x0, x1) = texels([part.x0, part.x1].map(|x| window.x0 + x), image.w());
-        let (h, w) = (y1 - y0, x1 - x0);
-        let cell = |i: usize, from: usize| (i as f64 + 0.5) / by - 0.5 - from as f64;
-        let out = Grid::par_from_fn(h, w, |y, x| {
-            let [r, g, b, a] = image[(y0 + y, x0 + x)].map(f32::from);
-            let (row, column) = (cell(y0 + y, window.y0), cell(x0 + x, window.x0));
-            let read = |grid: &Gray| sample::at(grid, row, column, Edge::Nearest) as f32;
-            let alpha = read(&paint.keep) * a / 255.0 + read(&paint.add);
+        let taps = |texels: Range<usize>, from: usize, cells: usize| {
+            let places = texels.map(|i| (i as f64 + 0.5) / by - 0.5 - from as f64);
+            Taps::at(cells, Edge::Nearest, &[1.0], places)
+        };
+        let rows = taps(y0..y1, window.y0, window.h());
+        let columns = taps(x0..x1, window.x0, window.w());
+        let shares = drawn.like(|at| [paint.keep[at], paint.add[at], paint.mix[at]]);
+        let (shares, fill) = par::join(
+            || resample(&shares, &rows, &columns),
+            || resample(&paint.fill, &rows, &columns),
+        );
+        let texels = Window { y0, y1, x0, x1 };
+        let image = shares.par_like(|at| {
+            let [r, g, b, a] = image[texels.at(at)].map(f32::from);
+            let [keep, add, mix] = shares[at];
+            let alpha = keep * a / 255.0 + add;
             if alpha <= NOTHING {
                 return [0; 4];
             }
-            let mix = read(&paint.mix);
-            let mut rgb = [r, g, b];
-            if mix > 0.0 {
-                let fill = sample::at_rgb(&paint.fill, row, column, Edge::Nearest);
-                rgb = blend(rgb, fill.map(|v| 255.0 * v as f32), mix);
-            }
-            let [r, g, b] = rgb;
+            let [r, g, b] = blend([r, g, b], fill[at].map(|v| 255.0 * v), mix);
             [r, g, b, 255.0 * alpha].map(|v| (v + 0.5).clamp(0.0, 255.0) as u8)
         });
         Some(Patch {
-            place: self.layer.place_of(Window { y0, y1, x0, x1 }),
-            image: out,
+            place: self.layer.place_of(texels),
+            image,
         })
     }
 }
@@ -568,7 +572,7 @@ impl<'a> Cells<'a> {
         let locks = draft.locks.crop(self.window);
         let hair = locks.zip(&self.alpha, |&held, &a| held > 0 && a > 0.5);
         let hair = far_from(&hair);
-        let (_, edge) = sample::nearest(bare);
+        let edge = sample::nearest_cell(bare);
         let shore = draft.shore[usize::from(BOTTOM)].crop(self.window);
 
         // Clear of the figure's outline, or farther from it than the hair is.
@@ -602,7 +606,7 @@ impl<'a> Cells<'a> {
 
     /// Its paint carried on that far over the window, and the ink of its
     /// lines.
-    fn paint(&self, bare: &Mask, farthest: f64) -> (Rgb, [f32; 3]) {
+    fn paint(&self, bare: &Mask, farthest: f64) -> (Fill, [f32; 3]) {
         let draft = self.painter.draft;
         let face = draft.face;
         let solid = self.own.zip(&self.alpha, |&own, &a| own && a > 0.9);
@@ -615,17 +619,17 @@ impl<'a> Cells<'a> {
             (clean.count() as f64 > (0.12 * count).max(12.0)).then_some(clean)
         });
         let clean = clean.unwrap_or_else(|| solid.clone());
-        let clean = if clean.any() { &clean } else { &self.own };
+        let clean = if clean.any() { clean } else { self.own.clone() };
         let rgb = draft.rgb.crop(self.window);
         let line = draft.line.crop(self.window);
         let inked = solid.zip(&line, |&on, &line| on && line > 0.35);
         let ink = if inked.count() > 20 {
             median_rgb(&rgb.select(&inked))
         } else {
-            median_rgb(&rgb.select(clean)).map(|v| 0.45 * v)
+            median_rgb(&rgb.select(&clean)).map(|v| 0.45 * v)
         };
-        let far = [face, STROKES, farthest];
-        (carried_on(&rgb, clean, &self.flow, &self.gap, far), ink)
+        let fill = Fill::of(&rgb, clean, &self.flow, &self.gap, [face, farthest]);
+        (fill, ink)
     }
 
     /// Its softened share of the cells.
@@ -656,8 +660,7 @@ struct Lock<'a> {
     border: Edging,
     beside: Mask,
     onward: Mask,
-    /// Its paint carried on over the window.
-    fill: Rgb,
+    fill: Fill,
     ink: [f32; 3],
 }
 
@@ -899,6 +902,8 @@ struct Pass<'a> {
     lower: Mask,
     within: Grid<f64>,
     share: Option<&'a Gray>,
+    /// Its paint carried on over all of this.
+    fill: Rgb,
     drawn: Gray,
     /// How far inside the layer's own outline each cell lies.
     inner: Grid<f64>,
@@ -943,7 +948,11 @@ impl<'a> Pass<'a> {
         let lower = cells
             .own
             .like(|at| here(at) && cells.other[at] && !cells.cap[at] && !cells.over(level, at));
+        let shows = cells
+            .own
+            .like(|at| cells.own[at] || on[at] || flap[at] > 0.0 || lower[at]);
         Some(Self {
+            fill: lock.fill.along(&grown(&shows, 1), &cells.gap, face),
             lock,
             level,
             rest,
@@ -1018,7 +1027,7 @@ impl<'a> Pass<'a> {
         Texel {
             keep: 0.0,
             add: 0.0,
-            fill: self.lock.fill[at],
+            fill: self.fill[at],
             mix: 0.0,
         }
     }
@@ -1206,7 +1215,7 @@ fn towards(there: &Mask, face: f64) -> impl Fn((usize, usize)) -> DVec2 {
     let (h, w) = there.shape();
     let soft = there.map(|&on| f32::from(u8::from(on)));
     let soft = blur(&soft, (0.012 * face).max(1.5));
-    let (_, nearest) = sample::nearest(&there.not());
+    let nearest = sample::nearest_cell(&there.not());
     move |(y, x)| {
         let step = |a, b| f64::from(soft[b] - soft[a]);
         let slope = dvec2(
@@ -1299,75 +1308,83 @@ fn grain(own: &Mask, flow: &Grid<DVec2>, face: f64) -> Grid<DVec2> {
     })
 }
 
-/// The paint of the `clean` cells of a lock over all of its window: mirrored
-/// at its edge, along the hair, as far as `strokes`, then only its tone. That
-/// is all beyond `farthest` too.
-fn carried_on(
-    rgb: &Rgb,
-    clean: &Mask,
-    grain: &Grid<DVec2>,
-    gap: &Grid<f64>,
-    [face, strokes, farthest]: [f64; 3],
-) -> Rgb {
-    let (h, w) = clean.shape();
-    let (_, nearest) = sample::nearest(&clean.not());
-    let away = Grid::par_from_fn(h, w, |y, x| {
-        let near = nearest[(y, x)];
-        dvec2(x as f64 - near.1 as f64, y as f64 - near.0 as f64)
-    });
-    let axis = |of: fn(DVec2) -> f64| {
-        blur(
-            &away.map(|&away| of(away.normalize_or_zero()) as f32),
-            0.02 * face,
-        )
-    };
-    let [out_x, out_y] = [axis(|out| out.x), axis(|out| out.y)];
-    let mirrored = Grid::par_from_fn(h, w, |y, x| {
-        let at = (y, x);
-        if gap[at] > farthest {
-            return None;
-        }
-        let out = dvec2(f64::from(out_x[at]), f64::from(out_y[at])).normalize_or_zero();
-        let way = grain[nearest[at]];
-        let through = way.dot(out);
-        // Back along the stroke, as far as it crosses the edge.
-        let along = through / (through * through + 0.16) * (way - through * out);
-        let back = dvec2(x as f64, y as f64) - 2.0 * (away[at] + away[at].length() * along);
-        let back = back.round();
-        let within = back.x >= 0.0 && back.y >= 0.0 && back.x < w as f64 && back.y < h as f64;
-        within.then_some((back.y as usize, back.x as usize))
-    });
-    let known = |at: &Option<(usize, usize)>| at.is_some_and(|at| clean[at]);
-    let known = blur(&mirrored.map(|at| f32::from(u8::from(known(at)))), 1.5);
-    let weight = blur(&clean.to_gray(), 1.0);
-    let weight = weight.zip(clean, |&w, &clean| if clean { w } else { 0.0 });
-    let tone = sample::spread(rgb, &weight);
-    let deep = gap.map(|&gap| smoothstep((gap / face - strokes) / 0.05) as f32);
-    let fill = Grid::par_from_fn(h, w, |y, x| {
-        let at = (y, x);
-        let near = mirrored[at].map_or(tone[at], |from| {
-            blend(tone[at], rgb[from], known[at] * (1.0 - deep[at]))
+/// The paint of a lock carried on over its window.
+struct Fill {
+    /// The cells whose paint is taken as it is.
+    clean: Mask,
+    /// Theirs mirrored at the edge, then only its tone.
+    paint: Rgb,
+    /// The way that the hair nearest to each cell runs.
+    way: Grid<DVec2>,
+}
+
+impl Fill {
+    /// The strokes go on along the `grain` as far as [`STROKES`], and at most
+    /// `farthest`.
+    fn of(
+        rgb: &Rgb,
+        clean: Mask,
+        grain: &Grid<DVec2>,
+        gap: &Grid<f64>,
+        [face, farthest]: [f64; 2],
+    ) -> Self {
+        let (h, w) = clean.shape();
+        let nearest = sample::nearest_cell(&clean.not());
+        let away = Grid::par_from_fn(h, w, |y, x| {
+            let near = nearest[(y, x)];
+            dvec2(x as f64 - near.1 as f64, y as f64 - near.0 as f64)
         });
-        let dim = 1.0 - 0.12 * (gap[at] / (0.05 * face)).clamp(0.0, 1.0) as f32;
-        near.map(|v| v * dim)
-    });
-    // Drawn out along the hair, or bits of its ink would lie about.
-    Grid::par_from_fn(h, w, |y, x| {
-        let at = (y, x);
-        if clean[at] || gap[at] > farthest {
-            return fill[at];
-        }
-        let way = grain[nearest[at]];
-        let reach = (0.05 * face).min(3.0 + gap[at]);
-        let steps = 7;
-        let mut sum = [0.0; 3];
-        for step in -steps..=steps {
-            let p = f64::from(step) / f64::from(steps) * reach * way;
-            let read = sample::at_rgb(&fill, y as f64 + p.y, x as f64 + p.x, Edge::Nearest);
-            for (sum, v) in sum.iter_mut().zip(read) {
-                *sum += v as f32 / (2 * steps + 1) as f32;
+        let out = away.map(|away| away.normalize_or_zero().as_vec2().to_array());
+        let out = resample::gaussian(&out, 0.02 * face);
+        let way = nearest.map(|&at| grain[at]);
+        let mirrored = Grid::par_from_fn(h, w, |y, x| {
+            let at = (y, x);
+            if gap[at] > farthest {
+                return None;
             }
-        }
-        sum
-    })
+            let (out, way) = (Vec2::from(out[at]).as_dvec2().normalize_or_zero(), way[at]);
+            let through = way.dot(out);
+            // Back along the stroke, as far as it crosses the edge.
+            let along = through / (through * through + 0.16) * (way - through * out);
+            let back = dvec2(x as f64, y as f64) - 2.0 * (away[at] + away[at].length() * along);
+            let back = back.round();
+            let within = back.x >= 0.0 && back.y >= 0.0 && back.x < w as f64 && back.y < h as f64;
+            within.then_some((back.y as usize, back.x as usize))
+        });
+        let known = |at: &Option<(usize, usize)>| at.is_some_and(|at| clean[at]);
+        let known = blur(&mirrored.map(|at| f32::from(u8::from(known(at)))), 1.5);
+        let weight = blur(&clean.to_gray(), 1.0);
+        let weight = weight.zip(&clean, |&w, &clean| if clean { w } else { 0.0 });
+        let tone = sample::spread(rgb, &weight);
+        let paint = clean.par_like(|at| {
+            let near = mirrored[at].map_or(tone[at], |from| {
+                let deep = smoothstep((gap[at] / face - STROKES) / 0.05) as f32;
+                blend(tone[at], rgb[from], known[at] * (1.0 - deep))
+            });
+            let dim = 1.0 - 0.12 * (gap[at] / (0.05 * face)).clamp(0.0, 1.0) as f32;
+            near.map(|v| v * dim)
+        });
+        Self { clean, paint, way }
+    }
+
+    /// The same drawn out along the hair in `these` cells, or bits of its ink
+    /// would lie about.
+    fn along(&self, these: &Mask, gap: &Grid<f64>, face: f64) -> Rgb {
+        const STEPS: i32 = 7;
+        self.clean.par_like(|at| {
+            if self.clean[at] || !these[at] {
+                return self.paint[at];
+            }
+            let step = (0.05 * face).min(3.0 + gap[at]) / f64::from(STEPS) * self.way[at];
+            let mut sum = [0.0; 3];
+            for steps in -STEPS..=STEPS {
+                let p = dvec2(at.1 as f64, at.0 as f64) + f64::from(steps) * step;
+                let read = sample::at_rgb(&self.paint, p.y, p.x, Edge::Nearest);
+                for (sum, v) in sum.iter_mut().zip(read) {
+                    *sum += v as f32 / (2 * STEPS + 1) as f32;
+                }
+            }
+            sum
+        })
+    }
 }

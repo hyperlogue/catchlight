@@ -1,9 +1,10 @@
 use crate::grid::Mask;
 use crate::layers::Layers;
 use crate::ops::color::{delta_e, lab_to_srgb, luma, srgb_to_lab_grid};
-use crate::ops::filter::{Edge, gaussian, median, per_channel};
+use crate::ops::filter::{Edge, median, per_channel};
 use crate::ops::math::{kmeans2, median_f32};
 use crate::ops::morph::{dilate, disk};
+use crate::ops::resample::gaussian;
 use crate::paint::nc_fill;
 
 const LEG_SKIN_CHROMA: f32 = 10.0;

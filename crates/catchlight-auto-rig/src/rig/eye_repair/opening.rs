@@ -8,11 +8,10 @@ use glam::{DVec2, dvec2};
 
 use super::{Cells, softened};
 use crate::grid::{Gray, Grid, Mask};
-use crate::ops::cv::{self, Border};
 use crate::ops::filter::{self, Edge, gaussian_1d, grey_closing_1d, median_1d};
 use crate::ops::label::{runs, touching};
 use crate::ops::math::{interp, linspace, quantile};
-use crate::ops::{morph, sample};
+use crate::ops::{morph, resample, sample};
 use crate::rig::ear_pieces::Paint;
 use crate::rig::frame::mean;
 use crate::rig::layers::{Layer, Stack};
@@ -493,6 +492,6 @@ impl Ink {
 /// `paint` without what lies within so many cells of `mask`.
 pub fn without(paint: &Paint, mask: &Mask, cells: usize) -> Paint {
     let mask = morph::dilate(mask, &morph::cross(), cells).to_gray();
-    let mask = cv::gaussian_blur(&mask, 1.0, Border::Reflect101);
+    let mask = resample::gaussian(&mask, 1.0);
     paint.zip(&mask, |paint, mask| paint.map(|v| v * (1.0 - mask)))
 }

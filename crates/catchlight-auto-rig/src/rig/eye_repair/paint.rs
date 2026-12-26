@@ -7,10 +7,9 @@ use super::softened;
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8};
 use crate::layers::Blend;
 use crate::ops::color::{linear, luma, srgb};
-use crate::ops::cv::{self, Border};
 use crate::ops::filter::{self, Edge, gaussian_1d, median_1d};
 use crate::ops::math::quantile_f32;
-use crate::ops::{morph, sample};
+use crate::ops::{morph, resample, sample};
 use crate::rig::ear_pieces::Paint;
 use crate::rig::layers::{Layer, Stack};
 
@@ -132,8 +131,8 @@ impl Repainted {
     }
 }
 
-fn blurred<T: cv::Texel>(grid: &Grid<T>, by: f64) -> Grid<T> {
-    cv::gaussian_blur(grid, by, Border::Reflect101)
+fn blurred<T: resample::Texel>(grid: &Grid<T>, by: f64) -> Grid<T> {
+    resample::gaussian(grid, by)
 }
 
 fn mixed(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 3] {

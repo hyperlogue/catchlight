@@ -8,6 +8,7 @@ use crate::grid::{Mask, Rgba8, Window};
 use crate::ops::color::luma;
 use crate::ops::math::{arange, linspace};
 use crate::ops::mesh::{FIND_SIMPLEX_TOLERANCE, KdTree, Locator, Triangle, delaunay};
+use crate::ops::resample::gaussian;
 use crate::ops::{cv, morph, par};
 
 /// Texels along a side that suffice to mesh a layer.
@@ -218,8 +219,9 @@ fn outline(region: &Mask, eps: f64, step: f64) -> Vec<DVec2> {
 fn lines(layer: &Layer, inner: &Mask, step: f64) -> Vec<Vec<DVec2>> {
     let light = layer
         .image
-        .map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)) as u8);
-    let edges = cv::canny(&cv::gaussian_blur_u8(&light, 1.0), 80, 160).and(inner);
+        .map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)));
+    let light = gaussian(&light, 1.0).map(|&light| light.round() as u8);
+    let edges = cv::canny(&light, 80, 160).and(inner);
     cv::find_contours_all(&edges)
         .iter()
         .filter(|line| cv::arc_length(line, false) >= 8.0 * step)

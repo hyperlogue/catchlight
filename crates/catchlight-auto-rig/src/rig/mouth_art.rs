@@ -130,7 +130,7 @@ impl<'a> Sampler<'a> {
         let mut image = layer.image.map(|p| p.map(|v| f64::from(v) / 255.0));
         let clear = image.map(|pixel| pixel[3] <= 0.5);
         if solid && clear.data().contains(&false) {
-            let (_, nearest) = sample::nearest(&clear);
+            let nearest = sample::nearest_cell(&clear);
             image = nearest.map(|&at| image[at]);
         }
         let plane = |c: usize| {

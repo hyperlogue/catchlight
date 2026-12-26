@@ -2,9 +2,9 @@ use crate::facepaint::{REBUILD_EDGE, REBUILD_FEATHER};
 use crate::grid::{Gray, Rgb};
 use crate::layers::Layers;
 use crate::ops::color::{delta_e, srgb_to_lab, srgb_to_lab_grid};
-use crate::ops::filter::{blur, blur_rgb};
 use crate::ops::math::median_f32;
 use crate::ops::morph::fill_holes;
+use crate::ops::resample::gaussian;
 use crate::ops::sample::inset;
 
 const REBUILD_SIGMA: f64 = 0.04;
@@ -29,8 +29,8 @@ pub fn face_rebuild(layers: &mut Layers) {
     let lab = srgb_to_lab_grid(&rgb);
     let sigma = REBUILD_SIGMA * image.w() as f64;
     let fit = |weight: &Gray| -> Rgb {
-        let mut field = blur_rgb(&rgb.zip(weight, |p, w| p.map(|v| v * w)), sigma);
-        field.zip_apply(&blur(weight, sigma), |p, &mass| {
+        let mut field = gaussian(&rgb.zip(weight, |p, w| p.map(|v| v * w)), sigma);
+        field.zip_apply(&gaussian(weight, sigma), |p, &mass| {
             *p = p.map(|v| v / mass.max(1e-6));
         });
         field

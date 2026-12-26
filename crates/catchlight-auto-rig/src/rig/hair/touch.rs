@@ -10,9 +10,9 @@ use super::Strand;
 use super::sway::{Share, Swing, Tilt};
 use super::view::{BLEND, CELLS, Seam, View, cell};
 use crate::grid::{Gray, Grid, Mask, Window};
-use crate::ops::cv::{self, Border};
+use crate::ops::filter::Edge;
 use crate::ops::math::{smoothstep, smoothstep_f32};
-use crate::ops::{filter::Edge, par, sample};
+use crate::ops::{par, resample, sample};
 use crate::rig::tree::Deform;
 
 /// The least that is worth a binding: the share of a place, and how far it
@@ -62,7 +62,7 @@ pub struct Touch {
 impl Touch {
     pub fn of(view: &View, strands: &[Strand], face: f64) -> Self {
         let sigma = BLEND * CELLS;
-        let blur = |of: &Mask| cv::gaussian_blur(&of.to_gray(), sigma, Border::Reflect101);
+        let blur = |of: &Mask| resample::gaussian(&of.to_gray(), sigma);
         let numbers: Vec<_> = (0..strands.len()).collect();
         let near = par::map(&numbers, |&i| {
             let strand = &strands[i];
@@ -83,7 +83,7 @@ impl Touch {
                 swing,
                 window,
                 share: blur(&own),
-                shows: own.any().then(|| sample::nearest(&own.not()).1),
+                shows: own.any().then(|| sample::nearest_cell(&own.not())),
             })
         });
         let mut layers = BTreeMap::new();

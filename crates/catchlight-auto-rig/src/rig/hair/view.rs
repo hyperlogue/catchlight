@@ -7,9 +7,8 @@ use super::draft::Draft;
 use super::sheet::opacity;
 use crate::grid::{Gray, Grid, Mask};
 use crate::layers::Blend;
-use crate::ops::cv::{self, Border};
 use crate::ops::math::smoothstep;
-use crate::ops::{par, sample};
+use crate::ops::{par, resample, sample};
 use crate::rig::layers::{HairPiece, Layer, Rect, Stack};
 
 /// Cells across a face.
@@ -120,7 +119,7 @@ impl View {
                 Some((at, strand, rgb))
             })
         });
-        let (_, nearest) = sample::nearest(&found.map(Option::is_none));
+        let nearest = sample::nearest_cell(&found.map(Option::is_none));
         let owner = nearest.map(|&at| found[at]?.1);
         let rear = Grid::par_from_fn(shape.0, shape.1, |y, x| {
             let Some((at, ..)) = found[nearest[(y, x)]] else {
@@ -174,7 +173,7 @@ impl View {
             own,
             other,
             inside,
-            rear: cv::gaussian_blur(&rear, BLEND * CELLS, Border::Reflect101),
+            rear: resample::gaussian(&rear, BLEND * CELLS),
             bare,
             parted,
             seams,
@@ -240,7 +239,7 @@ fn parting(owner: &Grid<Option<usize>>, parts: impl Fn(&Edge) -> f64 + Sync) -> 
     let edges = Grid::par_from_fn(h, w, |y, x| {
         Edge::at(owner, y, x).map(|edge| parts(&edge) as f32)
     });
-    let blur = |of: &Gray| cv::gaussian_blur(of, 0.5 * BLEND * CELLS, Border::Reflect101);
+    let blur = |of: &Gray| resample::gaussian(of, 0.5 * BLEND * CELLS);
     let (parts, near) = par::join(
         || blur(&edges.map(|part| part.unwrap_or(0.0))),
         || blur(&edges.map(|part| f32::from(u8::from(part.is_some())))),

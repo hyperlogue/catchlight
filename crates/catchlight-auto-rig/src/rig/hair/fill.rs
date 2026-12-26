@@ -7,9 +7,9 @@ use glam::dvec2;
 use super::view::{CELLS, MARGIN, View};
 use super::{Strand, far_from};
 use crate::grid::{Grid, Mask};
-use crate::ops::cv::{self, Border};
 use crate::ops::label::label;
 use crate::ops::math::smoothstep_f32;
+use crate::ops::resample;
 use crate::rig::layers::Layer;
 use crate::tags::HAIR_FILL;
 
@@ -52,8 +52,8 @@ pub fn sheet(view: &View, strands: &[Strand]) -> Option<Layer> {
     }
 
     let sums = found.map(|found| found.map_or([0.0; 4], |(.., [r, g, b])| [r, g, b, 1.0]));
-    let sums = cv::gaussian_blur(&sums, 0.05 * CELLS, Border::Reflect101);
-    let soft = cv::gaussian_blur(&region.to_gray(), 2.0, Border::Reflect101);
+    let sums = resample::gaussian(&sums, 0.05 * CELLS);
+    let soft = resample::gaussian(&region.to_gray(), 2.0);
     let image = Grid::from_fn(shape.0, shape.1, |y, x| {
         let at = (y, x);
         let near = nearest[at];

@@ -7,10 +7,10 @@ use crate::image_edit::{ImageEditor, Reply};
 use crate::images;
 use crate::layers::MAX_SIDE;
 use crate::mouthsheet;
-use crate::ops::{cv, pil};
+use crate::ops::pil;
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::frame::Anchors;
-use crate::rig::layers::{Rect, Stack};
+use crate::rig::layers::{Rect, Stack, onto};
 
 const MAX_PIXELS: usize = 1 << 24;
 const PORTRAIT: usize = 1024;
@@ -33,27 +33,15 @@ fn eye_frame(reference: &Rgb8, anchors: &Anchors) -> Result<Frame> {
 
 fn cover(stack: &Stack, sent: &Frame) -> Mask {
     let mut cover = Gray::new(sent.size.1, sent.size.0, 0.0);
+    let corner = sent.origin - sent.offset / sent.scale;
+    let [w, h] = [sent.size.0, sent.size.1].map(|side| side as f64 / sent.scale);
+    let page = [corner.x, corner.y, w, h];
     let face = stack.position("face").unwrap_or(0);
     for layer in &stack.layers[face..] {
         if !layer.tag.contains("hair") || layer.tag.contains("shadow") {
             continue;
         }
-        let step = layer.texels_per_unit().recip() * sent.scale;
-        let [x, y, ..] = layer.place;
-        let matrix = [
-            [
-                step.x,
-                0.0,
-                (x - sent.origin.x) * sent.scale + sent.offset.x,
-            ],
-            [
-                0.0,
-                step.y,
-                (y - sent.origin.y) * sent.scale + sent.offset.y,
-            ],
-        ];
-        let matrix = matrix.map(|row| row.map(|v| f64::from(v as f32)));
-        let hair = cv::warp_affine(&layer.alpha, &matrix, cover.shape());
+        let hair = onto(&layer.alpha, layer.place, page, cover.shape());
         cover.zip_apply(&hair, |cover, &hair| *cover = cover.max(hair));
     }
     cover.map(|&alpha| alpha > 0.5)
@@ -326,7 +314,7 @@ pub mod tests {
     fn drawn_pages_become_guides() {
         let (stack, anchors, picture, pages) = setting(0.12);
         let sent = eye_frame(&picture, &anchors).unwrap();
-        assert_eq!(cover(&stack, &sent).count(), 8287);
+        assert_eq!(cover(&stack, &sent).count(), 8739);
 
         let read = |sheet: Option<&[u8]>, eyes: Option<&[u8]>| {
             enhance(&stack, &anchors, &picture, sheet, eyes).unwrap()

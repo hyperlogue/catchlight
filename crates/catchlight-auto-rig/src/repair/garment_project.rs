@@ -1,11 +1,11 @@
 use crate::grid::{Gray, Grid, Mask, Rgb};
 use crate::layers::{Cover, Layers, Part};
 use crate::ops::color::{srgb_to_lab, srgb_to_lab_grid};
-use crate::ops::filter::{blur, gaussian};
 use crate::ops::label::touching;
 use crate::ops::math::median_rgb;
 use crate::ops::morph::fill_holes;
 use crate::ops::par;
+use crate::ops::resample::gaussian;
 use crate::ops::sample::distance;
 use crate::tags;
 
@@ -146,7 +146,7 @@ fn project(part: &mut Part, source: &Rgb, owned: &Mask, skin: Option<&Mask>) {
     }
     let count = owned.count() as f64;
     let shift = shift.map(|sum| (sum / count).clamp(-HARMONIZE_CAP, HARMONIZE_CAP) as f32);
-    let near = blur(&owned.to_gray(), radius);
+    let near = gaussian(&owned.to_gray(), radius);
     for y in 0..h {
         for x in 0..w {
             let at = (y, x);

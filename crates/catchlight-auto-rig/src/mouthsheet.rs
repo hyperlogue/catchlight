@@ -5,14 +5,14 @@ use glam::{DVec2, dvec2};
 use crate::error::{Result, RigError};
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Rgba8, Window};
 use crate::ops::color::{cv_lab, delta_e};
-use crate::ops::cv;
-use crate::ops::filter::{Edge, gaussian, gaussian_1d};
+use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::label::{label, largest, runs};
 use crate::ops::math::{
     argmax, interp, linspace, median, median_rgb, percentile_f32, range, round_to, smoothstep,
     smoothstep_f32,
 };
-use crate::ops::{morph, sample};
+use crate::ops::resample::{self, gaussian};
+use crate::ops::{cv, morph, sample};
 use crate::rig::expr::arch;
 use crate::rig::expression_guides::{
     Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape,
@@ -216,7 +216,7 @@ fn doubts(mouth: &MouthGuide, seen: &[(MouthName, f64)]) -> Vec<String> {
 fn outline(mask: &Mask) -> Option<Vec<DVec2>> {
     const UP: usize = 4;
     let soft = gaussian(&mask.to_gray(), 0.8);
-    let soft = cv::resize_cubic(&soft, (UP * mask.h(), UP * mask.w()));
+    let soft = resample::resize_cubic(&soft, (UP * mask.h(), UP * mask.w()));
     let found = cv::find_contours_external(&soft.map(|&v| v > 0.5));
     let areas: Vec<f64> = found.iter().map(|c| cv::contour_area(c)).collect();
     let contour = found.get(argmax(&areas))?;
