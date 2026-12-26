@@ -1,6 +1,6 @@
 //! Shortest paths through hair.
 
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use glam::DVec2;
@@ -12,32 +12,25 @@ use crate::ops::label::root;
 /// No cell.
 pub const NONE: usize = usize::MAX;
 
-#[derive(Clone, Copy)]
-struct Visit {
-    cost: f64,
-    at: usize,
-}
+/// The cells to go on from, the nearest first and, of those as near, the first.
+#[derive(Default)]
+struct Open(BinaryHeap<Reverse<(i64, usize)>>);
 
-impl Ord for Visit {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let cheaper = other.cost.total_cmp(&self.cost);
-        cheaper.then(other.at.cmp(&self.at))
+impl Open {
+    /// Turns the bits of a number into one that rises as it does, and back.
+    const fn key(bits: i64) -> i64 {
+        bits ^ ((bits >> 63) as u64 >> 1) as i64
+    }
+
+    fn push(&mut self, cost: f64, at: usize) {
+        self.0.push(Reverse((Self::key(cost.to_bits() as i64), at)));
+    }
+
+    fn pop(&mut self) -> Option<(f64, usize)> {
+        let Reverse((cost, at)) = self.0.pop()?;
+        Some((f64::from_bits(Self::key(cost) as u64), at))
     }
 }
-
-impl PartialOrd for Visit {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Visit {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for Visit {}
 
 fn around(at: usize, (h, w): (usize, usize)) -> impl Iterator<Item = (usize, bool)> {
     let (y, x) = (at / w, at % w);
@@ -69,14 +62,14 @@ pub fn distance_up_to(
     let (shape, count) = (within.shape(), within.data().len());
     let mut far = vec![f64::INFINITY; count];
     let mut from = vec![NONE; count];
-    let mut open = BinaryHeap::new();
+    let mut open = Open::default();
     for (at, _) in within.data().iter().enumerate().filter(|(_, on)| **on) {
         if let Some(cost) = start(at) {
             far[at] = cost;
-            open.push(Visit { cost, at });
+            open.push(cost, at);
         }
     }
-    while let Some(Visit { cost: here, at }) = open.pop() {
+    while let Some((here, at)) = open.pop() {
         if here > far[at] {
             continue;
         }
@@ -90,10 +83,7 @@ pub fn distance_up_to(
             if there < far[to] && there <= most {
                 far[to] = there;
                 from[to] = at;
-                open.push(Visit {
-                    cost: there,
-                    at: to,
-                });
+                open.push(there, to);
             }
         }
     }
@@ -193,14 +183,14 @@ pub fn grow(
     let mut labels = vec![0_u32; free.len()];
     let mut cost = vec![f64::INFINITY; free.len()];
     let mut aside = vec![0.0; free.len()];
-    let mut open = BinaryHeap::new();
+    let mut open = Open::default();
     for (at, &seed) in seeds.data().iter().enumerate() {
         if seed > 0 && free[at] {
             (cost[at], labels[at]) = (start(at), seed);
-            open.push(Visit { cost: cost[at], at });
+            open.push(cost[at], at);
         }
     }
-    while let Some(Visit { cost: here, at }) = open.pop() {
+    while let Some((here, at)) = open.pop() {
         if here > cost[at] {
             continue;
         }
@@ -233,10 +223,7 @@ pub fn grow(
                 cost[to] = there;
                 aside[to] = aside[at] + crossing + 0.15 * fares.across * step.length * turn;
                 labels[to] = labels[at];
-                open.push(Visit {
-                    cost: there,
-                    at: to,
-                });
+                open.push(there, to);
             }
         }
     }
