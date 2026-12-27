@@ -207,6 +207,10 @@ opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
 
+# Unoptimized, rigging takes most of the test suite's time.
+[profile.dev.package.catchlight-auto-rig]
+opt-level = 1
+
 # Release profile for the browser player and editor.
 [profile.wasm-release]
 inherits = "release"
