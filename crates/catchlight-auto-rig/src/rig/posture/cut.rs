@@ -1,6 +1,7 @@
 //! Takes the arms and what they hold out of the body's drawing, and carries
 //! on the paint beneath them.
 
+use super::map::{REST, front_half};
 use super::outline::Hidden;
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8, Window};
 use crate::ops::color::luma;
@@ -37,11 +38,17 @@ const NEAR: [f64; 2] = [0.25, 0.6];
 const WEAVE: f64 = 0.03;
 /// How far a piece reaches past its border, over paint that is the same.
 const FEATHER: f64 = 1.5;
+/// How far the hidden half of an arm goes on past its end, under the other half
+/// and under the body beside that, in face heights, and how far it stays from
+/// the outline of the figure, in texels.
+const LAP: f64 = 0.03;
+const PAST: f64 = 0.15;
+const WITHIN: f64 = 2.5;
 const SOLID: u8 = 254;
 
-/// `layer` as one layer for each of `names`, back to front, the first of them
-/// with all that belongs to none. What lies under one of the `sleeves` is
-/// most likely cloth like it.
+/// `layer` as one layer for each of `names`, back to front, [`REST`] with all
+/// that belongs to none. What lies under one of the `sleeves` is most likely
+/// cloth like it.
 pub fn cut(
     layer: &Layer,
     pieces: &Grid<u8>,
@@ -51,10 +58,11 @@ pub fn cut(
 ) -> Vec<Layer> {
     // The faint edge of the drawing goes with the piece beside it.
     let nearest = sample::nearest_cell(&pieces.map(|&piece| piece == 0));
+    let rank = |piece: u8| Some(1 + names.iter().position(|(name, _)| *name == piece)?);
+    let rest = rank(REST).unwrap_or(1);
     let order = layer.image.zip(&nearest, |pixel, &at| {
-        let rank = names.iter().position(|(name, _)| *name == pieces[at]);
         if pixel[3] > 0 {
-            rank.map_or(1, |rank| rank + 1)
+            rank(pieces[at]).unwrap_or(rest)
         } else {
             0
         }
@@ -64,12 +72,13 @@ pub fn cut(
     let sleeves: Vec<bool> = std::iter::once(false)
         .chain(names.iter().map(|(piece, _)| sleeves.contains(piece)))
         .collect();
-    let images = par::map(&ranks, |&rank| {
-        paint(layer, &order, rank, &sleeves, unit, ink)
+    let images = par::map(&ranks, |&at| {
+        let other = front_half(names[at - 1].0).and_then(rank);
+        paint(layer, &order, (at, other, rest), &sleeves, unit, ink)
     });
-    let cut = names.iter().zip(images).enumerate();
-    cut.filter_map(|(i, (&(_, name), image))| {
-        let (place, image) = if i == 0 {
+    let cut = names.iter().zip(images).zip(1..);
+    cut.filter_map(|((&(_, name), image), at)| {
+        let (place, image) = if at == rest {
             (layer.place, image)
         } else {
             let window = image.bounds_where(|pixel| pixel[3] > 0)?;
@@ -103,6 +112,10 @@ fn outline(layer: &Layer, unit: f64) -> f32 {
     band(0.0025, 0.006) / band(0.015, 0.025)
 }
 
+/// The rank of a piece, of the hidden half of an arm that of the other, and
+/// that of the body, which lies over all hidden halves.
+type Ranks = (usize, Option<usize>, usize);
+
 /// A piece of the drawing and what lies around it. Its cells count from the
 /// corner of a window.
 struct Piece<'a> {
@@ -110,6 +123,7 @@ struct Piece<'a> {
     order: &'a Grid<usize>,
     unit: f64,
     window: Window,
+    /// It with the other half.
     own: Mask,
     /// What lies over it.
     over: Mask,
@@ -120,23 +134,32 @@ struct Piece<'a> {
 }
 
 impl<'a> Piece<'a> {
-    fn of(layer: &'a Layer, order: &'a Grid<usize>, rank: usize, unit: f64) -> Option<Self> {
-        let own = order.map(|&other| other == rank);
+    fn of(
+        layer: &'a Layer,
+        order: &'a Grid<usize>,
+        (rank, half, rest): Ranks,
+        unit: f64,
+    ) -> Option<Self> {
+        let own = order.map(|&other| other == rank || Some(other) == half);
         let reach = (DEPTH * unit).ceil() as usize + 2;
         let window = own.bounds()?.grown(reach, order.shape());
         let own = own.crop(window);
-        let over = order.crop(window).map(|&other| other > rank);
+        let over = order.crop(window);
+        let over = over.zip(&own, |&other, &own| other > rank && !own);
         let away = sample::distance(&own.not());
         // Where the drawing is cut off, the paint under a piece goes on to its end.
-        let through = sample::distance(&own.or(&over));
+        let (through, end) = sample::nearest(&own.or(&over));
         let outline = Hidden::new(&own, &over, unit, DEPTH + FADE);
         let within = own.par_like(|(y, x)| {
             let (away, through) = (away[(y, x)], through[(y, x)]);
+            // No outline is drawn where a hidden half begins.
+            let open = (1..rest).contains(&order[window.at(end[(y, x)])]);
+            let inset = if open { 0.0 } else { INSET * unit };
             let part = THROUGH * (away + through) - away;
             let [depth, sure] = outline
                 .as_ref()
                 .map_or([0.0; 2], |outline| outline.at(y, x));
-            (part + sure * (depth * unit - part)).min(through - INSET * unit) as f32
+            (part + sure * (depth * unit - part)).min(through - inset) as f32
         });
         Some(Self {
             layer,
@@ -232,18 +255,36 @@ impl<'a> Piece<'a> {
             Some([r, g, b, (255.0 * alpha).round() as u8])
         })
     }
+
+    /// Ends the half of that `rank` a little way past the other, under which it
+    /// has the same paint, since the two move as one.
+    fn lap(&self, rank: usize, hidden: &mut Grid<Option<[u8; 4]>>) {
+        let half = self.own.like(|at| self.order[self.texel(at)] == rank);
+        let apart = sample::distance(&half.not());
+        let inside = sample::inset(&self.own.or(&self.over));
+        for (y, x, hidden) in hidden.cells_mut() {
+            let at = (y, x);
+            let past = (apart[at] - self.away[at]) / self.unit;
+            if past > PAST {
+                *hidden = None;
+            } else if self.own[at] && past > 0.0 && past < LAP {
+                let clear = self.solid(at) && inside[at] > WITHIN;
+                *hidden = clear.then(|| self.layer.image[self.texel(at)]);
+            }
+        }
+    }
 }
 
-/// The paint of the piece of that `rank`.
+/// The paint of a piece.
 fn paint(
     layer: &Layer,
     order: &Grid<usize>,
-    rank: usize,
+    (rank, half, rest): Ranks,
     sleeves: &[bool],
     unit: f64,
     ink: f32,
 ) -> Rgba8 {
-    let Some(piece) = Piece::of(layer, order, rank, unit) else {
+    let Some(piece) = Piece::of(layer, order, (rank, half, rest), unit) else {
         return Rgba8::new(order.h(), order.w(), [0; 4]);
     };
     let mut image = layer.image.clone();
@@ -252,15 +293,20 @@ fn paint(
             pixel[3] = 0;
         }
     }
-    let hidden = piece.hidden(&piece.tone(sleeves), ink);
+    let mut hidden = piece.hidden(&piece.tone(sleeves), ink);
+    if half.is_some() {
+        piece.lap(rank, &mut hidden);
+    }
     for (y, x, &away) in piece.away.cells() {
         let (here, there) = ((y, x), piece.texel((y, x)));
-        if piece.own[here] {
-            continue;
-        }
         if let Some(hidden) = hidden[here] {
             image[there] = hidden;
-        } else if !piece.over[here] && away < FEATHER && order[there] > 0 && piece.solid(here) {
+        } else if !piece.own[here]
+            && !piece.over[here]
+            && away < FEATHER
+            && order[there] > 0
+            && piece.solid(here)
+        {
             let [r, g, b, _] = layer.image[there];
             image[there] = [r, g, b, (255.0 * (FEATHER - away)).min(255.0) as u8];
         }

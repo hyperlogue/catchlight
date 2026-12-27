@@ -11,13 +11,14 @@ mod ends;
 mod limb;
 pub(super) mod map;
 mod outline;
+mod seams;
 
 use std::borrow::Cow;
 
 use glam::{DVec2, dvec2};
 
 pub use self::limb::{Hold, Limb, drape};
-use self::map::{ARMS, CAPE, COVER, GRIPS, HELD, LEGS, LIMBS, REST, TORSO};
+use self::map::{ARMS, CAPE, COVER, GRIPS, HELD, LEGS, LIMBS, REST, TORSO, UNDER};
 use super::frame::Anchors;
 use super::layers::{Layer, Stack};
 use crate::grid::{Grid, Mask, Rgba8, Window};
@@ -361,7 +362,7 @@ impl Posture {
     pub fn read(body: &Layer, map: &Rgba8, a: &Anchors) -> Self {
         let face = a.face.h();
         let unit = face * body.texels_per_unit().y;
-        let labels = map::read(body, map, unit);
+        let (labels, seams) = map::read(body, map, unit);
         let covered = [0, 1].map(|side| map::covered(&labels, side));
         let seat = seat(body, &labels, unit);
         let shoulders = shoulders(body, &labels, a);
@@ -385,8 +386,11 @@ impl Posture {
             };
             let mut near = pieces.crop(window);
             (limbs, grips) = arrange(&view, &mut near, face);
+            if let Some(seams) = &seams {
+                seams::layered(&mut near, &view.labels, &seams.white.crop(window), unit);
+            }
             pieces.paste(window.y0, window.x0, &near);
-            pieces = map::snapped(body, pieces, map::SNAP, unit);
+            pieces = map::snapped(body, pieces, seams.as_ref(), map::SNAP, unit);
         }
 
         let bottom = labels.map(|&label| label > 0).bounds().map_or(0, |b| b.y1);
@@ -421,23 +425,34 @@ impl Posture {
         let Some(at) = stack.layers.iter().position(|layer| layer.name == "torso") else {
             return;
         };
-        let limbs = self.limbs.iter().map(|limb| limb.name);
-        let grips = self.grips.iter().map(|grip| grip.name);
-        let pieces = [NAMES[0], NAMES[1], HANDS[0], HANDS[1]];
-        let piece = |name: &str| {
+        let there = map::present(&self.pieces);
+        let mut names = vec![(REST, "torso".to_owned())];
+        for limb in &self.limbs {
+            let side = usize::from(limb.name == NAMES[1]);
+            let [whole, front] = limb.layers();
+            if there.contains(&UNDER[side]) {
+                names.push((UNDER[side], whole));
+                names.push((LIMBS[side], front));
+            } else {
+                names.push((LIMBS[side], whole));
+            }
+        }
+        for grip in &self.grips {
             // Joined hands are in the first grip.
-            let at = pieces.iter().position(|&piece| piece == name);
-            [LIMBS, GRIPS].concat()[at.unwrap_or(2)]
-        };
-        let mut names = vec![(REST, "torso")];
-        names.extend(limbs.chain(grips).map(|name| (piece(name), name)));
+            let side = usize::from(grip.name == HANDS[1]);
+            names.push((GRIPS[side], grip.name.to_owned()));
+        }
         if names.len() == 1 {
             return;
         }
-        if self.pieces.data().contains(&COVER) {
-            names.push((COVER, CAPE_OVER));
+        if there.contains(&COVER) {
+            names.push((COVER, CAPE_OVER.to_owned()));
         }
-        names.sort_by_key(|(piece, _)| *piece);
+        names.sort();
+        let names: Vec<_> = names
+            .iter()
+            .map(|(piece, name)| (*piece, &**name))
+            .collect();
         let sleeves = [LIMBS[0], LIMBS[1], COVER];
         // It may have been painted anew since, on more texels or fewer.
         let ((rows, columns), (h, w)) = (self.pieces.shape(), stack.layers[at].image.shape());
@@ -638,6 +653,16 @@ pub mod tests {
         shapes
     }
 
+    /// Such a figure, with a line of that colour in the map where the chest
+    /// meets the upper arm on the picture's right, down to the row at `end`.
+    fn lined(colour: [u8; 3], end: f64) -> Vec<Shape> {
+        let mut shapes = seated();
+        let [inside, around] = [19.0, 25.0].map(|width| bone(ARM[0], ARM[1], width));
+        let line = move |p: DVec2| p.x < 194.0 && p.y < end && around(p) && !inside(p);
+        shapes.push((colour, [60, 40, 40], Box::new(line)));
+        shapes
+    }
+
     /// The portrait's head on that body.
     pub fn figure(torso: &Layer) -> Stack {
         let mut stack = portrait();
@@ -712,14 +737,11 @@ pub mod tests {
         }
     }
 
-    #[test]
-    fn the_pieces_lie_together_as_the_drawing_and_go_on_under_each_other() {
-        let (torso, _) = draw(&seated());
-        let (stack, names) = cut(&seated());
-        assert_eq!(names, ["torso", "arm-l", "arm-r"]);
+    /// Checks that the pieces show the drawing at rest.
+    fn together(torso: &Layer, stack: &Stack, names: &[String]) {
         let (h, w) = torso.alpha.shape();
         let mut page = Rgba8::new(h, w, [0; 4]);
-        for name in &names {
+        for name in names {
             let layer = stack.piece(name).unwrap();
             let at = torso.to_texel(dvec2(layer.place[0], layer.place[1]));
             let at = (at.y.round() as usize, at.x.round() as usize);
@@ -730,6 +752,14 @@ pub mod tests {
             let off = (0..4).map(|c| made[c].abs_diff(drawn[c])).max();
             assert!(off <= Some(2) || drawn[3] == 0 && made[3] == 0, "{made:?}");
         }
+    }
+
+    #[test]
+    fn the_pieces_lie_together_as_the_drawing_and_go_on_under_each_other() {
+        let (torso, _) = draw(&seated());
+        let (stack, names) = cut(&seated());
+        assert_eq!(names, ["torso", "arm-l", "arm-r"]);
+        together(&torso, &stack, &names);
         // The chest goes on under the arm in its own colour, and ends where its
         // side would.
         let chest = |x: f64, y: f64| {
@@ -740,6 +770,47 @@ pub mod tests {
             let paint = chest(192.0, y);
             assert!(paint[3] > 200 && paint[0].abs_diff(190) < 30, "{paint:?}");
             assert_eq!(chest(199.0, y)[3], 0);
+        }
+    }
+
+    fn shown(stack: &Stack, name: &str, x: f64, y: f64) -> Option<[u8; 4]> {
+        let pixel = stack.piece(name).unwrap().pixel(dvec2(x, y));
+        pixel.filter(|pixel| pixel[3] > 200)
+    }
+
+    #[test]
+    fn a_line_in_the_map_says_whether_the_chest_or_the_arm_lies_in_front() {
+        let (_, names) = cut(&lined([0; 3], 240.0));
+        assert_eq!(names, ["torso", "arm-l", "arm-r"]);
+
+        let covered = lined([255; 3], 240.0);
+        let (torso, _) = draw(&covered);
+        let (stack, names) = cut(&covered);
+        assert_eq!(names, ["arm-l", "torso", "arm-l-front", "arm-r"]);
+        together(&torso, &stack, &names);
+        // The sleeve goes on under the chest, which ends at its own outline.
+        for (y, outside) in [(195.0, 189.0), (205.0, 192.0), (215.0, 195.0)] {
+            let sleeve = shown(&stack, "arm-l", outside - 9.0, y).unwrap();
+            assert!(sleeve[2].abs_diff(180) < 40, "{sleeve:?}");
+            assert_eq!(shown(&stack, "torso", outside, y), None);
+        }
+        // The forearm stays in front of the lap.
+        assert_eq!(shown(&stack, "arm-l", 190.0, 282.0), None);
+        assert!(shown(&stack, "arm-l-front", 190.0, 282.0).is_some());
+    }
+
+    #[test]
+    fn an_arm_that_comes_out_from_under_the_chest_leaves_no_hole_there() {
+        let mut partly = lined([255; 3], 216.0);
+        partly[0].2 = boxed(94.0, 166.0, 112.0, 134.0);
+        let (torso, _) = draw(&partly);
+        let (stack, names) = cut(&partly);
+        assert_eq!(names, ["arm-l", "torso", "arm-l-front", "arm-r"]);
+        together(&torso, &stack, &names);
+        assert!(shown(&stack, "arm-l", 194.0, 205.0).is_some());
+        assert!(shown(&stack, "arm-l-front", 198.0, 228.0).is_some());
+        for (x, y) in [(186.0, 210.0), (188.0, 220.0), (190.0, 230.0)] {
+            assert!(shown(&stack, "arm-l", x, y).is_some(), "{x} {y}");
         }
     }
 

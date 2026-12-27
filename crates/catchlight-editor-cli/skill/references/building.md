@@ -71,9 +71,10 @@ side:
   each lock of hair in a flat colour of its own. Give one when a lock breaks
   in its middle (playbooks.md, "A lock of hair breaks").
 - The `torso` layer may give `body_parts`, a PNG over its `place` in flat
-  colours that say which paint is trunk, arm, hand, held thing or cape. Give
-  one when the body and its arms are drawn in one piece (playbooks.md, "The
-  arms do not move").
+  colours that say which paint is trunk, arm, hand, held thing or cape, with a
+  thin line where an arm meets the body, black if the arm is in front and
+  white if the body is. Give one when the body and its arms are drawn in one
+  piece (playbooks.md, "The arms do not move").
 - A garment may give `cloth_sway`, a grey PNG over its `place`: black where
   it goes with the body, a smooth ramp to white at each free end. The rig
   cuts those pieces out and lets them swing (playbooks.md, "Loose cloth is

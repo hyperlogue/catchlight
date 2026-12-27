@@ -270,10 +270,10 @@ that picture again:
 The image shows one drawn character on a pure magenta background. Redraw it as
 a flat body-part map: the same size, position, pose and silhouette, but every
 pixel of the character replaced by one of the flat colours below. No shading,
-no outlines, no gradients, no texture, no text. Every region has a crisp edge
-exactly where that part ends in the drawing. The background stays pure magenta
-#FF00FF. "Left" and "right" mean the sides of the picture, not the character's
-own.
+no gradients, no texture, no text, and no lines but the seam lines described
+at the end. Every region has a crisp edge exactly where that part ends in the
+drawing. The background stays pure magenta #FF00FF. "Left" and "right" mean
+the sides of the picture, not the character's own.
 - Head, face, ears and neck: white #FFFFFF
 - Torso: chest, belly and back with everything worn on them: collar, lapels,
   buttons, ribbon, tie, brooch, necklace, and the front and hem of a shirt,
@@ -298,11 +298,39 @@ own.
   also where an arm is beneath it: brown #8C4614
 Where two parts overlap, paint the one that is in front. Leave out the parts
 that cannot be seen.
+Last, trace the outlines between the arms and the body. Wherever an arm, that
+is its upper arm, forearm or hand, meets the torso, the legs or the head, the
+drawing shows an outline between the two. That outline belongs to one of them,
+the one that lies in front: it closes that part's shape, and the folds and
+lines of the part behind stop at it. Trace the whole outline with one solid
+line 10 pixels wide, in the colour that says whose outline it is:
+- black #000000 if it is the outline of the arm or its sleeve, which covers a
+  strip of the body.
+- white #FFFFFF if it is the outline of the body or of a garment on it, which
+  covers a strip of the arm, such as the armhole of a vest over a shirt
+  sleeve, or the curve of the chest or back in front of the arm on the far
+  side.
+Look at each arm for itself: in a figure turned a little to one side the near
+arm covers the body, and the body covers the far arm. An outline can pass from
+one to the other on its way: change the colour there. Draw no line between two
+parts of the same arm, and none along the background.
 ```
 
 A transparent ground in the answer is as good. Scale the answer back to the
-size you sent, cut it to the torso's `place` and rig again. A border may be a few pixels off: the rig moves it to the
-nearest drawn line. Check that left and right are not swapped.
+size you sent, cut it to the torso's `place` and rig again. Look at three
+things in the map before you rig:
+
+- Left and right are not swapped.
+- Each border between an arm and the body runs along the outline in the
+  drawing. A few pixels off are fine: the rig moves the border to the nearest
+  drawn line. Where a strip of the body, such as a cardigan's button band, is
+  painted as sleeve, it tears as the body leans: ask for the map again.
+- At each shoulder and armpit the line has the colour of what covers the
+  other. Repaint a wrong line, or leave it out to have the arm in front.
+
+Then lean the body to both sides. A sleeve that slides over the vest it should
+come out of needs a white line. The rig draws such an arm as `arm-l` behind the
+`torso` and `arm-l-front` before it.
 
 For arms that gesture, give the job layers with the arm cut into upper
 arm, forearm and hand on each side, with the joints, then rig again:

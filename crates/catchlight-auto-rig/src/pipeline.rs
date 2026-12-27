@@ -217,8 +217,9 @@ impl Character {
     /// picture's left is red down to the elbow, orange down to the wrist and
     /// yellow at the hand, the other one dark green, bright green and cyan.
     /// The torso is blue, the hips and legs mid-grey, what the hands hold
-    /// black, a cape brown, the neck and head white. Any other colour takes on
-    /// what is nearest to it.
+    /// black, a cape brown, the neck and head white. A thin line where an arm
+    /// meets the body is black if the arm lies in front there, white if the
+    /// body does. Any other colour takes on what is nearest to it.
     pub fn with_body_parts(mut self, png: &[u8]) -> Result<Self> {
         let torso = |layer: &Layer| layer.name == "torso";
         let (layer, map) = self.map_over("torso", png, "body parts", torso)?;

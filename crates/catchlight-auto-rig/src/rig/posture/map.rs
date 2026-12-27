@@ -2,13 +2,15 @@
 //! between them onto the lines of the drawing.
 
 use super::ends::{self, Drawn};
+use super::seams::{Seams, followed};
 use crate::grid::{Grid, Mask, Rgba8};
 use crate::ops::color::luma;
 use crate::ops::label::{claim, label};
 use crate::ops::{filter, morph, par, resample, sample};
 use crate::rig::layers::Layer;
 
-/// What a texel shows. Zero is nothing at all, 1 the head and neck.
+/// What a texel shows. Zero is nothing at all.
+pub const HEAD: u8 = 1;
 pub const TORSO: u8 = 2;
 pub const LEGS: u8 = 3;
 pub const HELD: u8 = 4;
@@ -33,20 +35,31 @@ const PALETTE: [[u8; 3]; 11] = [
 /// How far a colour may be from the one it stands for.
 const TOLERANCE: i32 = 70;
 
-/// The pieces a body comes apart into: what stays on it, each arm, a cape that
-/// lies over an arm, and each hand with what it holds. A later one is drawn
-/// over the ones before it.
-pub const REST: u8 = 1;
-pub const LIMBS: [u8; 2] = [2, 3];
-pub const COVER: u8 = 4;
-pub const GRIPS: [u8; 2] = [5, 6];
+/// The pieces a body comes apart into: what of each arm lies under it, what
+/// stays on it, each arm, a cape that lies over an arm, and each hand with what
+/// it holds. A later one is drawn over the ones before it.
+pub const UNDER: [u8; 2] = [1, 2];
+pub const REST: u8 = 3;
+pub const LIMBS: [u8; 2] = [4, 5];
+pub const COVER: u8 = 6;
+pub const GRIPS: [u8; 2] = [7, 8];
+
+/// The half in front of the body that belongs to a hidden half of an arm.
+pub fn front_half(piece: u8) -> Option<u8> {
+    let side = UNDER.iter().position(|&under| under == piece)?;
+    Some(LIMBS[side])
+}
 
 /// The least area, in square face heights, of a patch of colour that counts,
 /// and of one that is not a scrap of what surrounds it.
 const SPECK: f64 = 0.0005;
-const SCRAP: f64 = 0.03;
-/// How far a border may be from the line it follows, in face heights.
+pub const SCRAP: f64 = 0.03;
+/// How far a border may be from the line it follows, in face heights, and how
+/// far where the map has a line too. That far away a line counts for so much
+/// less.
 pub const SNAP: f64 = 0.012;
+const FAR: f64 = 0.035;
+const LESS: f64 = 0.6;
 /// The face height, in texels, that the filters below are made for.
 const FACE: f64 = 415.0;
 /// How wide a line is at most, how far from a border on it it reaches, and how
@@ -61,20 +74,25 @@ const LONG: f64 = 0.12;
 const EVEN: f64 = 0.02;
 
 /// What each texel of the layer shows, from a map laid over it, with `unit`
-/// texels to a face height.
-pub fn read(layer: &Layer, map: &Rgba8, unit: f64) -> Grid<u8> {
+/// texels to a face height, and the lines that the map has along the arms.
+pub fn read(layer: &Layer, map: &Rgba8, unit: f64) -> (Grid<u8>, Option<Seams>) {
     let (h, w) = layer.alpha.shape();
-    let flat = flat(map, unit * map.h() as f64 / h as f64);
+    let (flat, seams) = flat(map, unit * map.h() as f64 / h as f64);
+    let at = |y: usize, x: usize| {
+        (
+            (2 * y + 1) * map.h() / (2 * h),
+            (2 * x + 1) * map.w() / (2 * w),
+        )
+    };
     let shown = Grid::par_from_fn(h, w, |y, x| {
         if layer.image[(y, x)][3] < 8 {
-            return 0;
+            0
+        } else {
+            flat[at(y, x)]
         }
-        flat[(
-            (2 * y + 1) * flat.h() / (2 * h),
-            (2 * x + 1) * flat.w() / (2 * w),
-        )]
     });
-    absorbed(shown, unit)
+    let laid = |line: &Mask| Grid::par_from_fn(h, w, |y, x| line[at(y, x)]);
+    (absorbed(shown, unit), seams.map(|seams| seams.map(laid)))
 }
 
 /// Whether what lies directly above that arm, or above its upper half where
@@ -132,9 +150,10 @@ fn named(colour: [u8; 3]) -> u8 {
 }
 
 /// The map without the blends along its borders and without specks, spread
-/// over all that says nothing.
-fn flat(map: &Rgba8, unit: f64) -> Grid<u8> {
-    let drawn = map.par_map(|&[r, g, b, a]| if a < 128 { 0 } else { named([r, g, b]) });
+/// over all that says nothing, and the lines that it has along the arms.
+fn flat(map: &Rgba8, unit: f64) -> (Grid<u8>, Option<Seams>) {
+    let mut drawn = map.par_map(|&[r, g, b, a]| if a < 128 { 0 } else { named([r, g, b]) });
+    let seams = Seams::taken(&mut drawn, unit);
     let steps = (unit / 240.0).round().max(1.0) as usize;
     let least = (SPECK * unit * unit) as usize;
     let names: Vec<u8> = (1..=PALETTE.len() as u8).collect();
@@ -149,10 +168,13 @@ fn flat(map: &Rgba8, unit: f64) -> Grid<u8> {
         flat.fill_where(mask, name);
     }
     let nearest = sample::nearest_cell(&flat.map(|&name| name == 0));
-    nearest.par_map(|&at| flat[at])
+    (nearest.par_map(|&at| flat[at]), seams)
 }
 
-fn beside((y, x): (usize, usize), (h, w): (usize, usize)) -> impl Iterator<Item = (usize, usize)> {
+pub fn beside(
+    (y, x): (usize, usize),
+    (h, w): (usize, usize),
+) -> impl Iterator<Item = (usize, usize)> {
     let around = [
         (y.wrapping_sub(1), x),
         (y + 1, x),
@@ -213,15 +235,46 @@ fn absorbed(mut labels: Grid<u8>, unit: f64) -> Grid<u8> {
     labels
 }
 
+/// The strokes that reach farther than `least`.
+pub fn longer(strokes: &Mask, least: f64) -> Mask {
+    let strokes = label(strokes, true);
+    let windows = strokes.windows();
+    strokes.mask_where(|i| {
+        let window = &windows[i - 1];
+        (window.h() as f64).hypot(window.w() as f64) > least
+    })
+}
+
+/// All but zero that is in `cells`, in order.
+pub fn present<T: Copy + Ord + Default>(cells: &Grid<T>) -> Vec<T> {
+    let mut found = Vec::new();
+    for &cell in cells.data() {
+        if cell != T::default() && !found.contains(&cell) {
+            found.push(cell);
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
 /// Moves the borders between the pieces onto the lines drawn at most `band`
-/// away, each line going to the piece in front.
-pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, band: f64, unit: f64) -> Grid<u8> {
+/// away, or farther where one of the `seams` follows a border. Each line goes
+/// to the piece in front.
+pub fn snapped(
+    layer: &Layer,
+    mut pieces: Grid<u8>,
+    seams: Option<&Seams>,
+    band: f64,
+    unit: f64,
+) -> Grid<u8> {
     let band = band * unit;
-    let front = pieces.map(|&piece| piece > REST).bounds();
+    let front = pieces.map(|&piece| piece > 0 && piece != REST).bounds();
     let Some(window) = front.map(|front| front.grown((4.0 * band) as usize, pieces.shape())) else {
         return pieces;
     };
-    let drawn = pieces.crop(window);
+    let halves = pieces.crop(window);
+    // No line is drawn between the halves of an arm.
+    let drawn = halves.map(|&piece| front_half(piece).unwrap_or(piece));
     let (h, w) = drawn.shape();
     let fine = unit / FACE;
     let light = layer.image.crop(window);
@@ -230,31 +283,39 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, band: f64, unit: f64) -> Gri
         resample::gaussian(&light, sigma * fine)
     });
     let dark = blurred[2].zip(&blurred[0], |&around, &here| (around - here).max(0.0));
-    let strokes = label(&dark.map(|&dark| dark > INK), true);
-    let lines = strokes.windows();
-    let lines = strokes.mask_where(|i| {
-        let line = &lines[i - 1];
-        (line.h() as f64).hypot(line.w() as f64) > LONG * unit
-    });
+    let lines = longer(&dark.map(|&dark| dark > INK), LONG * unit);
+    let away = seams.and_then(|seams| followed(&drawn, &seams.lines().crop(window), unit));
+    let away = away.map(|away| away.map(|&away| away / (FAR * unit)));
     let toll = Grid::par_from_fn(h, w, |y, x| {
         let soft = &blurred[1];
         let across = soft[(y, (x + 1).min(w - 1))] - soft[(y, x.saturating_sub(1))];
         let down = soft[((y + 1).min(h - 1), x)] - soft[(y.saturating_sub(1), x)];
-        (2.0 * dark[(y, x)] + 0.5 * across.hypot(down)) as u32
+        let toll = 2.0 * dark[(y, x)] + 0.5 * across.hypot(down);
+        let far = away
+            .as_ref()
+            .map_or(0.0, |away| LESS * away[(y, x)].min(1.0));
+        (toll * (1.0 - far) as f32) as u32
     });
 
-    let last = drawn.data().iter().copied().max().unwrap_or(REST);
-    let names: Vec<u8> = (REST..=last).collect();
-    let reach = 2 * band.ceil() as usize + 1;
+    let names = present(&drawn);
     let seeds = par::map(&names, |&name| {
         let apart = sample::distance(&drawn.map(|&piece| piece == 0 || piece == name));
         let apart = apart.zip(
             &drawn,
             |&apart, &piece| if piece == name { apart } else { 0.0 },
         );
-        // A finger is narrower than the band beside it.
-        let deepest = filter::maximum(&apart, (reach, reach));
-        apart.zip(&deepest, |&apart, &deepest| apart > band.min(0.5 * deepest))
+        let deeper = |band: f64| {
+            let reach = 2 * band.ceil() as usize + 1;
+            // A finger is narrower than the band beside it.
+            let deepest = filter::maximum(&apart, (reach, reach));
+            apart.zip(&deepest, |&apart, &deepest| apart > band.min(0.5 * deepest))
+        };
+        let seeds = deeper(band);
+        let Some(away) = &away else {
+            return seeds;
+        };
+        let far = deeper(FAR * unit);
+        seeds.like(|at| if away[at] > 1.0 { seeds[at] } else { far[at] })
     });
     let mut seeded = Grid::new(h, w, 0_u32);
     for (&name, seeds) in names.iter().zip(&seeds) {
@@ -281,12 +342,13 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, band: f64, unit: f64) -> Gri
         unit,
     };
     ends::along_lines(&mut claimed, &lined);
+    halved(&mut claimed, &halves);
     // Dark cloth beside a light hand is darker than its surroundings as well,
     // but no narrower than a line.
     let size = [(LINE * fine.max(1.0)).round() as usize + 1; 2].into();
     let closed = filter::minimum(&filter::maximum(&blurred[0], size), size);
     let stroke = closed.zip(&blurred[0], |&closed, &here| closed - here > INK);
-    for name in names.into_iter().skip(1).map(u32::from) {
+    for name in present(&claimed).into_iter().skip(1) {
         let own: Mask = claimed.map(|&piece| piece == name);
         if !own.any() {
             continue;
@@ -314,12 +376,27 @@ pub fn snapped(layer: &Layer, mut pieces: Grid<u8>, band: f64, unit: f64) -> Gri
     pieces
 }
 
+/// Parts each arm again as it was in `halves`.
+fn halved(pieces: &mut Grid<u32>, halves: &Grid<u8>) {
+    for (under, limb) in UNDER.into_iter().zip(LIMBS) {
+        if !halves.data().contains(&under) {
+            continue;
+        }
+        let other = halves.map(|&half| half != under && half != limb);
+        let nearest = sample::nearest_cell(&other);
+        pieces.zip_apply(&nearest, |piece, &at| {
+            if *piece == u32::from(limb) {
+                *piece = halves[at].into();
+            }
+        });
+    }
+}
+
 /// Straightens the borders between the pieces but where `held` says that a
 /// drawn line keeps them.
 fn evened(pieces: &Grid<u32>, held: &Mask, unit: f64) -> Grid<u32> {
     let (h, w) = pieces.shape();
-    let last = pieces.data().iter().copied().max().unwrap_or(0);
-    let names: Vec<u32> = (u32::from(REST)..=last).collect();
+    let names = present(pieces);
     let shares = par::map(&names, |&name| {
         let own = pieces.map(|&piece| f32::from(u8::from(piece == name)));
         resample::gaussian(&own, EVEN * unit)
@@ -338,9 +415,8 @@ fn evened(pieces: &Grid<u32>, held: &Mask, unit: f64) -> Grid<u32> {
 
 /// Gives each speck to the piece beside it.
 fn without_specks(pieces: &Grid<u32>, unit: f64) -> Grid<u32> {
-    let last = pieces.data().iter().copied().max().unwrap_or(0);
     let mut specks = pieces.map(|&piece| piece == 0);
-    for name in u32::from(REST)..=last {
+    for name in present(pieces) {
         let patches = label(&pieces.map(|&piece| piece == name), false);
         let areas = patches.areas();
         let small = patches.mask_where(|i| (areas[i - 1] as f64) < SPECK * unit * unit);
@@ -393,7 +469,8 @@ mod tests {
         }
         let body = layer(Rgba8::new(300, 200, [90, 90, 90, 255]));
         assert!(known(&body, &map) > 0.99);
-        let labels = read(&body, &map, 200.0);
+        let (labels, seams) = read(&body, &map, 200.0);
+        assert!(seams.is_none());
         assert_eq!(labels[(40, 40)], TORSO);
         assert_eq!(labels[(60, 100)], ARMS[0]);
         assert_eq!(labels[(150, 100)], ARMS[0] + 1);
@@ -423,7 +500,7 @@ mod tests {
             _ => [180, 60, 60, 255],
         });
         let body = layer(image);
-        let labels = read(&body, &sleeve(), 200.0);
+        let (labels, _) = read(&body, &sleeve(), 200.0);
         let pieces = labels.map(|&label| {
             if side(label).is_some() {
                 LIMBS[0]
@@ -431,12 +508,44 @@ mod tests {
                 REST
             }
         });
-        let snapped = snapped(&body, pieces, SNAP, 200.0);
+        let snapped = snapped(&body, pieces, None, SNAP, 200.0);
         let row: Vec<u8> = (0..200).map(|x| snapped[(100, x)]).collect();
         let first = row.iter().position(|&piece| piece == LIMBS[0]).unwrap();
         let last = row.iter().rposition(|&piece| piece == LIMBS[0]).unwrap();
         assert!((74..=76).contains(&first), "{first}");
         assert!((123..=125).contains(&last), "{last}");
+    }
+
+    #[test]
+    fn a_border_with_a_seam_moves_farther_and_keeps_the_halves_of_the_arm() {
+        // The drawn sleeve is eight texels wider than the map says.
+        let image = Rgba8::from_fn(300, 200, |y, x| match (y, x) {
+            (20..220, 70..72 | 128..130) => [20, 20, 20, 255],
+            (20..220, 72..128) => [230, 220, 200, 255],
+            _ => [180, 60, 60, 255],
+        });
+        let body = layer(image);
+        let pieces = Grid::from_fn(300, 200, |y, x| match (y, x) {
+            (20..100, 80..120) => UNDER[0],
+            (100..220, 80..120) => LIMBS[0],
+            _ => REST,
+        });
+        let seams = Seams {
+            black: Mask::from_fn(300, 200, |y, x| {
+                (20..220).contains(&y) && (76..84).contains(&x)
+            }),
+            white: Mask::new(300, 200, false),
+        };
+        let first = |pieces: &Grid<u8>, y: usize| (0..200).find(|&x| pieces[(y, x)] != REST);
+        let near = snapped(&body, pieces.clone(), None, SNAP, 400.0);
+        assert!(first(&near, 60) > Some(74));
+        let far = snapped(&body, pieces, Some(&seams), SNAP, 400.0);
+        // The line goes to the body where that lies in front.
+        for (y, half, at) in [(60, UNDER[0], 72..=74), (160, LIMBS[0], 68..=71)] {
+            let first = first(&far, y).unwrap();
+            assert!(at.contains(&first), "{first}");
+            assert_eq!([far[(y, first)], far[(y, 100)]], [half; 2]);
+        }
     }
 
     #[test]
@@ -447,11 +556,13 @@ mod tests {
             _ => [90, 40, 30, 255],
         });
         let body = layer(image);
-        let pieces = read(&body, &sleeve(), 400.0).map(|&label| match side(label) {
-            Some(_) => LIMBS[0],
-            None => REST,
-        });
-        let snapped = snapped(&body, pieces, SNAP, 400.0);
+        let pieces = read(&body, &sleeve(), 400.0)
+            .0
+            .map(|&label| match side(label) {
+                Some(_) => LIMBS[0],
+                None => REST,
+            });
+        let snapped = snapped(&body, pieces, None, SNAP, 400.0);
         let first = (0..200).find(|&x| snapped[(100, x)] == LIMBS[0]).unwrap();
         assert!((75..=78).contains(&first), "{first}");
     }

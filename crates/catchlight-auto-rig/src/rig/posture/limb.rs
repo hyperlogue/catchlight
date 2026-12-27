@@ -3,6 +3,7 @@
 use glam::{DVec2, dvec2};
 
 use crate::ops::math::smoothstep;
+use crate::rig::arm_front;
 use crate::rig::body::Rigid;
 
 /// How much of the body's turn a carried hand takes.
@@ -54,7 +55,7 @@ impl Hold {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Limb {
-    /// The layer that holds it.
+    /// The layer that holds it, or its half that lies under the body.
     pub name: &'static str,
     /// The shoulder, the elbow and the wrist.
     pub joints: [DVec2; 3],
@@ -92,6 +93,16 @@ impl Bone {
 }
 
 impl Limb {
+    /// Its layer, and that of its other half where the body covers the first.
+    pub fn layers(&self) -> [String; 2] {
+        let [front, _] = arm_front::copies(self.name);
+        [self.name.to_owned(), front]
+    }
+
+    pub fn holds(&self, layer: &str) -> bool {
+        self.layers().iter().any(|own| own == layer)
+    }
+
     /// Where the elbow goes. Each bone keeps its drawn length as firmly as it
     /// is seen from the side: one that points at the viewer shortens and
     /// grows with the least turn.

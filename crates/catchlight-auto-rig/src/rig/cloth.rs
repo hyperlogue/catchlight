@@ -382,7 +382,7 @@ fn drawn(
     if drawn.data().iter().all(|&label| label <= map::REST) {
         return None;
     }
-    let drawn = map::snapped(layer, drawn, SNAP, unit);
+    let drawn = map::snapped(layer, drawn, None, SNAP, unit);
     let (away, nearest) = sample::nearest(&drawn.map(|&label| label == 0));
     Some(Grid::from_fn(h, w, |y, x| {
         let at = (y, x);

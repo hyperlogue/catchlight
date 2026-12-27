@@ -167,9 +167,24 @@ left and right as in the picture:
 | `#8C4614` | a cape |
 | `#FFFFFF` | neck and head |
 
+Where an arm meets the body, a thin line in the map says which of the two lies
+in front: the one whose outline is drawn there.
+
+| Line | In front |
+| --- | --- |
+| black `#000000` | the arm, as it also is where the map has no line |
+| white `#FFFFFF` | the body, such as a vest's armhole over a sleeve |
+
+An upper arm may come out from under the body: change the colour there. A
+forearm or a hand lies behind or in front as a whole. Draw a line about a
+fortieth of the face's height wide and at least a third of it long. A stick
+that thin, held along an arm, reads as a line too.
+
 The rig cuts the arms, the hands with what they hold and the cape out of the
-layer along the lines drawn near those borders, and paints what they hide. It
-ignores the map where the arms have layers of their own.
+layer along the lines drawn near those borders, and paints what they hide. An
+arm that the body covers in part becomes two pieces, `arm-l` behind the
+`torso` and `arm-l-front` in front of it. The rig ignores the map where the
+arms have layers of their own.
 
 To let loose cloth swing, such as the tails of a bow, a drawstring, an open
 jacket or a cape, set `cloth_sway` on a garment in `layers.json` to the key of

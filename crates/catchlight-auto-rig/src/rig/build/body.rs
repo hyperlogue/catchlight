@@ -176,7 +176,7 @@ impl<'a> Builder<'a> {
             }
             let painted_apart = !sorted.limbs.is_empty();
             let arm = part.layer.arm_side();
-            let to = if let Some(limb) = sorted.limbs.iter_mut().find(|limb| limb.0.name == name) {
+            let to = if let Some(limb) = sorted.limbs.iter_mut().find(|limb| limb.0.holds(name)) {
                 &mut limb.1
             } else if let Some(held) = sorted.held.iter_mut().find(|held| held.0.name == name) {
                 &mut held.1

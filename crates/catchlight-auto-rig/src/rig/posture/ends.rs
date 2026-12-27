@@ -2,6 +2,7 @@
 
 use glam::DVec2;
 
+use super::map::present;
 use crate::grid::{Gray, Grid, Mask};
 use crate::ops::label::label;
 use crate::ops::{morph, sample};
@@ -41,11 +42,10 @@ pub struct Drawn<'a> {
 /// Moves the end of each border along the line that it follows. A map often
 /// takes the wedge between a sleeve and the back behind it for the sleeve.
 pub fn along_lines(pieces: &mut Grid<u32>, drawn: &Drawn<'_>) {
-    let last = pieces.data().iter().copied().max().unwrap_or(0);
     let near = (drawn.unit / 415.0 * 1.5).round().max(1.0) as usize;
     let line = drawn.dark.map(|&dark| dark > drawn.ink);
     let line = morph::dilate(&line, &morph::square(3), near);
-    for name in 2..=last {
+    for name in present(pieces).into_iter().skip(1) {
         let border = border(pieces, name);
         let ends = border.zip(drawn.outside, |&on, &outside| on && outside <= 2.5);
         let ends = label(&ends, true);
@@ -146,13 +146,9 @@ fn wedge(
 /// Gives the outline of a piece behind back to it where the one before it has
 /// run on along it. `shown` is where the figure is more than its faint rim.
 pub fn outlined(pieces: &mut Grid<u32>, shown: &Mask, unit: f64) {
-    let last = pieces.data().iter().copied().max().unwrap_or(0);
     let (h, w) = pieces.shape();
     let (outside, out) = sample::nearest(shown);
-    for name in 2..=last {
-        if !pieces.data().contains(&name) {
-            continue;
-        }
+    for name in present(pieces).into_iter().skip(1) {
         let (away, behind) = sample::nearest(&pieces.map(|&piece| piece == 0 || piece >= name));
         // The far side of a gap is near too, but in the direction of the gap.
         let across = |at: (usize, usize)| {
