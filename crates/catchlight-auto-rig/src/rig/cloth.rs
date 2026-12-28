@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use catchlight_core::NodeId;
 use glam::{DVec2, dvec2};
 
 use super::arm_front;
@@ -27,6 +28,8 @@ const APART: u8 = 50;
 /// face heights.
 const AREA: f64 = 0.003;
 const LONG: f64 = 0.12;
+/// What the swing of a piece is called, with its number.
+const KEY: &str = "cloth_";
 /// From this width on, against its length, a piece moves as a sheet.
 const SHEET: f64 = 0.45;
 /// Cells of a piece's shares to a face height.
@@ -214,6 +217,12 @@ impl<'a> View<'a> {
     }
 }
 
+/// Whether `response` is one that swings a piece.
+pub fn is_spring(response: &NodeId) -> bool {
+    let output = response.as_str().strip_prefix("motion/");
+    output.is_some_and(|output| output.starts_with(KEY))
+}
+
 /// A free end found in the view, and all that leads up to it.
 struct Found {
     end: u32,
@@ -231,7 +240,7 @@ impl Found {
         Swing {
             rests: RESTS,
             sheet,
-            ..Swing::new(format!("cloth_{number}"), number, guide, a, Feel::CLOTH)
+            ..Swing::new(format!("{KEY}{number}"), number, guide, a, Feel::CLOTH)
         }
     }
 }

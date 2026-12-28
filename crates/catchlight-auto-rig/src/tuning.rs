@@ -11,7 +11,7 @@ use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
 use crate::ops::pil;
 use crate::repair::Clothing;
-use crate::rig::{arm_front, compact, mouth_lead};
+use crate::rig::{arm_front, cloth, compact, mouth_lead};
 
 fn clothes(model: &Model, clothing: &Clothing) -> Result<Option<TuningDefinition>> {
     let mut targets = Vec::new();
@@ -160,7 +160,8 @@ fn samples(model: &Model, patches: Vec<ModelPatch>) -> Result<Vec<Target>> {
     Ok(targets)
 }
 
-/// Every response of the rig swings hair, so the choices scale them all.
+/// Every response of the rig but those of its cloth swings hair, so the choices
+/// scale all others.
 fn hair(model: &Model) -> Result<Option<TuningDefinition>> {
     const CHOICES: [(&str, f32, f32); 5] = [
         ("as-built", 1.0, 1.0),
@@ -171,6 +172,9 @@ fn hair(model: &Model) -> Result<Option<TuningDefinition>> {
     ];
     let mut patches = vec![ModelPatch::default(); CHOICES.len()];
     for id in model.nodes_in_order() {
+        if cloth::is_spring(&id) {
+            continue;
+        }
         let Some(ModelNodeKind::MotionResponse(built)) = model.node(&id).map(|n| &n.kind) else {
             continue;
         };
@@ -285,6 +289,26 @@ pub mod tests {
             assert_eq!(lift.inputs[0].gain, built[0].inputs[0].gain * gain);
             assert_eq!(below.inputs[0].gain, built[1].inputs[0].gain * gain);
             assert_eq!(below.inputs[1].gain, 1.0);
+        }
+    }
+
+    #[test]
+    fn a_hair_swing_choice_leaves_cloth_as_it_is() {
+        let mut rig = hair(0.1, 0.02).unwrap();
+        add_param(&mut rig, "cloth_1_bend_1", 1.0).unwrap();
+        let [cloth, hair] = [
+            respond(&mut rig, "mg-hair", "cloth_1_bend_1", 0.5).unwrap(),
+            NodeId::new("motion/front_hair_lift").unwrap(),
+        ];
+        let mut held = tuned(rig, &Clothing::new()).unwrap();
+        let spring =
+            |rig: &Model, id: &NodeId| Property::MotionResponse(id.clone()).capture(rig).unwrap();
+        let built = [&cloth, &hair].map(|id| spring(&held.model, id));
+        for choice in ["looser", "calmer", "subtler", "livelier"] {
+            let choice = tuning::TuningValue::Choice(choice.into());
+            tuning::select(&mut held, &MemoryStore::new(), "hair-swing", choice).unwrap();
+            assert_eq!(spring(&held.model, &cloth), built[0]);
+            assert_ne!(spring(&held.model, &hair), built[1]);
         }
     }
 

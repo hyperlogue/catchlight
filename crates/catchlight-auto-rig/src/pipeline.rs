@@ -938,6 +938,8 @@ mod tests {
         });
         let bends: Vec<_> = bends.cloned().collect();
         assert_eq!(bends.len(), 2);
+        let springs = model.node_ids().filter(|id| cloth::is_spring(id));
+        assert!(springs.count() >= 2 * bends.len());
         let swung = |points: &Points, bend: &ParamId| {
             let limit = model.param(bend).unwrap().max;
             points.posed(&model, &[(bend, f64::from(limit))]).unwrap()
