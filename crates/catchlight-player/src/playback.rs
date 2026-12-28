@@ -52,7 +52,7 @@ pub struct ParamInfo {
 #[derive(Debug, Clone, Copy)]
 pub struct Head {
     center: Vec2,
-    /// How far from `center` a point is that the eyes turn all the way to.
+    /// How far from `center` a point is that a full look goes to.
     reach: f32,
 }
 
@@ -80,8 +80,8 @@ impl Head {
     }
 }
 
-/// A point this many times the head's size from its centre turns the eyes
-/// all the way.
+/// A point this many times the head's size from its centre is as far as a look
+/// goes.
 const GAZE_REACH: f32 = 1.5;
 
 /// A model and its puppet. Live inputs and the playing clip are never
@@ -560,7 +560,9 @@ impl Playback {
         let inputs = if drives {
             self.driven.clone_from(&self.inputs);
             self.fades.raise(&mut self.driven.expressions);
-            self.gaze.pose(&mut self.driven.controls);
+            if let Ok(humanoid) = self.model.extension::<Humanoid>() {
+                self.gaze.pose(humanoid, &mut self.driven.controls);
+            }
             if let Some(blink) = &self.blink {
                 blink.pose(&mut self.driven.controls);
             }

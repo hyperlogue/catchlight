@@ -21,7 +21,7 @@ const PLACES: usize = 41;
 /// drawn eyes never match to the last bend, and one line would kink the other.
 const SMOOTH: f64 = 2.5;
 /// How far a look of [`FULL`] takes an iris in a drawing, in widths of the eye.
-const DRAWN: f64 = 0.16;
+const DRAWN: f64 = 0.24;
 /// Eyes drawn within so many degrees of the viewer look at them. The turn of the
 /// head is not read more closely than that.
 const VIEWER: f64 = 8.0;

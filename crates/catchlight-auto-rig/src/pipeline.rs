@@ -1015,7 +1015,7 @@ mod tests {
     #[test]
     fn a_build_maps_the_controls_and_sets_the_emotions() {
         use catchlight_extension_expressions::standard_emotions;
-        use catchlight_extension_humanoid::Humanoid;
+        use catchlight_extension_humanoid::{HeadGaze, Humanoid};
         let art = ExpressionArt {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
             ..ExpressionArt::default()
@@ -1062,10 +1062,10 @@ mod tests {
             "tongue_out",
         ];
         assert_eq!(mapped, wanted);
-        // Of a gaze of 30 degrees.
         let head = humanoid.head_gaze().unwrap();
         for ([low, high], degrees) in [(head.yaw, 22.0), (head.pitch, 12.0)] {
-            assert!((high * 30.0 - degrees).abs() < 0.1 && (low + high).abs() < 0.01);
+            let turned = high * HeadGaze::FULL;
+            assert!((turned - degrees).abs() < 0.1 && (low + high).abs() < 0.01);
         }
         let expressions = model.extension::<Expressions>().unwrap();
         let names: Vec<String> = expressions.all(Group::Expression).map(|e| e.name).collect();

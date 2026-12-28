@@ -1704,7 +1704,7 @@ fn a_job_is_rigged_from_its_current_files_with_its_settings() {
 fn tuning_keys_say_their_defaults_and_ranges() {
     let keys = tuning_keys();
     let gaze = keys.iter().find(|key| key.key == "gaze_x").unwrap();
-    assert_eq!((gaze.default, gaze.range), (0.16, (0.0, 1.0)));
+    assert_eq!((gaze.default, gaze.range), (0.24, (0.0, 1.0)));
     assert!(gaze.doc.starts_with("How far an iris"), "{}", gaze.doc);
     assert_eq!(keys.len(), Tuning::KEYS.len());
     assert!(tuning_overrides(&[("nope".to_owned(), 1.0)]).is_err());

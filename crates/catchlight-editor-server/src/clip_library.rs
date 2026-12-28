@@ -69,6 +69,8 @@ pub struct Cast {
     expressions: Vec<String>,
     visemes: Vec<String>,
     responses: bool,
+    /// The gaze of a full look.
+    look: f32,
     idle: Option<Clip>,
     frames: Option<Frames>,
 }
@@ -135,6 +137,7 @@ impl Cast {
             expressions: names(Group::Expression),
             visemes: names(Group::Viseme),
             responses,
+            look: humanoid.map_or(1.0, Humanoid::full_look),
             idle,
         }
     }

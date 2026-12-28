@@ -257,6 +257,42 @@ fn the_body_takes_each_arm_to_both_extremes_and_marks_them() {
 }
 
 #[test]
+fn a_glance_goes_as_far_on_a_model_whose_eyes_hold_their_aim() {
+    use catchlight_extension_humanoid::{HeadGaze, authoring};
+    let mut model = figure(true);
+    let aside = "eye_left_gaze_x";
+    authoring::map(
+        &mut model,
+        aside,
+        &pid("arm"),
+        None,
+        ControlNames::AllowNonstandard,
+    )
+    .unwrap();
+    let ends = |model: &Model| {
+        let idle = standard(&Cast::of(model), StandardClip::Idle).unwrap();
+        let values = lane(&idle, aside).keyframes.iter().map(|k| k.value);
+        [
+            values.clone().fold(0.0, f32::min),
+            values.fold(0.0, f32::max),
+        ]
+    };
+    let from_the_head = ends(&model);
+    model
+        .extension_mut::<Humanoid>()
+        .unwrap()
+        .set_head_gaze(Some(HeadGaze {
+            yaw: [-0.5, 0.5],
+            pitch: [-0.3, 0.3],
+        }));
+    for (held, plain) in ends(&model).into_iter().zip(from_the_head) {
+        assert!(plain.abs() > 0.3, "{plain}");
+        let degrees = held * HeadGaze::FULL;
+        assert!((degrees - plain * 30.0).abs() < 1e-3, "{degrees}");
+    }
+}
+
+#[test]
 fn cameras_frame_the_head_for_the_face_and_the_whole_figure_for_the_body() {
     // Marked, or found as what the head turn carries, the head is the top
     // group: x -1.2 to 1.2, y 8 to 10.5.

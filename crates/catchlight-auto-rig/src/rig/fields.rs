@@ -63,12 +63,12 @@ tuning! {
     turn_camera: 2.5,
     breath_lift: 1.6,
     breath_widen: 2.0,
-    /// How far an iris goes in a look 30 degrees aside, as a share of the
+    /// How far an iris goes in a look 45 degrees aside, as a share of the
     /// width of the eye. It stops at the eye's corners.
-    gaze_x: 0.16,
-    /// How far it goes in a look 30 degrees up or down, as a share of the
+    gaze_x: 0.24,
+    /// How far it goes in a look 45 degrees up or down, as a share of the
     /// eye's height.
-    gaze_y: 0.14,
+    gaze_y: 0.21,
     /// Brow travel up and down, as a share of the face's half height.
     brow_lift: 0.07,
     /// Extra travel at the brow's inner end, as a share of the face's half

@@ -3,7 +3,7 @@
 use catchlight_core::Vec2;
 use serde::{Deserialize, Serialize};
 
-use crate::ControlValues;
+use crate::{ControlValues, Humanoid};
 
 /// Seconds for the eyes to close two thirds of the way to where they look.
 const EYES_SECONDS: f32 = 0.06;
@@ -33,18 +33,24 @@ pub struct HeadGaze {
 }
 
 impl HeadGaze {
+    /// How far a gaze of 1 looks from where the drawing does, in degrees.
+    pub const FULL: f32 = 45.0;
+    /// The gaze of 30 degrees, which a tracker and [`Gaze::look`] count as 1.
+    pub(crate) const LOOK: f32 = 30.0 / Self::FULL;
+
     pub(crate) fn is_finite(&self) -> bool {
         self.yaw.iter().chain(&self.pitch).all(|v| v.is_finite())
     }
 }
 
-/// Adds the turn of the head to the gaze.
+/// Makes a tracked gaze, which counts from the head, one that counts from where
+/// the drawing looks.
 pub fn add_head(controls: &mut ControlValues) {
     let [yaw, pitch] = ["head_yaw", "head_pitch"].map(|name| controls.get(name).unwrap_or(0.0));
     for (x, y) in EYES {
         for (name, turn) in [(x, yaw), (y, pitch)] {
             if let Some(gaze) = controls.get(name) {
-                controls.set(name, gaze + turn);
+                controls.set(name, (gaze + turn) * HeadGaze::LOOK);
             }
         }
     }
@@ -85,8 +91,9 @@ impl Gaze {
     }
 
     /// Looks toward `offset` from straight ahead: x toward the character's
-    /// left and y up, each -1..1, where 1 is as far as the eyes turn. `None`
-    /// looks ahead again. A NaN is taken as straight ahead.
+    /// left and y up, each -1..1, where 1 is as far as the eyes turn, or 30
+    /// degrees where they hold their aim. `None` looks ahead again. A NaN is
+    /// taken as straight ahead.
     pub fn look(&mut self, offset: Option<Vec2>) {
         self.toward = offset.map(|offset| {
             let axis = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(-1.0, 1.0) };
@@ -123,9 +130,9 @@ impl Gaze {
     }
 
     /// Gives `controls` the gaze of both eyes and the head's yaw and pitch,
-    /// each only where it has no value yet: tracking, or a program's own
-    /// value, wins.
-    pub fn pose(&self, controls: &mut ControlValues) {
+    /// each as `humanoid` takes it and only where it has no value yet:
+    /// tracking, or a program's own value, wins.
+    pub fn pose(&self, humanoid: &Humanoid, controls: &mut ControlValues) {
         if self.is_ahead() {
             return;
         }
@@ -134,9 +141,10 @@ impl Gaze {
                 controls.set(name, value);
             }
         };
+        let eyes = self.eyes * humanoid.full_look();
         for (x, y) in EYES {
-            give(x, self.eyes.x);
-            give(y, self.eyes.y);
+            give(x, eyes.x);
+            give(y, eyes.y);
         }
         let turn = |share: f32| (share * self.head_turn).clamp(-1.0, 1.0);
         give("head_yaw", turn(self.head.x * HEAD_YAW));

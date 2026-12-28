@@ -501,14 +501,15 @@ pub fn idle(s: &mut Score, seconds: f32) -> bool {
     any
 }
 
-/// Eyes, and the head a little after them, toward `x`, `y` of gaze from
+/// Eyes, and the head a little after them, toward `x`, `y` of a full look from
 /// `from` to `to` seconds.
 pub fn glance(s: &mut Score, from: f32, to: f32, x: f32, y: f32) -> bool {
     let mut any = false;
+    let gaze = [x, y].map(|share| share * s.look());
     for side in ["left", "right"] {
-        any |= s.swell(&c(&format!("eye_{side}_gaze_x")), from, to, x, 0.12);
+        any |= s.swell(&c(&format!("eye_{side}_gaze_x")), from, to, gaze[0], 0.12);
         if y != 0.0 {
-            any |= s.swell(&c(&format!("eye_{side}_gaze_y")), from, to, y, 0.12);
+            any |= s.swell(&c(&format!("eye_{side}_gaze_y")), from, to, gaze[1], 0.12);
         }
     }
     any |= s.swell(&c("head_yaw"), from + 0.08, to, x * 0.25, 0.3);

@@ -496,9 +496,9 @@ _Avoid_: binding (that's a param driving a node)
 
 **Gaze**:
 Where the eyes look, by two controls an eye: aside and up. On a model whose
-eyes **hold their aim** it counts from where the drawing looks, so a turn of
-the head alone leaves them on what they look at; on any other model it counts
-from the head.
+eyes **hold their aim** it counts from where the drawing looks, 45 degrees at
+1, so a turn of the head alone leaves them on what they look at; on any other
+model it counts from the head.
 _Avoid_: eye position, look direction
 
 **Zone**:

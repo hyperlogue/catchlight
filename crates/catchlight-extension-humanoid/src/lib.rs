@@ -184,9 +184,20 @@ impl Humanoid {
         self.head_gaze = gaze.filter(HeadGaze::is_finite);
     }
 
+    /// The gaze that looks as far as a 1 of a tracker or of [`Gaze::look`]: 1, or
+    /// 30 degrees of [`HeadGaze::FULL`] where the eyes hold their aim.
+    #[must_use]
+    pub const fn full_look(&self) -> f32 {
+        if self.head_gaze.is_some() {
+            HeadGaze::LOOK
+        } else {
+            1.0
+        }
+    }
+
     /// Makes the gaze in `tracked` count as this model takes it. A tracker
     /// reads how the eyes lie in the performer's head, so where the model's eyes
-    /// hold their aim, the turn of the performer's head adds to it. Both count a
+    /// hold their aim, the turn of the performer's head adds to it. It counts a
     /// turn of 30 degrees as 1.
     pub fn aim_tracked(&self, tracked: &mut ControlValues) {
         if self.head_gaze.is_some() {

@@ -5,8 +5,18 @@ use catchlight_extension_humanoid::{Blink, ControlValues, Gaze, HeadGaze, Humano
 
 fn posed(gaze: &Gaze) -> ControlValues {
     let mut controls = ControlValues::new();
-    gaze.pose(&mut controls);
+    gaze.pose(&Humanoid::default(), &mut controls);
     controls
+}
+
+/// A model whose eyes hold their aim.
+fn aiming() -> Humanoid {
+    let mut humanoid = Humanoid::default();
+    humanoid.set_head_gaze(Some(HeadGaze {
+        yaw: [-0.5, 0.5],
+        pitch: [-0.3, 0.3],
+    }));
+    humanoid
 }
 
 #[test]
@@ -30,6 +40,21 @@ fn the_eyes_dart_to_a_point_and_the_head_follows_part_of_the_way() {
     assert_eq!(there.get("eye_left_gaze_y"), Some(-0.5));
     assert!(there.get("head_yaw").unwrap() < 0.5);
     assert!(there.get("head_pitch").unwrap() < 0.0);
+}
+
+#[test]
+fn eyes_that_hold_their_aim_look_no_farther_than_30_degrees_after_a_point() {
+    let mut gaze = Gaze::default();
+    gaze.look(Some(Vec2::new(1.0, -0.5)));
+    while gaze.step(1.0 / 60.0) {}
+    let mut there = ControlValues::new();
+    gaze.pose(&aiming(), &mut there);
+    let degrees = |name| (there.get(name).unwrap() * HeadGaze::FULL).round();
+    assert_eq!(degrees("eye_left_gaze_x"), 30.0);
+    assert_eq!(degrees("eye_right_gaze_y"), -15.0);
+    for name in ["head_yaw", "head_pitch"] {
+        assert_eq!(there.get(name), posed(&gaze).get(name), "{name}");
+    }
 }
 
 #[test]
@@ -91,7 +116,7 @@ fn a_gaze_and_a_blink_leave_alone_what_already_has_a_value() {
     let mut controls: ControlValues = [("head_yaw", -0.2), ("eye_left_open", 0.5)]
         .into_iter()
         .collect();
-    gaze.pose(&mut controls);
+    gaze.pose(&Humanoid::default(), &mut controls);
     assert_eq!(controls.get("head_yaw"), Some(-0.2));
     assert!(controls.get("head_pitch").unwrap() > 0.0);
 
@@ -169,7 +194,6 @@ fn characters_seeded_by_a_count_do_not_blink_together() {
 
 #[test]
 fn a_tracked_gaze_counts_from_the_drawing_where_the_eyes_hold_their_aim() {
-    let mut humanoid = Humanoid::default();
     let aimed = |humanoid: &Humanoid, seen: &[(&'static str, f32)]| {
         let mut controls: ControlValues = seen.iter().copied().collect();
         humanoid.aim_tracked(&mut controls);
@@ -183,12 +207,10 @@ fn a_tracked_gaze_counts_from_the_drawing_where_the_eyes_hold_their_aim() {
         ("head_pitch", 0.25),
         ("head_yaw", 0.5),
     ];
-    assert_eq!(aimed(&humanoid, &seen), seen.into_iter().collect());
+    let fixed = Humanoid::default();
+    assert_eq!(aimed(&fixed, &seen), seen.into_iter().collect());
 
-    humanoid.set_head_gaze(Some(HeadGaze {
-        yaw: [-0.7, 0.7],
-        pitch: [-0.4, 0.4],
-    }));
+    let humanoid = aiming();
     let on_camera = [
         ("eye_left_gaze_x", 0.0),
         ("eye_right_gaze_x", 0.0),
@@ -197,8 +219,11 @@ fn a_tracked_gaze_counts_from_the_drawing_where_the_eyes_hold_their_aim() {
         ("head_yaw", 0.5),
     ];
     assert_eq!(aimed(&humanoid, &seen), on_camera.into_iter().collect());
-    // Without a gaze there is nothing to change, and without a head no turn.
-    for seen in [[("head_yaw", 0.5)], [("eye_left_gaze_x", 0.5)]] {
-        assert_eq!(aimed(&humanoid, &seen), seen.into_iter().collect());
-    }
+    // Its half turn and half look, 15 degrees each, make 30.
+    let aside = aimed(&humanoid, &[("eye_left_gaze_x", 0.5), ("head_yaw", 0.5)]);
+    let gaze = aside.get("eye_left_gaze_x").unwrap();
+    assert!((gaze * HeadGaze::FULL - 30.0).abs() < 1e-4, "{gaze}");
+    // Without a gaze there is nothing to change.
+    let seen = [("head_yaw", 0.5)];
+    assert_eq!(aimed(&humanoid, &seen), seen.into_iter().collect());
 }

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use catchlight_extension_humanoid::HeadGaze;
 use glam::{DMat2, DVec2, dvec2};
 
 use super::frame::Roll;
@@ -13,7 +14,7 @@ use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, linspace, smoothstep};
 
 /// How far aside, up or down a full gaze looks, in degrees.
-pub const FULL: f64 = 30.0;
+pub const FULL: f64 = HeadGaze::FULL as f64;
 pub const KEYS: [f64; 9] = [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
 /// How far one turns the flat iris, in degrees. More would leave the painted
 /// highlights too narrow.

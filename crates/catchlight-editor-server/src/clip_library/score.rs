@@ -100,6 +100,11 @@ impl<'c> Score<'c> {
         }
     }
 
+    /// The gaze of a full look on the model.
+    pub const fn look(&self) -> f32 {
+        self.cast.look
+    }
+
     /// The cursor, in seconds from the start.
     pub fn seconds(&self) -> f32 {
         self.at as f32 / RATE

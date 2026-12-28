@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 /// own; positive x is toward the character's left, positive y up. A yaw or a
 /// roll is positive turning or tilting toward the character's left, a pitch
 /// positive looking up. A gaze counts from the head, or on a model that has a
-/// [`HeadGaze`](crate::HeadGaze), from where the drawing looks. A leg's swing is
+/// [`HeadGaze`](crate::HeadGaze), from where the drawing looks, by
+/// [`HeadGaze::FULL`](crate::HeadGaze::FULL) degrees at 1. A leg's swing is
 /// positive moving its foot toward the character's left. The arm and leg joints
 /// mirror instead: at +1 a shoulder swings its arm in across the body, and an
 /// elbow, a wrist, a knee or an ankle turns the piece below it toward the body's
