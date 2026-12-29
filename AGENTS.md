@@ -40,6 +40,8 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
 ## Task-specific references
 
 - For domain terminology, use [CONTEXT.md](CONTEXT.md).
+- For changes in `crates/catchlight-auto-rig`, follow
+  [crates/catchlight-auto-rig/AGENTS.md](crates/catchlight-auto-rig/AGENTS.md).
 - Code is the source of truth for behavior. Read the code and tests rather
   than trusting prose. Keep this file focused on repo-wide constraints rather
   than duplicating the crate map, module invariants, or command help.
