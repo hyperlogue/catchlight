@@ -14,11 +14,14 @@ all-features = true
 # fails the check. Add an entry only with the RUSTSEC id and a reason.
 yanked = "deny"
 ignore = [
-    # zbus is fixed in 5.19.1 and 6.9.0. The 7 day cooldown holds those back
-    # until 2027-01-04; update to them then and drop this entry. Only Stage
-    # and the native Editor link zbus, on Linux, where a program on the same
-    # session bus can at worst cut them off from it.
+    # Fixed by zbus 5.19.2 and 6.10.0 with zvariant 5.15.2. The 7 day cooldown
+    # holds those back until 2027-01-05; update to them then and drop these
+    # entries. Only Stage and the native Editor link zbus, on Linux, where a
+    # program on the same session bus can at worst cut them off from it, make
+    # them panic or use up their memory.
     { id = "RUSTSEC-2026-0724", reason = "zbus denial of service; the fixed releases are inside the 7 day cooldown" },
+    { id = "RUSTSEC-2026-0740", reason = "zbus denial of service; the fixed releases are inside the 7 day cooldown" },
+    { id = "RUSTSEC-2026-0741", reason = "zvariant denial of service; the fixed release is inside the 7 day cooldown" },
     # ttf-parser unmaintained, no patched version exists. Via winit's
     # sctk-adwaita -> ab_glyph -> owned_ttf_parser, for Wayland window
     # decoration titles only.
