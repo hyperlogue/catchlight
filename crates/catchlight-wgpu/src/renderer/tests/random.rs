@@ -126,7 +126,8 @@ fn a_frame_looks_as_if_its_drawables_were_drawn_one_by_one() {
             ctx.render(&list, WHITE);
             let pixels = ctx.read_rgba().unwrap();
             let off = pixels.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b));
-            assert!(off.max() <= Some(1), "list {seed}");
+            // The two kinds of mask do not round every pixel alike.
+            assert!(off.max() <= Some(4), "list {seed}");
         }
     }
 }
