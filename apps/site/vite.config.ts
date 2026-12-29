@@ -29,6 +29,9 @@ export default defineConfig(async ({ command, isPreview }) => {
     },
     build: {
       chunkSizeWarningLimit: 8192,
+      // Vite's default list, but with Safari 15, which the player supports too. For the
+      // default 16.4, `max-width` queries come out as `width<=`, which older Safari ignores.
+      cssTarget: ["chrome111", "edge111", "firefox114", "safari15", "ios15"],
       rolldownOptions: {
         output: {
           // Keep the models addressable by filename in downloaded scene recipes.
