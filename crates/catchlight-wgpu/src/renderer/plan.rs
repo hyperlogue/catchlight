@@ -225,8 +225,12 @@ impl Planner<'_> {
     }
 
     fn composite(&mut self, drawable: &DrawableInfo, node: u32) {
-        let (items, bounds) = self.canvas(self.list.composite_children(node), false);
-        if bounds == ScreenBounds::Empty {
+        let children = self.list.composite_children(node);
+        if children.is_empty() {
+            return;
+        }
+        let (items, bounds) = self.canvas(children, false);
+        if bounds == ScreenBounds::Empty && keeps_what_it_misses(drawable.blend_mode) {
             return;
         }
         // OVER is associative: such a composite looks the same when its items

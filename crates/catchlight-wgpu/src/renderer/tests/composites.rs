@@ -23,6 +23,15 @@ fn darken_changes_pixels_its_composite_misses() {
     assert_eq!(at(&pixels, 100, -0.98, 0.98), [0; 4]);
     assert_eq!(at(&pixels, 100, 0.0, 0.0), [255; 4]);
 
+    // The same when it misses all of them, but not when it holds nothing.
+    list.set_children(2, vec![part(0, 5.0, BlendMode::Normal)]);
+    ctx.render(&list, Some(wgpu::Color::WHITE));
+    assert!(ctx.read_rgba().unwrap().iter().all(|&v| v == 0));
+    let empty = super::list(vec![composite(1, 1.0, BlendMode::Darken)]);
+    ctx.render(&empty, Some(wgpu::Color::WHITE));
+    assert!(ctx.read_rgba().unwrap().iter().all(|&v| v == 255));
+    list.set_children(2, vec![part(0, 0.0, BlendMode::Normal)]);
+
     // Within another composite it reaches only what that one holds.
     list.root_drawables = vec![composite(4, 1.0, BlendMode::Add)];
     list.set_children(

@@ -190,7 +190,15 @@ impl<'a> Painter<'a> {
             self.targets
                 .slot(&renderer.shared, &renderer.device, "Composite");
         self.paint(&mut canvas, items);
+        self.clear(&mut canvas);
         texture
+    }
+
+    /// Clears `canvas` unless something was drawn on it since.
+    fn clear(&mut self, canvas: &mut Canvas) {
+        if matches!(canvas.load, wgpu::LoadOp::Clear(_)) {
+            self.renderer.begin_pass(self.encoder, self.stats, canvas);
+        }
     }
 
     /// Draws where a mask's composite covers, unless it is drawn already.
@@ -229,9 +237,7 @@ impl<'a> Painter<'a> {
 
     fn copy_behind(&mut self, canvas: &mut Canvas, area: ScreenBounds) {
         let renderer = self.renderer;
-        if matches!(canvas.load, wgpu::LoadOp::Clear(_)) {
-            renderer.begin_pass(self.encoder, self.stats, canvas);
-        }
+        self.clear(canvas);
         let Some(painted) = &canvas.texture else {
             return;
         };
