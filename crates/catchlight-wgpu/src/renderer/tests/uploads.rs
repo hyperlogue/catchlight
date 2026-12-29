@@ -79,15 +79,15 @@ fn a_mesh_replaced_in_place_draws_its_new_shape() {
 
 #[test]
 fn a_texture_the_device_cannot_hold_is_refused() {
-    let mut renderer: WgpuRenderer = renderer(StencilMode::Auto);
+    let renderer: WgpuRenderer = renderer(StencilMode::Auto);
     let limit = renderer.max_texture_dimension();
-    let mut refuse = |width, height, bytes| {
+    let refuse = |width, height, bytes| {
         let texture = DecodedTexture {
             width,
             height,
             rgba: vec![0; bytes],
         };
-        renderer.upload_textures([(0, &texture)]).unwrap_err()
+        renderer.upload_texture(&texture).err().unwrap()
     };
     for (width, height) in [(0, 1), (1, 0), (limit + 1, 1)] {
         let error = refuse(width, height, 0);
@@ -120,13 +120,15 @@ fn an_upload_replaces_the_texture_and_its_dimensions() {
     };
     let mut list = RenderList::default();
     list.root_drawables.push(part(0, 0.0, BlendMode::Normal));
-    ctx.renderer.upload_textures([(0, &texture)]).unwrap();
+    let upload = ctx.renderer.upload_texture(&texture).unwrap();
+    ctx.renderer.install_textures([(0, upload)]);
     ctx.render(&list, Some(wgpu::Color::TRANSPARENT));
     let vertical = ctx.read_rgba().unwrap();
 
     texture.width = 2;
     texture.height = 1;
-    ctx.renderer.upload_textures([(0, &texture)]).unwrap();
+    let upload = ctx.renderer.upload_texture(&texture).unwrap();
+    ctx.renderer.install_textures([(0, upload)]);
     ctx.render(&list, Some(wgpu::Color::TRANSPARENT));
     let horizontal = ctx.read_rgba().unwrap();
     assert_ne!(

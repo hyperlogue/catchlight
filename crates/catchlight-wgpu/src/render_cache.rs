@@ -24,7 +24,7 @@ use catchlight_core::{
 };
 
 use crate::collect::{Collector, DrawSource, NO_SLOT, RenderList};
-use crate::renderer::{DeformSet, MeshError, MeshSource, RendererResult, WgpuRenderer};
+use crate::renderer::{DeformSet, MeshError, MeshSource, RendererResult, Upload, WgpuRenderer};
 
 /// Mesh slot in model order. Inactive parts leave holes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -94,14 +94,15 @@ impl UploadedTexture {
     }
 }
 
-/// Decoded and checked in full before any live model table is replaced.
+/// Decoded and uploaded in full before any live model table is replaced.
 pub struct Rebuild {
     resident: HashSet<NodeIdx>,
     nodes: Vec<NodeId>,
     uploaded: Vec<UploadedTexture>,
+    /// The slots kept textures had and now have.
     moved: Vec<(u32, u32)>,
-    fresh_slots: Vec<usize>,
-    prepped: Vec<catchlight_core::texture::PreppedTexture>,
+    /// By slot.
+    fresh: Vec<(u32, Upload)>,
 }
 
 pub struct RenderCache {
@@ -189,7 +190,7 @@ impl RenderCache {
                 .collect(),
         )?;
         if let Some(initial) = initial {
-            cache.install(renderer, model, initial)?;
+            cache.install(renderer, model, initial);
         }
         Ok(cache)
     }
@@ -281,7 +282,8 @@ impl RenderCache {
     ) -> RendererResult<()> {
         let resident = next.values().flat_map(|v| v.iter().copied()).collect();
         let staged = self.stage(renderer, model, resident)?;
-        self.commit_users(renderer, model, next, staged)
+        self.commit_users(renderer, model, next, staged);
+        Ok(())
     }
 
     pub(crate) fn commit_users(
@@ -290,12 +292,11 @@ impl RenderCache {
         model: &Model,
         next: HashMap<DeformSet, Arc<[NodeIdx]>>,
         staged: Option<Rebuild>,
-    ) -> RendererResult<()> {
+    ) {
         if let Some(staged) = staged {
-            self.install(renderer, model, staged)?;
+            self.install(renderer, model, staged);
         }
         self.users = next;
-        Ok(())
     }
 
     fn refresh_deforms(
@@ -477,98 +478,90 @@ impl RenderCache {
         );
 
         // Matched by Id, never by slot: deleting a texture shifts later slots.
-        // Read, not taken, so error paths leave `self.uploaded` accurate.
         let previous: HashMap<&TexId, &UploadedTexture> =
             self.uploaded.iter().map(|up| (&up.id, up)).collect();
-        let mut kept: Vec<Option<UploadedTexture>> = Vec::with_capacity(wanted.len());
-        let mut moved: Vec<(u32, u32)> = Vec::new();
-        let mut fresh_slots: Vec<usize> = Vec::new();
-        let mut fresh: Vec<catchlight_core::EncodedTexture> = Vec::new();
+        let mut uploaded = Vec::with_capacity(wanted.len());
+        let mut moved = Vec::new();
+        let mut fresh = Vec::new();
         // One total over kept and fresh textures, so a model cannot pass the
         // limit one edit at a time.
         let mut limits = LoadLimits::default();
         limits.decoded_texture_bytes = self.options.max_decoded_texture_bytes;
         let mut budget = LoadBudget::new(limits);
-        for (index, &(id, texture, slot)) in wanted.iter().enumerate() {
-            match previous.get(id) {
-                Some(up) if up.holds(texture) => {
-                    let [width, height] = up.source_size;
-                    budget.check_texture_dimensions(width, height)?;
-                    moved.push((up.slot, slot));
-                    kept.push(Some(UploadedTexture {
-                        slot,
-                        ..(*up).clone()
-                    }));
-                }
-                _ => {
-                    kept.push(None);
-                    fresh_slots.push(index);
-                    fresh.push(texture.into());
-                }
+        for &(id, texture, slot) in &wanted {
+            if let Some(up) = previous.get(id).filter(|up| up.holds(texture)) {
+                let [width, height] = up.source_size;
+                budget.check_texture_dimensions(width, height)?;
+                moved.push((up.slot, slot));
+                uploaded.push(UploadedTexture {
+                    slot,
+                    ..(*up).clone()
+                });
+            } else {
+                let encoded = catchlight_core::EncodedTexture::from(texture);
+                encoded.charge(&mut budget)?;
+                fresh.push((id, texture, slot, encoded));
             }
         }
-        drop(previous);
 
-        // Everything fallible runs before anything is released, so a failed
-        // rebuild leaves the previous build resident.
-        let prepped = catchlight_core::prepare_textures(
-            fresh.as_slice(),
-            self.options.texture_halvings,
-            renderer.max_texture_dimension(),
-            &mut budget,
-        )?;
-        for prep in &prepped {
-            renderer.validate_texture_upload(&prep.texture)?;
-        }
+        // Each is uploaded as soon as it is decoded, so that not all of them
+        // are in memory at once. Nothing is released yet: a failed rebuild
+        // leaves the previous build resident.
+        let limit = renderer.max_texture_dimension();
+        let upload = |(id, texture, slot, encoded): &(&TexId, &ModelTexture, u32, _)| {
+            let encoded: &catchlight_core::EncodedTexture = encoded;
+            let prepped = encoded.prepare(self.options.texture_halvings, limit)?;
+            let upload = renderer.upload_texture(&prepped.texture)?;
+            let uploaded = UploadedTexture {
+                id: TexId::clone(id),
+                slot: *slot,
+                payload: texture.data.clone(),
+                uv_crop: prepped.uv_crop,
+                source_size: prepped.source_size,
+            };
+            Ok((uploaded, upload))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let fresh: RendererResult<Vec<_>> = {
+            use rayon::prelude::*;
+            fresh.par_iter().map(upload).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let fresh: RendererResult<Vec<_>> = fresh.iter().map(upload).collect();
 
-        for (&slot, prep) in fresh_slots.iter().zip(prepped.iter()) {
-            kept[slot] = Some(UploadedTexture {
-                id: wanted[slot].0.clone(),
-                slot: wanted[slot].2,
-                payload: wanted[slot].1.data.clone(),
-                uv_crop: prep.uv_crop,
-                source_size: prep.source_size,
-            });
+        let mut uploads = Vec::new();
+        for (texture, upload) in fresh? {
+            uploads.push((texture.slot, upload));
+            uploaded.push(texture);
         }
+        uploaded.sort_unstable_by_key(|texture| texture.slot);
         Ok(Some(Rebuild {
             resident,
             nodes,
-            uploaded: kept.into_iter().flatten().collect(),
+            uploaded,
             moved,
-            fresh_slots,
-            prepped,
+            fresh: uploads,
         }))
     }
 
-    fn install(
-        &mut self,
-        renderer: &mut WgpuRenderer,
-        model: &Model,
-        staged: Rebuild,
-    ) -> RendererResult<()> {
+    fn install(&mut self, renderer: &mut WgpuRenderer, model: &Model, staged: Rebuild) {
         let Rebuild {
             resident,
             nodes,
             uploaded,
             moved,
-            fresh_slots,
-            prepped,
+            fresh,
         } = staged;
         if self.stats.rebuilds == 0 {
             // Another cache may have used this renderer before.
             renderer.clear_meshes();
         }
         let same_model = self.generation == model.generation();
-        renderer.retain_textures(&moved);
-        renderer.upload_textures(
-            fresh_slots
-                .iter()
-                .zip(&prepped)
-                .map(|(&index, prep)| (uploaded[index].slot, &prep.texture)),
-        )?;
         self.stats.rebuilds += 1;
-        self.stats.texture_uploads += fresh_slots.len() as u64;
-        self.stats.textures_kept += (uploaded.len() - fresh_slots.len()) as u64;
+        self.stats.texture_uploads += fresh.len() as u64;
+        self.stats.textures_kept += moved.len() as u64;
+        renderer.retain_textures(&moved);
+        renderer.install_textures(fresh);
 
         self.uploaded = uploaded;
         let texture_of_id: HashMap<_, _> = self
@@ -657,7 +650,6 @@ impl RenderCache {
         self.meshes = meshes;
 
         self.generation = model.generation();
-        Ok(())
     }
 }
 

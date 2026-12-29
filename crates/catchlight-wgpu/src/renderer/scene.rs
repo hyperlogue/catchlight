@@ -378,7 +378,7 @@ impl SceneRenderer {
                 actors[0].model,
                 table.users.iter().cloned().collect(),
                 staged,
-            )?;
+            );
         }
         self.tables.retain(|id, _| groups.contains_key(id));
         self.tables.extend(new_tables);

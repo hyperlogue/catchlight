@@ -40,7 +40,8 @@ fn context(size: u32, stencil: StencilMode, meshes: &[ClmMesh]) -> RenderContext
         height: 64,
         rgba: vec![255; 64 * 64 * 4],
     };
-    renderer.upload_textures([(0, &white)]).unwrap();
+    let white = renderer.upload_texture(&white).unwrap();
+    renderer.install_textures([(0, white)]);
     RenderContext::with_renderer(renderer, size, size)
 }
 

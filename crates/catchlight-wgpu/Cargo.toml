@@ -24,9 +24,11 @@ bytemuck = { workspace = true, features = ["derive"] }
 futures-channel = "0.3.31"
 smallvec.workspace = true
 
-# Blocking reads are native only; the web awaits them.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Blocking reads are native only; the web awaits them.
 pollster.workspace = true
+# wgpu's web backends are not thread-safe.
+rayon = "1.12.0"
 
 [dev-dependencies]
 catchlight-extension-animations.workspace = true

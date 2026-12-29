@@ -5,7 +5,7 @@ use catchlight_core::{
     BlendMode, Mask, NodeIdx, NodeKind, Vec2,
     geometry::EvaluatedGeometry,
     load_budget::LoadBudget,
-    texture::{EncodedTexture, PreppedTexture, prepare_textures},
+    texture::{EncodedTexture, PreppedTexture},
 };
 use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 use catchlight_player::{DrawOrder, HitTester, Playback};
@@ -87,7 +87,14 @@ impl MeshPlayer {
                     .ok_or("missing model texture")
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let textures = prepare_textures(&encoded, 0, max_texture_size, &mut LoadBudget::default())
+        let mut budget = LoadBudget::default();
+        for texture in &encoded {
+            texture.charge(&mut budget).map_err(|e| e.to_string())?;
+        }
+        let textures = encoded
+            .iter()
+            .map(|texture| texture.prepare(0, max_texture_size))
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         let mut layout = Layout {
             version: 2,

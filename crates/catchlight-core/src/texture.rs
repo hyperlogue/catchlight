@@ -91,6 +91,12 @@ pub enum TextureError {
     Limit(#[from] LoadLimitError),
 }
 
+impl TextureError {
+    fn decode(error: image::ImageError) -> Self {
+        Self::Decode(Arc::new(error))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextureFormat {
     Png,
@@ -134,6 +140,72 @@ impl EncodedTexture {
         let mut reader = image::ImageReader::new(std::io::Cursor::new(&self.data[..]));
         reader.set_format(self.format.to_image_format());
         reader.into_dimensions()
+    }
+
+    /// Charges `budget` for the texture as full-size RGBA8 by its header alone,
+    /// since a few kilobytes of PNG can state any size. Do this for every
+    /// texture of a model before decoding any.
+    pub fn charge(&self, budget: &mut LoadBudget) -> Result<(), TextureError> {
+        let (width, height) = self.dimensions().map_err(TextureError::decode)?;
+        budget.check_texture_dimensions(width, height)?;
+        Ok(())
+    }
+
+    /// Decodes, halves and crops to what shows.
+    ///
+    /// `max_dimension` is the device's 2D texture limit. On an axis where the
+    /// skirt would exceed it, the crop ends at the source instead; an image
+    /// larger than `max_dimension` on its own is the caller's to refuse.
+    pub fn prepare(
+        &self,
+        texture_halvings: u32,
+        max_dimension: u32,
+    ) -> Result<PreppedTexture, TextureError> {
+        // What a crop cuts away need not be premultiplied, but averaging needs
+        // all of it to be.
+        let crop_first = texture_halvings == 0;
+        let decoded = if crop_first {
+            self.decode_as_stored()
+        } else {
+            self.decode()
+        };
+        let mut decoded = decoded.map_err(TextureError::decode)?;
+        let source_size = [decoded.width, decoded.height];
+        for _ in 0..texture_halvings {
+            decoded = decoded.halved();
+        }
+
+        let (src_w, src_h) = (decoded.width, decoded.height);
+        let Some(crop) = alpha_crop(&decoded, max_dimension) else {
+            return Ok(PreppedTexture {
+                texture: DecodedTexture {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![0; 4],
+                },
+                uv_crop: None,
+                source_size,
+            });
+        };
+        let whole = Crop {
+            x: 0,
+            y: 0,
+            w: src_w,
+            h: src_h,
+        };
+        let mut texture = if crop == whole {
+            decoded
+        } else {
+            cut(&decoded, crop)
+        };
+        if crop_first {
+            apply_premultiply_lut(&mut texture.rgba, self.premultiply_lut());
+        }
+        Ok(PreppedTexture {
+            texture,
+            uv_crop: (crop != whole).then_some(UvCrop { src_w, src_h, crop }),
+            source_size,
+        })
     }
 
     /// Output encodes premultiplied *linear* color, for upload as `Rgba8UnormSrgb`.
@@ -332,94 +404,6 @@ pub struct PreppedTexture {
     pub source_size: [u32; 2],
 }
 
-/// The returned table is 1:1 with `textures`, so albedo ids index it unchanged.
-///
-/// Every header is charged to `budget` as full-size RGBA8 before any pixel is
-/// decoded, since a few kilobytes of PNG can state any size.
-///
-/// `max_dimension` is the device's 2D texture limit. On an axis where the skirt
-/// would exceed it, the crop ends at the source instead; an image larger than
-/// `max_dimension` on its own is the caller's to refuse.
-pub fn prepare_textures(
-    textures: &[EncodedTexture],
-    texture_halvings: u32,
-    max_dimension: u32,
-    budget: &mut LoadBudget,
-) -> Result<Vec<PreppedTexture>, TextureError> {
-    let mut sizes = Vec::with_capacity(textures.len());
-    for tex in textures {
-        let (width, height) = tex
-            .dimensions()
-            .map_err(|e| TextureError::Decode(Arc::new(e)))?;
-        budget.check_texture_dimensions(width, height)?;
-        sizes.push([width, height]);
-    }
-
-    let prepare = |(texture, &source_size): (&EncodedTexture, &[u32; 2])| {
-        let (texture, uv_crop) = prepare(texture, texture_halvings, max_dimension)?;
-        Ok(PreppedTexture {
-            texture,
-            uv_crop,
-            source_size,
-        })
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        textures.par_iter().zip(&sizes).map(prepare).collect()
-    }
-    // The wgpu web backend is not thread-safe.
-    #[cfg(target_arch = "wasm32")]
-    {
-        textures.iter().zip(&sizes).map(prepare).collect()
-    }
-}
-
-fn prepare(
-    encoded: &EncodedTexture,
-    texture_halvings: u32,
-    max_dimension: u32,
-) -> Result<(DecodedTexture, Option<UvCrop>), TextureError> {
-    // What a crop cuts away need not be premultiplied, but averaging needs all
-    // of it to be.
-    let crop_first = texture_halvings == 0;
-    let decoded = if crop_first {
-        encoded.decode_as_stored()
-    } else {
-        encoded.decode()
-    };
-    let mut decoded = decoded.map_err(|e| TextureError::Decode(Arc::new(e)))?;
-    for _ in 0..texture_halvings {
-        decoded = decoded.halved();
-    }
-
-    let (src_w, src_h) = (decoded.width, decoded.height);
-    let Some(crop) = alpha_crop(&decoded, max_dimension) else {
-        let transparent = DecodedTexture {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-        };
-        return Ok((transparent, None));
-    };
-    let whole = Crop {
-        x: 0,
-        y: 0,
-        w: src_w,
-        h: src_h,
-    };
-    let mut kept = if crop == whole {
-        decoded
-    } else {
-        cut(&decoded, crop)
-    };
-    if crop_first {
-        apply_premultiply_lut(&mut kept.rgba, encoded.premultiply_lut());
-    }
-    let uv_crop = (crop != whole).then_some(UvCrop { src_w, src_h, crop });
-    Ok((kept, uv_crop))
-}
-
 /// None when every texel is fully transparent.
 fn alpha_crop(tex: &DecodedTexture, max_dimension: u32) -> Option<Crop> {
     let shows = |px: &[u8; 4]| px[3] > 0;
@@ -567,23 +551,21 @@ mod tests {
 
     #[test]
     fn alpha_convention_and_format_decide_the_decode() {
-        let budget = &mut LoadBudget::default();
         let straight = encoded_png([64, 0, 0, 128], false);
-        let straight_result =
-            prepare_textures(std::slice::from_ref(&straight), 0, ROOMY, budget).unwrap();
+        let straight_result = straight.prepare(0, ROOMY).unwrap();
 
         let mut premultiplied = straight.clone();
         premultiplied.premultiplied = true;
-        let premultiplied_result = prepare_textures(&[premultiplied], 0, ROOMY, budget).unwrap();
+        let premultiplied_result = premultiplied.prepare(0, ROOMY).unwrap();
         assert_ne!(
-            straight_result[0].texture.rgba,
-            premultiplied_result[0].texture.rgba
+            straight_result.texture.rgba,
+            premultiplied_result.texture.rgba
         );
 
         let mut wrong_format = straight;
         wrong_format.format = TextureFormat::Tga;
         assert!(matches!(
-            prepare_textures(&[wrong_format], 0, ROOMY, budget),
+            wrong_format.prepare(0, ROOMY),
             Err(TextureError::Decode(_))
         ));
     }
@@ -686,13 +668,9 @@ mod tests {
             (MAX_TEXTURE_DIMENSION + 1, 1),
             (1, MAX_TEXTURE_DIMENSION + 1),
         ] {
-            let err = prepare_textures(
-                &[png_stating(width, height)],
-                0,
-                ROOMY,
-                &mut budget_of(u64::MAX),
-            )
-            .unwrap_err();
+            let err = png_stating(width, height)
+                .charge(&mut budget_of(u64::MAX))
+                .unwrap_err();
             assert!(
                 matches!(
                     err,
@@ -707,11 +685,19 @@ mod tests {
     }
 
     #[test]
-    fn the_decoded_budget_is_aggregate_and_charged_before_any_decode() {
-        let textures = [png_stating(64, 64), png_stating(64, 64)];
+    fn charging_adds_up_what_the_headers_state_without_a_decode() {
+        let texture = png_stating(64, 64);
         let both = 2 * 64 * 64 * 4;
 
-        let err = prepare_textures(&textures, 0, ROOMY, &mut budget_of(both - 1)).unwrap_err();
+        let budget = &mut budget_of(both);
+        texture.charge(budget).unwrap();
+        texture.charge(budget).unwrap();
+        let err = texture.prepare(0, ROOMY).unwrap_err();
+        assert!(matches!(err, TextureError::Decode(_)), "{err:?}");
+
+        let budget = &mut budget_of(both - 1);
+        texture.charge(budget).unwrap();
+        let err = texture.charge(budget).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -723,23 +709,6 @@ mod tests {
             ),
             "{err:?}"
         );
-        let err = prepare_textures(&textures, 3, ROOMY, &mut budget_of(both - 1)).unwrap_err();
-        assert!(matches!(err, TextureError::Limit(_)), "{err:?}");
-
-        let err = prepare_textures(&textures, 0, ROOMY, &mut budget_of(both)).unwrap_err();
-        assert!(matches!(err, TextureError::Decode(_)), "{err:?}");
-    }
-
-    #[test]
-    fn a_budget_carries_across_calls() {
-        let one = encoded_png([255, 0, 0, 255], false);
-        let mut budget = budget_of(4);
-        let prepped = prepare_textures(std::slice::from_ref(&one), 0, ROOMY, &mut budget).unwrap();
-        assert_eq!(prepped[0].source_size, [1, 1]);
-        assert!(matches!(
-            prepare_textures(&[one], 0, ROOMY, &mut budget),
-            Err(TextureError::Limit(_))
-        ));
     }
 
     #[test]
@@ -800,15 +769,11 @@ mod tests {
     fn an_opaque_texture_at_the_limit_is_prepared_at_its_own_size() {
         let source = opaque_png(48, 32);
 
-        let budget = &mut LoadBudget::default();
-        let prepped = prepare_textures(std::slice::from_ref(&source), 0, 48, budget).unwrap();
-        assert_eq!(
-            (prepped[0].texture.width, prepped[0].texture.height),
-            (48, 32)
-        );
-        assert_eq!(prepped[0].uv_crop, None);
+        let prepped = source.prepare(0, 48).unwrap();
+        assert_eq!((prepped.texture.width, prepped.texture.height), (48, 32));
+        assert_eq!(prepped.uv_crop, None);
         assert!(
-            prepped[0]
+            prepped
                 .texture
                 .rgba
                 .as_chunks::<4>()
@@ -817,13 +782,10 @@ mod tests {
                 .all(|px| *px == [9, 8, 7, 255])
         );
 
-        let prepped = prepare_textures(&[source], 0, ROOMY, budget).unwrap();
-        assert_eq!(
-            (prepped[0].texture.width, prepped[0].texture.height),
-            (80, 64)
-        );
-        assert!(prepped[0].uv_crop.is_some());
-        assert_eq!(&prepped[0].texture.rgba[0..4], &[0; 4], "the skirt");
+        let prepped = source.prepare(0, ROOMY).unwrap();
+        assert_eq!((prepped.texture.width, prepped.texture.height), (80, 64));
+        assert!(prepped.uv_crop.is_some());
+        assert_eq!(&prepped.texture.rgba[0..4], &[0; 4], "the skirt");
     }
 
     /// Whether or not halving had to premultiply first, what is kept is what
@@ -847,15 +809,9 @@ mod tests {
         };
         let mut decoded = encoded.decode().unwrap();
         for halvings in 0..3 {
-            let prepped = prepare_textures(
-                std::slice::from_ref(&encoded),
-                halvings,
-                ROOMY,
-                &mut LoadBudget::default(),
-            )
-            .unwrap();
+            let prepped = encoded.prepare(halvings, ROOMY).unwrap();
             let crop = alpha_crop(&decoded, ROOMY).unwrap();
-            assert_eq!(prepped[0].texture.rgba, cut(&decoded, crop).rgba);
+            assert_eq!(prepped.texture.rgba, cut(&decoded, crop).rgba);
             decoded = decoded.halved();
         }
     }
@@ -907,26 +863,16 @@ mod tests {
             premultiplied: false,
         };
 
-        let prepped = prepare_textures(
-            std::slice::from_ref(&source),
-            0,
-            ROOMY,
-            &mut LoadBudget::default(),
-        )
-        .unwrap();
-        assert_eq!(prepped.len(), 1);
-        assert_eq!(prepped[0].source_size, [64, 64]);
-        let crop = prepped[0].uv_crop.expect("an opaque texel means a crop");
+        let prepped = source.prepare(0, ROOMY).unwrap();
+        assert_eq!(prepped.source_size, [64, 64]);
+        let crop = prepped.uv_crop.expect("an opaque texel means a crop");
         let Crop {
             x: cx,
             y: cy,
             w: cw,
             h: ch,
         } = alpha_crop(&source.decode().unwrap(), ROOMY).expect("the same crop the prep found");
-        assert_eq!(
-            (prepped[0].texture.width, prepped[0].texture.height),
-            (cw, ch)
-        );
+        assert_eq!((prepped.texture.width, prepped.texture.height), (cw, ch));
 
         let by_hand = |uv: Vec2| {
             Vec2::new(

@@ -33,6 +33,7 @@ pub use {
     pipelines::{PipelineOptions, Pipelines, StencilMode},
     scene::{BlurMode, BlurTier, SceneInstance, SceneItem, SceneRenderer, SceneStats},
     targets::{FrameTargets, RenderTarget},
+    textures::Upload,
 };
 
 /// A mesh the renderer refuses. A model's own meshes are validated on load,

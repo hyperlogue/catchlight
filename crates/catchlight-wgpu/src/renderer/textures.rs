@@ -7,6 +7,12 @@ use catchlight_core::DecodedTexture;
 /// shaders premultiplied linear, so CPU-side tints are converted to linear.
 pub(super) const PUPPET_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+/// A texture on the GPU that has no slot yet.
+pub struct Upload {
+    texture: wgpu::BindGroup,
+    mips: Option<wgpu::CommandBuffer>,
+}
+
 /// Fills mips 1.. by successively halving the level above.
 fn generate_mips(
     device: &wgpu::Device,
@@ -91,12 +97,6 @@ impl WgpuRenderer {
         self.textures = kept;
     }
 
-    /// Checked without touching GPU state, so a rebuild can validate before
-    /// releasing the build it replaces.
-    pub(crate) fn validate_texture_upload(&self, tex: &DecodedTexture) -> RendererResult<()> {
-        check_rgba8(tex, self.max_texture_dimension()).map(drop)
-    }
-
     #[doc(hidden)]
     pub fn max_texture_dimension(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
@@ -111,52 +111,16 @@ impl WgpuRenderer {
         self.textures.get(slot as usize)?.as_ref()
     }
 
-    /// Generates every texture's mips in one submit. Stops at the first
-    /// texture refused, keeping the ones uploaded before it.
-    pub(crate) fn upload_textures<'t>(
-        &mut self,
-        textures: impl IntoIterator<Item = (u32, &'t DecodedTexture)>,
-    ) -> RendererResult<()> {
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Texture mips"),
-            });
-        let mut has_mips = false;
-        let mut uploaded = Ok(());
-        for (slot, tex) in textures {
-            match self.upload_texture(&mut encoder, slot, tex) {
-                Ok(mips) => has_mips |= mips > 1,
-                Err(error) => {
-                    uploaded = Err(error);
-                    break;
-                }
-            }
-        }
-        if has_mips {
-            self.queue.submit(Some(encoder.finish()));
-            self.frame_stats.queue_submits += 1;
-        }
-        uploaded
-    }
-
-    /// The mips are recorded into `encoder`; the texture is complete once it
-    /// is submitted. Returns how many levels it has.
-    fn upload_texture(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        slot: u32,
-        tex: &DecodedTexture,
-    ) -> RendererResult<u32> {
+    /// Puts a texture on the GPU. It shows once it is installed.
+    pub(crate) fn upload_texture(&self, tex: &DecodedTexture) -> RendererResult<Upload> {
         let bytes_per_row = check_rgba8(tex, self.max_texture_dimension())?;
         let size = wgpu::Extent3d {
             width: tex.width,
             height: tex.height,
             depth_or_array_layers: 1,
         };
-        let label = format!("Texture {slot}");
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(&label),
+            label: Some("Part texture"),
             size,
             mip_level_count: size.max_mips(wgpu::TextureDimension::D2),
             sample_count: 1,
@@ -177,16 +141,40 @@ impl WgpuRenderer {
             },
             size,
         );
-        generate_mips(&self.device, encoder, &texture, &self.shared);
+        let mips = (texture.mip_level_count() > 1).then(|| {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Texture mips"),
+                });
+            generate_mips(&self.device, &mut encoder, &texture, &self.shared);
+            encoder.finish()
+        });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group =
-            self.shared
-                .bind_texture(&self.device, &label, &view, &self.shared.texture_sampler);
-        let index = slot as usize;
-        if index >= self.textures.len() {
-            self.textures.resize(index + 1, None);
+        let texture = self.shared.bind_texture(
+            &self.device,
+            "Part texture",
+            &view,
+            &self.shared.texture_sampler,
+        );
+        Ok(Upload { texture, mips })
+    }
+
+    /// Gives uploaded textures their slots, and draws all their mips in one
+    /// submit.
+    pub(crate) fn install_textures(&mut self, uploads: impl IntoIterator<Item = (u32, Upload)>) {
+        let mut mips = Vec::new();
+        for (slot, upload) in uploads {
+            let index = slot as usize;
+            if index >= self.textures.len() {
+                self.textures.resize(index + 1, None);
+            }
+            self.textures[index] = Some(upload.texture);
+            mips.extend(upload.mips);
         }
-        self.textures[index] = Some(bind_group);
-        Ok(texture.mip_level_count())
+        if !mips.is_empty() {
+            self.queue.submit(mips);
+            self.frame_stats.queue_submits += 1;
+        }
     }
 }

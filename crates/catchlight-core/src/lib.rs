@@ -51,7 +51,6 @@ pub use puppet::{
 };
 pub use texture::{
     DecodedTexture, EncodedTexture, PreppedTexture, TextureError, TextureFormat, UvCrop,
-    prepare_textures,
 };
 
 pub type Vec2 = glam::Vec2;
