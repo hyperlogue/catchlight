@@ -4,7 +4,7 @@ use super::blend::{blend_state, reads_behind};
 use super::geometry::VERTEX_LAYOUTS;
 use super::table::{PAGE, PAGE_BYTES};
 use super::textures::PUPPET_TEXTURE_FORMAT;
-use catchlight_core::BlendMode;
+use catchlight_core::{BlendMode, MaskMode, ModelMask, ModelNodeKind};
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt as _;
 
@@ -306,8 +306,64 @@ impl Pipelines {
         }
     }
 
+    /// How a mask clips; `inverted` when all it does is dodge.
+    pub(super) const fn clip(&self, inverted: bool) -> Clip {
+        if inverted && self.has_stencil() {
+            Clip::Outside
+        } else {
+            Clip::Inside
+        }
+    }
+
     pub(super) fn get(&self, shape: Shape, paint: Paint) -> &wgpu::RenderPipeline {
         self.built[shape as usize][paint.index()].get_or_init(|| self.build(shape, paint))
+    }
+
+    /// Builds what a drawable with these masks takes, so that its first frame
+    /// does not have to.
+    fn build_for(&self, shape: Shape, blend: BlendMode, masks: &[ModelMask]) {
+        let dodges = |mask: &ModelMask| mask.mode() == MaskMode::DodgeMask;
+        let clip = if masks.is_empty() {
+            Clip::Open
+        } else {
+            self.clip(masks.iter().all(dodges))
+        };
+        self.get(shape, Paint::Color(blend, clip));
+        for mask in masks {
+            if self.has_stencil() {
+                self.get(Shape::Part, Paint::Stencil);
+            } else {
+                for channel in 0..CHANNELS {
+                    self.get(Shape::Part, Paint::Channel(channel as u8, !dodges(mask)));
+                }
+            }
+        }
+    }
+
+    /// Builds what a model's nodes are drawn with. What is left out, such as
+    /// for a composite that masks, is built when it is first drawn.
+    pub(crate) fn build_for_nodes<'m>(&self, nodes: impl IntoIterator<Item = &'m ModelNodeKind>) {
+        for node in nodes {
+            match node {
+                ModelNodeKind::Part(part) => {
+                    self.build_for(Shape::Part, part.blend_mode, part.masks());
+                }
+                ModelNodeKind::Composite(composite) => {
+                    self.build_for(Shape::Blit, composite.blend_mode, composite.masks());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn built(&self) -> usize {
+        self.built
+            .iter()
+            .flatten()
+            .filter_map(OnceLock::get)
+            .count()
     }
 
     fn build(&self, shape: Shape, paint: Paint) -> wgpu::RenderPipeline {

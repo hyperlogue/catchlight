@@ -2,8 +2,13 @@
 
 use crate::common;
 
-use catchlight_core::{Model, ModelNodeKind, ModelPart, Puppet, SeededHex, Vec2};
-use catchlight_wgpu::{PrepareOptions, RenderCache, RenderContext, WgpuRenderer};
+use catchlight_core::{
+    BlendMode, MaskMode, Model, ModelComposite, ModelNodeKind, ModelPart, Puppet, SeededHex, Vec2,
+};
+use catchlight_wgpu::{
+    PipelineOptions, Pipelines, PrepareOptions, RenderCache, RenderContext, StencilMode,
+    WgpuRenderer,
+};
 
 const W: u32 = 64;
 const H: u32 = 64;
@@ -31,6 +36,52 @@ async fn context() -> RenderContext {
 
 fn camera() -> glam::Mat4 {
     glam::camera::rh::proj::directx::orthographic(-1.0, 1.0, -1.0, 1.0, -1000.0, 1000.0)
+}
+
+#[test]
+fn a_models_first_frame_builds_no_pipeline() {
+    let mut build = common::Build::new();
+    let tex = build.texture(common::solid_texture(4, 4, [200, 60, 40, 255]));
+    let root = build.root();
+    let mut quad = |parent: &_, z, blend| {
+        build.part(parent, "quad", z, common::quad(1.0, 1.0), &tex, |part| {
+            part.blend_mode = blend;
+        })
+    };
+    let below = quad(&root, 0.0, BlendMode::Normal);
+    let clipped = quad(&root, 1.0, BlendMode::ColorBurn);
+    let cut = quad(&root, 2.0, BlendMode::Multiply);
+    let mut composite = ModelComposite::new();
+    composite.opacity = 0.5;
+    composite.blend_mode = BlendMode::Screen;
+    let composite = ModelNodeKind::Composite(composite);
+    let composite = build.node(&root, "composite", 3.0, composite);
+    build.part(
+        &composite,
+        "inner",
+        0.0,
+        common::quad(1.0, 1.0),
+        &tex,
+        |_| {},
+    );
+    let mut model = build.model;
+    model.mask_add(&clipped, &below, MaskMode::Mask).unwrap();
+    model.mask_add(&cut, &below, MaskMode::DodgeMask).unwrap();
+
+    for stencil in [StencilMode::Auto, StencilMode::Off] {
+        let (device, queue) = common::shared_context();
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let pipelines = Pipelines::new(&device, format, PipelineOptions { stencil });
+        let renderer = WgpuRenderer::from_pipelines(device, queue, pipelines.into());
+        let mut ctx = RenderContext::with_renderer(renderer, W, H);
+        let mut scene = common::Scene::new(&mut ctx.renderer, model.clone());
+        ctx.renderer.update_camera(camera());
+        let built = ctx.renderer.pipelines().built();
+        let list = scene.frame(&mut ctx.renderer, 0.0);
+        let stats = ctx.render(&list, CLEAR);
+        assert_eq!((stats.drawn_parts, stats.drawn_composites), (4, 1));
+        assert_eq!(ctx.renderer.pipelines().built(), built, "{stencil:?}");
+    }
 }
 
 /// A model edit between frames reaches the GPU with no manual invalidation.

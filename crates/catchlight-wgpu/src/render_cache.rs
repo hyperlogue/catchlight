@@ -521,13 +521,21 @@ impl RenderCache {
             };
             Ok((uploaded, upload))
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let fresh: RendererResult<Vec<_>> = {
-            use rayon::prelude::*;
-            fresh.par_iter().map(upload).collect()
+        let build = || {
+            let kinds = nodes.iter().filter_map(|id| Some(&model.node(id)?.kind));
+            renderer.pipelines().build_for_nodes(kinds);
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let ((), fresh): (_, RendererResult<Vec<_>>) = {
+            use rayon::prelude::*;
+            rayon::join(build, || fresh.par_iter().map(upload).collect())
+        };
+        // A browser builds them on its own time, so ask before decoding.
         #[cfg(target_arch = "wasm32")]
-        let fresh: RendererResult<Vec<_>> = fresh.iter().map(upload).collect();
+        let fresh: RendererResult<Vec<_>> = {
+            build();
+            fresh.iter().map(upload).collect()
+        };
 
         let mut uploads = Vec::new();
         for (texture, upload) in fresh? {

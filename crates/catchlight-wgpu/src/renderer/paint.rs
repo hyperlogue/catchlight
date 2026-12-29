@@ -145,16 +145,13 @@ impl<'a> Painter<'a> {
             let mut scissor = None;
             if let Some(id) = item.mask {
                 let mask = &plan.masks[id as usize];
-                clip = Clip::Inside;
+                clip = renderer.shared.clip(mask.inverted);
                 if stencil {
                     if marked == 0 || batch.masks[marked - 1].0 != id {
                         marked += 1;
                         let area = batch.masks[marked - 1].1;
                         let into = MaskInto::Stencil(marked as u32);
                         pass.mask(mask, area, into, &self.coverage);
-                    }
-                    if mask.inverted {
-                        clip = Clip::Outside;
                     }
                     pass.reference(marked as u32);
                     scissor = batch.masks[marked - 1].1.rect();
