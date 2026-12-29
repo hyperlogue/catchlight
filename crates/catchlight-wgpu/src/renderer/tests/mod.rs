@@ -38,7 +38,7 @@ fn context(size: u32, stencil: StencilMode, meshes: &[ClmMesh]) -> RenderContext
     let white = DecodedTexture {
         width: 64,
         height: 64,
-        rgba: vec![255; 64 * 64 * 4].into(),
+        rgba: vec![255; 64 * 64 * 4],
     };
     renderer.upload_textures([(0, &white)]).unwrap();
     RenderContext::with_renderer(renderer, size, size)

@@ -5,9 +5,82 @@
 
 use std::sync::{Arc, LazyLock};
 
-use crate::components::{DecodedTexture, srgb_encode_to_byte};
 use crate::formats::clm::TextureAlpha;
 use crate::load_budget::{LoadBudget, LoadLimitError};
+use crate::srgb;
+
+/// Premultiplied LINEAR colour stored as `Rgba8UnormSrgb` bytes. Premultiplied
+/// storage makes filtering correct at an alpha edge without a bleed pass.
+#[derive(Clone)]
+pub struct DecodedTexture {
+    pub width: u32,
+    pub height: u32,
+    /// Tightly packed (`4 * width` bytes per row).
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for DecodedTexture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodedTexture")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DecodedTexture {
+    /// Half-resolution copy through the box filter renderers generate mips
+    /// with, so it is texel-identical to mip 1. An empty image comes back
+    /// unchanged.
+    #[must_use]
+    pub fn halved(&self) -> Self {
+        let (width, height) = (self.width as usize, self.height as usize);
+        if width == 0 || height == 0 {
+            return self.clone();
+        }
+        let (decode, encoder) = (srgb::decode_table(), srgb::encoder());
+        let pixels = self.rgba.as_chunks::<4>().0;
+        let average = |four: [[u8; 4]; 4]| {
+            if four == [four[0]; 4] {
+                return four[0];
+            }
+            // Averaging gamma-encoded bytes would bias minified texels dark.
+            // Alpha is stored linear.
+            let sum = |channel: usize| {
+                four.map(|px| decode[usize::from(px[channel])])
+                    .iter()
+                    .sum::<f32>()
+            };
+            let alpha: u16 = four.iter().map(|px| u16::from(px[3])).sum();
+            [
+                encoder.encode(sum(0) / 4.0),
+                encoder.encode(sum(1) / 4.0),
+                encoder.encode(sum(2) / 4.0),
+                ((alpha + 2) / 4) as u8,
+            ]
+        };
+        let (half_width, half_height) = ((width / 2).max(1), (height / 2).max(1));
+        let mut rgba = Vec::with_capacity(half_width * half_height * 4);
+        for y in 0..half_height {
+            let top = &pixels[2 * y * width..][..width];
+            let bottom = &pixels[(2 * y + 1).min(height - 1) * width..][..width];
+            for x in 0..half_width {
+                let (left, right) = (2 * x, (2 * x + 1).min(width - 1));
+                rgba.extend(average([
+                    top[left],
+                    top[right],
+                    bottom[left],
+                    bottom[right],
+                ]));
+            }
+        }
+        Self {
+            width: half_width as u32,
+            height: half_height as u32,
+            rgba,
+        }
+    }
+}
 
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
@@ -67,19 +140,27 @@ impl EncodedTexture {
     /// Premultiplied storage makes alpha-edge bilinear filtering correct without an
     /// alpha-bleed pass.
     pub fn decode(&self) -> Result<DecodedTexture, image::ImageError> {
+        let mut decoded = self.decode_as_stored()?;
+        apply_premultiply_lut(&mut decoded.rgba, self.premultiply_lut());
+        Ok(decoded)
+    }
+
+    /// Before [`Self::premultiply_lut`] is applied.
+    fn decode_as_stored(&self) -> Result<DecodedTexture, image::ImageError> {
         let img = image::load_from_memory_with_format(&self.data, self.format.to_image_format())?;
-        let (width, height) = (img.width(), img.height());
-        let mut rgba = img.into_rgba8().into_raw();
-        if self.premultiplied {
-            premultiplied_srgb_to_premultiplied_linear_inplace(&mut rgba);
-        } else {
-            premultiply_linear_into_srgb_inplace(&mut rgba);
-        }
         Ok(DecodedTexture {
-            width,
-            height,
-            rgba: rgba.into(),
+            width: img.width(),
+            height: img.height(),
+            rgba: img.into_rgba8().into_raw(),
         })
+    }
+
+    fn premultiply_lut(&self) -> &'static PremultiplyLut {
+        if self.premultiplied {
+            &FROM_PREMULTIPLIED
+        } else {
+            &FROM_STRAIGHT
+        }
     }
 
     /// The size and the alpha channel alone, a byte per texel, top row first;
@@ -98,10 +179,15 @@ impl EncodedTexture {
 /// Each output byte depends only on the pixel's alpha and that channel's byte.
 type PremultiplyLut = [[u8; 256]; 256];
 
+static FROM_STRAIGHT: LazyLock<Box<PremultiplyLut>> =
+    LazyLock::new(|| premultiply_lut(TextureAlpha::Straight));
+static FROM_PREMULTIPLIED: LazyLock<Box<PremultiplyLut>> =
+    LazyLock::new(|| premultiply_lut(TextureAlpha::PremultipliedSrgb));
+
 fn premultiply_lut(source: TextureAlpha) -> Box<PremultiplyLut> {
-    let decode = crate::components::srgb_decode_table();
+    let (decode, encoder) = (srgb::decode_table(), srgb::encoder());
     let mut table = Box::new([[0; 256]; 256]);
-    for a in 1..255u8 {
+    for a in 1..=255u8 {
         let inv = 255.0 / f32::from(a);
         let af = f32::from(a) / 255.0;
         let row = &mut table[usize::from(a)];
@@ -110,7 +196,7 @@ fn premultiply_lut(source: TextureAlpha) -> Box<PremultiplyLut> {
                 TextureAlpha::Straight => c,
                 TextureAlpha::PremultipliedSrgb => (f32::from(c) * inv).round().min(255.0) as u8,
             };
-            row[usize::from(c)] = srgb_encode_to_byte(decode[usize::from(straight)] * af);
+            row[usize::from(c)] = encoder.encode(decode[usize::from(straight)] * af);
         }
     }
     table
@@ -118,36 +204,36 @@ fn premultiply_lut(source: TextureAlpha) -> Box<PremultiplyLut> {
 
 fn apply_premultiply_lut(rgba: &mut [u8], lut: &PremultiplyLut) {
     debug_assert_eq!(rgba.len() % 4, 0, "rgba buffer must be a multiple of 4");
-    for px in rgba.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-            continue;
+    const ALPHA: u128 =
+        u128::from_le_bytes([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]);
+    let each = |pixels: &mut [u8]| {
+        for [r, g, b, a] in pixels.as_chunks_mut::<4>().0 {
+            let row = &lut[usize::from(*a)];
+            for c in [r, g, b] {
+                *c = row[usize::from(*c)];
+            }
         }
-        if a == 255 {
-            continue;
-        }
-        let row = &lut[usize::from(a)];
-        for c in &mut px[..3] {
-            *c = row[usize::from(*c)];
+    };
+    // Most texels of a part are either opaque or not there at all.
+    let (fours, rest) = rgba.as_chunks_mut::<16>();
+    for four in fours {
+        match u128::from_le_bytes(*four) & ALPHA {
+            ALPHA => {}
+            0 => *four = [0; 16],
+            _ => each(four),
         }
     }
+    each(rest);
 }
 
 /// Same bytes as [`unpremultiply_srgb_inplace`] then [`premultiply_linear_into_srgb_inplace`].
 pub fn premultiplied_srgb_to_premultiplied_linear_inplace(rgba: &mut [u8]) {
-    static LUT: LazyLock<Box<PremultiplyLut>> =
-        LazyLock::new(|| premultiply_lut(TextureAlpha::PremultipliedSrgb));
-    apply_premultiply_lut(rgba, &LUT);
+    apply_premultiply_lut(rgba, &FROM_PREMULTIPLIED);
 }
 
 /// Straight-alpha sRGB to bytes encoding premultiplied linear color. Alpha is unchanged.
 pub fn premultiply_linear_into_srgb_inplace(rgba: &mut [u8]) {
-    static LUT: LazyLock<Box<PremultiplyLut>> =
-        LazyLock::new(|| premultiply_lut(TextureAlpha::Straight));
-    apply_premultiply_lut(rgba, &LUT);
+    apply_premultiply_lut(rgba, &FROM_STRAIGHT);
 }
 
 /// `straight = round((rgb * 255) / α)`, in f32 so partial alpha keeps precision.
@@ -180,7 +266,7 @@ pub fn unpremultiply_srgb_inplace(rgba: &mut [u8]) {
 /// one saturates partly transparent readback pixels toward white.
 pub fn unpremultiply_linear_from_srgb_inplace(rgba: &mut [u8]) {
     debug_assert_eq!(rgba.len() % 4, 0, "rgba buffer must be a multiple of 4");
-    let decode = crate::components::srgb_decode_table();
+    let (decode, encoder) = (srgb::decode_table(), srgb::encoder());
     for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a == 0 {
@@ -194,7 +280,7 @@ pub fn unpremultiply_linear_from_srgb_inplace(rgba: &mut [u8]) {
         }
         let inv = 255.0 / f32::from(a);
         for c in &mut px[..3] {
-            *c = srgb_encode_to_byte((decode[*c as usize] * inv).min(1.0));
+            *c = encoder.encode(decode[*c as usize] * inv);
         }
     }
 }
@@ -208,23 +294,21 @@ const MARGIN: i64 = 16;
 /// instead of straddling its edge.
 const ALIGN: i64 = 16;
 
-#[derive(Clone, Copy)]
-struct Plan {
-    src_w: u32,
-    src_h: u32,
-    /// Source-texel coords; the origin may be negative and the far edge past the
-    /// source. `None` when fully transparent (1x1 stand-in) or uncropped.
-    crop: Option<(i64, i64, u32, u32)>,
+/// The part of a texture that is kept, in its texels. The origin may be
+/// negative and the far edge past the texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Crop {
+    x: i64,
+    y: i64,
+    w: u32,
+    h: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UvCrop {
     src_w: u32,
     src_h: u32,
-    x: i64,
-    y: i64,
-    w: u32,
-    h: u32,
+    crop: Crop,
 }
 
 impl UvCrop {
@@ -232,9 +316,10 @@ impl UvCrop {
     #[must_use]
     pub fn map(&self, uv: crate::Vec2) -> crate::Vec2 {
         let (tw, th) = (f64::from(self.src_w), f64::from(self.src_h));
+        let Crop { x, y, w, h } = self.crop;
         crate::Vec2::new(
-            ((f64::from(uv.x) * tw - self.x as f64) / f64::from(self.w)) as f32,
-            ((f64::from(uv.y) * th - self.y as f64) / f64::from(self.h)) as f32,
+            ((f64::from(uv.x) * tw - x as f64) / f64::from(w)) as f32,
+            ((f64::from(uv.y) * th - y as f64) / f64::from(h)) as f32,
         )
     }
 }
@@ -270,132 +355,120 @@ pub fn prepare_textures(
         sizes.push([width, height]);
     }
 
-    let prepped = prep_textures(textures, texture_halvings, max_dimension)?;
-    Ok(prepped
-        .into_iter()
-        .zip(sizes)
-        .map(|((texture, plan), source_size)| PreppedTexture {
+    let prepare = |(texture, &source_size): (&EncodedTexture, &[u32; 2])| {
+        let (texture, uv_crop) = prepare(texture, texture_halvings, max_dimension)?;
+        Ok(PreppedTexture {
             texture,
-            uv_crop: plan.crop.map(|(x, y, w, h)| UvCrop {
-                src_w: plan.src_w,
-                src_h: plan.src_h,
-                x,
-                y,
-                w,
-                h,
-            }),
+            uv_crop,
             source_size,
         })
-        .collect())
-}
-
-/// Native builds decode in parallel. wasm stays sequential: the wgpu web
-/// backend is not thread-safe.
-fn prep_textures(
-    textures: &[EncodedTexture],
-    texture_halvings: u32,
-    max_dimension: u32,
-) -> Result<Vec<(DecodedTexture, Plan)>, TextureError> {
+    };
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        textures
-            .par_iter()
-            .map(|tex| prep_one(tex, texture_halvings, max_dimension))
-            .collect()
+        textures.par_iter().zip(&sizes).map(prepare).collect()
     }
+    // The wgpu web backend is not thread-safe.
     #[cfg(target_arch = "wasm32")]
     {
-        textures
-            .iter()
-            .map(|tex| prep_one(tex, texture_halvings, max_dimension))
-            .collect()
+        textures.iter().zip(&sizes).map(prepare).collect()
     }
 }
 
-fn prep_one(
-    tex: &EncodedTexture,
+fn prepare(
+    encoded: &EncodedTexture,
     texture_halvings: u32,
     max_dimension: u32,
-) -> Result<(DecodedTexture, Plan), TextureError> {
-    let decoded = decode_halved(tex, texture_halvings)?;
+) -> Result<(DecodedTexture, Option<UvCrop>), TextureError> {
+    // What a crop cuts away need not be premultiplied, but averaging needs all
+    // of it to be.
+    let crop_first = texture_halvings == 0;
+    let decoded = if crop_first {
+        encoded.decode_as_stored()
+    } else {
+        encoded.decode()
+    };
+    let mut decoded = decoded.map_err(|e| TextureError::Decode(Arc::new(e)))?;
+    for _ in 0..texture_halvings {
+        decoded = decoded.halved();
+    }
+
     let (src_w, src_h) = (decoded.width, decoded.height);
-    Ok(match alpha_crop_rect(&decoded, max_dimension) {
-        Some((0, 0, w, h)) if (w, h) == (src_w, src_h) => (
-            decoded,
-            Plan {
-                src_w,
-                src_h,
-                crop: None,
-            },
-        ),
-        Some((x, y, w, h)) => (
-            crop(&decoded, x, y, w, h),
-            Plan {
-                src_w,
-                src_h,
-                crop: Some((x, y, w, h)),
-            },
-        ),
-        None => (
-            DecodedTexture {
-                width: 1,
-                height: 1,
-                rgba: vec![0u8; 4].into(),
-            },
-            Plan {
-                src_w,
-                src_h,
-                crop: None,
-            },
-        ),
-    })
+    let Some(crop) = alpha_crop(&decoded, max_dimension) else {
+        let transparent = DecodedTexture {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        };
+        return Ok((transparent, None));
+    };
+    let whole = Crop {
+        x: 0,
+        y: 0,
+        w: src_w,
+        h: src_h,
+    };
+    let mut kept = if crop == whole {
+        decoded
+    } else {
+        cut(&decoded, crop)
+    };
+    if crop_first {
+        apply_premultiply_lut(&mut kept.rgba, encoded.premultiply_lut());
+    }
+    let uv_crop = (crop != whole).then_some(UvCrop { src_w, src_h, crop });
+    Ok((kept, uv_crop))
 }
 
-fn alpha_crop_rect(tex: &DecodedTexture, max_dimension: u32) -> Option<(i64, i64, u32, u32)> {
-    let (w, h) = (tex.width as usize, tex.height as usize);
-    let (mut minx, mut miny, mut maxx, mut maxy) = (usize::MAX, usize::MAX, 0usize, 0usize);
-    let mut any = false;
-    for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
-            if tex.rgba[(row + x) * 4 + 3] > 0 {
-                any = true;
-                minx = minx.min(x);
-                miny = miny.min(y);
-                maxx = maxx.max(x);
-                maxy = maxy.max(y);
-            }
-        }
+/// None when every texel is fully transparent.
+fn alpha_crop(tex: &DecodedTexture, max_dimension: u32) -> Option<Crop> {
+    let shows = |px: &[u8; 4]| px[3] > 0;
+    let pixels = tex.rgba.as_chunks::<4>().0;
+    let row = |y: usize| &pixels[y * tex.width as usize..][..tex.width as usize];
+    let rows = 0..tex.height as usize;
+    let top = rows.clone().find(|&y| row(y).iter().any(shows))?;
+    let bottom = rows.rev().find(|&y| row(y).iter().any(shows))?;
+    // Each row only has to be looked at outside of what the others span.
+    let (mut left, mut end) = (tex.width as usize, 0);
+    for row in (top..=bottom).map(row) {
+        left = row[..left].iter().position(shows).unwrap_or(left);
+        end += row[end..].iter().rposition(shows).map_or(0, |x| x + 1);
     }
-    if !any {
-        return None;
-    }
+
     // Where the skirted span exceeds the caller's limit, stop at the source:
     // the near edge at 0 and the far edge rounded *up* to [`ALIGN`], since an
     // odd-sized crop has no exact box-filtered mip chain.
-    let span = |min: usize, max: usize, size: usize| {
-        let lo = align_down(min as i64 - MARGIN);
-        let hi = align_up(max as i64 + 1 + MARGIN);
+    let span = |start: usize, end: usize, size: u32| {
+        let lo = align_down(start as i64 - MARGIN);
+        let hi = align_up(end as i64 + MARGIN);
         if hi - lo <= i64::from(max_dimension) {
-            (lo, hi)
+            (lo, (hi - lo) as u32)
         } else {
-            (lo.max(0), hi.min(align_up(size as i64)))
+            let lo = lo.max(0);
+            (lo, (hi.min(align_up(size.into())) - lo) as u32)
         }
     };
-    let (x0, x1) = span(minx, maxx, w);
-    let (y0, y1) = span(miny, maxy, h);
-    Some((x0, y0, (x1 - x0) as u32, (y1 - y0) as u32))
+    let (x, w) = span(left, end, tex.width);
+    let (y, h) = span(top, bottom + 1, tex.height);
+    Some(Crop { x, y, w, h })
 }
 
-/// Out-of-source texels stay at the transparent zero-fill (`ClampToBorder`).
-fn crop(tex: &DecodedTexture, x: i64, y: i64, w: u32, h: u32) -> DecodedTexture {
-    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-    blit(&mut rgba, w, tex, [0, 0], [x, y], [w, h]);
+/// Texels past the source are transparent, as `ClampToBorder` samples them.
+fn cut(tex: &DecodedTexture, crop: Crop) -> DecodedTexture {
+    let Crop { x, y, w, h } = crop;
+    let mut rgba = vec![0; w as usize * h as usize * 4];
+    let (left, right) = (x.max(0), (x + i64::from(w)).min(tex.width.into()));
+    let (top, bottom) = (y.max(0), (y + i64::from(h)).min(tex.height.into()));
+    let at = |x: i64, y: i64, width: u32| ((y * i64::from(width) + x) * 4) as usize;
+    let row = (right - left).max(0) as usize * 4;
+    for sy in top..bottom {
+        rgba[at(left - x, sy - y, w)..][..row]
+            .copy_from_slice(&tex.rgba[at(left, sy, tex.width)..][..row]);
+    }
     DecodedTexture {
         width: w,
         height: h,
-        rgba: rgba.into(),
+        rgba,
     }
 }
 
@@ -405,47 +478,6 @@ const fn align_down(v: i64) -> i64 {
 
 const fn align_up(v: i64) -> i64 {
     (v + ALIGN - 1).div_euclid(ALIGN) * ALIGN
-}
-
-fn decode_halved(tex: &EncodedTexture, halvings: u32) -> Result<DecodedTexture, TextureError> {
-    let mut decoded = tex
-        .decode()
-        .map_err(|e| TextureError::Decode(Arc::new(e)))?;
-    for _ in 0..halvings {
-        decoded = decoded.halved();
-    }
-    Ok(decoded)
-}
-
-fn blit(
-    out: &mut [u8],
-    out_w: u32,
-    tex: &DecodedTexture,
-    dst: [u32; 2],
-    src: [i64; 2],
-    size: [u32; 2],
-) {
-    let [dst_x, dst_y] = dst;
-    let [src_x, src_y] = src;
-    let [w, h] = size;
-    let (tw, th) = (i64::from(tex.width), i64::from(tex.height));
-    for row in 0..i64::from(h) {
-        let sy = src_y + row;
-        if sy < 0 || sy >= th {
-            continue;
-        }
-        let cx0 = src_x.max(0);
-        let cx1 = (src_x + i64::from(w)).min(tw);
-        if cx0 >= cx1 {
-            continue;
-        }
-        let src_off = ((sy * tw + cx0) * 4) as usize;
-        let src_len = ((cx1 - cx0) * 4) as usize;
-        let dst_row = i64::from(dst_y) + row;
-        let dst_col = i64::from(dst_x) + (cx0 - src_x);
-        let dst_off = ((dst_row * i64::from(out_w) + dst_col) * 4) as usize;
-        out[dst_off..dst_off + src_len].copy_from_slice(&tex.rgba[src_off..src_off + src_len]);
-    }
 }
 
 #[cfg(test)]
@@ -476,38 +508,47 @@ mod tests {
         DecodedTexture {
             width: w,
             height: h,
-            rgba: rgba.into(),
+            rgba,
         }
     }
 
+    const fn rect(x: i64, y: i64, w: u32, h: u32) -> Crop {
+        Crop { x, y, w, h }
+    }
+
     #[test]
-    fn blit_clips_to_source_and_preserves_bytes() {
-        const OUT: u32 = 128;
-        let mut rgba = vec![0u8; 4 * 4 * 4];
-        for (i, b) in rgba.iter_mut().enumerate() {
-            *b = (i % 251) as u8;
-        }
+    fn a_cut_keeps_the_source_where_it_lies_and_is_transparent_past_it() {
         let source = DecodedTexture {
             width: 4,
             height: 4,
-            rgba: rgba.clone().into(),
+            rgba: (0..64).map(|i| i + 1).collect(),
         };
-        let mut out = vec![0u8; (OUT * OUT * 4) as usize];
-        blit(&mut out, OUT, &source, [32, 48], [-16, -16], [48, 48]);
-        for y in 0..4i64 {
-            for x in 0..4i64 {
-                let src = ((y * 4 + x) * 4) as usize;
-                let dst = (((48 + 16 + y) * i64::from(OUT) + 32 + 16 + x) * 4) as usize;
-                assert_eq!(&out[dst..dst + 4], &rgba[src..src + 4]);
+        for crop in [
+            rect(-16, -16, 48, 48),
+            rect(1, 2, 2, 1),
+            rect(2, -1, 8, 3),
+            rect(9, 9, 2, 2),
+        ] {
+            let cut = cut(&source, crop);
+            assert_eq!((cut.width, cut.height), (crop.w, crop.h));
+            for (i, px) in cut.rgba.as_chunks::<4>().0.iter().enumerate() {
+                let x = crop.x + i as i64 % i64::from(crop.w);
+                let y = crop.y + i as i64 / i64::from(crop.w);
+                let inside = (0..4).contains(&x) && (0..4).contains(&y);
+                let expected = if inside {
+                    let first = (y * 4 + x) as u8 * 4 + 1;
+                    [first, first + 1, first + 2, first + 3]
+                } else {
+                    [0; 4]
+                };
+                assert_eq!(*px, expected, "{crop:?} at {x}, {y}");
             }
         }
-        let rim = ((48 * i64::from(OUT) + 32) * 4) as usize;
-        assert_eq!(&out[rim..rim + 4], &[0, 0, 0, 0]);
     }
 
     #[test]
     fn fully_transparent_has_no_crop() {
-        assert_eq!(alpha_crop_rect(&tex(64, 64, &[]), ROOMY), None);
+        assert_eq!(alpha_crop(&tex(64, 64, &[]), ROOMY), None);
     }
 
     #[test]
@@ -703,34 +744,34 @@ mod tests {
 
     #[test]
     fn crop_rect_brackets_opaque_with_aligned_margin() {
-        let (x, y, w, h) = alpha_crop_rect(&tex(256, 256, &[(40, 50)]), ROOMY).unwrap();
-        assert_eq!((x, y, w, h), (16, 32, 48, 48));
-        assert!(x < 40 && (x + i64::from(w)) > 40);
-        assert!(y < 50 && (y + i64::from(h)) > 50);
+        let one = tex(256, 256, &[(40, 50)]);
+        assert_eq!(alpha_crop(&one, ROOMY), Some(rect(16, 32, 48, 48)));
+        let scattered = tex(256, 256, &[(200, 50), (40, 90), (120, 130)]);
+        assert_eq!(alpha_crop(&scattered, ROOMY), Some(rect(16, 32, 208, 128)));
     }
 
     #[test]
     fn the_skirt_runs_past_the_source() {
         let corners = tex(96, 64, &[(0, 0), (95, 63)]);
-        assert_eq!(alpha_crop_rect(&corners, ROOMY), Some((-16, -16, 128, 96)));
+        assert_eq!(alpha_crop(&corners, ROOMY), Some(rect(-16, -16, 128, 96)));
 
         let left = tex(256, 256, &[(3, 120)]);
-        assert_eq!(alpha_crop_rect(&left, ROOMY), Some((-16, 96, 48, 48)));
+        assert_eq!(alpha_crop(&left, ROOMY), Some(rect(-16, 96, 48, 48)));
     }
 
     #[test]
     fn the_skirt_gives_way_where_the_crop_would_not_fit() {
         let wide = tex(96, 1, &[(0, 0), (95, 0)]);
-        assert_eq!(alpha_crop_rect(&wide, 96), Some((0, -16, 96, 48)));
-        assert_eq!(alpha_crop_rect(&wide, 127), Some((0, -16, 96, 48)));
-        assert_eq!(alpha_crop_rect(&wide, 128), Some((-16, -16, 128, 48)));
+        assert_eq!(alpha_crop(&wide, 96), Some(rect(0, -16, 96, 48)));
+        assert_eq!(alpha_crop(&wide, 127), Some(rect(0, -16, 96, 48)));
+        assert_eq!(alpha_crop(&wide, 128), Some(rect(-16, -16, 128, 48)));
 
         let odd = tex(250, 100, &[(0, 0), (249, 99)]);
-        let (x, y, w, h) = alpha_crop_rect(&odd, 256).unwrap();
-        assert_eq!((x, y, w, h), (0, -16, 256, 144));
-        let cropped = crop(&odd, x, y, w, h);
+        let crop = alpha_crop(&odd, 256).unwrap();
+        assert_eq!(crop, rect(0, -16, 256, 144));
+        let cropped = cut(&odd, crop);
         let at = |cx: u32, cy: u32| {
-            let i = ((cy * w + cx) * 4) as usize;
+            let i = ((cy * crop.w + cx) * 4) as usize;
             [
                 cropped.rgba[i],
                 cropped.rgba[i + 1],
@@ -785,16 +826,69 @@ mod tests {
         assert_eq!(&prepped[0].texture.rgba[0..4], &[0; 4], "the skirt");
     }
 
+    /// Whether or not halving had to premultiply first, what is kept is what
+    /// decoding gives.
     #[test]
-    fn crop_copies_opaque_texel_and_zeroes_the_rest() {
-        let source = tex(256, 256, &[(40, 50)]);
-        let (x, y, w, h) = alpha_crop_rect(&source, ROOMY).unwrap();
-        let cropped = crop(&source, x, y, w, h);
-        assert_eq!((cropped.width, cropped.height), (w, h));
-        let (lx, ly) = ((40 - x) as u32, (50 - y) as u32);
-        let i = ((ly * w + lx) * 4) as usize;
-        assert_eq!(&cropped.rgba[i..i + 4], &[200, 100, 50, 255]);
-        assert_eq!(&cropped.rgba[0..4], &[0, 0, 0, 0]);
+    fn preparing_keeps_the_decoded_texels() {
+        let mut image = image::RgbaImage::new(64, 48);
+        for (x, y, px) in image.enumerate_pixels_mut() {
+            if x > 20 && y > 10 && x < 50 {
+                *px = image::Rgba([x as u8 * 5, 200, y as u8 * 5, (x * 5) as u8]);
+            }
+        }
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut data, image::ImageFormat::Png)
+            .unwrap();
+        let encoded = EncodedTexture {
+            format: TextureFormat::Png,
+            data: data.into_inner().into(),
+            premultiplied: false,
+        };
+        let mut decoded = encoded.decode().unwrap();
+        for halvings in 0..3 {
+            let prepped = prepare_textures(
+                std::slice::from_ref(&encoded),
+                halvings,
+                ROOMY,
+                &mut LoadBudget::default(),
+            )
+            .unwrap();
+            let crop = alpha_crop(&decoded, ROOMY).unwrap();
+            assert_eq!(prepped[0].texture.rgba, cut(&decoded, crop).rgba);
+            decoded = decoded.halved();
+        }
+    }
+
+    #[test]
+    fn halving_averages_light() {
+        let halved = |width, height, rgba: &[u8]| {
+            let texture = DecodedTexture {
+                width,
+                height,
+                rgba: rgba.to_vec(),
+            };
+            let half = texture.halved();
+            (half.width, half.height, half.rgba)
+        };
+        // One lit texel of four is a quarter of the light, which is byte 137.
+        let (black, red) = ([0, 0, 0, 255], [255, 0, 0, 255]);
+        assert_eq!(
+            halved(2, 2, &[red, black, black, black].concat()),
+            (1, 1, vec![137, 0, 0, 255])
+        );
+        // Alpha is linear already.
+        assert_eq!(
+            halved(2, 2, &[red, [0; 4], [0; 4], [0; 4]].concat()),
+            (1, 1, vec![137, 0, 0, 64])
+        );
+        // An odd edge is dropped; the only row or column there is counts twice.
+        let wide = [red, red, black, black, red].concat();
+        assert_eq!(halved(5, 1, &wide), (2, 1, [red, black].concat()));
+        assert_eq!(halved(1, 1, &[7, 8, 9, 10]), (1, 1, vec![7, 8, 9, 10]));
+        for (width, height) in [(0, 4), (4, 0), (0, 0)] {
+            assert_eq!(halved(width, height, &[]), (width, height, Vec::new()));
+        }
     }
 
     #[test]
@@ -823,8 +917,12 @@ mod tests {
         assert_eq!(prepped.len(), 1);
         assert_eq!(prepped[0].source_size, [64, 64]);
         let crop = prepped[0].uv_crop.expect("an opaque texel means a crop");
-        let (cx, cy, cw, ch) = alpha_crop_rect(&decode_halved(&source, 0).unwrap(), ROOMY)
-            .expect("the same crop the prep found");
+        let Crop {
+            x: cx,
+            y: cy,
+            w: cw,
+            h: ch,
+        } = alpha_crop(&source.decode().unwrap(), ROOMY).expect("the same crop the prep found");
         assert_eq!(
             (prepped[0].texture.width, prepped[0].texture.height),
             (cw, ch)
@@ -852,14 +950,14 @@ mod tests {
 
     #[test]
     fn straight_alpha_lut_matches_linear_premultiplication() {
-        let decode = crate::components::srgb_decode_table();
+        let (decode, encoder) = (srgb::decode_table(), srgb::encoder());
         for a in 0..=255u8 {
             let alpha = f32::from(a) / 255.0;
             for c in 0..=255u8 {
                 let mut pixel = [c, !c, c.wrapping_add(a), a];
                 let mut expected = pixel;
                 for channel in &mut expected[..3] {
-                    *channel = srgb_encode_to_byte(decode[usize::from(*channel)] * alpha);
+                    *channel = encoder.encode(decode[usize::from(*channel)] * alpha);
                 }
                 premultiply_linear_into_srgb_inplace(&mut pixel);
                 assert_eq!(pixel, expected, "channel {c} alpha {a}");

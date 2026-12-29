@@ -15,11 +15,12 @@ pub mod motion_response;
 pub mod node;
 mod points;
 pub mod puppet;
+mod srgb;
 pub mod texture;
 pub(crate) mod weld;
 
 pub use components::{
-    BlendMode, CompositeData, DecodedTexture, HIDDEN_OPACITY, Mask, MaskMode, Mesh, MeshGroupData,
+    BlendMode, CompositeData, HIDDEN_OPACITY, Mask, MaskMode, Mesh, MeshGroupData,
     MeshIndexOutOfRange, MeshIndices, MeshIndicesIter, Node, NodeIdx, NodeKind, PartData,
     TextureIdx, Transform,
 };
@@ -49,7 +50,8 @@ pub use puppet::{
     ResponseTrace, ScratchTransform,
 };
 pub use texture::{
-    EncodedTexture, PreppedTexture, TextureError, TextureFormat, UvCrop, prepare_textures,
+    DecodedTexture, EncodedTexture, PreppedTexture, TextureError, TextureFormat, UvCrop,
+    prepare_textures,
 };
 
 pub type Vec2 = glam::Vec2;

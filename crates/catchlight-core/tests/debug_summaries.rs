@@ -66,7 +66,7 @@ fn a_decoded_texture_prints_its_size() {
     assert_short(&DecodedTexture {
         width: 512,
         height: 512,
-        rgba: bytes(),
+        rgba: bytes().to_vec(),
     });
 }
 

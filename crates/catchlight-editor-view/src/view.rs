@@ -210,12 +210,11 @@ impl EditorView {
         while limit > 0 && decoded.width.max(decoded.height) > limit {
             decoded = decoded.halved();
         }
-        let mut rgba = decoded.rgba.to_vec();
-        catchlight_core::texture::unpremultiply_linear_from_srgb_inplace(&mut rgba);
+        catchlight_core::texture::unpremultiply_linear_from_srgb_inplace(&mut decoded.rgba);
         Some(TextureImage {
             width: decoded.width,
             height: decoded.height,
-            rgba,
+            rgba: decoded.rgba,
         })
     }
 

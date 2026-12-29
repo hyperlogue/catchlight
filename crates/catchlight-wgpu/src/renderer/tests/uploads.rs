@@ -85,7 +85,7 @@ fn a_texture_the_device_cannot_hold_is_refused() {
         let texture = DecodedTexture {
             width,
             height,
-            rgba: vec![0; bytes].into(),
+            rgba: vec![0; bytes],
         };
         renderer.upload_textures([(0, &texture)]).unwrap_err()
     };
@@ -111,14 +111,13 @@ fn a_texture_the_device_cannot_hold_is_refused() {
 }
 
 #[test]
-fn uploads_release_decoded_pixels_and_replace_texture_dimensions() {
+fn an_upload_replaces_the_texture_and_its_dimensions() {
     let mut ctx = context(64, StencilMode::Auto, &[quad(1.0, 1.0)]);
     let mut texture = DecodedTexture {
         width: 1,
         height: 2,
-        rgba: vec![255, 0, 0, 255, 0, 0, 255, 255].into(),
+        rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
     };
-    let pixels = std::sync::Arc::downgrade(&texture.rgba);
     let mut list = RenderList::default();
     list.root_drawables.push(part(0, 0.0, BlendMode::Normal));
     ctx.renderer.upload_textures([(0, &texture)]).unwrap();
@@ -128,11 +127,6 @@ fn uploads_release_decoded_pixels_and_replace_texture_dimensions() {
     texture.width = 2;
     texture.height = 1;
     ctx.renderer.upload_textures([(0, &texture)]).unwrap();
-    drop(texture);
-    assert!(
-        pixels.upgrade().is_none(),
-        "the GPU upload must not retain CPU pixels"
-    );
     ctx.render(&list, Some(wgpu::Color::TRANSPARENT));
     let horizontal = ctx.read_rgba().unwrap();
     assert_ne!(

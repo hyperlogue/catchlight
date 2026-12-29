@@ -37,12 +37,16 @@ fn compact(lan: &mut ClmFile) -> Result<()> {
         if width.max(height) <= 1024 {
             continue;
         }
-        let small = source.decode()?.halved();
-        let mut rgba = small.rgba.to_vec();
-        unpremultiply_linear_from_srgb_inplace(&mut rgba);
+        let mut small = source.decode()?.halved();
+        unpremultiply_linear_from_srgb_inplace(&mut small.rgba);
         let mut png = Vec::new();
         PngEncoder::new_with_quality(&mut png, CompressionType::Best, FilterType::Adaptive)
-            .write_image(&rgba, small.width, small.height, ExtendedColorType::Rgba8)?;
+            .write_image(
+                &small.rgba,
+                small.width,
+                small.height,
+                ExtendedColorType::Rgba8,
+            )?;
         texture.data = png;
         texture.encoding = TextureEncoding::Png;
         texture.alpha = TextureAlpha::Straight;
