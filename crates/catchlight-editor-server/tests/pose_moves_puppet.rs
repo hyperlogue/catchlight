@@ -56,7 +56,7 @@ fn state_signature(puppet: &catchlight_core::Puppet) -> Vec<[i64; 2]> {
         if let Some(node) = puppet.get(id)
             && let catchlight_core::NodeKind::Part(p) = &node.kind
         {
-            for v in p.deform_stack.combined() {
+            for v in p.deform.offsets() {
                 sig.push([(v.x * 1e3) as i64, (v.y * 1e3) as i64]);
             }
         }

@@ -28,7 +28,7 @@ fn each_puppets_deforms_can_bring_offscreen_geometry_into_view() {
     let mut lists = Vec::new();
     for (i, set) in sets.into_iter().enumerate() {
         let mut puppet = Puppet::new(&model);
-        puppet.compute_transforms();
+        puppet.evaluate();
         if i == 1 {
             apply_uniform_scratch_deform(&mut puppet, Vec2::new(-3.0, 0.0));
         }

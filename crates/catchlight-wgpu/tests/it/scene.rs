@@ -359,7 +359,7 @@ fn a_deforming_hidden_mask_only_invalidates_its_own_plane() {
     assert!(red(32) > 100);
     for direction in [1., -1.] {
         puppet.set_scratch_deform(cutout, &[Vec2::new(direction * 0.5, 0.); 4]);
-        puppet.combine_deforms();
+        puppet.evaluate();
         let stats = draw(&mut renderer, &puppet);
         assert_eq!((stats.filters, stats.blur_cache_hits), (1, 1));
         assert_eq!(red(32), 0);

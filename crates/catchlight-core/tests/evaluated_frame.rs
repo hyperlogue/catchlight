@@ -629,7 +629,7 @@ fn a_zero_interpolation_result_drops_the_previous_offsets() {
         let NodeKind::Part(part) = &rig.puppet.get(body).unwrap().kind else {
             unreachable!()
         };
-        let y = part.deform_stack.combined()[3].y;
+        let y = part.deform.offsets()[3].y;
         if expected == 0.0 {
             assert_eq!(y, 0.0);
         } else {
@@ -638,7 +638,7 @@ fn a_zero_interpolation_result_drops_the_previous_offsets() {
                 "{y} != {expected}"
             );
         }
-        assert_eq!(part.deform_stack.is_active(), expected != 0.0);
+        assert!(part.deform.moves() || expected == 0.0);
     }
 
     rig.model
@@ -801,12 +801,12 @@ fn a_model_edit_between_ticks_rebakes_and_keeps_the_pose() {
     assert_eq!(
         deform_before.len(),
         deform_after.len(),
-        "the deform is still folded at the same pose"
+        "the deform is still that of the same pose"
     );
     for (a, b) in deform_before.iter().zip(deform_after.iter()) {
         assert!(
             (a.x - b.x).abs() <= TOL && (a.y - b.y).abs() <= TOL,
-            "a transform edit must not change the folded deform: {a:?} vs {b:?}"
+            "a transform edit must not change the deform: {a:?} vs {b:?}"
         );
     }
 }

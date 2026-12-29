@@ -4,16 +4,21 @@
 //! bake, never by `Arc<str>` Id; Ids appear only at the API edge.
 
 mod activity;
-mod arena;
 mod bake;
-mod fold;
+mod bindings;
+mod frame;
+mod params;
 mod response;
+mod sampler;
 pub use response::{ResponseClock, ResponseInputSample, ResponseTrace};
 
-pub use arena::GlobalTransforms;
+pub use frame::GlobalTransforms;
+pub use params::ParamLimits;
 
-pub(crate) use arena::Arena;
 pub(crate) use bake::BakeMemo;
+pub(crate) use frame::Place;
+#[cfg(test)]
+pub(crate) use frame::{Frame, testing};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -21,49 +26,19 @@ use std::sync::Arc;
 use glam::{Mat4, Vec2, Vec3};
 
 use crate::components::{Node, NodeIdx, NodeKind};
-use crate::deform::DeformSource;
 use crate::id::{NodeId, ParamId};
 use crate::model::{Model, Pose};
 use crate::node::NodeTree;
 
-use bake::{Baked, BakedBinding, BakedParam};
+use bake::{Baked, BindingPlan};
+#[cfg(not(test))]
+use frame::Frame;
+use params::Params;
 
-/// `weight` is authority, at or above zero: 0 asserts nothing, 1 fully
-/// specifies the value, larger weights only matter relative to other claims.
-#[derive(Debug, Clone, Copy)]
-struct Contribution {
-    slot: u32,
-    source: NodeIdx,
-    value: f32,
-    weight: f32,
-}
-
-/// An order-independent weighted mean: there is no principled ordering
-/// between a caller's pose and a driver's write. `claims` is kept in claim
-/// order so the float sum is reproducible.
-fn resolve_contributions(entries: &[Contribution], claims: &[u32], base: f32) -> f32 {
-    let mut total = 0.0;
-    let mut sum = 0.0;
-    for &i in claims {
-        let Some(e) = entries.get(i as usize) else {
-            continue;
-        };
-        total += e.weight;
-        sum += e.value * e.weight;
-    }
-    if total <= 0.0 {
-        base
-    } else if total < 1.0 {
-        sum + base * (1.0 - total)
-    } else {
-        sum / total
-    }
-}
-
-/// A live edit to one node's properties, re-applied by every fold.
+/// A live edit to one node's properties, applied on top of its bindings.
 ///
 /// Values are absolute, not deltas, so the previewed number is the committed
-/// one; `None` keeps what the fold produced.
+/// one; `None` keeps what the bindings made of it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ScratchTransform {
     /// Local translation, in the parent's frame.
@@ -77,31 +52,27 @@ pub struct ScratchTransform {
     pub opacity: Option<f32>,
 }
 
+impl ScratchTransform {
+    fn write(&self, node: &mut Node) {
+        let transform = &mut node.transform;
+        transform.translation = self.translation.unwrap_or(transform.translation);
+        transform.rotation = self.rotation.unwrap_or(transform.rotation);
+        transform.scale = self.scale.unwrap_or(transform.scale);
+        node.z_order = self.z_order.unwrap_or(node.z_order);
+        let opacity = match &mut node.kind {
+            NodeKind::Part(part) => &mut part.opacity,
+            NodeKind::Composite(composite) => &mut composite.opacity,
+            _ => return,
+        };
+        *opacity = self.opacity.unwrap_or(*opacity);
+    }
+}
+
 /// Self-driven motion still in progress after a [`Puppet::tick`]. Pose,
 /// scratch and model edits are not motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Motion {
     pub motion_responses: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Located {
-    /// Before clamping; the deform fold's memo key.
-    value: f32,
-    normalized: f32,
-    lo: usize,
-    hi: usize,
-    frac: f32,
-}
-
-impl Located {
-    const REST: Self = Self {
-        value: 0.0,
-        normalized: 0.0,
-        lo: 0,
-        hi: 0,
-        frac: 0.0,
-    };
 }
 
 /// A model being animated. Bake-derived data is shared through `Arc`, so a
@@ -111,44 +82,25 @@ pub struct Puppet {
     model_identity: u64,
     baked_generation: u64,
     activity: activity::Activity,
-    arena: Arena,
+    frame: Frame,
     transforms: GlobalTransforms,
+    /// What places the model in `transforms`.
+    placed_by: Mat4,
 
     node_of_id: Arc<HashMap<NodeId, NodeIdx>>,
     /// Indexed by `NodeIdx.0`.
     id_of_node: Arc<Vec<NodeId>>,
+    plan: Arc<BindingPlan>,
 
-    params: Arc<Vec<BakedParam>>,
-    slot_of_param: Arc<HashMap<ParamId, u32>>,
-    /// `None` reads the param's default.
-    param_values: Vec<Option<f32>>,
-    /// Values posed for params this model does not have; promoted by the next
-    /// rebake that gives the Id a slot.
-    param_values_overflow: HashMap<ParamId, f32>,
-    param_contributions: Vec<Contribution>,
-    /// Parallel to `params`: indices into `param_contributions`, in claim order.
-    /// Per-slot rows keep a claim's cost proportional to the row, not the rig.
-    slot_claims: Vec<smallvec::SmallVec<[u32; 2]>>,
-    /// Parallel to `params`: whether any claim targets that slot.
-    param_contributed: Vec<bool>,
-    param_generation: u64,
-    last_tick_folded_param_generation: Option<u64>,
-
-    bindings: Arc<Vec<BakedBinding>>,
-    deform_scratch: Vec<Vec2>,
-    mesh_group_inputs: Arc<Vec<bool>>,
-    mesh_groups_dirty: bool,
+    params: Params,
+    /// The params' generation at the last evaluation.
+    evaluated: Option<u64>,
     responses: response::Responses,
     motion_responses_enabled: bool,
 
     /// Params whose last change was a discontinuity, consumed by the next
     /// tick after it syncs.
     jumps: Vec<ParamId>,
-
-    /// Sparse: a drag holds one or two entries.
-    scratch_transforms: HashMap<NodeIdx, ScratchTransform>,
-
-    located: Vec<Located>,
 }
 
 impl std::fmt::Debug for Puppet {
@@ -156,19 +108,11 @@ impl std::fmt::Debug for Puppet {
         f.debug_struct("Puppet")
             .field("model_identity", &self.model_identity)
             .field("baked_generation", &self.baked_generation)
-            .field("nodes", &self.arena.len())
+            .field("nodes", &self.len())
             .field("params", &self.params.len())
-            .field("param_generation", &self.param_generation)
+            .field("param_generation", &self.params.generation())
             .finish_non_exhaustive()
     }
-}
-
-/// A param's range and default as the puppet's bake holds them.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ParamLimits {
-    pub min: f32,
-    pub max: f32,
-    pub default: f32,
 }
 
 impl Puppet {
@@ -178,31 +122,19 @@ impl Puppet {
             model_identity: model.identity(),
             baked_generation: model.generation(),
             activity: activity::Activity::default(),
-            arena: Arena::new(),
+            frame: Frame::new(),
             transforms: GlobalTransforms::new(),
+            placed_by: Mat4::IDENTITY,
             node_of_id: Arc::default(),
             id_of_node: Arc::default(),
-            params: Arc::default(),
-            slot_of_param: Arc::default(),
-            param_values: Vec::new(),
-            param_values_overflow: HashMap::new(),
-            param_contributions: Vec::new(),
-            slot_claims: Vec::new(),
-            param_contributed: Vec::new(),
-            param_generation: 0,
-            last_tick_folded_param_generation: None,
-            bindings: Arc::default(),
-            deform_scratch: Vec::new(),
-            mesh_group_inputs: Arc::default(),
-            mesh_groups_dirty: true,
+            plan: Arc::default(),
+            params: Params::default(),
+            evaluated: None,
             responses: response::Responses::default(),
             motion_responses_enabled: true,
             jumps: Vec::new(),
-            scratch_transforms: HashMap::new(),
-            located: Vec::new(),
         };
-        puppet.install(model, model.bake_memo().get_or_bake(model));
-        puppet.responses = response::Responses::bake(&puppet, model, Default::default());
+        puppet.rebake(model);
         puppet
     }
 
@@ -235,88 +167,45 @@ impl Puppet {
     }
 
     fn rebake(&mut self, model: &Model) {
-        let pose: Vec<(ParamId, f32)> = self
-            .param_values
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, v)| Some((self.params.get(slot)?.id.clone(), (*v)?)))
-            .chain(
-                self.param_values_overflow
-                    .iter()
-                    .map(|(id, v)| (id.clone(), *v)),
-            )
-            .collect();
-        let scratch: Vec<(NodeId, ScratchTransform)> = self
-            .scratch_transforms
-            .iter()
-            .filter_map(|(idx, edit)| Some((self.id_of_node.get(idx.0 as usize)?.clone(), *edit)))
-            .collect();
-
-        let previous = std::mem::take(&mut self.responses);
-        self.install(model, model.bake_memo().get_or_bake(model));
-        self.responses = response::Responses::bake(self, model, previous);
-        self.baked_generation = model.generation();
-
-        for (id, edit) in scratch {
-            let Some(&idx) = self.node_of_id.get(&id) else {
-                continue;
-            };
-            self.scratch_transforms.insert(idx, edit);
-        }
-        for (id, value) in pose {
-            self.set_param_value(&id, value);
-        }
-    }
-
-    /// Every slot-keyed memo is dropped: the slots have moved.
-    fn install(&mut self, model: &Model, baked: Baked) {
         let Baked {
-            arena,
+            mut frame,
             node_of_id,
             id_of_node,
             params,
             slot_of_param,
             bindings,
-        } = baked;
-        self.arena = arena;
+        } = model.bake_memo().get_or_bake(model);
+        for (idx, edit) in &self.frame.edits {
+            let id = self.id_of_node.get(idx.0 as usize);
+            if let Some(&idx) = id.and_then(|id| node_of_id.get(id)) {
+                frame.edits.insert(idx, *edit);
+            }
+        }
+        self.frame = frame;
         self.node_of_id = node_of_id;
         self.id_of_node = id_of_node;
-        self.param_values = vec![None; params.len()];
-        self.slot_claims = vec![smallvec::SmallVec::new(); params.len()];
-        self.param_contributed = vec![false; params.len()];
-        self.located = vec![Located::REST; params.len()];
-        self.params = params;
-        self.slot_of_param = slot_of_param;
-        self.activate(model, &bindings);
-        let max_vertices = self
-            .bindings
-            .iter()
-            .map(|b| b.deform_vertices)
-            .max()
-            .unwrap_or(0);
-        self.deform_scratch.resize(max_vertices, Vec2::ZERO);
-        self.bake_mesh_group_inputs();
-        self.param_values_overflow.clear();
-        self.param_contributions.clear();
-        self.scratch_transforms.clear();
+        self.plan = bindings;
+        self.params.rebake(params, slot_of_param);
+        self.activate(model);
         self.transforms = GlobalTransforms::new();
-        self.param_generation = self.param_generation.wrapping_add(1);
-        self.last_tick_folded_param_generation = None;
+        let responses = std::mem::take(&mut self.responses);
+        self.responses = response::Responses::bake(self, model, responses);
+        self.baked_generation = model.generation();
     }
 
     #[must_use]
     pub fn root(&self) -> NodeIdx {
-        self.arena.root()
+        self.tree().root()
     }
 
     #[must_use]
     pub fn tree(&self) -> &NodeTree {
-        &self.arena.tree
+        &self.frame.tree
     }
 
     #[must_use]
     pub const fn len(&self) -> usize {
-        self.arena.len()
+        self.frame.nodes.len()
     }
 
     /// Whether the puppet holds nothing but its root slot, which every
@@ -328,15 +217,16 @@ impl Puppet {
 
     #[must_use]
     pub fn get(&self, id: NodeIdx) -> Option<&Node> {
-        self.arena.get(id)
+        self.frame.get(id)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (NodeIdx, &Node)> {
-        self.arena.iter()
+        self.frame.iter()
     }
 
     pub fn iter_deform_nodes(&self) -> impl Iterator<Item = (NodeIdx, &Node)> {
-        self.arena.iter_deform_nodes()
+        let meshed = self.frame.meshed.iter();
+        meshed.map(|&idx| (idx, &self.frame.nodes[idx.0 as usize]))
     }
 
     #[must_use]
@@ -379,380 +269,109 @@ impl Puppet {
         }
     }
 
-    /// Recompute the evaluated transforms without folding anything.
-    pub fn compute_transforms(&mut self) {
-        let mut out = std::mem::take(&mut self.transforms);
-        self.arena.compute_transforms(&mut out);
-        self.transforms = out;
-    }
-
-    /// A tick does this itself; needed after writing a scratch deform outside one.
-    pub fn combine_deforms(&mut self) {
-        self.arena.combine_deforms();
-    }
-
+    /// The offset of each of the node's vertices; `None` for a node without a
+    /// mesh.
     #[must_use]
     pub fn combined_deform(&self, id: NodeIdx) -> Option<&[Vec2]> {
-        match &self.arena.get(id)?.kind {
-            NodeKind::Part(p) => Some(p.deform_stack.combined()),
-            NodeKind::MeshGroup(mg) => Some(mg.deform_stack.combined()),
-            _ => None,
-        }
+        Some(self.get(id)?.deform()?.offsets())
     }
 
-    /// Write the scratch deform, an edit in progress that every later fold keeps.
-    /// It ends at [`Self::clear_scratch_deform`] or a rebake.
+    /// Write the scratch deform, an edit in progress that every later frame
+    /// keeps. It ends at [`Self::clear_scratch_deform`] or a rebake.
     pub fn set_scratch_deform(&mut self, id: NodeIdx, offsets: &[Vec2]) -> bool {
-        if let Some(sampler) = &mut self.responses.sampler {
-            sampler.set_scratch_deform(id, offsets);
-        }
-        let Some(node) = self.arena.get_mut(id) else {
-            return false;
-        };
-        let stack = match &mut node.kind {
-            NodeKind::Part(p) => &mut p.deform_stack,
-            NodeKind::MeshGroup(mg) => &mut mg.deform_stack,
-            _ => return false,
-        };
-        let buf = stack.source_buf_mut(DeformSource::Scratch);
-        let n = buf.len().min(offsets.len());
-        buf[..n].copy_from_slice(&offsets[..n]);
-        for v in &mut buf[n..] {
-            *v = Vec2::ZERO;
-        }
-        self.invalidate_fold();
-        true
+        self.write_scratch_deform(id, Some(offsets))
     }
 
     pub fn clear_scratch_deform(&mut self, id: NodeIdx) -> bool {
-        if let Some(sampler) = &mut self.responses.sampler {
-            sampler.clear_scratch_deform(id);
-        }
-        let Some(node) = self.arena.get_mut(id) else {
+        self.write_scratch_deform(id, None)
+    }
+
+    fn write_scratch_deform(&mut self, id: NodeIdx, offsets: Option<&[Vec2]>) -> bool {
+        let node = self.frame.nodes.get_mut(id.0 as usize);
+        let Some(deform) = node.and_then(Node::deform_mut) else {
             return false;
         };
-        match &mut node.kind {
-            NodeKind::Part(p) => p.deform_stack.clear_source(DeformSource::Scratch),
-            NodeKind::MeshGroup(mg) => mg.deform_stack.clear_source(DeformSource::Scratch),
-            _ => return false,
-        }
-        self.invalidate_fold();
+        deform.set_scratch(offsets);
+        self.frame.invalidate();
+        self.responses.set_scratch_deform(id, offsets);
         true
     }
 
-    /// Write one node's scratch transform; `false` when the arena has no such
-    /// node. Applied after the bindings fold, before the transform walk.
+    /// Write one node's scratch transform; `false` when the puppet has no such
+    /// node. It overrides what the bindings make of the node.
     ///
     /// Ends only at [`Self::clear_scratch_transform`] or
     /// [`Self::clear_all_scratch`]. It survives a rebake, because the commit that
     /// ends a drag is a model edit and the node would otherwise flicker back.
     pub fn set_scratch_transform(&mut self, id: NodeIdx, edit: ScratchTransform) -> bool {
-        if self.arena.get(id).is_none() {
+        if self.get(id).is_none() {
             return false;
         }
-        self.scratch_transforms.insert(id, edit);
-        self.invalidate_fold();
+        self.frame.edits.insert(id, edit);
+        self.frame.invalidate();
         true
     }
 
     /// `false` when the node had none.
     pub fn clear_scratch_transform(&mut self, id: NodeIdx) -> bool {
-        if self.scratch_transforms.remove(&id).is_none() {
+        if self.frame.edits.remove(&id).is_none() {
             return false;
         }
-        self.invalidate_fold();
+        self.frame.invalidate();
         true
     }
 
     /// End every scratch transform and scratch deform.
     pub fn clear_all_scratch(&mut self) {
-        self.scratch_transforms.clear();
-        for i in 0..self.arena.deform_node_ids.len() {
-            let id = self.arena.deform_node_ids[i];
-            self.clear_scratch_deform(id);
+        self.frame.edits.clear();
+        for idx in 0..self.len() as u32 {
+            self.clear_scratch_deform(NodeIdx(idx));
         }
-        self.invalidate_fold();
+        self.frame.invalidate();
     }
 
     #[must_use]
     pub fn scratch_transform(&self, id: NodeIdx) -> Option<&ScratchTransform> {
-        self.scratch_transforms.get(&id)
-    }
-
-    /// The fold is memoized on the pose generation, which a scratch edit does
-    /// not move.
-    const fn invalidate_fold(&mut self) {
-        self.mesh_groups_dirty = true;
-        self.last_tick_folded_param_generation = None;
-    }
-
-    fn apply_scratch_transforms(&mut self) {
-        if self.scratch_transforms.is_empty() {
-            return;
-        }
-        let scratch = std::mem::take(&mut self.scratch_transforms);
-        for (&id, edit) in &scratch {
-            let Some(node) = self.arena.get_mut(id) else {
-                continue;
-            };
-            let mut moved = false;
-            if let Some(t) = edit.translation {
-                node.transform.translation = t;
-                moved = true;
-            }
-            if let Some(r) = edit.rotation {
-                node.transform.rotation = r;
-                moved = true;
-            }
-            if let Some(s) = edit.scale {
-                node.transform.scale = s;
-                moved = true;
-            }
-            if let Some(z) = edit.z_order {
-                node.z_order = z;
-            }
-            if let Some(o) = edit.opacity {
-                match &mut node.kind {
-                    NodeKind::Part(part) => part.opacity = o,
-                    NodeKind::Composite(composite) => composite.opacity = o,
-                    _ => {}
-                }
-            }
-            if moved {
-                self.arena.mark_transform_dirty(id);
-            }
-        }
-        self.scratch_transforms = scratch;
+        self.frame.edits.get(&id)
     }
 
     pub fn param_ids(&self) -> impl Iterator<Item = &ParamId> {
-        self.params.iter().map(|p| &p.id)
+        self.params.ids()
     }
 
-    /// Posed value with driver claims folded in; `None` when nothing posed or
+    /// The posed value with driver claims applied; `None` when nothing posed or
     /// claims it.
     #[must_use]
     pub fn param_value(&self, param: &ParamId) -> Option<f32> {
-        let slot = self.slot_of_param.get(param).copied();
-        let base = match slot {
-            Some(slot) => self.param_values.get(slot as usize).copied().flatten(),
-            None => self.param_values_overflow.get(param).copied(),
-        };
-        let Some(slot) = slot else { return base };
-        let claims = self.slot_claims.get(slot as usize).map_or(&[][..], |c| c);
-        if claims.is_empty() {
-            return base;
-        }
-        let default = self.params.get(slot as usize).map_or(0.0, |p| p.default);
-        Some(resolve_contributions(
-            &self.param_contributions,
-            claims,
-            base.unwrap_or(default),
-        ))
+        self.params.value(param)
+    }
+
+    /// The posed value, ignoring driver claims. `None` means the model default.
+    #[must_use]
+    pub fn param_value_posed(&self, param: &ParamId) -> Option<f32> {
+        self.params.posed(param)
     }
 
     /// A non-finite `value` is ignored: the param keeps what it had.
     pub fn set_param_value(&mut self, param: &ParamId, value: f32) {
-        if !value.is_finite() {
-            return;
-        }
-        match self.slot_of_param.get(param).copied() {
-            Some(slot) => self.set_slot_value(slot, value),
-            None => {
-                if self.param_values_overflow.get(param).copied() == Some(value) {
-                    return;
-                }
-                self.param_values_overflow.insert(param.clone(), value);
-                self.param_generation = self.param_generation.wrapping_add(1);
-            }
-        }
-    }
-
-    fn set_slot_value(&mut self, slot: u32, value: f32) {
-        if self.param_values.get(slot as usize).copied().flatten() == Some(value) {
-            return;
-        }
-        if let Some(v) = self.param_values.get_mut(slot as usize) {
-            *v = Some(value);
-        }
-        self.bump_param_generation(slot);
+        self.params.set(param, value);
     }
 
     pub fn clear_param_value(&mut self, param: &ParamId) {
-        match self.slot_of_param.get(param).copied() {
-            Some(slot) => {
-                if self
-                    .param_values
-                    .get_mut(slot as usize)
-                    .and_then(Option::take)
-                    .is_some()
-                {
-                    self.bump_param_generation(slot);
-                }
-            }
-            None => {
-                if self.param_values_overflow.remove(param).is_some() {
-                    self.param_generation = self.param_generation.wrapping_add(1);
-                }
-            }
-        }
+        self.params.clear(param);
     }
 
     /// Restore every param to its default, then apply `pose` as an overlay.
     pub fn apply_pose(&mut self, pose: &Pose) {
-        for slot in 0..self.params.len() {
-            let p = &self.params[slot];
-            let value = pose.get(&p.id).unwrap_or(p.default);
-            self.set_slot_value(slot as u32, value);
-        }
-        for (id, value) in pose.iter() {
-            if !self.slot_of_param.contains_key(id) {
-                self.set_param_value(id, value);
-            }
-        }
+        self.params.apply(pose);
     }
 
     #[must_use]
     pub fn pose(&self) -> Pose {
-        self.params
-            .iter()
-            .enumerate()
-            .map(|(slot, p)| (p.id.clone(), self.resolved(slot as u32)))
+        (0..)
+            .zip(self.params.ids())
+            .map(|(slot, id)| (id.clone(), self.params.resolved(slot)))
             .collect()
-    }
-
-    /// Replaces `source`'s previous claim. Returns whether the resolved value
-    /// moved.
-    fn contribute(&mut self, slot: u32, source: NodeIdx, value: f32, weight: f32) -> bool {
-        self.record_contribution(Contribution {
-            slot,
-            source,
-            value,
-            weight,
-        })
-    }
-
-    fn record_contribution(&mut self, contribution: Contribution) -> bool {
-        let slot = contribution.slot;
-        let Some(claims) = self.slot_claims.get(slot as usize) else {
-            return false;
-        };
-        let before = self.resolved(slot);
-        let held = claims.iter().find(|&&i| {
-            self.param_contributions
-                .get(i as usize)
-                .is_some_and(|e| e.source == contribution.source)
-        });
-        match held.copied() {
-            Some(i) => {
-                if let Some(e) = self.param_contributions.get_mut(i as usize) {
-                    *e = contribution;
-                }
-            }
-            None => {
-                let at = self.param_contributions.len() as u32;
-                self.param_contributions.push(contribution);
-                if let Some(row) = self.slot_claims.get_mut(slot as usize) {
-                    row.push(at);
-                }
-                if let Some(flag) = self.param_contributed.get_mut(slot as usize) {
-                    *flag = true;
-                }
-            }
-        }
-        if before == self.resolved(slot) {
-            return false;
-        }
-        self.bump_param_generation(slot);
-        true
-    }
-
-    fn clear_param_contributions(&mut self) {
-        if self.param_contributions.is_empty() {
-            return;
-        }
-        for e in std::mem::take(&mut self.param_contributions) {
-            if let Some(row) = self.slot_claims.get_mut(e.slot as usize) {
-                row.clear();
-            }
-        }
-        self.mesh_groups_dirty = true;
-        self.param_generation = self.param_generation.wrapping_add(1);
-        self.param_contributed.fill(false);
-    }
-
-    fn param_base(&self, slot: u32) -> Option<f32> {
-        let p = self.params.get(slot as usize)?;
-        Some(
-            self.param_values
-                .get(slot as usize)
-                .copied()
-                .flatten()
-                .unwrap_or(p.default),
-        )
-    }
-
-    fn resolved(&self, slot: u32) -> f32 {
-        let Some(base) = self.param_base(slot) else {
-            return 0.0;
-        };
-        if self
-            .param_contributed
-            .get(slot as usize)
-            .copied()
-            .unwrap_or(false)
-        {
-            let claims = self.slot_claims.get(slot as usize).map_or(&[][..], |c| c);
-            resolve_contributions(&self.param_contributions, claims, base)
-        } else {
-            base
-        }
-    }
-
-    fn geometry_ancestors(&self, seeds: impl IntoIterator<Item = NodeIdx>) -> HashSet<NodeIdx> {
-        let mut nodes = HashSet::new();
-        let mut pending: Vec<_> = seeds.into_iter().collect();
-        while let Some(id) = pending.pop() {
-            if !nodes.insert(id) {
-                continue;
-            }
-            pending.extend(self.tree().get_parent(id));
-        }
-        nodes
-    }
-
-    fn geometry_inputs(&self) -> impl Iterator<Item = (NodeIdx, u32)> + '_ {
-        self.bindings
-            .iter()
-            .filter(|b| b.target.moves_geometry())
-            .flat_map(|b| std::iter::once(b.x).chain(b.y).map(move |p| (b.node, p)))
-    }
-
-    fn bake_mesh_group_inputs(&mut self) {
-        self.mesh_groups_dirty = true;
-        let mut inputs = vec![false; self.params.len()];
-        if !self.arena.mesh_group_node_ids.is_empty() {
-            let mut related =
-                self.geometry_ancestors(self.arena.mesh_group_node_ids.iter().copied());
-            for &group in &self.arena.mesh_group_node_ids {
-                related.extend(self.tree().descendants(group));
-            }
-            for (node, slot) in self.geometry_inputs() {
-                if related.contains(&node) {
-                    inputs[slot as usize] = true;
-                }
-            }
-        }
-        self.mesh_group_inputs = Arc::new(inputs);
-    }
-
-    fn bump_param_generation(&mut self, slot: u32) {
-        self.mesh_groups_dirty |= self
-            .mesh_group_inputs
-            .get(slot as usize)
-            .copied()
-            .unwrap_or(false);
-        self.param_generation = self.param_generation.wrapping_add(1);
     }
 
     /// Marks a change to `param` as a discontinuity, such as a loop wrap, so
@@ -768,17 +387,13 @@ impl Puppet {
     /// be overridden.
     #[must_use]
     pub fn is_driven(&self, param: &ParamId) -> bool {
-        self.motion_responses_enabled && self.reserved_output(param)
+        let slot = self.params.slot(param);
+        self.motion_responses_enabled && slot.is_some_and(|slot| self.params.is_reserved(slot))
     }
 
     #[must_use]
     pub fn param_limits(&self, param: &ParamId) -> Option<ParamLimits> {
-        let p = self.params.get(*self.slot_of_param.get(param)? as usize)?;
-        Some(ParamLimits {
-            min: p.min,
-            max: p.max,
-            default: p.default,
-        })
+        Some(self.params.limits(self.params.slot(param)?))
     }
 
     fn take_jumps(&mut self) {
@@ -788,25 +403,16 @@ impl Puppet {
         let slots: smallvec::SmallVec<[u32; 4]> = self
             .jumps
             .drain(..)
-            .filter_map(|p| self.slot_of_param.get(&p).copied())
+            .filter_map(|p| self.params.slot(&p))
             .collect();
         self.responses.reset_changed_inputs(&slots);
-    }
-
-    /// The posed value, ignoring driver claims. `None` means the model default.
-    #[must_use]
-    pub fn param_value_posed(&self, param: &ParamId) -> Option<f32> {
-        match self.slot_of_param.get(param) {
-            Some(&slot) => self.param_values.get(slot as usize).copied().flatten(),
-            None => self.param_values_overflow.get(param).copied(),
-        }
     }
 
     /// Release motion-response outputs and evaluate only the authored pose.
     pub fn set_motion_responses_enabled(&mut self, enabled: bool) {
         self.motion_responses_enabled = enabled;
         if !enabled {
-            self.clear_param_contributions();
+            self.params.drop_claims();
             self.responses.reset();
         }
     }
@@ -836,63 +442,27 @@ impl Puppet {
     pub fn tick_with_root(&mut self, model: &Model, root: Mat4, dt: f32) -> Motion {
         let _span = tracing::trace_span!("tick").entered();
         let motion = self.tick_responses(model, dt);
-        let mut out = std::mem::take(&mut self.transforms);
-        let params_changed = self.last_tick_folded_param_generation != Some(self.param_generation);
-        if params_changed {
-            self.fold_frame(&mut out, root);
-        } else {
-            self.arena.compute_transforms_with_root(&mut out, root);
-        }
-        self.transforms = out;
+        self.evaluate_under(root);
         motion
     }
 
-    fn fold_frame(&mut self, out: &mut GlobalTransforms, root: Mat4) {
-        self.reset_frame();
-        self.apply_params();
-        self.apply_scratch_transforms();
-        // Transforms before propagation, so mesh groups see this frame's pose.
-        self.arena.compute_transforms_with_root(out, root);
-        if !self.arena.mesh_group_node_ids.is_empty() {
-            if self.mesh_groups_dirty {
-                self.arena.propagate_mesh_group_deforms(out, root);
-                self.mesh_groups_dirty = false;
-            } else {
-                self.arena.restore_mesh_group_deforms(out, root);
-            }
-        }
-        self.arena.apply_welds(out);
-        self.arena.combine_deforms();
-        self.last_tick_folded_param_generation = Some(self.param_generation);
+    /// Evaluate the pose and scratch edits as they are, without advancing any
+    /// driver. A tick does this itself.
+    pub fn evaluate(&mut self) {
+        self.evaluate_under(self.placed_by);
     }
 
-    fn reset_frame(&mut self) {
-        self.last_tick_folded_param_generation = None;
-        self.arena.reset_dynamic_state();
-        self.arena.reset_deforms();
-    }
-
-    /// Additive, so it must follow `reset_frame`.
-    pub(crate) fn apply_params(&mut self) {
-        let _span = tracing::trace_span!("apply_params").entered();
-        for &slot in &self.activity.slots {
-            self.located[slot as usize] = self.locate(slot);
+    fn evaluate_under(&mut self, root: Mat4) {
+        let generation = Some(self.params.generation());
+        let evaluate = self.frame.is_stale() || self.evaluated != generation;
+        let everywhere = self.placed_by != root || self.transforms.is_empty();
+        if evaluate {
+            self.frame.evaluate(&self.params);
+            self.evaluated = generation;
         }
-        let bindings = Arc::clone(&self.bindings);
-        for binding in bindings.iter() {
-            self.fold_binding(binding);
-        }
-    }
-
-    fn locate(&self, slot: u32) -> Located {
-        let Some(p) = self.params.get(slot as usize) else {
-            return Located::REST;
-        };
-        let value = self.resolved(slot);
-        Located {
-            value,
-            normalized: crate::interpolate::normalize(value, p.min, p.max),
-            ..Located::REST
+        if evaluate || everywhere {
+            self.frame.project(root, everywhere, &mut self.transforms);
+            self.placed_by = root;
         }
     }
 }
@@ -901,9 +471,87 @@ impl Puppet {
 mod tests {
     use super::*;
 
+    /// A holder that `turn` rotates, with a mesh group under it that `bend`
+    /// deforms and a part under that.
+    fn held_rig() -> (Model, NodeId, [ParamId; 2]) {
+        use crate::formats::clm::{ClmIndices, ClmMesh};
+        use crate::model::{
+            BindingKey, BindingTarget, ModelMeshGroup, ModelNode, ModelNodeKind, ModelParam,
+            ModelPart, ScalarTarget,
+        };
+
+        let mut model = Model::new();
+        let id = |name: &str| NodeId::new(name).unwrap();
+        let root = model.root().unwrap().clone();
+        let mesh = |side: f32| ClmMesh {
+            verts: vec![0.0, 0.0, side, 0.0, side, side, 0.0, side],
+            uvs: vec![0.0; 8],
+            indices: ClmIndices::U16(vec![0, 1, 2, 0, 2, 3]),
+            origin: [0.0, 0.0],
+        };
+        for (name, parent, kind) in [
+            ("holder", root, ModelNodeKind::Group),
+            (
+                "over",
+                id("holder"),
+                ModelNodeKind::MeshGroup(ModelMeshGroup::new(mesh(10.0))),
+            ),
+            (
+                "art",
+                id("over"),
+                ModelNodeKind::Part(ModelPart::new(mesh(4.0))),
+            ),
+        ] {
+            let mut node = ModelNode::new(name, kind);
+            node.properties.transform.translation = [0.3, 0.7, 0.0];
+            model.add_node_with_id(id(name), &parent, node).unwrap();
+        }
+        let params = ["turn", "bend"].map(|name| ParamId::new(name).unwrap());
+        for param in &params {
+            let range = ModelParam::new(crate::Name::truncated(param.as_str()), 0.0, 1.0, 0.0);
+            model.add_param_with_id(param.clone(), range).unwrap();
+        }
+        let [turn, bend] = params.clone();
+        let turn = BindingKey::new(turn, id("holder"), BindingTarget::Scalar(ScalarTarget::Rz));
+        model.set_binding_key(&turn, [0, 0], 0.0).unwrap();
+        model.set_binding_key(&turn, [1, 0], 1.0).unwrap();
+        let bend = BindingKey::new(bend, id("over"), BindingTarget::Deform);
+        model
+            .set_deform_vertices(&bend, [0, 0], vec![0.0; 8])
+            .unwrap();
+        model
+            .set_deform_vertices(&bend, [1, 0], vec![2.0; 8])
+            .unwrap();
+        (model, id("art"), params)
+    }
+
     #[test]
-    fn unrelated_input_reuses_the_group_deforms_and_shifts_of_the_posed_model() {
-        let mut model = Model::from_clm_bytes(
+    fn a_mesh_is_worked_out_again_only_when_something_moves_it_in_its_group() {
+        let (model, art, [turn, bend]) = held_rig();
+        let mut puppet = Puppet::new(&model);
+        let art = puppet.node_idx(&art).unwrap();
+        let mut posed = |param: &ParamId, value: f32| {
+            puppet.set_param_value(param, value);
+            puppet.tick(&model, 0.0);
+            let deform = puppet.get(art).unwrap().deform().unwrap();
+            let offset = deform.offsets()[0];
+            (deform.generation(), offset, puppet.transforms().get(art))
+        };
+        let bent = posed(&bend, 0.5);
+        assert_eq!(bent.1, Vec2::ONE);
+        let turned = posed(&turn, 0.3);
+        assert_ne!(turned.2, bent.2, "the part turns with its holder");
+        assert_eq!(
+            (turned.0, turned.1),
+            (bent.0, bent.1),
+            "nothing deformed it"
+        );
+        assert_ne!(posed(&bend, 1.0).0, bent.0);
+    }
+
+    #[test]
+    fn a_frame_that_reuses_the_last_one_is_the_frame_worked_out_anew() {
+        let model = Model::from_clm_bytes(
             &std::fs::read(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../assets/characters/lan.clm"
@@ -911,48 +559,26 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let control = ParamId::new("visibility").unwrap();
-        model
-            .add_param_with_id(
-                control.clone(),
-                crate::ModelParam::new(crate::Name::truncated("Visibility"), 0., 1., 1.),
-            )
-            .unwrap();
-        let part = model
-            .node_ids()
-            .find(|id| {
-                matches!(
-                    model.node(id).map(|n| &n.kind),
-                    Some(crate::ModelNodeKind::Part(_))
-                )
-            })
-            .unwrap()
-            .clone();
-        let opacity = crate::BindingKey::new(
-            control.clone(),
-            part,
-            crate::BindingTarget::Scalar(crate::ScalarTarget::Opacity),
-        );
-        model.set_binding_key(&opacity, [0, 0], 0.).unwrap();
-        let mut cached = Puppet::new(&model);
-        cached.set_motion_responses_enabled(false);
-        cached.set_param_value(&ParamId::new("head_roll").unwrap(), 20.);
-        cached.tick(&model, 0.);
-        assert!(!cached.arena.mg_written_sources.is_empty());
-        cached.set_param_value(&control, 0.5);
-        assert!(!cached.mesh_groups_dirty);
-        let mut reference = cached.clone();
-        reference.invalidate_fold();
-        cached.tick(&model, 0.);
-        reference.tick(&model, 0.);
-        for &id in &cached.arena.deform_node_ids {
-            assert_eq!(cached.transforms.get(id), reference.transforms.get(id));
-            if let (Some(NodeKind::Part(a)), Some(NodeKind::Part(b))) = (
-                cached.get(id).map(|n| &n.kind),
-                reference.get(id).map(|n| &n.kind),
-            ) {
-                assert_eq!(a.deform_stack.combined(), b.deform_stack.combined());
-                assert_eq!(a.opacity, b.opacity);
+        let mut puppet = Puppet::new(&model);
+        let params: Vec<_> = puppet
+            .param_ids()
+            .filter(|id| !puppet.is_driven(id))
+            .cloned()
+            .collect();
+        for (step, param) in params.iter().enumerate() {
+            let limits = puppet.param_limits(param).unwrap();
+            let share = (step * 7 % 11) as f32 / 10.0;
+            puppet.set_param_value(param, limits.min + (limits.max - limits.min) * share);
+            puppet.tick(&model, 1.0 / 60.0);
+            let mut anew = puppet.clone();
+            anew.frame.invalidate();
+            anew.evaluate();
+            for (idx, node) in puppet.iter_deform_nodes() {
+                assert_eq!(puppet.transforms.get(idx), anew.transforms.get(idx));
+                let offsets = anew.combined_deform(idx).unwrap();
+                for (a, b) in node.deform().unwrap().offsets().iter().zip(offsets) {
+                    assert!((*a - *b).length() < 0.05, "{} on {param}", node.name);
+                }
             }
         }
     }
@@ -1000,7 +626,7 @@ mod tests {
 
         let drag = [Vec2::new(3.0, -4.0); 3];
         assert!(puppet.set_scratch_deform(idx, &drag));
-        puppet.combine_deforms();
+        puppet.evaluate();
         assert_eq!(puppet.combined_deform(idx), Some(&drag[..]));
 
         puppet.tick(&model, 0.016);
@@ -1011,11 +637,11 @@ mod tests {
         );
 
         assert!(puppet.clear_scratch_deform(idx));
-        puppet.combine_deforms();
+        puppet.evaluate();
         assert_eq!(puppet.combined_deform(idx), Some(&[Vec2::ZERO; 3][..]));
 
         assert!(puppet.set_scratch_deform(idx, &drag));
-        puppet.combine_deforms();
+        puppet.evaluate();
         model
             .update_node(&part, |n| n.z_order = 1.0)
             .expect("edit the part");
@@ -1116,7 +742,7 @@ mod tests {
         assert!(puppet.set_scratch_transform(parent_idx, drag));
         assert_eq!(puppet.scratch_transform(parent_idx), Some(&drag));
 
-        // The second tick is the one a memoized fold would skip.
+        // The second tick finds nothing changed.
         for _ in 0..2 {
             puppet.tick(&model, 0.016);
             assert!(
@@ -1146,7 +772,7 @@ mod tests {
         puppet.tick(&model, 0.0);
         assert!(
             (puppet.transforms().get(child_idx).w_axis.x - at_rest).abs() < 1e-4,
-            "a cleared preview folds away",
+            "a cleared edit leaves nothing behind",
         );
 
         assert!(puppet.set_scratch_transform(parent_idx, drag));
@@ -1156,34 +782,6 @@ mod tests {
         assert!(
             (puppet.transforms().get(child_idx).w_axis.x - at_rest).abs() < 1e-4,
             "clear_all_scratch ends every edit in progress",
-        );
-    }
-
-    fn claim_index_agrees(puppet: &Puppet) {
-        let mut counted = 0;
-        for (slot, row) in puppet.slot_claims.iter().enumerate() {
-            for &i in row {
-                let e = puppet
-                    .param_contributions
-                    .get(i as usize)
-                    .expect("a row points at a claim that exists");
-                assert_eq!(
-                    e.slot as usize, slot,
-                    "slot {slot}'s row points at a claim on slot {}",
-                    e.slot,
-                );
-                counted += 1;
-            }
-            assert_eq!(
-                !row.is_empty(),
-                puppet.param_contributed[slot],
-                "slot {slot}'s fast-path flag disagrees with its row",
-            );
-        }
-        assert_eq!(
-            counted,
-            puppet.param_contributions.len(),
-            "every claim is indexed exactly once",
         );
     }
 
@@ -1220,8 +818,8 @@ mod tests {
         model.set_binding_key(&key, [1, 0], 40.0).expect("key");
 
         let shared = |a: &Puppet, b: &Puppet| {
-            Arc::ptr_eq(&a.bindings, &b.bindings)
-                && Arc::ptr_eq(&a.arena.tree, &b.arena.tree)
+            Arc::ptr_eq(&a.frame.bindings, &b.frame.bindings)
+                && Arc::ptr_eq(&a.frame.tree, &b.frame.tree)
                 && Arc::ptr_eq(&a.node_of_id, &b.node_of_id)
         };
         let mut first = Puppet::new(&model);
@@ -1304,8 +902,8 @@ mod tests {
             _ => unreachable!("the node is a part"),
         };
         assert!(Arc::ptr_eq(&mesh_of(&original), &mesh_of(&fork)));
-        assert!(Arc::ptr_eq(&original.bindings, &fork.bindings));
-        assert!(Arc::ptr_eq(&original.arena.tree, &fork.arena.tree));
+        assert!(Arc::ptr_eq(&original.frame.bindings, &fork.frame.bindings));
+        assert!(Arc::ptr_eq(&original.frame.tree, &fork.frame.tree));
         assert!(Arc::ptr_eq(&original.id_of_node, &fork.id_of_node));
 
         fork.set_param_value(&param, 1.0);
@@ -1313,130 +911,5 @@ mod tests {
         let tx = |p: &Puppet| p.get(idx).expect("node").transform.translation.x;
         assert_eq!(tx(&fork), 40.0);
         assert_eq!(tx(&original), 0.0, "the original's frame is its own");
-    }
-
-    fn two_claimants() -> (Model, Puppet, ParamId, NodeIdx, NodeIdx) {
-        use crate::Name;
-        use crate::id::SeededHex;
-        use crate::model::{ModelNode, ModelNodeKind, ModelParam};
-
-        let mut hex = SeededHex::new(3);
-        let mut model = Model::new();
-        let param = model
-            .add_param(
-                ModelParam {
-                    name: Name::truncated("aim"),
-                    min: -10.0,
-                    max: 10.0,
-                    default: 0.0,
-                },
-                &mut hex,
-            )
-            .expect("add param");
-        let root = model.root().expect("a fresh model has one root").clone();
-        let nodes: Vec<NodeId> = ["a", "b"]
-            .into_iter()
-            .map(|name| {
-                model
-                    .add_node(&root, ModelNode::new(name, ModelNodeKind::Group), &mut hex)
-                    .expect("add group")
-            })
-            .collect();
-        let puppet = Puppet::new(&model);
-        let a = puppet.node_idx(&nodes[0]).expect("a baked");
-        let b = puppet.node_idx(&nodes[1]).expect("b baked");
-        (model, puppet, param, a, b)
-    }
-
-    #[test]
-    fn a_value_that_is_not_a_number_is_ignored() {
-        let (_model, mut puppet, param, _a, _b) = two_claimants();
-        let unbaked = ParamId::new("unbaked").expect("an id");
-        puppet.set_param_value(&param, 0.25);
-        puppet.set_param_value(&unbaked, 0.75);
-        let generation = puppet.param_generation;
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            puppet.set_param_value(&param, bad);
-            puppet.set_param_value(&unbaked, bad);
-        }
-        assert_eq!(puppet.param_value(&param), Some(0.25));
-        assert_eq!(puppet.param_value(&unbaked), Some(0.75));
-        assert_eq!(puppet.param_generation, generation, "nothing to refold");
-
-        let mut pose = Pose::new();
-        pose.set(param.clone(), 0.5);
-        pose.set(param.clone(), f32::NAN);
-        pose.set(unbaked.clone(), f32::INFINITY);
-        assert_eq!(pose.get(&param), Some(0.5));
-        assert_eq!(pose.get(&unbaked), None);
-        let collected: Pose = std::iter::once((param.clone(), f32::NAN)).collect();
-        assert_eq!(collected, Pose::new());
-    }
-
-    #[test]
-    fn two_claims_on_one_slot_average() {
-        let (_model, mut puppet, param, a, b) = two_claimants();
-        let slot = puppet.slot_of_param.get(&param).copied().expect("a slot");
-        puppet.set_param_value(&param, 4.0);
-
-        assert!(puppet.contribute(slot, a, 0.0, 1.0));
-        assert_eq!(puppet.param_value(&param), Some(0.0), "one full claim wins");
-
-        assert!(puppet.contribute(slot, b, 1.0, 1.0));
-        assert_eq!(
-            puppet.param_value(&param),
-            Some(0.5),
-            "two full claims meet in the middle rather than the later winning",
-        );
-        claim_index_agrees(&puppet);
-
-        assert!(puppet.contribute(slot, b, 1.0, 0.0));
-        assert_eq!(puppet.param_value(&param), Some(0.0));
-        assert_eq!(puppet.param_contributions.len(), 2, "an upsert, not a push");
-        claim_index_agrees(&puppet);
-    }
-
-    #[test]
-    fn a_claim_made_twice_counts_once() {
-        let (_model, mut puppet, param, a, _b) = two_claimants();
-        let slot = puppet.slot_of_param.get(&param).copied().expect("a slot");
-
-        assert!(puppet.contribute(slot, a, 2.0, 1.0));
-        assert!(puppet.contribute(slot, a, 6.0, 1.0));
-        assert_eq!(
-            puppet.param_value(&param),
-            Some(6.0),
-            "the second claim replaced the first instead of averaging with it",
-        );
-        assert_eq!(puppet.param_contributions.len(), 1);
-        assert_eq!(puppet.slot_claims[slot as usize].len(), 1);
-        claim_index_agrees(&puppet);
-
-        assert!(!puppet.contribute(slot, a, 6.0, 1.0));
-        assert_eq!(puppet.param_contributions.len(), 1);
-        claim_index_agrees(&puppet);
-    }
-
-    #[test]
-    fn clearing_the_claims_empties_the_index() {
-        let (_model, mut puppet, param, a, b) = two_claimants();
-        let slot = puppet.slot_of_param.get(&param).copied().expect("a slot");
-        puppet.set_param_value(&param, 3.0);
-        puppet.contribute(slot, a, 0.0, 1.0);
-        puppet.contribute(slot, b, 1.0, 1.0);
-        assert_eq!(puppet.param_value(&param), Some(0.5));
-
-        puppet.clear_param_contributions();
-        assert_eq!(
-            puppet.param_value(&param),
-            Some(3.0),
-            "the param is back to what was posed",
-        );
-        puppet.contribute(slot, b, 1.0, 1.0);
-        assert_eq!(
-            puppet.param_value(&param),
-            Some(1.0),
-            "a cleared claim does not blend into the next one",
-        );
     }
 }

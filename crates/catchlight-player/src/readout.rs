@@ -307,10 +307,7 @@ fn back_to_front(
 /// Each vertex of `part` in the world, in the mesh's order: `v - origin +
 /// deform`, then the node's matrix, as the vertex shader places them.
 pub fn posed(part: &PartData, matrix: Mat4) -> impl Iterator<Item = Vec2> + '_ {
-    let deform = part
-        .deform_stack
-        .is_active()
-        .then(|| part.deform_stack.combined());
+    let deform = part.deform.moves().then(|| part.deform.offsets());
     let origin = part.mesh.origin;
     part.mesh
         .vertices
@@ -457,7 +454,7 @@ impl Moved {
 /// On a two-param binding that is measured along `param`'s axis alone, so
 /// what the other param does is not counted.
 fn reach(model: &Model, binding: &ModelBinding, param: &ParamId) -> Option<Vec<f32>> {
-    let DenseGrid::Deform(cells) = &**model.binding_dense(binding.key())? else {
+    let DenseGrid::Deform(cells) = model.binding_dense(binding.key())? else {
         return None;
     };
     let axis = usize::from(binding.params().axis_of(param)?);
@@ -475,7 +472,7 @@ fn reach(model: &Model, binding: &ModelBinding, param: &ParamId) -> Option<Vec<f
         .min_by(|a, b| (keys[*a] - zero).abs().total_cmp(&(keys[*b] - zero).abs()))?;
     let cell = |key: usize, line: usize| {
         let (x, y) = if axis == 0 { (key, line) } else { (line, key) };
-        cells.get(y * width + x)
+        cells.cell(y * width + x)
     };
     let mut reach = Vec::new();
     for line in 0..lines {
@@ -486,11 +483,9 @@ fn reach(model: &Model, binding: &ModelBinding, param: &ParamId) -> Option<Vec<f
             let Some(moved) = cell(key, line) else {
                 continue;
             };
-            let pairs = moved.as_chunks::<2>().0.iter().zip(rest.as_chunks::<2>().0);
-            reach.resize(reach.len().max(pairs.len()), 0.0f32);
-            for (far, (moved, rest)) in reach.iter_mut().zip(pairs) {
-                let offset = Vec2::from_array(*moved) - Vec2::from_array(*rest);
-                *far = far.max(offset.length());
+            reach.resize(cells.vertex_count(), 0.0f32);
+            for (far, (moved, rest)) in reach.iter_mut().zip(moved.iter().zip(rest)) {
+                *far = far.max(moved.distance(*rest));
             }
         }
     }

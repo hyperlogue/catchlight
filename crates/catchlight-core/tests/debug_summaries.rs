@@ -11,8 +11,8 @@ use catchlight_core::formats::clm::{
 };
 use catchlight_core::model::{ModelBindingValues, ModelMesh, ModelTexture};
 use catchlight_core::{
-    DecodedTexture, DeformStack, EncodedTexture, ExtensionKey, ExtensionValue, Mesh, MeshIndices,
-    TexId, TextureFormat, Vec2,
+    DecodedTexture, Deform, EncodedTexture, ExtensionKey, ExtensionValue, Mesh, MeshIndices, TexId,
+    TextureFormat, Vec2,
 };
 
 const MEGABYTE: usize = 1 << 20;
@@ -138,6 +138,6 @@ fn deform_binding_values_print_their_cell_count() {
 }
 
 #[test]
-fn a_deform_stack_prints_its_counts() {
-    assert_short(&DeformStack::new(VERTICES));
+fn a_deform_prints_its_counts() {
+    assert_short(&Deform::new(VERTICES));
 }

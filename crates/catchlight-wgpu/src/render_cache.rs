@@ -340,7 +340,7 @@ impl RenderCache {
         }
         debug_assert!(
             self.agrees_with(puppet),
-            "the cache's node order and the puppet's arena order disagree",
+            "the cache and the puppet disagree on the order of the nodes",
         );
 
         let mesh_of_node = &self.mesh_of_node;
@@ -348,14 +348,14 @@ impl RenderCache {
             let NodeKind::Part(part) = &node.kind else {
                 return None;
             };
-            let stack = &part.deform_stack;
-            if !stack.is_active() {
+            let deform = &part.deform;
+            if !deform.moves() {
                 return None;
             }
             let slot = mesh_of_node.get(idx.0 as usize).copied().flatten()?;
-            let (min, max) = stack.span();
+            let (min, max) = deform.span();
             let reach = min.abs().max(max.abs()).max_element();
-            Some((slot.0, stack.generation(), stack.combined(), reach))
+            Some((slot.0, deform.generation(), deform.offsets(), reach))
         });
         renderer.upload_deforms(set, active)
     }

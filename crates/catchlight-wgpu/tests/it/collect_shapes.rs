@@ -550,7 +550,7 @@ fn a_node_without_a_mesh_has_no_mesh_slot() {
         assert!(cache.mesh_slot_of_node(slot_of(&drawn)).is_some());
         assert!(
             cache.mesh_slot_of_node(u32::MAX).is_none(),
-            "a slot past the arena names nothing",
+            "a slot past the last node names nothing",
         );
     });
 }

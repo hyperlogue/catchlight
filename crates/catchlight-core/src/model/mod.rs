@@ -4,6 +4,7 @@ pub mod addon;
 mod binding;
 mod check;
 mod correspondence;
+mod dense;
 mod equality;
 mod error;
 mod eval;
@@ -22,11 +23,12 @@ mod validate;
 
 pub use addon::{InstallError, Installed, Required, Requirement, RequirementOwner, Requirements};
 pub use binding::{
-    BindingKey, BindingParams, BindingTarget, DenseGrid, ModelBinding, ModelBindingValues,
-    ScalarTarget, param_range_is_valid,
+    BindingKey, BindingParams, BindingTarget, ModelBinding, ModelBindingValues, ScalarTarget,
+    param_range_is_valid,
 };
 pub use check::{CheckWarning, ExtensionWarning};
 pub use correspondence::{DeformMapping, MAX_MAPPING_ENTRIES, MeshMappingError, VertexWeight};
+pub use dense::{DeformCells, DenseGrid};
 pub use error::ModelError;
 pub use eval::Pose;
 pub use extensions::ExtensionValue;

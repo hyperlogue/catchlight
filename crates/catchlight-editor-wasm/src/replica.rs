@@ -1534,7 +1534,7 @@ mod tests {
         let Some(NodeKind::Part(part)) = replica.puppet().get(idx).map(|n| &n.kind) else {
             panic!("{node} is not a baked part");
         };
-        part.deform_stack.generation()
+        part.deform.generation()
     }
 
     #[test]

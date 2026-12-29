@@ -18,7 +18,7 @@ fn render_poses(
     let mut lists = Vec::new();
     for (i, &set) in sets.iter().enumerate() {
         let mut puppet = Puppet::new(model);
-        puppet.compute_transforms();
+        puppet.evaluate();
         if let Some(shift) = shift {
             apply_uniform_scratch_deform(
                 &mut puppet,

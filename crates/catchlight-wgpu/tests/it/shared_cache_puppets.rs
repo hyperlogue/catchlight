@@ -49,7 +49,7 @@ fn ctx() -> RenderContext {
 
 fn posed(model: &Model, shift: f32) -> Puppet {
     let mut puppet = Puppet::new(model);
-    puppet.compute_transforms();
+    puppet.evaluate();
     apply_uniform_scratch_deform(&mut puppet, Vec2::new(shift, 0.0));
     puppet
 }
@@ -179,7 +179,7 @@ fn a_released_deform_set_is_reused_and_starts_clean() {
 
     // The previous tenant's bytes stay in the atlas until this upload.
     let mut plain = Puppet::new(&model);
-    plain.compute_transforms();
+    plain.evaluate();
     cache
         .refresh_puppet(&mut ctx.renderer, &model, &plain, second, &mut list)
         .unwrap();

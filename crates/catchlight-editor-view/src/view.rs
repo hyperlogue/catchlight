@@ -82,7 +82,7 @@ impl EditorView {
         if !self.playback.puppet_mut().set_scratch_deform(idx, offsets) {
             return false;
         }
-        self.combine_scratch_deforms();
+        self.show_scratch_deforms();
         true
     }
 
@@ -93,7 +93,7 @@ impl EditorView {
         if !self.playback.puppet_mut().clear_scratch_deform(idx) {
             return false;
         }
-        self.combine_scratch_deforms();
+        self.show_scratch_deforms();
         true
     }
 
@@ -118,15 +118,13 @@ impl EditorView {
     /// End every edit in progress, without the caller tracking which nodes.
     pub fn clear_all_scratch(&mut self) {
         self.playback.puppet_mut().clear_all_scratch();
-        self.combine_scratch_deforms();
+        self.show_scratch_deforms();
     }
 
-    /// Sum every deform stack's active sources. A scratch deform only sets a dirty
-    /// flag, and a still session's tick never folds, so every scratch-deform
-    /// write must end with this or the drag never reaches [`Playback::bounds`] or the
-    /// render cache.
-    fn combine_scratch_deforms(&mut self) {
-        self.playback.puppet_mut().combine_deforms();
+    /// Every scratch-deform write ends with this: a still session does not tick,
+    /// so the drag would never reach [`Playback::bounds`] or the render cache.
+    fn show_scratch_deforms(&mut self) {
+        self.playback.puppet_mut().evaluate();
     }
 
     /// Pick evaluated mesh triangles, front to back. Hidden ancestors and culled

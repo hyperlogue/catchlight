@@ -303,7 +303,7 @@ fn arbitrary_projection_reads_this_poses_slot_and_rebinding_resets_the_branch() 
     let idx = p.node_idx(&nid("art")).unwrap();
     for node in [idx, p.node_idx(&nid("group")).unwrap()] {
         assert!(p.set_scratch_deform(node, &[catchlight_core::Vec2::new(3., 4.); 3]));
-        p.combine_deforms();
+        p.evaluate();
         p.tick(&m, 1. / 60.);
         assert!((read(&p).target - 0.55).abs() < 1e-6, "scratch on {node:?}");
         p.clear_scratch_deform(node);

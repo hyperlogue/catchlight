@@ -9,44 +9,18 @@ use crate::components::{
     CompositeData, Mask, Mesh, MeshGroupData, MeshIndices, Node, NodeIdx, NodeKind, PartData,
     TextureIdx, Transform,
 };
-use crate::deform::DeformStack;
+use crate::deform::Deform;
 use crate::formats::clm::{ClmIndices, ClmMesh};
 use crate::id::{NodeId, ParamId};
-use crate::interpolate::InterpolateMode;
-use crate::model::{BindingKey, BindingTarget, DenseGrid, Model, ModelNodeKind};
+use crate::model::{BindingKey, Model, ModelNodeKind};
 
-use super::arena::Arena;
-
-/// Each baked binding owns its own bracketing positions.
-#[derive(Clone)]
-pub(super) struct BakedParam {
-    pub(super) id: ParamId,
-    pub(super) min: f32,
-    pub(super) max: f32,
-    pub(super) default: f32,
-}
-
-#[derive(Clone)]
-pub(super) struct BakedBinding {
-    /// Stays stable when the motion-response sampler retains a subset of bindings.
-    pub(super) index: u32,
-    pub(super) key_positions: Vec<Vec<f32>>,
-    pub(super) node: NodeIdx,
-    pub(super) target: BindingTarget,
-    /// Second slot present when the binding spans two params.
-    pub(super) x: u32,
-    pub(super) y: Option<u32>,
-    pub(super) width: usize,
-    pub(super) height: usize,
-    pub(super) mode: InterpolateMode,
-    /// Shared with [`Model::binding_dense`]'s memo.
-    pub(super) grid: Arc<DenseGrid>,
-    pub(super) deform_vertices: usize,
-}
+use super::bindings::{Bindings, Bound};
+use super::frame::Frame;
+use super::params::{BakedParam, ParamLimits};
 
 #[derive(Clone)]
 pub(super) struct Baked {
-    pub(super) arena: Arena,
+    pub(super) frame: Frame,
     pub(super) node_of_id: Arc<HashMap<NodeId, NodeIdx>>,
     pub(super) id_of_node: Arc<Vec<NodeId>>,
     pub(super) params: Arc<Vec<BakedParam>>,
@@ -80,15 +54,16 @@ impl std::fmt::Debug for BakeMemo {
 }
 
 fn bake(model: &Model) -> Baked {
-    let mut arena = Arena::new();
+    let mut frame = Frame::new();
+    let root = frame.tree.root();
     let mut node_of_id = HashMap::with_capacity(model.node_count());
     let mut id_of_node = Vec::with_capacity(model.node_count());
 
-    // The root is arena slot 0 already. An addon fragment has no single root,
+    // The root is slot 0 already. An addon fragment has no single root,
     // so it bakes to a puppet holding only that empty slot.
     let Some(root_id) = model.root().cloned() else {
         return Baked {
-            arena,
+            frame,
             node_of_id: Arc::new(node_of_id),
             id_of_node: Arc::new(id_of_node),
             params: Arc::default(),
@@ -96,11 +71,10 @@ fn bake(model: &Model) -> Baked {
             bindings: Arc::default(),
         };
     };
-    if let Some(root) = model.node(&root_id) {
-        arena.nodes[0] = build_node(model, root);
-        Arc::make_mut(&mut arena.base_local_matrix)[0] = arena.nodes[0].base_transform.to_matrix();
+    if let Some(node) = model.node(&root_id) {
+        frame.nodes[0] = build_node(model, node);
     }
-    node_of_id.insert(root_id.clone(), arena.root());
+    node_of_id.insert(root_id.clone(), root);
     id_of_node.push(root_id.clone());
 
     // Pre-order, so a node's parent always has a slot before it does.
@@ -111,20 +85,18 @@ fn bake(model: &Model) -> Baked {
                 stack.push((child.clone(), idx));
             }
         };
-    if let Some(root) = model.node(&root_id) {
-        push_children(&mut stack, root, arena.root());
+    if let Some(node) = model.node(&root_id) {
+        push_children(&mut stack, node, root);
     }
     while let Some((id, parent)) = stack.pop() {
         let Some(node) = model.node(&id) else {
             continue;
         };
-        let idx = arena.insert_child(parent, build_node(model, node));
+        let idx = frame.insert_child(parent, build_node(model, node));
         node_of_id.insert(id.clone(), idx);
         id_of_node.push(id.clone());
         push_children(&mut stack, node, idx);
     }
-    arena.rebuild_kind_registries();
-
     // Last, because a mask may name a node after its target in the walk.
     for (slot, id) in id_of_node.iter().enumerate() {
         let Some(model_node) = model.node(id) else {
@@ -139,7 +111,7 @@ fn bake(model: &Model) -> Baked {
                 })
             })
             .collect();
-        match &mut arena.nodes[slot].kind {
+        match &mut frame.nodes[slot].kind {
             NodeKind::Part(p) => p.masks = sources,
             NodeKind::Composite(c) => c.masks = sources,
             _ => {}
@@ -148,7 +120,7 @@ fn bake(model: &Model) -> Baked {
 
     // A slot not refilled since the part was re-meshed drops out rather than
     // pulling a vertex that now means something else.
-    arena.welds = Arc::new(
+    frame.welds = Arc::new(
         model
             .welds()
             .iter()
@@ -170,8 +142,15 @@ fn bake(model: &Model) -> Baked {
             .collect(),
     );
 
-    arena.rebuild_all_mesh_group_pins();
+    frame.settle();
 
+    let reserved: std::collections::HashSet<_> = id_of_node
+        .iter()
+        .filter_map(|id| match &model.node(id)?.kind {
+            ModelNodeKind::MotionResponse(response) => response.output_param.as_ref(),
+            _ => None,
+        })
+        .collect();
     let mut params = Vec::with_capacity(model.param_ids().len());
     let mut slot_of_param = HashMap::with_capacity(model.param_ids().len());
     for id in model.param_ids() {
@@ -179,9 +158,12 @@ fn bake(model: &Model) -> Baked {
         slot_of_param.insert(id.clone(), params.len() as u32);
         params.push(BakedParam {
             id: id.clone(),
-            min: p.min,
-            max: p.max,
-            default: p.default,
+            limits: ParamLimits {
+                min: p.min,
+                max: p.max,
+                default: p.default,
+            },
+            reserved: reserved.contains(id),
         });
     }
 
@@ -210,7 +192,7 @@ fn bake(model: &Model) -> Baked {
     }
 
     Baked {
-        arena,
+        frame,
         node_of_id: Arc::new(node_of_id),
         id_of_node: Arc::new(id_of_node),
         params: Arc::new(params),
@@ -232,7 +214,7 @@ fn model_masks(node: &crate::model::ModelNode) -> &[crate::model::ModelMask] {
 #[derive(Default)]
 pub(super) struct BindingPlan {
     pub(super) inputs: Vec<BindingInput>,
-    authored: OnceLock<Arc<Vec<BakedBinding>>>,
+    authored: OnceLock<Arc<Bindings>>,
 }
 
 pub(super) struct BindingInput {
@@ -242,59 +224,50 @@ pub(super) struct BindingInput {
     key: BindingKey,
 }
 
-impl BindingPlan {
-    pub(super) fn compile(
-        &self,
-        model: &Model,
-        evaluated: &[bool],
-        authored: bool,
-    ) -> Arc<Vec<BakedBinding>> {
-        let build = || {
-            Arc::new(
-                self.inputs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, input)| evaluated[input.node.0 as usize])
-                    .filter_map(|(index, input)| bake_binding(model, input, index as u32))
-                    .collect(),
-            )
-        };
-        if authored {
-            self.authored.get_or_init(build).clone()
-        } else {
-            build()
-        }
+impl BindingInput {
+    /// The params that drive it.
+    pub(super) fn slots(&self) -> impl Iterator<Item = u32> {
+        std::iter::once(self.x).chain(self.y)
+    }
+
+    pub(super) const fn moves_geometry(&self) -> bool {
+        self.key.target.moves_geometry()
     }
 }
 
-fn bake_binding(model: &Model, input: &BindingInput, index: u32) -> Option<BakedBinding> {
-    let key = &input.key;
-    let (width, height) = model.binding_grid(key).ok()?;
-    let (width, height) = (width as usize, height as usize);
-    let grid = model.binding_dense(key)?.clone();
-    let deform_vertices = match &*grid {
-        DenseGrid::Deform(cells) => {
-            let vertices = model.node_mesh(&key.node)?.verts.len() / 2;
-            if !cells.iter().any(|cell| cell.len() / 2 >= vertices) {
-                return None;
-            }
-            vertices
-        }
-        DenseGrid::Scalar(_) => 0,
-    };
-    Some(BakedBinding {
-        index,
-        key_positions: model.binding(key)?.key_positions().to_vec(),
-        node: input.node,
-        target: key.target,
-        x: input.x,
-        y: input.y,
-        width,
-        height,
-        mode: model.binding(key)?.interpolate_mode(),
-        grid,
-        deform_vertices,
-    })
+impl BindingPlan {
+    /// The bindings of the nodes in use as the model authors it, compiled once
+    /// for every puppet.
+    pub(super) fn authored(
+        &self,
+        model: &Model,
+        nodes: usize,
+        used: impl Fn(NodeIdx) -> bool,
+    ) -> Arc<Bindings> {
+        let compile = || Arc::new(self.compile(model, nodes, used, &HashMap::new()));
+        Arc::clone(self.authored.get_or_init(compile))
+    }
+
+    /// See [`Bindings::new`] for `kept`.
+    pub(super) fn compile(
+        &self,
+        model: &Model,
+        nodes: usize,
+        used: impl Fn(NodeIdx) -> bool,
+        kept: &HashMap<NodeIdx, Vec<u32>>,
+    ) -> Bindings {
+        let bound = self.inputs.iter().filter(|input| used(input.node));
+        let bound = bound.filter_map(|input| {
+            Some(Bound {
+                node: input.node,
+                x: input.x,
+                y: input.y,
+                binding: model.binding(&input.key)?,
+                grid: model.binding_dense(&input.key)?,
+            })
+        });
+        Bindings::new(nodes, bound, kept)
+    }
 }
 
 fn build_node(model: &Model, node: &crate::model::ModelNode) -> Node {
@@ -308,7 +281,7 @@ fn build_node(model: &Model, node: &crate::model::ModelNode) -> Node {
         ModelNodeKind::Group => NodeKind::Group,
         ModelNodeKind::Part(p) => {
             let mesh = Arc::new(build_mesh(p.mesh()));
-            let deform_stack = DeformStack::new(mesh.vertices.len());
+            let deform = Deform::new(mesh.vertices.len());
             NodeKind::Part(Box::new(PartData {
                 mesh,
                 albedo_texture: p
@@ -324,7 +297,7 @@ fn build_node(model: &Model, node: &crate::model::ModelNode) -> Node {
                 blend_mode: p.blend_mode,
                 masks: Vec::new(),
                 mask_threshold: p.mask_threshold,
-                deform_stack,
+                deform,
             }))
         }
         ModelNodeKind::Composite(c) => NodeKind::Composite(Box::new(CompositeData {
@@ -341,13 +314,12 @@ fn build_node(model: &Model, node: &crate::model::ModelNode) -> Node {
         })),
         ModelNodeKind::MeshGroup(mg) => {
             let mesh = Arc::new(build_mesh(mg.mesh()));
-            let deform_stack = DeformStack::new(mesh.vertices.len());
+            let deform = Deform::new(mesh.vertices.len());
             NodeKind::MeshGroup(Box::new(MeshGroupData {
                 mesh,
                 translate_children: mg.translate_children,
-                deform_stack,
-                pins: Default::default(),
-                bins: None,
+                deform,
+                lattice: Arc::default(),
             }))
         }
     };

@@ -620,12 +620,12 @@ impl Kept {
         let Some(deform) = place.deform else {
             return grid.misses_all(self.rest, place);
         };
-        let generation = part.deform_stack.generation();
+        let generation = part.deform.generation();
         if self.deform != generation || generation == 0 {
             // Every frame renews most deforms, and a pointer is near few
-            // parts: the box the stack keeps of its offsets rules out the
+            // parts: the box that a part keeps of its offsets rules out the
             // rest without reading a vertex.
-            let (least, most) = part.deform_stack.span();
+            let (least, most) = part.deform.span();
             if deform.len() == part.mesh.vertices.len()
                 && grid.misses_all((self.rest.0 + least, self.rest.1 + most), place)
             {
@@ -1136,10 +1136,7 @@ impl<'a> Placement<'a> {
     fn of(part: &'a PartData, matrix: &Mat4) -> Self {
         Self {
             part,
-            deform: part
-                .deform_stack
-                .is_active()
-                .then(|| part.deform_stack.combined()),
+            deform: part.deform.moves().then(|| part.deform.offsets()),
             x: matrix.x_axis.truncate().truncate(),
             y: matrix.y_axis.truncate().truncate(),
             translation: matrix.w_axis.truncate().truncate(),
@@ -1352,7 +1349,7 @@ mod tests {
 
         fn puppet(&self) -> Puppet {
             let mut puppet = Puppet::new(&self.model);
-            puppet.compute_transforms();
+            puppet.evaluate();
             puppet
         }
 

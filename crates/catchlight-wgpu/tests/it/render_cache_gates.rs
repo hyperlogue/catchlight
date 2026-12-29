@@ -75,7 +75,7 @@ fn a_model_edit_between_frames_rebuilds_the_cache() {
     });
 }
 
-/// A frame whose deform stacks have not moved uploads nothing.
+/// A frame whose deforms have not moved uploads nothing.
 #[test]
 fn a_frame_whose_deforms_did_not_move_uploads_nothing() {
     pollster::block_on(async {
@@ -85,7 +85,7 @@ fn a_frame_whose_deforms_did_not_move_uploads_nothing() {
             .expect("prepare");
         let mut puppet = Puppet::new(&model);
         ctx.renderer.update_camera(camera());
-        puppet.compute_transforms();
+        puppet.evaluate();
 
         let part = puppet
             .iter()
@@ -94,7 +94,7 @@ fn a_frame_whose_deforms_did_not_move_uploads_nothing() {
             })
             .expect("the model has a part");
         assert!(puppet.set_scratch_deform(part, &[Vec2::new(0.2, 0.0); 4]));
-        puppet.combine_deforms();
+        puppet.evaluate();
 
         cache.refresh(&mut ctx.renderer, &model, &puppet).unwrap();
         let list = catchlight_wgpu::collect(&cache, &puppet);

@@ -1,6 +1,9 @@
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use std::sync::Arc;
 
+use crate::deform::Deform;
+use crate::meshgroup::Lattice;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeIdx(pub u32);
 
@@ -181,7 +184,7 @@ pub struct PartData {
     pub blend_mode: BlendMode,
     pub masks: Vec<Mask>,
     pub mask_threshold: f32,
-    pub deform_stack: crate::deform::DeformStack,
+    pub deform: Deform,
 }
 
 impl Default for PartData {
@@ -198,7 +201,7 @@ impl Default for PartData {
             blend_mode: BlendMode::Normal,
             masks: Vec::new(),
             mask_threshold: 0.5,
-            deform_stack: crate::deform::DeformStack::default(),
+            deform: Deform::default(),
         }
     }
 }
@@ -239,11 +242,8 @@ impl Default for CompositeData {
 pub struct MeshGroupData {
     pub mesh: Arc<Mesh>,
     pub translate_children: bool,
-    pub deform_stack: crate::deform::DeformStack,
-    pub(crate) pins: Arc<crate::meshgroup::MeshGroupPins>,
-    /// `None` when the cache cannot be built within its limits; propagation then
-    /// falls back to the linear hinted scan.
-    pub(crate) bins: Option<Arc<crate::meshgroup::MgTriangleBins>>,
+    pub deform: Deform,
+    pub(crate) lattice: Arc<Lattice>,
 }
 
 impl Default for MeshGroupData {
@@ -251,9 +251,8 @@ impl Default for MeshGroupData {
         Self {
             mesh: Arc::default(),
             translate_children: true,
-            deform_stack: crate::deform::DeformStack::default(),
-            pins: Arc::default(),
-            bins: None,
+            deform: Deform::default(),
+            lattice: Arc::default(),
         }
     }
 }

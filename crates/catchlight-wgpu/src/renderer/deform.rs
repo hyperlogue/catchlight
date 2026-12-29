@@ -19,7 +19,7 @@ impl DeformSet {
 
 #[derive(Default)]
 pub(super) struct DeformSetState {
-    /// Mesh slots with staged deform data, keyed to the `DeformStack`
+    /// Mesh slots with staged deform data, keyed to the `Deform`
     /// generation that produced them. None rechecks bytes after a model rebake.
     pub(super) staged: DenseMap<Option<u64>>,
     // Mirror changes survive skipped draws and later views of the same set.

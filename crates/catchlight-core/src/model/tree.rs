@@ -34,7 +34,7 @@ impl Model {
         }
     }
 
-    /// Pre-order, following sibling order; `.clm` and the arena bridge rely on it.
+    /// Pre-order, following sibling order; `.clm` and the bake rely on it.
     pub fn nodes_in_order(&self) -> Vec<NodeId> {
         let mut out = Vec::with_capacity(self.nodes.len());
         let mut stack: Vec<NodeId> = self.roots.iter().rev().cloned().collect();

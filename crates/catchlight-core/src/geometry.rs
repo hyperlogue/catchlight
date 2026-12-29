@@ -1,6 +1,6 @@
 //! Geometry observed from a frame the caller has already evaluated.
 //!
-//! Local positions are `rest - origin + combined_deform`; world positions
+//! Local positions are `rest - origin + deform`; world positions
 //! apply the evaluated node matrix, including the caller's root transform.
 //! Bounds enclose the XY projection of triangle-referenced world vertices.
 
@@ -71,9 +71,9 @@ impl<'a> EvaluatedGeometry<'a> {
             .puppet
             .get(idx)
             .ok_or_else(|| GeometryError::UnknownNode(node.clone()))?;
-        let (mesh, combined, is_part) = match &runtime.kind {
-            NodeKind::Part(part) => (&part.mesh, part.deform_stack.combined(), true),
-            NodeKind::MeshGroup(group) => (&group.mesh, group.deform_stack.combined(), false),
+        let (mesh, offsets, is_part) = match &runtime.kind {
+            NodeKind::Part(part) => (&part.mesh, part.deform.offsets(), true),
+            NodeKind::MeshGroup(group) => (&group.mesh, group.deform.offsets(), false),
             _ => return Err(GeometryError::NotMeshed(node.clone())),
         };
         if !self.puppet.is_evaluated(idx) {
@@ -86,7 +86,7 @@ impl<'a> EvaluatedGeometry<'a> {
         Ok(EvaluatedMesh {
             node,
             mesh,
-            combined,
+            offsets,
             local_to_world: self.puppet.transforms().get(idx),
             is_part,
         })
@@ -97,7 +97,7 @@ impl<'a> EvaluatedGeometry<'a> {
 pub struct EvaluatedMesh<'a> {
     node: &'a NodeId,
     mesh: &'a Mesh,
-    combined: &'a [Vec2],
+    offsets: &'a [Vec2],
     local_to_world: Mat4,
     is_part: bool,
 }
@@ -165,9 +165,9 @@ impl<'a> EvaluatedMesh<'a> {
     }
 
     fn vertex_at(&self, index: usize) -> EvaluatedVertex {
-        // Baking sizes the deform stack to the validated mesh's vertex count.
+        // Baking sizes the deform to the validated mesh's vertex count.
         let rest = self.mesh.vertices[index];
-        let local = rest - self.mesh.origin + self.combined[index];
+        let local = rest - self.mesh.origin + self.offsets[index];
         EvaluatedVertex {
             index,
             rest,

@@ -29,7 +29,7 @@ async fn render_with_test_deform(path: &Path, shift: Vec2) -> Vec<u8> {
     ctx.renderer
         .update_camera(create_orthographic_camera(2200.0, W as f32 / H as f32));
 
-    scene.puppet.compute_transforms();
+    scene.puppet.evaluate();
     if shift != Vec2::ZERO {
         apply_uniform_scratch_deform(&mut scene.puppet, shift);
     }

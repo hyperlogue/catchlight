@@ -1,11 +1,11 @@
 //! Vertex welding: paired vertices of two Parts are pulled to a weighted
 //! meeting point so a seam stays closed under deforms.
 
-use crate::components::{NodeIdx, NodeKind, PartData};
-use crate::deform::DeformSource;
-use crate::meshgroup::{affine2_from_mat4, linear_mat2};
-use crate::puppet::{Arena, GlobalTransforms};
 use glam::{Affine2, Mat2, Vec2};
+
+use crate::components::{Node, NodeIdx, NodeKind, PartData};
+use crate::meshgroup::affine2_from_mat4;
+use crate::puppet::Place;
 
 /// Each unordered `{a, b}` pair appears in at most one record.
 #[derive(Debug, Clone)]
@@ -23,545 +23,261 @@ pub struct WeldPair {
     pub weight: f32,
 }
 
-// Deltas are direction vectors, so only the inverse linear part applies on
-// the way back out.
-struct Side {
-    world: Affine2,
-    inv_linear: Mat2,
+/// The welded vertices of one part, with the offsets they have before a weld
+/// pulls on them: a part that is not evaluated again starts from there.
+#[derive(Debug, Clone)]
+pub struct Seam {
+    part: NodeIdx,
+    vertices: Vec<u32>,
+    unwelded: Vec<Vec2>,
 }
 
-fn side(transforms: &GlobalTransforms, id: NodeIdx) -> Option<Side> {
-    let world = affine2_from_mat4(transforms.get(id));
-    let linear = linear_mat2(transforms.get(id));
-    let det = linear.determinant();
-    if !det.is_finite() || det.abs() < 1e-12 {
-        return None;
-    }
-    Some(Side {
-        world,
-        inv_linear: linear.inverse(),
-    })
+pub fn seams_of(welds: &[Weld]) -> Vec<Seam> {
+    let mut welded: Vec<_> = welds
+        .iter()
+        .flat_map(|weld| {
+            let pairs = weld.pairs.iter();
+            pairs.flat_map(|pair| [(weld.a.0, pair.a_vert), (weld.b.0, pair.b_vert)])
+        })
+        .collect();
+    welded.sort_unstable();
+    welded.dedup();
+    welded
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|part| Seam {
+            part: NodeIdx(part[0].0),
+            vertices: part.iter().map(|(_, vertex)| *vertex).collect(),
+            unwelded: vec![Vec2::ZERO; part.len()],
+        })
+        .collect()
 }
 
-/// Must run after mesh-group propagation and before `combine_deforms`.
-/// Records solve sequentially, each seeing earlier records' writes.
-pub fn apply_welds(arena: &mut Arena, transforms: &GlobalTransforms) {
-    if arena.welds.is_empty() {
+/// Runs once every offset but the welds' own is in place. Records solve
+/// sequentially, each seeing earlier records' pulls.
+pub fn close_seams(welds: &[Weld], seams: &mut [Seam], nodes: &mut [Node], places: &mut [Place]) {
+    let stirred = |seam: &Seam| {
+        let changed = places[seam.part.0 as usize].changed;
+        changed.model || changed.deform
+    };
+    if !seams.iter().any(stirred) {
         return;
     }
-    let _span = tracing::trace_span!("apply_welds").entered();
-
-    let welds = std::sync::Arc::clone(&arena.welds);
-    let mut scratch = WeldScratch {
-        delta_a: std::mem::take(&mut arena.weld_delta_a_scratch),
-        delta_b: std::mem::take(&mut arena.weld_delta_b_scratch),
-        // The pooled Weld slot must be cleared by its first writer each frame.
-        touched: std::mem::take(&mut arena.weld_touched_scratch),
-        before: std::mem::take(&mut arena.weld_before_scratch),
-    };
-    scratch.touched.clear();
-
-    for weld in welds.iter() {
-        apply_one(arena, transforms, weld, &mut scratch);
-    }
-
-    for (&id, held) in scratch.touched.iter().zip(&scratch.before) {
-        if let Some(NodeKind::Part(part)) = arena.get_mut(id).map(|n| &mut n.kind) {
-            part.deform_stack.settle_source(DeformSource::Weld, held);
-        }
-    }
-    arena.weld_delta_a_scratch = scratch.delta_a;
-    arena.weld_delta_b_scratch = scratch.delta_b;
-    arena.weld_touched_scratch = scratch.touched;
-    arena.weld_before_scratch = scratch.before;
-}
-
-/// Frame-persistent buffers, so a fold allocates nothing once they have grown.
-struct WeldScratch {
-    delta_a: Vec<Vec2>,
-    delta_b: Vec<Vec2>,
-    touched: Vec<NodeIdx>,
-    /// Parallel to `touched`: each part's Weld source before this frame's pass.
-    before: Vec<Vec<Vec2>>,
-}
-
-fn apply_one(
-    arena: &mut Arena,
-    transforms: &GlobalTransforms,
-    weld: &Weld,
-    scratch: &mut WeldScratch,
-) {
-    let (Some(side_a), Some(side_b)) = (side(transforms, weld.a), side(transforms, weld.b)) else {
-        return;
-    };
-
-    let (delta_a, delta_b) = (&mut scratch.delta_a, &mut scratch.delta_b);
-    delta_a.clear();
-    delta_b.clear();
-    {
-        let (Some(a), Some(b)) = (welded_part(arena, weld.a), welded_part(arena, weld.b)) else {
-            return;
+    let _span = tracing::trace_span!("close_seams").entered();
+    for seam in seams {
+        let part = seam.part.0 as usize;
+        let NodeKind::Part(data) = &mut nodes[part].kind else {
+            continue;
         };
-        for pair in &weld.pairs {
-            let (ai, bi) = (pair.a_vert as usize, pair.b_vert as usize);
-            let (Some(&base_a), Some(&base_b)) = (a.mesh.vertices.get(ai), b.mesh.vertices.get(bi))
-            else {
-                delta_a.push(Vec2::ZERO);
-                delta_b.push(Vec2::ZERO);
-                continue;
-            };
-            let (Some(da), Some(db)) = (
-                a.deform_stack.active_offset(ai),
-                b.deform_stack.active_offset(bi),
-            ) else {
-                delta_a.push(Vec2::ZERO);
-                delta_b.push(Vec2::ZERO);
-                continue;
-            };
-            let world_a = side_a.world.transform_point2(base_a - a.mesh.origin + da);
-            let world_b = side_b.world.transform_point2(base_b - b.mesh.origin + db);
-            let w = pair.weight.clamp(0.0, 1.0);
-            delta_a.push((world_b - world_a) * (1.0 - w));
-            delta_b.push((world_a - world_b) * w);
+        data.deform.unweld();
+        let evaluated = std::mem::replace(&mut places[part].changed.deform, true);
+        for (vertex, unwelded) in seam.vertices.iter().zip(&mut seam.unwelded) {
+            if let Some(offset) = data.deform.offset_mut(*vertex) {
+                if evaluated {
+                    *unwelded = *offset;
+                } else {
+                    *offset = *unwelded;
+                }
+            }
         }
     }
-
-    write_pulls(
-        arena,
-        weld.a,
-        &side_a,
-        weld.pairs.iter().map(|p| p.a_vert),
-        &scratch.delta_a,
-        &mut scratch.touched,
-        &mut scratch.before,
-    );
-    write_pulls(
-        arena,
-        weld.b,
-        &side_b,
-        weld.pairs.iter().map(|p| p.b_vert),
-        &scratch.delta_b,
-        &mut scratch.touched,
-        &mut scratch.before,
-    );
-}
-
-/// A disabled part takes no part in its welds.
-fn welded_part(arena: &Arena, id: NodeIdx) -> Option<&PartData> {
-    let node = arena.get(id)?;
-    match &node.kind {
-        NodeKind::Part(part) if node.enabled => Some(part),
-        _ => None,
+    let mut pulls = Vec::new();
+    for weld in welds {
+        let side = |id| Side::new(nodes, places, id);
+        let (Some(a), Some(b)) = (side(weld.a), side(weld.b)) else {
+            continue;
+        };
+        // Every pair of a record reads the seam as the record found it.
+        pulls.clear();
+        pulls.extend(weld.pairs.iter().map(|pair| {
+            let gap = b.position(pair.b_vert)? - a.position(pair.a_vert)?;
+            let weight = pair.weight.clamp(0.0, 1.0);
+            Some((a.back * gap * (1.0 - weight), b.back * -gap * weight))
+        }));
+        for (pair, pull) in weld.pairs.iter().zip(&pulls) {
+            if let Some((a, b)) = pull {
+                pull_vertex(nodes, weld.a, pair.a_vert, *a);
+                pull_vertex(nodes, weld.b, pair.b_vert, *b);
+            }
+        }
     }
 }
 
-fn write_pulls(
-    arena: &mut Arena,
-    id: NodeIdx,
-    side: &Side,
-    verts: impl Iterator<Item = u32>,
-    world_deltas: &[Vec2],
-    touched: &mut Vec<NodeIdx>,
-    before: &mut Vec<Vec<Vec2>>,
-) {
-    let Some(node) = arena.get_mut(id) else {
-        return;
-    };
-    let NodeKind::Part(part) = &mut node.kind else {
-        return;
-    };
-    let buf = part.deform_stack.source_buf_unsettled(DeformSource::Weld);
-    if !touched.contains(&id) {
-        let at = touched.len();
-        touched.push(id);
-        if before.len() <= at {
-            before.push(Vec::new());
-        }
-        before[at].clear();
-        before[at].extend_from_slice(buf);
-        buf.fill(Vec2::ZERO);
+/// One of the two parts a weld joins.
+struct Side<'a> {
+    part: &'a PartData,
+    to_model: Affine2,
+    /// Takes a pull back to the part's space. Pulls are direction vectors, so
+    /// only the linear part applies.
+    back: Mat2,
+}
+
+impl<'a> Side<'a> {
+    /// A disabled part takes no part in its welds.
+    fn new(nodes: &'a [Node], places: &[Place], id: NodeIdx) -> Option<Self> {
+        let node = nodes.get(id.0 as usize)?;
+        let NodeKind::Part(part) = &node.kind else {
+            return None;
+        };
+        let to_model = affine2_from_mat4(places[id.0 as usize].model);
+        let determinant = to_model.matrix2.determinant();
+        let sound = determinant.is_finite() && determinant.abs() >= 1e-12;
+        (node.enabled && sound).then(|| Self {
+            part,
+            to_model,
+            back: to_model.matrix2.inverse(),
+        })
     }
-    for (vert, &world_delta) in verts.zip(world_deltas.iter()) {
-        if let Some(slot) = buf.get_mut(vert as usize) {
-            *slot += side.inv_linear * world_delta;
-        }
+
+    fn position(&self, vertex: u32) -> Option<Vec2> {
+        let mesh = &self.part.mesh;
+        let rest = *mesh.vertices.get(vertex as usize)? - mesh.origin;
+        let offset = self.part.deform.offsets().get(vertex as usize)?;
+        Some(self.to_model.transform_point2(rest + *offset))
+    }
+}
+
+fn pull_vertex(nodes: &mut [Node], id: NodeIdx, vertex: u32, by: Vec2) {
+    if let NodeKind::Part(part) = &mut nodes[id.0 as usize].kind {
+        part.deform.pull(vertex, by);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{Mesh, MeshIndices, Node, PartData, TextureIdx, Transform};
-    use crate::deform::DeformStack;
+    use crate::components::{NodeKind, Transform};
+    use crate::puppet::Frame;
+    use crate::puppet::testing::{at, part, placed};
     use glam::Vec3;
 
-    fn two_part_arena(offset_b: Vec2) -> (Arena, NodeIdx, NodeIdx) {
-        let mut arena = Arena::new();
-        let a = insert_part(
-            &mut arena,
-            Vec2::ZERO,
-            &[
-                Vec2::new(0.0, 0.0),
-                Vec2::new(10.0, 0.0),
-                Vec2::new(5.0, 10.0),
-            ],
-        );
-        let b = insert_part(
-            &mut arena,
-            offset_b,
-            &[
-                Vec2::new(0.0, 0.0) - offset_b,
-                Vec2::new(10.0, 0.0) - offset_b,
-                Vec2::new(5.0, -10.0) - offset_b,
-            ],
-        );
-        (arena, a, b)
+    const ROOT: NodeIdx = NodeIdx(0);
+    const PUSH: [Vec2; 3] = [Vec2::new(8.0, 0.0); 3];
+
+    /// Two parts that share the edge from (0, 0) to (10, 0), with the second
+    /// one's node at `second`.
+    fn two_parts(second: Vec2) -> (Frame, NodeIdx, NodeIdx) {
+        let mut frame = Frame::new();
+        let (left, right) = (Vec2::ZERO, Vec2::new(10.0, 0.0));
+        let a = part(&[left, right, Vec2::new(5.0, 10.0)]);
+        let a = frame.add(ROOT, placed(a, Transform::default()));
+        let b = part(&[left, right, Vec2::new(5.0, -10.0)].map(|v| v - second));
+        let b = frame.add(ROOT, placed(b, at(second.x, second.y)));
+        (frame, a, b)
     }
 
-    fn insert_part(arena: &mut Arena, translation: Vec2, verts: &[Vec2]) -> NodeIdx {
-        insert_part_origin(arena, translation, verts, Vec2::ZERO)
-    }
-
-    fn insert_part_origin(
-        arena: &mut Arena,
-        translation: Vec2,
-        verts: &[Vec2],
-        origin: Vec2,
-    ) -> NodeIdx {
-        let mesh = Mesh::new(
-            verts.to_vec(),
-            vec![Vec2::ZERO; verts.len()],
-            MeshIndices::U16(vec![0, 1, 2]),
-            origin,
-        );
-        let part = PartData {
-            deform_stack: DeformStack::new(verts.len()),
-            mesh: mesh.into(),
-            albedo_texture: Some(TextureIdx(0)),
-            ..PartData::default()
+    /// Joins the first two vertices of each.
+    fn seam(a: NodeIdx, b: NodeIdx, weight: f32) -> Weld {
+        let pair = |vertex| WeldPair {
+            a_vert: vertex,
+            b_vert: vertex,
+            weight,
         };
-        let node = Node {
-            name: "part".into(),
-            transform: Transform {
-                translation: Vec3::new(translation.x, translation.y, 0.0),
-                ..Transform::default()
-            },
-            base_transform: Transform {
-                translation: Vec3::new(translation.x, translation.y, 0.0),
-                ..Transform::default()
-            },
-            kind: NodeKind::Part(Box::new(part)),
-            ..Node::default()
-        };
-        let root = arena.root();
-        arena.insert_child(root, node)
-    }
-
-    fn weld_slot(arena: &Arena, id: NodeIdx) -> Vec<Vec2> {
-        let Some(node) = arena.get(id) else {
-            return Vec::new();
-        };
-        let NodeKind::Part(p) = &node.kind else {
-            return Vec::new();
-        };
-        p.deform_stack.combined().to_vec()
-    }
-
-    fn run(arena: &mut Arena) {
-        let mut transforms = GlobalTransforms::new();
-        arena.compute_transforms(&mut transforms);
-        arena.apply_welds(&transforms);
-        arena.combine_deforms();
-    }
-
-    fn seam_weld(a: NodeIdx, b: NodeIdx, weight: f32) -> Weld {
         Weld {
             a,
             b,
-            pairs: vec![
-                WeldPair {
-                    a_vert: 0,
-                    b_vert: 0,
-                    weight,
-                },
-                WeldPair {
-                    a_vert: 1,
-                    b_vert: 1,
-                    weight,
-                },
-            ],
+            pairs: vec![pair(0), pair(1)],
+        }
+    }
+
+    #[track_caller]
+    fn assert_near(a: &[Vec2], b: &[Vec2]) {
+        for (x, y) in a.iter().zip(b) {
+            assert!((*x - *y).length() < 1e-4, "{a:?} is not {b:?}");
         }
     }
 
     #[test]
-    fn gpu_space_coincident_seam_with_nonzero_origin_is_a_no_op() {
-        // The GPU draws v - origin, so welding must use world positions.
-        let mut arena = Arena::new();
-        let a = insert_part(
-            &mut arena,
-            Vec2::ZERO,
-            &[
-                Vec2::new(0.0, 0.0),
-                Vec2::new(10.0, 0.0),
-                Vec2::new(5.0, 10.0),
-            ],
-        );
-        let origin_b = Vec2::new(3.0, 0.0);
-        let b = insert_part_origin(
-            &mut arena,
-            Vec2::ZERO,
-            &[
-                Vec2::new(0.0, 0.0) + origin_b,
-                Vec2::new(10.0, 0.0) + origin_b,
-                Vec2::new(5.0, -10.0) + origin_b,
-            ],
-            origin_b,
-        );
-        arena.welds = vec![seam_weld(a, b, 0.5)].into();
-        run(&mut arena);
-        for v in weld_slot(&arena, a)
-            .iter()
-            .chain(weld_slot(&arena, b).iter())
-        {
-            assert!(v.length() < 1e-5, "expected zero pull, got {v}");
+    fn a_seam_that_is_closed_in_the_world_is_left_alone() {
+        let (mut frame, a, b) = two_parts(Vec2::new(4.0, 2.0));
+        // Vertices are drawn relative to the mesh's origin.
+        let NodeKind::Part(second) = &mut frame.node_mut(b).kind else {
+            unreachable!("a part")
+        };
+        let mesh = std::sync::Arc::make_mut(&mut second.mesh);
+        mesh.origin = Vec2::new(3.0, 0.0);
+        for vertex in &mut mesh.vertices {
+            *vertex += Vec2::new(3.0, 0.0);
+        }
+        frame.weld(vec![seam(a, b, 0.5)]);
+        frame.settle();
+        frame.run();
+        assert_near(frame.offsets(a), &[Vec2::ZERO; 3]);
+        assert_near(frame.offsets(b), &[Vec2::ZERO; 3]);
+    }
+
+    #[test]
+    fn the_weight_says_where_two_vertices_meet() {
+        for (weight, meeting) in [(1.0, 8.0), (0.5, 4.0), (0.25, 2.0), (0.0, 0.0)] {
+            let (mut frame, a, b) = two_parts(Vec2::ZERO);
+            frame.weld(vec![seam(a, b, weight)]);
+            frame.settle();
+            frame.push(a, &PUSH);
+            frame.run();
+            let meeting = Vec2::new(meeting, 0.0);
+            assert_near(frame.offsets(a), &[meeting, meeting, PUSH[2]]);
+            assert_near(frame.offsets(b), &[meeting, meeting, Vec2::ZERO]);
         }
     }
 
     #[test]
-    fn differing_local_frames_with_coincident_world_seam_is_a_no_op() {
-        let (mut arena, a, b) = two_part_arena(Vec2::new(4.0, 2.0));
-        arena.welds = vec![seam_weld(a, b, 0.5)].into();
-        run(&mut arena);
-        for v in weld_slot(&arena, a)
-            .iter()
-            .chain(weld_slot(&arena, b).iter())
-        {
-            assert!(v.length() < 1e-5, "expected zero pull, got {v}");
-        }
-    }
-
-    #[test]
-    fn midweight_meets_halfway_after_a_deform() {
-        let (mut arena, a, b) = two_part_arena(Vec2::ZERO);
-        if let Some(node) = arena.get_mut(a)
-            && let NodeKind::Part(p) = &mut node.kind
-        {
-            p.deform_stack
-                .set(DeformSource::Test, vec![Vec2::new(8.0, 0.0); 3])
-                .unwrap();
-        }
-        arena.welds = vec![seam_weld(a, b, 0.5)].into();
-        run(&mut arena);
-
-        let slot_a = weld_slot(&arena, a);
-        let slot_b = weld_slot(&arena, b);
-        assert!((slot_a[0] - Vec2::new(8.0 - 4.0, 0.0)).length() < 1e-5);
-        assert!((slot_a[1] - Vec2::new(8.0 - 4.0, 0.0)).length() < 1e-5);
-        assert!((slot_b[0] - Vec2::new(4.0, 0.0)).length() < 1e-5);
-        assert!((slot_b[1] - Vec2::new(4.0, 0.0)).length() < 1e-5);
-        assert!((slot_a[2] - Vec2::new(8.0, 0.0)).length() < 1e-5);
-        assert!(slot_b[2].length() < 1e-5);
-    }
-
-    #[test]
-    fn weight_endpoints_pin_one_side() {
-        for (w, expect_a_moves, expect_b_moves) in [(1.0f32, false, true), (0.0f32, true, false)] {
-            let (mut arena, a, b) = two_part_arena(Vec2::ZERO);
-            if let Some(node) = arena.get_mut(a)
-                && let NodeKind::Part(p) = &mut node.kind
-            {
-                p.deform_stack
-                    .set(DeformSource::Test, vec![Vec2::new(8.0, 0.0); 3])
-                    .unwrap();
-            }
-            arena.welds = vec![seam_weld(a, b, w)].into();
-            run(&mut arena);
-            let a_pull = weld_slot(&arena, a)[0] - Vec2::new(8.0, 0.0);
-            let b_pull = weld_slot(&arena, b)[0];
-            assert_eq!(a_pull.length() > 1e-5, expect_a_moves, "w={w} side A");
-            assert_eq!(b_pull.length() > 1e-5, expect_b_moves, "w={w} side B");
-            if expect_b_moves {
-                assert!(
-                    (b_pull - Vec2::new(8.0, 0.0)).length() < 1e-5,
-                    "B snaps to A"
-                );
-            }
-            if expect_a_moves {
-                assert!(
-                    (a_pull - Vec2::new(-8.0, 0.0)).length() < 1e-5,
-                    "A snaps to B"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn pull_maps_through_the_inverse_linear_part() {
-        let mut arena = Arena::new();
-        let a = insert_part(
-            &mut arena,
-            Vec2::ZERO,
-            &[
-                Vec2::new(0.0, 0.0),
-                Vec2::new(10.0, 0.0),
-                Vec2::new(5.0, 10.0),
-            ],
-        );
-        // Local frame rotated +90°: local (x, y) lands at world (-y, x).
-        let rot = Transform {
-            rotation: Vec3::new(0.0, 0.0, std::f32::consts::FRAC_PI_2),
+    fn a_pull_goes_through_the_inverse_of_the_node() {
+        let mut frame = Frame::new();
+        let a = placed(part(&[Vec2::ZERO; 3]), Transform::default());
+        let a = frame.add(ROOT, a);
+        // Local (x, y) lands at (-y, x) in the world.
+        let turned = Transform {
+            rotation: Vec3::Z * std::f32::consts::FRAC_PI_2,
             ..Transform::default()
         };
-        let mesh = Mesh::new(
-            vec![
-                Vec2::new(0.0, 0.0),
-                Vec2::new(0.0, -10.0),
-                Vec2::new(-10.0, -5.0),
-            ],
-            vec![Vec2::ZERO; 3],
-            MeshIndices::U16(vec![0, 1, 2]),
-            Vec2::ZERO,
-        );
-        let part = PartData {
-            deform_stack: DeformStack::new(3),
-            mesh: mesh.into(),
-            ..PartData::default()
-        };
-        let node = Node {
-            transform: rot,
-            base_transform: rot,
-            kind: NodeKind::Part(Box::new(part)),
-            ..Node::default()
-        };
-        let root = arena.root();
-        let b = arena.insert_child(root, node);
-
-        if let Some(node) = arena.get_mut(a)
-            && let NodeKind::Part(p) = &mut node.kind
-        {
-            p.deform_stack
-                .set(DeformSource::Test, vec![Vec2::new(8.0, 0.0); 3])
-                .unwrap();
-        }
-        arena.welds = vec![Weld {
-            a,
-            b,
-            pairs: vec![WeldPair {
-                a_vert: 0,
-                b_vert: 0,
-                weight: 1.0,
-            }],
-        }]
-        .into();
-        run(&mut arena);
-        let b_pull = weld_slot(&arena, b)[0];
-        assert!(
-            (b_pull - Vec2::new(0.0, -8.0)).length() < 1e-4,
-            "expected local (0,-8), got {b_pull}"
-        );
+        let b = frame.add(ROOT, placed(part(&[Vec2::ZERO; 3]), turned));
+        frame.weld(vec![seam(a, b, 1.0)]);
+        frame.settle();
+        frame.push(a, &PUSH);
+        frame.run();
+        assert_near(&frame.offsets(b)[..1], &[Vec2::new(0.0, -8.0)]);
     }
 
     #[test]
-    fn disabled_part_skips_the_record() {
-        let (mut arena, a, b) = two_part_arena(Vec2::ZERO);
-        if let Some(node) = arena.get_mut(a) {
-            node.enabled = false;
-            if let NodeKind::Part(p) = &mut node.kind {
-                p.deform_stack
-                    .set(DeformSource::Test, vec![Vec2::new(8.0, 0.0); 3])
-                    .unwrap();
-            }
-        }
-        arena.welds = vec![seam_weld(a, b, 0.5)].into();
-        run(&mut arena);
-        assert_eq!(weld_slot(&arena, b), vec![Vec2::ZERO; 3]);
+    fn a_disabled_part_takes_no_part_in_its_welds() {
+        let (mut frame, a, b) = two_parts(Vec2::ZERO);
+        frame.weld(vec![seam(a, b, 0.5)]);
+        frame.settle();
+        frame.node_mut(a).enabled = false;
+        frame.push(a, &PUSH);
+        frame.run();
+        assert_eq!(frame.offsets(a), PUSH);
+        assert_eq!(frame.offsets(b), [Vec2::ZERO; 3]);
     }
 
     #[test]
-    fn sequential_records_accumulate_and_chain() {
-        let (mut arena, a, b) = two_part_arena(Vec2::ZERO);
-        let c = insert_part(
-            &mut arena,
-            Vec2::ZERO,
-            &[
-                Vec2::new(0.0, 0.0),
-                Vec2::new(10.0, 0.0),
-                Vec2::new(5.0, -20.0),
-            ],
-        );
-        if let Some(node) = arena.get_mut(a)
-            && let NodeKind::Part(p) = &mut node.kind
-        {
-            p.deform_stack
-                .set(DeformSource::Test, vec![Vec2::new(8.0, 0.0); 3])
-                .unwrap();
-        }
-        arena.welds = vec![seam_weld(a, b, 1.0), seam_weld(b, c, 1.0)].into();
-        run(&mut arena);
-        let c_pull = weld_slot(&arena, c)[0];
-        assert!(
-            (c_pull - Vec2::new(8.0, 0.0)).length() < 1e-5,
-            "chain must see the welded seam, got {c_pull}"
-        );
+    fn a_record_starts_from_what_the_ones_before_it_did() {
+        let (mut frame, a, b) = two_parts(Vec2::ZERO);
+        let c = placed(part(&[Vec2::ZERO, Vec2::X * 10.0]), Transform::default());
+        let c = frame.add(ROOT, c);
+        frame.weld(vec![seam(a, b, 1.0), seam(b, c, 1.0)]);
+        frame.settle();
+        frame.push(a, &PUSH);
+        frame.run();
+        assert_near(frame.offsets(c), &PUSH[..2]);
     }
 
     #[test]
-    fn weld_slot_does_not_accumulate_across_frames() {
-        let (mut arena, a, b) = two_part_arena(Vec2::ZERO);
-        if let Some(node) = arena.get_mut(a)
-            && let NodeKind::Part(p) = &mut node.kind
-        {
-            p.deform_stack
-                .set(DeformSource::Test, vec![Vec2::new(8.0, 0.0); 3])
-                .unwrap();
+    fn a_pull_does_not_add_up_over_frames() {
+        let (mut frame, a, b) = two_parts(Vec2::ZERO);
+        frame.weld(vec![seam(a, b, 0.5)]);
+        frame.settle();
+        frame.push(a, &PUSH);
+        frame.run();
+        let first = (frame.offsets(a).to_vec(), frame.offsets(b).to_vec());
+        for shift in [6.0, 8.0] {
+            frame.push(a, &[Vec2::new(shift, 0.0); 3]);
+            frame.run();
         }
-        arena.welds = vec![seam_weld(a, b, 0.0)].into();
-        run(&mut arena);
-        let first = weld_slot(&arena, a);
-        arena.reset_deforms();
-        if let Some(node) = arena.get_mut(a)
-            && let NodeKind::Part(p) = &mut node.kind
-        {
-            p.deform_stack
-                .set(DeformSource::Test, vec![Vec2::new(8.0, 0.0); 3])
-                .unwrap();
-        }
-        run(&mut arena);
-        assert_eq!(weld_slot(&arena, a), first);
-    }
-
-    #[test]
-    fn an_unmoved_seam_keeps_the_generation_and_a_moved_one_does_not() {
-        fn frame(arena: &mut Arena, a: NodeIdx, shift: f32) {
-            arena.reset_deforms();
-            if let Some(NodeKind::Part(p)) = arena.get_mut(a).map(|n| &mut n.kind) {
-                assert!(
-                    p.deform_stack
-                        .write_source(DeformSource::Test, &[Vec2::new(shift, 0.0); 3])
-                );
-            }
-            run(arena);
-        }
-        fn generation(arena: &Arena, id: NodeIdx) -> u64 {
-            match &arena.get(id).unwrap().kind {
-                NodeKind::Part(p) => p.deform_stack.generation(),
-                _ => unreachable!("a part"),
-            }
-        }
-
-        let (mut arena, a, b) = two_part_arena(Vec2::ZERO);
-        arena.welds = vec![seam_weld(a, b, 0.5)].into();
-        frame(&mut arena, a, 8.0);
-        let first = (generation(&arena, a), generation(&arena, b));
-        let pulled = weld_slot(&arena, b);
-
-        frame(&mut arena, a, 8.0);
-        assert_eq!((generation(&arena, a), generation(&arena, b)), first);
-        assert_eq!(weld_slot(&arena, b), pulled);
-
-        frame(&mut arena, a, 6.0);
-        assert_ne!(generation(&arena, a), first.0);
-        assert_ne!(generation(&arena, b), first.1);
-        assert!((weld_slot(&arena, b)[0] - Vec2::new(3.0, 0.0)).length() < 1e-5);
+        assert_eq!((frame.offsets(a), frame.offsets(b)), (&*first.0, &*first.1));
+        assert!(frame.deform(b).moves());
+        frame.push(a, &[Vec2::ZERO; 3]);
+        frame.run();
+        assert_eq!(frame.offsets(b), [Vec2::ZERO; 3]);
+        assert!(!frame.deform(b).moves());
     }
 }

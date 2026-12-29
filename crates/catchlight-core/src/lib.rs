@@ -13,6 +13,7 @@ pub(crate) mod meshgroup;
 pub mod model;
 pub mod motion_response;
 pub mod node;
+mod points;
 pub mod puppet;
 pub mod texture;
 pub(crate) mod weld;
@@ -22,7 +23,7 @@ pub use components::{
     MeshIndexOutOfRange, MeshIndices, MeshIndicesIter, Node, NodeIdx, NodeKind, PartData,
     TextureIdx, Transform,
 };
-pub use deform::{DeformShapeError, DeformSource, DeformStack};
+pub use deform::Deform;
 pub use id::{
     AnyId, EXTENSION_RESERVED_PREFIX, ExtensionKey, HexSource, IdError, MAX_ID_BYTES,
     MAX_NAME_BYTES, Name, NodeId, NodeIdKind, ParamId, SeededHex, SlotId, TexId,

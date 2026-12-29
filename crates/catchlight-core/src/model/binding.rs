@@ -11,13 +11,6 @@ use crate::interpolate::InterpolateMode;
 
 use super::*;
 
-/// Row-major. A deform binding holds a flat `[dx, dy, …]` per cell, other targets one `f32`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DenseGrid {
-    Scalar(Vec<f32>),
-    Deform(Vec<Vec<f32>>),
-}
-
 #[must_use]
 pub fn param_range_is_valid(min: f32, max: f32) -> bool {
     min.is_finite() && max.is_finite() && min < max
@@ -817,13 +810,9 @@ impl Model {
     }
 
     /// Built on first read and shared until the cells, positions or mesh change.
-    pub fn binding_dense(&self, key: &BindingKey) -> Option<&Arc<DenseGrid>> {
+    pub fn binding_dense(&self, key: &BindingKey) -> Option<&DenseGrid> {
         let binding = self.binding(key)?;
-        Some(
-            binding
-                .dense
-                .get_or_init(|| Arc::new(self.derive_grid(key))),
-        )
+        Some(binding.dense.get_or_init(|| self.derive_grid(key)))
     }
 
     fn derive_grid(&self, key: &BindingKey) -> DenseGrid {
@@ -837,9 +826,24 @@ impl Model {
         let values = self.binding(key).map(|b| &b.values);
         match values.map(|v| &**v) {
             Some(ClmBindingValues::Deform(c)) => {
-                let identity = vec![0.0f32; self.deform_len(&key.node)];
+                let length = self.deform_len(&key.node);
                 let authored = c.cells.iter().map(|c| ((c.x, c.y), c.value.as_slice()));
-                DenseGrid::Deform(derive_dense(w, h, &axis_x, &axis_y, authored, &identity))
+                // Most grids are authored in full, and then need no copy of
+                // every cell to work from.
+                let mut full = vec![None; w * h];
+                for ((x, y), value) in authored.clone() {
+                    if (x as usize) < w && (y as usize) < h {
+                        full[y as usize * w + x as usize] = Some(value);
+                    }
+                }
+                DenseGrid::Deform(match full.into_iter().collect::<Option<Vec<_>>>() {
+                    Some(cells) => DeformCells::new(length / 2, cells.iter()),
+                    None => {
+                        let identity = vec![0.0f32; length];
+                        let cells = derive_dense(w, h, &axis_x, &axis_y, authored, &identity);
+                        DeformCells::new(length / 2, cells.iter())
+                    }
+                })
             }
             other => {
                 let identity = match key.target {
@@ -851,7 +855,7 @@ impl Model {
                     .unwrap_or(&[])
                     .iter()
                     .map(|c| ((c.x, c.y), &c.value));
-                DenseGrid::Scalar(derive_dense(w, h, &axis_x, &axis_y, authored, &identity))
+                DenseGrid::Scalar(derive_dense(w, h, &axis_x, &axis_y, authored, &identity).into())
             }
         }
     }
@@ -861,7 +865,7 @@ impl Model {
         self.check_cell(key, cell)?;
         let (w, _) = self.binding_grid(key)?;
         let dense = self.binding_dense(key).ok_or(ModelError::UnknownBinding)?;
-        match &**dense {
+        match dense {
             DenseGrid::Scalar(values) => values
                 .get((cell[1] * w + cell[0]) as usize)
                 .copied()
@@ -884,10 +888,10 @@ impl Model {
         let Some(dense) = self.binding_dense(key) else {
             return Ok(vec![0.0f32; self.deform_len(&key.node)]);
         };
-        match &**dense {
-            DenseGrid::Deform(values) => values
-                .get((cell[1] * w + cell[0]) as usize)
-                .cloned()
+        match dense {
+            DenseGrid::Deform(cells) => cells
+                .cell((cell[1] * w + cell[0]) as usize)
+                .map(|cell| bytemuck::cast_slice(cell).to_vec())
                 .ok_or(ModelError::CellOutOfRange),
             DenseGrid::Scalar(_) => Err(ModelError::WrongTarget),
         }
@@ -1202,7 +1206,7 @@ pub struct ModelBinding {
     pub(super) interpolate_mode: InterpolateMode,
     pub(super) values: ModelBindingValues,
     /// Memo of `values`; dropped by [`Self::values_mut`].
-    pub(super) dense: OnceLock<Arc<DenseGrid>>,
+    pub(super) dense: OnceLock<DenseGrid>,
 }
 
 impl ModelBinding {

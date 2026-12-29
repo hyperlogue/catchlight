@@ -1,13 +1,13 @@
 //! Motion responses. The parent input is the only edge between springs, so
 //! cuts propagate in tree order; long intervals subdivide the whole cascade
 //! together so a child sees both parent endpoints on the same substep.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::Puppet;
-use crate::motion_response::SpringState;
-use crate::{
-    Mat4, Model, ModelNodeKind, MotionResponse, NodeId, NodeIdx, ParamId, ResponseSource, Vec2,
-};
+use super::sampler::{Point, Sampler, Watched, watch};
+use crate::motion_response::{SpringState, SpringStep};
+use crate::{Model, ModelNodeKind, MotionResponse, NodeId, NodeIdx, ResponseSource, Vec2};
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct ResponseInputSample {
@@ -68,9 +68,10 @@ struct Row {
     config: MotionResponse,
     terms: Vec<Term>,
     vertices: Vec<Option<u32>>,
-    omega: f64,
     enabled: bool,
     output: Option<(u32, f32, f32)>,
+    /// For the length of the last step, which most often is the next one's.
+    spring: Option<SpringStep>,
     state: SpringState,
     before: f64,
     previous_lag: f64,
@@ -79,37 +80,38 @@ struct Row {
     moving: bool,
 }
 
-#[derive(Default)]
+impl Row {
+    fn step(&mut self, start: f64, end: f64, dt: f64) {
+        let spring = match self.spring {
+            Some(spring) if spring.dt() == dt => spring,
+            _ => SpringStep::new(
+                std::f64::consts::TAU / f64::from(self.config.period_s),
+                f64::from(self.config.damping_ratio),
+                dt,
+            ),
+        };
+        self.spring = Some(spring);
+        spring.advance(&mut self.state, start, end);
+    }
+}
+
+#[derive(Clone, Default)]
 pub(super) struct Responses {
     rows: Vec<Row>,
     clock: ResponseClock,
     remainder: f64,
-    points: Vec<(NodeIdx, Option<u32>)>,
-    positions: Vec<Option<Vec2>>,
-    point_params: Vec<Vec<u32>>,
-    pose_slots: Vec<u32>,
-    geometry_nodes: HashSet<NodeIdx>,
-    geometry_welds: Vec<bool>,
-    reserved: Vec<bool>,
-    /// A lazy cache, rebuilt from the puppet by the next sample.
-    pub(super) sampler: Option<Box<Puppet>>,
+    points: Vec<Point>,
+    watched: Arc<Watched>,
+    sampler: Lazy,
 }
 
-impl Clone for Responses {
+/// Built for the first sample; a clone builds its own.
+#[derive(Default)]
+struct Lazy(Option<Box<Sampler>>);
+
+impl Clone for Lazy {
     fn clone(&self) -> Self {
-        Self {
-            rows: self.rows.clone(),
-            clock: self.clock,
-            remainder: self.remainder,
-            points: self.points.clone(),
-            positions: self.positions.clone(),
-            point_params: self.point_params.clone(),
-            pose_slots: self.pose_slots.clone(),
-            geometry_nodes: self.geometry_nodes.clone(),
-            geometry_welds: self.geometry_welds.clone(),
-            reserved: self.reserved.clone(),
-            sampler: None,
-        }
+        Self(None)
     }
 }
 
@@ -133,25 +135,22 @@ impl Responses {
             let ModelNodeKind::MotionResponse(config) = &node.kind else {
                 continue;
             };
-            let output = config.output_param.as_ref().and_then(|p| {
-                let &slot = puppet.slot_of_param.get(p)?;
-                let param = puppet.params.get(slot as usize)?;
-                out.reserved.resize(puppet.params.len(), false);
-                out.reserved[slot as usize] = true;
-                Some((slot, param.min, param.max))
-            });
             if !puppet.activity.responses.contains(&NodeIdx(slot as u32)) {
                 continue;
             }
+            let output = config.output_param.as_ref().and_then(|p| {
+                let slot = puppet.params.slot(p)?;
+                let limits = puppet.params.limits(slot);
+                Some((slot, limits.min, limits.max))
+            });
             let mut terms = Vec::new();
             let mut vertices = Vec::new();
             let mut keep = true;
             for input in &config.inputs {
                 let source = match &input.source {
-                    ResponseSource::PoseParam { param: p } => puppet
-                        .slot_of_param
-                        .get(p)
-                        .copied()
+                    ResponseSource::PoseParam { param } => puppet
+                        .params
+                        .slot(param)
                         .map_or(Source::Unavailable, Source::Pose),
                     ResponseSource::Parent => {
                         if let Some(i) = node.parent().and_then(|p| indices.get(p)).copied() {
@@ -173,9 +172,13 @@ impl Responses {
                         vertices.push(vertex);
                         if let Some(&part_node) = puppet.node_of_id.get(part) {
                             let point = *point_indices.entry((part, slot)).or_insert_with(|| {
-                                let index = out.points.len();
-                                out.points.push((part_node, vertex));
-                                index
+                                out.points.push(Point {
+                                    part: part_node,
+                                    vertex,
+                                    position: None,
+                                    params: Vec::new(),
+                                });
+                                out.points.len() - 1
                             });
                             let (s, c) = f64::from(*angle_deg).to_radians().sin_cos();
                             let len = f64::from(*reference_length);
@@ -202,9 +205,9 @@ impl Responses {
                 node: NodeIdx(slot as u32),
                 parent: node.parent().cloned(),
                 config: config.clone(),
-                omega: std::f64::consts::TAU / f64::from(config.period_s),
-                enabled: puppet.arena.nodes[slot].enabled,
+                enabled: puppet.frame.nodes[slot].enabled,
                 output,
+                spring: None,
                 terms,
                 vertices,
                 state: SpringState::default(),
@@ -237,8 +240,7 @@ impl Responses {
             indices.insert(id.clone(), out.rows.len());
             out.rows.push(row);
         }
-        out.bake_point_dependencies(puppet);
-        out.positions.resize(out.points.len(), None);
+        out.watched = Arc::new(watch(puppet, &mut out.points));
         out
     }
 
@@ -261,7 +263,7 @@ impl Responses {
                 Source::Pose(slot) => jumps.contains(&slot),
                 Source::Slot { point, .. } => jumps
                     .iter()
-                    .any(|p| self.point_params[point].binary_search(p).is_ok()),
+                    .any(|p| self.points[point].params.binary_search(p).is_ok()),
                 Source::Parent(parent) => !self.rows[parent].sampled,
                 Source::Unavailable => false,
             });
@@ -271,129 +273,19 @@ impl Responses {
         }
     }
 
-    pub(super) fn owns(&self, slot: u32) -> bool {
-        self.reserved.get(slot as usize) == Some(&true)
-    }
-
-    /// A jump resets only rows reading a point that depends on the jumping
-    /// parameter.
-    fn bake_point_dependencies(&mut self, puppet: &Puppet) {
-        if self.points.is_empty() {
-            return;
+    pub(super) fn set_scratch_deform(&mut self, id: NodeIdx, offsets: Option<&[Vec2]>) {
+        if let Some(sampler) = &mut self.sampler.0 {
+            sampler.set_scratch_deform(id, offsets);
         }
-        self.geometry_welds.resize(puppet.arena.welds.len(), false);
-        let mut params_by_node: HashMap<_, Vec<u32>> = HashMap::new();
-        for (node, param) in puppet.geometry_inputs() {
-            if !self.owns(param) {
-                params_by_node.entry(node).or_default().push(param);
-            }
-        }
-        for &(part, vertex) in &self.points {
-            let mut inputs = Vec::new();
-            if let Some(vertex) = vertex {
-                let mut vertices = HashSet::from([(part, vertex)]);
-                for (index, weld) in puppet.arena.welds.iter().enumerate().rev() {
-                    // Pairs in a record all read the pose before that record.
-                    let additional: Vec<_> = weld
-                        .pairs
-                        .iter()
-                        .flat_map(|pair| {
-                            let a = (weld.a, pair.a_vert);
-                            let b = (weld.b, pair.b_vert);
-                            [
-                                (vertices.contains(&a) && pair.weight != 1.).then_some(b),
-                                (vertices.contains(&b) && pair.weight != 0.).then_some(a),
-                            ]
-                            .into_iter()
-                            .flatten()
-                        })
-                        .collect();
-                    if !additional.is_empty() {
-                        self.geometry_welds[index] = true;
-                        vertices.extend(additional);
-                    }
-                }
-                let nodes = puppet.geometry_ancestors(vertices.into_iter().map(|(id, _)| id));
-                inputs.extend(
-                    nodes
-                        .iter()
-                        .filter_map(|n| params_by_node.get(n))
-                        .flatten()
-                        .copied(),
-                );
-                inputs.sort_unstable();
-                inputs.dedup();
-                self.pose_slots.extend_from_slice(&inputs);
-                self.geometry_nodes.extend(nodes);
-            }
-            self.point_params.push(inputs);
-        }
-        self.pose_slots.sort_unstable();
-        self.pose_slots.dedup();
-    }
-
-    fn bake_sampler(&mut self, puppet: &Puppet) {
-        // Isolate pose-only geometry from the render arena's last driver claims and
-        // any caller-supplied camera/world matrix.
-        let mut pose = puppet.clone();
-        pose.set_motion_responses_enabled(false);
-        pose.responses.reserved.clone_from(&self.reserved);
-        let needed = &self.geometry_nodes;
-        let mut welds = self.geometry_welds.iter();
-        std::sync::Arc::make_mut(&mut pose.arena.welds).retain(|_| welds.next() == Some(&true));
-        pose.arena.retain_geometry(needed, &self.points);
-        pose.bindings = std::sync::Arc::new(
-            pose.bindings
-                .iter()
-                .filter(|b| needed.contains(&b.node))
-                .cloned()
-                .collect(),
-        );
-        // A render puppet may have an explicit pose on a reserved output.
-        for (slot, reserved) in self.reserved.iter().enumerate() {
-            if *reserved {
-                pose.param_values[slot] = None;
-            }
-        }
-        pose.invalidate_fold();
-        self.sampler = Some(Box::new(pose));
     }
 
     fn sample_points(&mut self, puppet: &Puppet, model: &Model) {
         if self.points.is_empty() {
             return;
         }
-        if self.sampler.is_none() {
-            self.bake_sampler(puppet);
-        }
-        let Some(sample) = &mut self.sampler else {
-            return;
-        };
-        for &slot in &self.pose_slots {
-            let i = slot as usize;
-            let value = puppet.param_values[i];
-            if sample.param_values[i] != value {
-                sample.param_values[i] = value;
-                sample.bump_param_generation(slot);
-            }
-        }
-        if sample.scratch_transforms != puppet.scratch_transforms {
-            sample
-                .scratch_transforms
-                .clone_from(&puppet.scratch_transforms);
-            sample.invalidate_fold();
-        }
-        if sample.last_tick_folded_param_generation == Some(sample.param_generation) {
-            return;
-        }
-        sample.tick_with_root(model, Mat4::IDENTITY, 0.);
-        let geometry = crate::geometry::EvaluatedGeometry::new(model, sample).ok();
-        for (dst, &(node, vertex)) in self.positions.iter_mut().zip(&self.points) {
-            *dst = vertex.and_then(|v| {
-                let mesh = geometry.as_ref()?.mesh(sample.node_id(node)?).ok()?;
-                Some(mesh.vertex(v as usize)?.world.truncate())
-            });
-        }
+        let build = || Box::new(Sampler::new(puppet, model, &self.points, &self.watched));
+        let sampler = self.sampler.0.get_or_insert_with(build);
+        sampler.sample(puppet, &mut self.points);
     }
 
     fn step(&mut self, puppet: &mut Puppet, model: &Model, dt: f32, reset: bool) -> bool {
@@ -410,11 +302,12 @@ impl Responses {
                 term.previous = term.current;
                 term.current = match term.source {
                     Source::Unavailable => f64::NAN,
-                    Source::Pose(slot) => f64::from(puppet.param_base(slot).unwrap_or_default()),
+                    Source::Pose(slot) => f64::from(puppet.params.base(slot)),
                     Source::Slot {
                         point,
                         direction: [x, y],
-                    } => self.positions[point]
+                    } => self.points[point]
+                        .position
                         .map_or(f64::NAN, |p| x * f64::from(p.x) + y * f64::from(p.y)),
                     Source::Parent(_) => 0.,
                 };
@@ -487,13 +380,7 @@ impl Responses {
                         velocity: 0.,
                     };
                 } else if h > 0. {
-                    row.state.advance(
-                        start,
-                        end,
-                        h,
-                        row.omega,
-                        f64::from(row.config.damping_ratio),
-                    );
+                    row.step(start, end, h);
                 }
                 row.sampled = true;
                 row.moving = (row.state.x - end).abs() > 1e-7 || row.state.velocity.abs() > 1e-7;
@@ -525,7 +412,9 @@ impl Responses {
                     0.
                 };
                 row.trace.emitted = (lag as f32).clamp(min, max);
-                puppet.contribute(slot, row.node, row.trace.emitted, 1.);
+                puppet
+                    .params
+                    .contribute(slot, row.node, row.trace.emitted, 1.);
             }
         }
         self.rows.iter().any(|r| {
@@ -556,7 +445,9 @@ impl Puppet {
                 .zip(&row.config.inputs)
                 .map(|(term, input)| {
                     let position = match term.source {
-                        Source::Slot { point, .. } => bank.positions[point].map(|p| p.to_array()),
+                        Source::Slot { point, .. } => {
+                            bank.points[point].position.map(|p| p.to_array())
+                        }
                         _ => None,
                     };
                     let sample = match term.source {
@@ -599,17 +490,12 @@ impl Puppet {
         self.sync(model);
         self.advance_responses(model, 0., true);
     }
-    pub(super) fn reserved_output(&self, id: &ParamId) -> bool {
-        self.slot_of_param
-            .get(id)
-            .is_some_and(|&slot| self.responses.owns(slot))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ModelNode, ModelParam, Name, ResponseInput};
+    use crate::{ModelNode, ModelParam, Name, ParamId, ResponseInput};
     #[test]
     fn unresolved_sources_keep_their_authored_input_indices() {
         let mut model = Model::new();
@@ -663,9 +549,8 @@ mod tests {
             .unwrap();
         let mut puppet = Puppet::new(&model);
         let index = puppet.node_idx(&parent).unwrap();
-        std::sync::Arc::make_mut(&mut puppet.id_of_node)[index.0 as usize] =
-            NodeId::new("missing").unwrap();
-        std::sync::Arc::make_mut(&mut puppet.slot_of_param).remove(&output);
+        Arc::make_mut(&mut puppet.id_of_node)[index.0 as usize] = NodeId::new("missing").unwrap();
+        puppet.params.forget(&output);
         puppet.responses = Responses::bake(&puppet, &model, Default::default());
         puppet.set_param_value(&input, 0.25);
         puppet.tick(&model, 1. / 60.);

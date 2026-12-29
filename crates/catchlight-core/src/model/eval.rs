@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 
+use crate::deform::add_cells;
 use crate::id::ParamId;
-use crate::interpolate::{GridPoint, Sample, Stencil, cubic, normalize};
+use crate::interpolate::{Keys, normalize, read_cells, read_value};
+use crate::points::LANES;
 
-use super::{BindingKey, BindingTarget, DenseGrid, Model, ModelError};
+use super::{BindingKey, DenseGrid, Model};
 
 /// A param the pose does not mention reads its default.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -59,96 +61,53 @@ impl FromIterator<(ParamId, f32)> for Pose {
     }
 }
 
-impl Sample for Vec<f32> {
-    fn lerp(a: &Self, b: &Self, t: f32) -> Self {
-        let n = a.len().max(b.len());
-        (0..n)
-            .map(|i| {
-                let (x, y) = (
-                    a.get(i).copied().unwrap_or(0.0),
-                    b.get(i).copied().unwrap_or(0.0),
-                );
-                x + (y - x) * t
-            })
-            .collect()
-    }
-
-    fn spline(p: [&Self; 4], t: f32) -> Self {
-        let n = p.iter().map(|v| v.len()).max().unwrap_or(0);
-        (0..n)
-            .map(|i| {
-                let at = |k: usize| p[k].get(i).copied().unwrap_or(0.0);
-                cubic(at(0), at(1), at(2), at(3), t)
-            })
-            .collect()
-    }
-}
-
 impl Model {
     pub fn eval_scalar(&self, key: &BindingKey, pose: &Pose) -> Option<f32> {
-        if !matches!(key.target, BindingTarget::Scalar(_)) {
+        let DenseGrid::Scalar(cells) = self.binding_dense(key)? else {
             return None;
-        }
-        let (w, h) = self.binding_grid(key).ok()?;
-        match &**self.binding_dense(key)? {
-            DenseGrid::Scalar(dense) => self.interpolate(key, dense, w as usize, h as usize, pose),
-            DenseGrid::Deform(_) => None,
-        }
+        };
+        let (width, x, y) = self.keys_at(key, cells.len(), pose)?;
+        Some(read_value(cells, width, &x, &y))
     }
 
     /// Flat `[dx, dy, …]`.
     pub fn eval_deform(&self, key: &BindingKey, pose: &Pose) -> Option<Vec<f32>> {
-        if key.target != BindingTarget::Deform {
+        let DenseGrid::Deform(cells) = self.binding_dense(key)? else {
             return None;
-        }
-        let (w, h) = self.binding_grid(key).ok()?;
-        match &**self.binding_dense(key)? {
-            DenseGrid::Deform(dense) => self.interpolate(key, dense, w as usize, h as usize, pose),
-            DenseGrid::Scalar(_) => None,
-        }
-    }
-
-    /// `(lo, hi, frac)` on `axis`; an empty axis reads its first cell.
-    fn locate(
-        &self,
-        param: &ParamId,
-        axis: &[f32],
-        pose: &Pose,
-    ) -> Result<(usize, usize, f32), ModelError> {
-        let p = self
-            .param(param)
-            .ok_or_else(|| ModelError::UnknownParam(param.clone()))?;
-        if axis.is_empty() {
-            return Ok((0, 0, 0.0));
-        }
-        let value = pose.get(param).unwrap_or(p.default);
-        Ok(crate::interpolate::locate(
-            axis,
-            normalize(value, p.min, p.max),
-            value == 0. && self.response_owner(param).is_some(),
-        ))
-    }
-
-    fn interpolate<T: Sample>(
-        &self,
-        key: &BindingKey,
-        dense: &[T],
-        w: usize,
-        h: usize,
-        pose: &Pose,
-    ) -> Option<T> {
-        if w == 0 || h == 0 || dense.len() < w * h {
-            return None;
-        }
-        let (axis_x, axis_y) = self.binding_axes(key).ok()?;
-        let x = self.locate(key.params.x(), &axis_x, pose).ok()?;
-        let y = match key.params.y() {
-            Some(p) => self.locate(p, &axis_y, pose).ok()?,
-            None => (0, 0, 0.0),
         };
-        let point = GridPoint::new(x, y, w, h);
+        let (width, x, y) = self.keys_at(key, cells.len(), pose)?;
+        let mut shares = Vec::new();
+        read_cells(width, &x, &y, |cell, share| {
+            shares.extend(cells.moving(cell).map(|cell| (share, cell)));
+        });
+        let mut sum = vec![glam::Vec2::ZERO; cells.vertex_count().next_multiple_of(LANES)];
+        add_cells(&mut sum, &shares);
+        sum.truncate(cells.vertex_count());
+        Some(bytemuck::cast_slice(&sum).to_vec())
+    }
+
+    /// The keys that a pose reads of a binding's grid of so many cells, after
+    /// the grid's width.
+    fn keys_at(&self, key: &BindingKey, cells: usize, pose: &Pose) -> Option<(usize, Keys, Keys)> {
+        let (axis_x, axis_y) = self.binding_axes(key).ok()?;
+        let (width, height) = (axis_x.len(), axis_y.len());
+        if width == 0 || height == 0 || cells < width * height {
+            return None;
+        }
         let mode = self.binding(key)?.interpolate_mode();
-        Some(Stencil::new(mode, w, h, &point, dense).sample())
+        let find = |param: &ParamId, axis: &[f32]| {
+            let p = self.param(param)?;
+            let value = pose.get(param).unwrap_or(p.default);
+            let neutral_output = value == 0. && self.response_owner(param).is_some();
+            let normalized = normalize(value, p.min, p.max);
+            Some(Keys::find(axis, normalized, neutral_output, mode))
+        };
+        let x = find(key.params.x(), &axis_x)?;
+        let y = match key.params.y() {
+            Some(param) => find(param, &axis_y)?,
+            None => Keys::FIRST,
+        };
+        Some((width, x, y))
     }
 }
 
@@ -158,8 +117,20 @@ pub(super) mod tests {
     use crate::formats::clm::{ClmIndices, ClmMesh};
     use crate::id::{Name, SeededHex};
     use crate::model::{
-        BindingParams, ModelNode, ModelNodeKind, ModelParam, ModelPart, ScalarTarget,
+        BindingParams, BindingTarget, ModelNode, ModelNodeKind, ModelParam, ModelPart, ScalarTarget,
     };
+
+    #[test]
+    fn a_pose_takes_no_value_that_is_not_a_number() {
+        let [kept, never] = ["kept", "never"].map(|id| ParamId::new(id).unwrap());
+        let mut pose = Pose::new();
+        pose.set(kept.clone(), 0.5);
+        pose.set(kept.clone(), f32::NAN);
+        pose.set(never.clone(), f32::INFINITY);
+        assert_eq!((pose.get(&kept), pose.get(&never)), (Some(0.5), None));
+        let collected: Pose = std::iter::once((kept, f32::NAN)).collect();
+        assert_eq!(collected, Pose::new());
+    }
 
     pub(super) fn fixture() -> (Model, BindingKey, ParamId, ParamId) {
         let mut hex = SeededHex::new(13);
@@ -363,10 +334,10 @@ mod memo_tests {
     fn an_unauthored_binding_derives_the_identity_grid() {
         let (mut model, key, _, _) = fixture();
         model.add_binding(&key).unwrap();
-        match &**model.binding_dense(&key).unwrap() {
+        match model.binding_dense(&key).unwrap() {
             DenseGrid::Deform(cells) => {
                 assert_eq!(cells.len(), 9);
-                assert!(cells.iter().all(|c| c == &vec![0.0; 4]));
+                assert!(cells.iter().all(|c| c == [glam::Vec2::ZERO; 2]));
             }
             DenseGrid::Scalar(_) => panic!("a deform binding derives a deform grid"),
         }

@@ -189,5 +189,5 @@ pub fn apply_uniform_scratch_deform(puppet: &mut Puppet, shift: catchlight_core:
         }
         puppet.set_scratch_deform(id, &vec![shift; count]);
     }
-    puppet.combine_deforms();
+    puppet.evaluate();
 }

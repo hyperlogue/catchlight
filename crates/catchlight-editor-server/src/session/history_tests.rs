@@ -578,7 +578,7 @@ fn navigation_keeps_preview_pose_but_resets_scratch_and_motion_responses() {
                 },
             ));
             assert!(puppet.set_scratch_deform(part, &[Vec2::new(5.0, 6.0)]));
-            puppet.combine_deforms();
+            puppet.evaluate();
             assert_eq!(
                 puppet.combined_deform(part),
                 Some(&[Vec2::new(5.0, 6.0)][..])

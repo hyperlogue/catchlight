@@ -52,11 +52,7 @@ pub fn pick_all(model: &Model, puppet: &Puppet, world: Vec2) -> Vec<u32> {
 #[must_use]
 pub fn part_world_vertex(p: &PartData, m: &catchlight_core::Mat4, i: usize) -> Vec2 {
     let v = p.mesh.vertices[i] - p.mesh.origin
-        + p.deform_stack
-            .combined()
-            .get(i)
-            .copied()
-            .unwrap_or(Vec2::ZERO);
+        + p.deform.offsets().get(i).copied().unwrap_or(Vec2::ZERO);
     m.transform_point3(catchlight_core::Vec3::new(v.x, v.y, 0.0))
         .truncate()
 }
@@ -222,7 +218,7 @@ mod tests {
 
         fn puppet(&self) -> Puppet {
             let mut puppet = Puppet::new(&self.model);
-            puppet.compute_transforms();
+            puppet.evaluate();
             puppet
         }
     }

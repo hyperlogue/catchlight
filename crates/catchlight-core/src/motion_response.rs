@@ -54,13 +54,20 @@ pub(crate) struct SpringState {
     pub velocity: f64,
 }
 
-impl SpringState {
-    pub fn advance(&mut self, start: f64, end: f64, dt: f64, omega: f64, damping: f64) {
-        // Relative to a linearly moving target the forcing vanishes, so integrate
-        // the homogeneous damped oscillator in closed form.
-        let slope = (end - start) / dt;
-        let e = self.x - start;
-        let u = self.velocity - slope;
+/// A damped spring over one length of time, solved in closed form.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpringStep {
+    omega: f64,
+    damping: f64,
+    dt: f64,
+    /// What becomes of a displacement and of a velocity: their decayed cosine,
+    /// and their decayed sine over the damped frequency.
+    c: f64,
+    s: f64,
+}
+
+impl SpringStep {
+    pub fn new(omega: f64, damping: f64, dt: f64) -> Self {
         let a = omega * damping;
         let (c, s) = if damping < 1.0 {
             let b = omega * (1.0 - damping * damping).sqrt();
@@ -78,7 +85,28 @@ impl SpringState {
                 slow * -(-2.0 * b * dt).exp_m1() / (2.0 * b),
             )
         };
-        self.x = end + c * e + s * (u + a * e);
-        self.velocity = slope + c * u - s * (a * u + omega * omega * e);
+        Self {
+            omega,
+            damping,
+            dt,
+            c,
+            s,
+        }
+    }
+
+    pub const fn dt(&self) -> f64 {
+        self.dt
+    }
+
+    /// Moves `state` on while its target goes from `start` to `end`.
+    pub fn advance(&self, state: &mut SpringState, start: f64, end: f64) {
+        // Relative to a linearly moving target the forcing vanishes, which
+        // leaves the homogeneous damped oscillator.
+        let slope = (end - start) / self.dt;
+        let e = state.x - start;
+        let u = state.velocity - slope;
+        let a = self.omega * self.damping;
+        state.x = end + self.c * e + self.s * (u + a * e);
+        state.velocity = slope + self.c * u - self.s * (a * u + self.omega * self.omega * e);
     }
 }

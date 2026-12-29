@@ -484,7 +484,7 @@ fn an_addon_installed_between_two_ticks_keeps_the_pose() {
     assert_eq!(
         puppet.transforms().get(puppet.node_idx(&body).unwrap()),
         before,
-        "the base node folds to the same place"
+        "the base node is in the same place"
     );
     let hat_id = model
         .nodes_in_order()
@@ -495,10 +495,10 @@ fn an_addon_installed_between_two_ticks_keeps_the_pose() {
                 .is_some_and(|n| n.properties.name.as_str() == "Hat")
         })
         .expect("the hat is in the model");
-    let hat_idx = puppet.node_idx(&hat_id).expect("and in the rebaked arena");
+    let hat_idx = puppet.node_idx(&hat_id).expect("and in the rebaked puppet");
     assert!(
         (puppet.transforms().get(hat_idx).w_axis.y - 5.25).abs() < 1e-4,
-        "the addon's own binding folds at the pose the puppet already held"
+        "the addon's own binding acts at the pose the puppet already held"
     );
 }
 
@@ -506,7 +506,7 @@ fn an_addon_installed_between_two_ticks_keeps_the_pose() {
 fn a_puppet_of_a_fragment_holds_nothing() {
     let (_, addon, param, _) = puppet_rig();
     let mut puppet = Puppet::new(&addon);
-    assert_eq!(puppet.len(), 1, "just the arena's own empty root slot");
+    assert_eq!(puppet.len(), 1, "just the empty root slot");
     assert!(puppet.is_empty());
     assert!(puppet.param_ids().next().is_none());
     puppet.set_param_value(&param, 0.5);

@@ -1,4 +1,4 @@
-//! Measure the solver alone, its art outputs and the final geometry fold.
+//! Measure the solver alone, its art outputs and the evaluated geometry.
 //! Pass a scenario substring to select individual workloads.
 
 // A bench is not a test, so the workspace deny on these does not lift.
@@ -18,8 +18,8 @@ use catchlight_core::{
 
 /// One frame at 60 Hz.
 const DT: f32 = 1.0 / 60.0;
-/// Untimed warm-up ticks keep fold memos and scratch allocations warm.
 const TICKS: usize = 600;
+/// Not timed.
 const WARMUP: usize = 60;
 
 const ROWS: usize = 250;
@@ -170,7 +170,7 @@ fn run(s: &Scenario) -> (f64, f64, f64) {
         let deform = puppet.combined_deform(idx).unwrap();
         assert!(
             deform.iter().any(|d| d.length_squared() > 0.0),
-            "{}: the bindings folded nothing",
+            "{}: the bindings moved nothing",
             s.name
         );
     }
@@ -327,7 +327,7 @@ impl Built {
         }
     }
 
-    /// Bends are spread in phase so no two bindings fold the same value.
+    /// Bends are spread in phase so no two bindings read the same value.
     fn pose(&self, puppet: &mut Puppet, frame: usize) {
         let t = frame as f32 * DT;
         puppet.set_param_value(&self.turn, (t * TAU).sin());
@@ -361,7 +361,7 @@ fn strip_mesh() -> ClmMesh {
     }
 }
 
-/// A non-identity cell the fold cannot skip.
+/// A cell that moves the mesh, so none can be skipped.
 fn keyform(verts: &[f32], link: usize, link_len: f32, bend: f32) -> Vec<f32> {
     let joint_s = link as f32 * link_len;
     let joint_y = TOP - joint_s;

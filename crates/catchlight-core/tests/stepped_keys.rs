@@ -54,10 +54,10 @@ fn tx_at(
     puppet.set_param_value(param, value);
     puppet.tick(model, 0.0);
     let idx = puppet.node_idx(node).unwrap();
-    let folded = puppet.get(idx).unwrap().transform.translation.x;
+    let ticked = puppet.get(idx).unwrap().transform.translation.x;
     let mut pose = Pose::new();
     pose.set(param.clone(), value);
-    (folded, model.eval_scalar(key, &pose).unwrap())
+    (ticked, model.eval_scalar(key, &pose).unwrap())
 }
 
 #[test]
@@ -72,8 +72,8 @@ fn a_stepped_binding_shows_each_key_at_its_own_position() {
         (0.9999, 20.0),
         (1.0, 30.0),
     ] {
-        let (folded, evaluated) = tx_at(&model, &param, &node, &key, value);
-        assert_eq!(folded, expected, "fold at {value}");
+        let (ticked, evaluated) = tx_at(&model, &param, &node, &key, value);
+        assert_eq!(ticked, expected, "tick at {value}");
         assert_eq!(evaluated, expected, "eval_scalar at {value}");
     }
 }
@@ -87,8 +87,8 @@ fn the_other_modes_still_read_the_key_at_its_position() {
     ] {
         let (model, param, node, key) = three_keys(mode);
         for (value, expected) in [(-1.0, 10.0), (0.0, 20.0), (1.0, 30.0)] {
-            let (folded, evaluated) = tx_at(&model, &param, &node, &key, value);
-            assert_eq!(folded, expected, "{mode:?} fold at {value}");
+            let (ticked, evaluated) = tx_at(&model, &param, &node, &key, value);
+            assert_eq!(ticked, expected, "{mode:?} tick at {value}");
             assert_eq!(evaluated, expected, "{mode:?} eval_scalar at {value}");
         }
     }

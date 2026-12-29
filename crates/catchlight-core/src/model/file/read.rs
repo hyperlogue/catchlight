@@ -473,7 +473,7 @@ impl Model {
                 node: b.node.clone(),
                 target,
             };
-            // Two under one key would both fold, but lookups and edits would
+            // Two under one key would both act, but lookups and edits would
             // reach only one.
             if !bound_keys.insert(key.clone()) {
                 return Err(ClmLoadError::DuplicateBinding {
