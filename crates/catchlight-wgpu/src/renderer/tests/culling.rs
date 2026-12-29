@@ -1,4 +1,4 @@
-use super::{composite, context, list, mask, masked, part, quad};
+use super::{composite, context, list, mask, masked, part, place, quad};
 use crate::{RenderList, StencilMode};
 use catchlight_core::{BlendMode, MaskMode};
 use glam::{Mat4, Vec2, vec2, vec3};
@@ -124,18 +124,13 @@ fn neighbours_that_share_a_texture_draw_together() {
     let mut drawables = Vec::new();
     for slot in 0..48 {
         let mut draw = part(slot, 0.0, BlendMode::Normal);
-        if let crate::DrawableInfo::Part {
-            transform, opacity, ..
-        } = &mut draw
-        {
-            *transform = Mat4::from_translation(vec3(
-                (slot % 8) as f32 * 0.22 - 0.8,
-                (slot / 8) as f32 * 0.23 - 0.65,
-                0.0,
-            ));
-            if slot == 22 {
-                *opacity = 0.5;
-            }
+        let (x, y) = (
+            (slot % 8) as f32 * 0.22 - 0.8,
+            (slot / 8) as f32 * 0.23 - 0.65,
+        );
+        place(&mut draw, Mat4::from_translation(vec3(x, y, 0.0)));
+        if slot == 22 {
+            draw.opacity = 0.5;
         }
         if slot != 2 {
             drawables.push(draw);

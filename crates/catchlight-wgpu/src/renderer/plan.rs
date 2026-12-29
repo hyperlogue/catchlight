@@ -5,7 +5,7 @@ use super::blend::{keeps_what_it_misses, reads_behind, renders_as_over};
 use super::bounds::ScreenBounds;
 use super::table::{Appearance, PartRecord};
 use super::{RenderStats, WgpuRenderer};
-use crate::collect::{DrawableInfo, MaskSourceData, RenderList};
+use crate::collect::{DrawableContent, DrawableInfo, MaskSourceData, RenderList};
 use catchlight_core::{BlendMode, MaskMode};
 use glam::{Mat4, Vec2};
 use std::ops::Range;
@@ -177,52 +177,13 @@ impl Planner<'_> {
     fn canvas(&mut self, drawables: &[DrawableInfo], root: bool) -> (Range<u32>, ScreenBounds) {
         let start = self.plan.open.len();
         for drawable in drawables {
-            match drawable {
-                DrawableInfo::Part {
+            match drawable.content {
+                DrawableContent::Part {
                     mesh_id,
                     texture_id,
                     transform,
-                    blend_mode,
-                    opacity,
-                    tint,
-                    screen_tint,
-                    mask_sources,
-                    mask_threshold,
-                    ..
-                } => {
-                    let look = Appearance {
-                        opacity: *opacity,
-                        tint: *tint,
-                        screen_tint: *screen_tint,
-                        mask_threshold: *mask_threshold,
-                    };
-                    self.part(
-                        *mesh_id,
-                        *texture_id,
-                        *transform,
-                        look,
-                        *blend_mode,
-                        mask_sources,
-                    );
-                }
-                DrawableInfo::Composite {
-                    node_id,
-                    blend_mode,
-                    opacity,
-                    tint,
-                    screen_tint,
-                    mask_sources,
-                    mask_threshold,
-                    ..
-                } => {
-                    let look = Appearance {
-                        opacity: *opacity,
-                        tint: *tint,
-                        screen_tint: *screen_tint,
-                        mask_threshold: *mask_threshold,
-                    };
-                    self.composite(*node_id, look, *blend_mode, mask_sources);
-                }
+                } => self.part(drawable, mesh_id, texture_id, transform),
+                DrawableContent::Composite { node_id } => self.composite(drawable, node_id),
             }
         }
 
@@ -248,16 +209,8 @@ impl Planner<'_> {
         (first..items.len() as u32, bounds)
     }
 
-    fn part(
-        &mut self,
-        slot: u32,
-        texture: u32,
-        transform: Mat4,
-        look: Appearance,
-        blend: BlendMode,
-        mask_sources: &[MaskSourceData],
-    ) {
-        let Some(bounds) = self.place(slot, transform, look) else {
+    fn part(&mut self, drawable: &DrawableInfo, slot: u32, texture: u32, transform: Mat4) {
+        let Some(bounds) = self.place(slot, transform, Appearance::of(drawable)) else {
             self.stats.skipped_missing_mesh += 1;
             return;
         };
@@ -268,25 +221,20 @@ impl Planner<'_> {
             self.stats.skipped_missing_texture += 1;
             return;
         }
-        self.push(Content::Part { slot, texture }, blend, mask_sources, bounds);
+        self.push(Content::Part { slot, texture }, drawable, bounds);
     }
 
-    fn composite(
-        &mut self,
-        node: u32,
-        look: Appearance,
-        blend: BlendMode,
-        mask_sources: &[MaskSourceData],
-    ) {
+    fn composite(&mut self, drawable: &DrawableInfo, node: u32) {
         let (items, bounds) = self.canvas(self.list.composite_children(node), false);
         if bounds == ScreenBounds::Empty {
             return;
         }
         // OVER is associative: such a composite looks the same when its items
         // are drawn one by one.
+        let look = Appearance::of(drawable);
         if look.is_plain()
-            && mask_sources.is_empty()
-            && renders_as_over(blend)
+            && drawable.mask_sources.is_empty()
+            && renders_as_over(drawable.blend_mode)
             && self
                 .plan
                 .items(&items)
@@ -302,22 +250,12 @@ impl Planner<'_> {
             return;
         }
         let record = self.blit_record(look);
-        self.push(
-            Content::Composite { record, items },
-            blend,
-            mask_sources,
-            bounds,
-        );
+        self.push(Content::Composite { record, items }, drawable, bounds);
     }
 
-    fn push(
-        &mut self,
-        content: Content,
-        blend: BlendMode,
-        mask_sources: &[MaskSourceData],
-        mut bounds: ScreenBounds,
-    ) {
-        let mask = self.mask(mask_sources);
+    fn push(&mut self, content: Content, drawable: &DrawableInfo, mut bounds: ScreenBounds) {
+        let blend = drawable.blend_mode;
+        let mask = self.mask(&drawable.mask_sources);
         if let Some(mask) = mask {
             bounds = bounds.intersection(self.plan.masks[mask as usize].bounds);
             if bounds == ScreenBounds::Empty && keeps_what_it_misses(blend) {

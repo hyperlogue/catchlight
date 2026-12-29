@@ -34,8 +34,8 @@ mod renderer;
 
 pub use camera::{CameraEasing, CameraMotion, CameraTransition, Framing};
 pub use collect::{
-    CompositeMaskPartData, CompositeMaskSourceData, DrawableInfo, MaskSourceData, MaskSources,
-    RenderList,
+    CompositeMaskPartData, CompositeMaskSourceData, DrawableContent, DrawableInfo, MaskSourceData,
+    MaskSources, RenderList,
 };
 pub use gpu::{Acquired, GpuContext, SurfaceContext};
 pub use headless::{Background, RenderContext};

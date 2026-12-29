@@ -16,23 +16,15 @@ use std::{
     sync::Arc,
 };
 
-use catchlight_core::components::{NodeIdx, NodeKind};
+use catchlight_core::components::{NodeIdx, NodeKind, PartData};
 use catchlight_core::formats::clm::ClmMesh;
 use catchlight_core::load_budget::{LoadBudget, LoadLimits};
 use catchlight_core::{
-    Model, ModelMesh, ModelNodeKind, ModelTexture, Node, NodeId, NodeTree, Puppet, TexId, UvCrop,
+    Model, ModelMesh, ModelNodeKind, ModelTexture, NodeId, Puppet, TexId, UvCrop,
 };
 
-use crate::collect::{Collector, DrawSource, NO_SLOT, RenderList};
+use crate::collect::{Collector, DrawableContent, DrawableInfo, RenderList};
 use crate::renderer::{DeformSet, MeshError, MeshSource, RendererResult, Upload, WgpuRenderer};
-
-/// Mesh slot in model order. Inactive parts leave holes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MeshIdx(pub(crate) u32);
-
-/// A resident texture keeps its model slot until the next model edit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TexIdx(pub(crate) u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrepareOptions {
@@ -112,8 +104,11 @@ pub struct RenderCache {
     /// Indexed by `NodeIdx.0`.
     node_ids: Vec<NodeId>,
     /// Indexed by `NodeIdx.0`; `None` when the node has no uploaded mesh.
-    mesh_of_node: Vec<Option<MeshIdx>>,
-    texture_slots: Vec<Option<TexIdx>>,
+    /// Slots are in model order, and inactive parts leave holes.
+    mesh_of_node: Vec<Option<u32>>,
+    /// Indexed by `TextureIdx.0`. A resident texture keeps its slot until the
+    /// next model edit.
+    texture_slots: Vec<Option<u32>>,
     users: HashMap<DeformSet, Arc<[NodeIdx]>>,
     resident: HashSet<NodeIdx>,
     /// In slot order.
@@ -223,11 +218,7 @@ impl RenderCache {
     /// The mesh slot a [`RenderList`]'s `mesh_id` carries for `node`'s part.
     #[must_use]
     pub fn mesh_slot_of_node(&self, node: u32) -> Option<u32> {
-        self.mesh_of_node
-            .get(node as usize)
-            .copied()
-            .flatten()
-            .map(|mesh| mesh.0)
+        *self.mesh_of_node.get(node as usize)?
     }
 
     /// Stages deforms in the renderer's first set, rebuilding if `model` moved.
@@ -344,7 +335,6 @@ impl RenderCache {
             "the cache and the puppet disagree on the order of the nodes",
         );
 
-        let mesh_of_node = &self.mesh_of_node;
         let active = puppet.iter_deform_nodes().filter_map(|(idx, node)| {
             let NodeKind::Part(part) = &node.kind else {
                 return None;
@@ -353,39 +343,33 @@ impl RenderCache {
             if !deform.moves() {
                 return None;
             }
-            let slot = mesh_of_node.get(idx.0 as usize).copied().flatten()?;
+            let slot = self.mesh_slot_of_node(idx.0)?;
             let (min, max) = deform.span();
             let reach = min.abs().max(max.abs()).max_element();
-            Some((slot.0, deform.generation(), deform.offsets(), reach))
+            Some((slot, deform.generation(), deform.offsets(), reach))
         });
         renderer.stage_deforms(set, active)
     }
 
-    pub(crate) fn node_of(&self, drawable: &crate::DrawableInfo) -> Option<&NodeId> {
-        match drawable {
-            crate::DrawableInfo::Part { mesh_id, .. } => self
-                .meshes
-                .get(*mesh_id as usize)
-                .filter(|m| m.slot == *mesh_id)
-                .or_else(|| {
-                    self.meshes
-                        .binary_search_by_key(mesh_id, |m| m.slot)
-                        .ok()
-                        .map(|i| &self.meshes[i])
-                })
-                .map(|m| &m.id),
-            crate::DrawableInfo::Composite { node_id, .. } => self.node_ids.get(*node_id as usize),
+    pub(crate) fn node_of(&self, drawable: &DrawableInfo) -> Option<&NodeId> {
+        match drawable.content {
+            DrawableContent::Part { mesh_id, .. } => {
+                let at = self.meshes.binary_search_by_key(&mesh_id, |m| m.slot);
+                Some(&self.meshes[at.ok()?].id)
+            }
+            DrawableContent::Composite { node_id } => self.node_ids.get(node_id as usize),
         }
     }
+
+    /// `None` for an unmapped part, or for an index past the textures this
+    /// cache holds.
+    pub(crate) fn texture_slot(&self, part: &PartData) -> Option<u32> {
+        *self.texture_slots.get(part.albedo_texture?.0 as usize)?
+    }
+
     pub fn collect_into(&mut self, puppet: &Puppet, render_list: &mut RenderList) {
         let mut collector = std::mem::take(&mut self.collector);
-        collector.collect_into(
-            &CacheSource {
-                cache: self,
-                puppet,
-            },
-            render_list,
-        );
+        collector.collect_into(self, puppet, render_list);
         self.collector = collector;
     }
 
@@ -405,25 +389,16 @@ impl RenderCache {
             retained[slot] = keep(&mesh.id);
         }
         let retained = &*retained;
-        let retain = |drawable: &crate::DrawableInfo| match drawable {
-            crate::DrawableInfo::Part { mesh_id, .. } => {
-                retained.get(*mesh_id as usize).copied().unwrap_or(false)
+        let retain = |drawable: &DrawableInfo| match drawable.content {
+            DrawableContent::Part { mesh_id, .. } => {
+                retained.get(mesh_id as usize).copied().unwrap_or(false)
             }
-            crate::DrawableInfo::Composite { .. } => true,
+            DrawableContent::Composite { .. } => true,
         };
         render_list.root_drawables.retain(retain);
         for children in render_list.composite_children.values_mut() {
             children.retain(retain);
         }
-    }
-
-    /// `None` for an unmapped part, or for an index past the textures this
-    /// cache holds.
-    fn tex_idx(&self, albedo: Option<catchlight_core::TextureIdx>) -> Option<TexIdx> {
-        self.texture_slots
-            .get(albedo?.0 as usize)
-            .copied()
-            .flatten()
     }
 
     /// Walks every node; for debug assertions only.
@@ -580,7 +555,7 @@ impl RenderCache {
         self.texture_slots = model
             .texture_ids()
             .iter()
-            .map(|id| texture_of_id.get(id).map(|t| TexIdx(t.slot)))
+            .map(|id| texture_of_id.get(id).map(|t| t.slot))
             .collect();
         self.resident = resident;
         self.node_ids = nodes;
@@ -623,7 +598,7 @@ impl RenderCache {
                 }
             }
             moved_or_new.push(kept.is_none_or(|up| up.slot != slot));
-            self.mesh_of_node[index] = Some(MeshIdx(slot));
+            self.mesh_of_node[index] = Some(slot);
             meshes.push(UploadedMesh {
                 id: id.clone(),
                 node,
@@ -665,66 +640,6 @@ impl RenderCache {
 #[must_use]
 pub fn collect(cache: &RenderCache, puppet: &Puppet) -> RenderList {
     let mut render_list = RenderList::default();
-    Collector::default().collect_into(&CacheSource { cache, puppet }, &mut render_list);
+    Collector::default().collect_into(cache, puppet, &mut render_list);
     render_list
-}
-
-struct CacheSource<'a> {
-    cache: &'a RenderCache,
-    puppet: &'a Puppet,
-}
-
-impl DrawSource for CacheSource<'_> {
-    fn visible_nodes(&self) -> &[NodeIdx] {
-        self.puppet.visible_nodes()
-    }
-    fn tree(&self) -> &NodeTree {
-        self.puppet.tree()
-    }
-
-    fn node(&self, idx: NodeIdx) -> Option<&Node> {
-        self.puppet.get(idx)
-    }
-
-    fn node_count(&self) -> usize {
-        self.puppet.len()
-    }
-
-    fn transform(&self, idx: NodeIdx) -> glam::Mat4 {
-        self.puppet.transforms().get(idx)
-    }
-
-    fn accumulated_z(&self, idx: NodeIdx) -> f32 {
-        self.puppet.accumulated_z(idx)
-    }
-
-    fn structure_revision(&self) -> u64 {
-        self.puppet.baked_generation()
-    }
-
-    fn mesh_slot(&self, idx: NodeIdx) -> u32 {
-        self.cache
-            .mesh_of_node
-            .get(idx.0 as usize)
-            .copied()
-            .flatten()
-            .map_or(NO_SLOT, |mesh| mesh.0)
-    }
-
-    fn texture_slot(&self, node: &Node) -> u32 {
-        match &node.kind {
-            NodeKind::Part(part) => self
-                .cache
-                .tex_idx(part.albedo_texture)
-                .map_or(NO_SLOT, |tex| tex.0),
-            _ => NO_SLOT,
-        }
-    }
-
-    fn has_texture(&self, slot: u32) -> bool {
-        self.cache
-            .texture_slots
-            .get(slot as usize)
-            .is_some_and(Option::is_some)
-    }
 }

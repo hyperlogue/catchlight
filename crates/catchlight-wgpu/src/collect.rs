@@ -1,33 +1,44 @@
-//! Collects a posed runtime's drawables into the `RenderList` the renderer
+//! Collects what a posed puppet shows into the [`RenderList`] a renderer
 //! draws.
 //!
-//! Higher accumulated `z_order` draws in front. A list holds dense render-cache
-//! slots, never Ids, and is meaningful only against the cache it was collected
-//! from.
+//! A list holds dense render-cache slots, never Ids, and is meaningful only
+//! against the cache it was collected from.
 
+use crate::render_cache::RenderCache;
 use crate::renderer::DeformSet;
-use catchlight_core::{BlendMode, CompositeData, MaskMode, Node, NodeIdx, NodeKind, NodeTree};
+use catchlight_core::{
+    BlendMode, CompositeData, Mask, MaskMode, NodeIdx, NodeKind, PartData, Puppet,
+};
+use glam::{Mat4, Vec3};
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
 
-/// Makes the renderer's dense-table probe miss, so the draw is skipped and
-/// counted.
-pub const NO_SLOT: u32 = u32::MAX;
+/// Names no mesh or texture: the renderer skips what has it, and counts it.
+const NO_SLOT: u32 = u32::MAX;
 
-pub trait DrawSource {
-    fn visible_nodes(&self) -> &[NodeIdx];
-    fn tree(&self) -> &NodeTree;
-    fn node(&self, idx: NodeIdx) -> Option<&Node>;
-    fn node_count(&self) -> usize;
-    fn transform(&self, idx: NodeIdx) -> glam::Mat4;
-    /// Summed with every ancestor's; the rule lives on `Puppet` so the CLI and
-    /// renderer agree on draw order.
-    fn accumulated_z(&self, idx: NodeIdx) -> f32;
-    fn structure_revision(&self) -> u64;
-    fn mesh_slot(&self, idx: NodeIdx) -> u32;
-    /// May name a slot that was never uploaded; the renderer skips those.
-    fn texture_slot(&self, node: &Node) -> u32;
-    fn has_texture(&self, slot: u32) -> bool;
+/// A part, or a composite with everything within it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawableInfo {
+    pub content: DrawableContent,
+    /// Summed with every ancestor's. Higher draws in front.
+    pub z_order: f32,
+    pub blend_mode: BlendMode,
+    pub opacity: f32,
+    pub tint: Vec3,
+    pub screen_tint: Vec3,
+    pub mask_sources: MaskSources,
+    pub mask_threshold: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DrawableContent {
+    Part {
+        mesh_id: u32,
+        texture_id: u32,
+        transform: Mat4,
+    },
+    /// What it draws is under this in [`RenderList::composite_children`].
+    Composite { node_id: u32 },
 }
 
 pub type MaskSources = SmallVec<[MaskSourceData; 2]>;
@@ -37,7 +48,7 @@ pub enum MaskSourceData {
     Part {
         mesh_id: u32,
         texture_id: u32,
-        transform: glam::Mat4,
+        transform: Mat4,
         mode: MaskMode,
         mask_threshold: f32,
     },
@@ -65,7 +76,7 @@ impl MaskSourceData {
 pub struct CompositeMaskPartData {
     pub mesh_id: u32,
     pub texture_id: u32,
-    pub transform: glam::Mat4,
+    pub transform: Mat4,
     pub mask_threshold: f32,
 }
 
@@ -74,50 +85,6 @@ pub struct CompositeMaskSourceData {
     pub opacity: f32,
     pub mask_threshold: f32,
     pub parts: Vec<CompositeMaskPartData>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum DrawableInfo {
-    Part {
-        mesh_id: u32,
-        texture_id: u32,
-        transform: glam::Mat4,
-        z_order: f32,
-        blend_mode: BlendMode,
-        opacity: f32,
-        tint: glam::Vec3,
-        screen_tint: glam::Vec3,
-        mask_sources: MaskSources,
-        mask_threshold: f32,
-    },
-    Composite {
-        node_id: u32,
-        z_order: f32,
-        blend_mode: BlendMode,
-        opacity: f32,
-        tint: glam::Vec3,
-        screen_tint: glam::Vec3,
-        mask_sources: MaskSources,
-        mask_threshold: f32,
-    },
-}
-
-impl DrawableInfo {
-    #[must_use]
-    pub const fn z_order(&self) -> f32 {
-        match self {
-            Self::Part { z_order, .. } => *z_order,
-            Self::Composite { z_order, .. } => *z_order,
-        }
-    }
-
-    #[must_use]
-    pub const fn blend_mode(&self) -> BlendMode {
-        match self {
-            Self::Part { blend_mode, .. } => *blend_mode,
-            Self::Composite { blend_mode, .. } => *blend_mode,
-        }
-    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -178,10 +145,44 @@ impl RenderList {
             .chain(self.composite_children.values().flatten())
     }
 
-    /// Keeps every buffer for the next collection.
-    pub(crate) fn clear(&mut self) {
+    pub(crate) fn drawables_mut(&mut self) -> impl Iterator<Item = &mut DrawableInfo> {
+        self.root_drawables
+            .iter_mut()
+            .chain(self.composite_children.values_mut().flatten())
+    }
+
+    /// Takes what the composites in this list need out of the one they came
+    /// from. A composite is in one list only, but others may be masked by it.
+    pub(crate) fn take_composites(&mut self, from: &mut Self) {
+        let nested = |drawables: &[DrawableInfo]| -> Vec<u32> {
+            let ids = drawables.iter().filter_map(|draw| match draw.content {
+                DrawableContent::Composite { node_id } => Some(node_id),
+                DrawableContent::Part { .. } => None,
+            });
+            ids.collect()
+        };
+        let mut pending = nested(&self.root_drawables);
+        while let Some(id) = pending.pop() {
+            if let Some(children) = from.composite_children.remove(&id) {
+                pending.extend(nested(&children));
+                self.composite_children.insert(id, children);
+            }
+        }
+        let masks: Vec<_> = self.drawables().flat_map(|d| &d.mask_sources).collect();
+        let sources = masks.into_iter().filter_map(|mask| match mask {
+            MaskSourceData::Composite { node_id, .. } => {
+                let source = from.composite_mask_sources.get(node_id)?;
+                Some((*node_id, source.clone()))
+            }
+            MaskSourceData::Part { .. } => None,
+        });
+        self.composite_mask_sources = sources.collect();
+    }
+
+    /// Leaves the buffers for the next collection.
+    fn clear(&mut self) {
         self.root_drawables.clear();
-        self.composite_children.clear();
+        self.composite_children.values_mut().for_each(Vec::clear);
         self.composite_mask_sources.clear();
     }
 
@@ -194,354 +195,231 @@ impl RenderList {
     pub(crate) fn set_mask_source(&mut self, node_id: u32, source: CompositeMaskSourceData) {
         self.composite_mask_sources.insert(node_id, source);
     }
-
-    fn push(&mut self, composite: Option<NodeIdx>, info: DrawableInfo) {
-        match composite {
-            Some(c) => {
-                self.composite_children.entry(c.0).or_default().push(info);
-            }
-            None => self.root_drawables.push(info),
-        }
-    }
 }
 
-fn composite_passthrough_static<S: DrawSource + ?Sized>(
-    source: &S,
-    node_id: NodeIdx,
-    composite: &CompositeData,
-) -> bool {
-    if composite.blend_mode != BlendMode::Normal || !composite.masks.is_empty() {
-        return false;
-    }
-    source
-        .tree()
-        .descendants(node_id)
-        .all(|id| match source.node(id).map(|n| &n.kind) {
-            Some(NodeKind::Composite(_)) => false,
-            Some(NodeKind::Part(part)) => part.blend_mode == BlendMode::Normal,
-            _ => true,
-        })
+/// What a node passes on to those beneath it.
+#[derive(Debug, Clone, Copy)]
+struct Beneath {
+    shown: bool,
+    /// The composite they draw into.
+    composite: Option<NodeIdx>,
 }
 
-fn composite_passthrough_dynamic(composite: &CompositeData) -> bool {
-    composite.opacity == 1.0
-        && composite.tint == glam::Vec3::ONE
-        && composite.screen_tint == glam::Vec3::ZERO
+/// A node that draws.
+#[derive(Debug, Clone, Copy)]
+struct Found {
+    node: NodeIdx,
+    z_order: f32,
+    /// The composite it draws into.
+    composite: Option<NodeIdx>,
 }
 
-fn collect_mask_sources<S: DrawSource + ?Sized>(
-    node_id: NodeIdx,
-    source: &S,
-    composite_sources: &mut BTreeMap<u32, CompositeMaskSourceData>,
-) -> MaskSources {
-    let Some(node) = source.node(node_id) else {
-        return MaskSources::new();
-    };
-
-    let masks = match &node.kind {
-        NodeKind::Part(part) => &part.masks,
-        NodeKind::Composite(composite) => &composite.masks,
-        _ => return MaskSources::new(),
-    };
-
-    let mut sources = MaskSources::new();
-    for mask in masks {
-        let mask_node_id = mask.source;
-        let Some(mask_node) = source.node(mask_node_id) else {
-            continue;
-        };
-        match &mask_node.kind {
-            NodeKind::Part(part) => sources.push(MaskSourceData::Part {
-                mesh_id: source.mesh_slot(mask_node_id),
-                texture_id: source.texture_slot(mask_node),
-                transform: source.transform(mask_node_id),
-                mode: mask.mode,
-                mask_threshold: part.mask_threshold,
-            }),
-            NodeKind::Composite(composite) => {
-                composite_sources.entry(mask_node_id.0).or_insert_with(|| {
-                    let mut parts = Vec::new();
-                    let mut stack: Vec<NodeIdx> = source.tree().children(mask_node_id).collect();
-                    while let Some(descendant) = stack.pop() {
-                        if let Some(node) = source.node(descendant)
-                            && let NodeKind::Part(part) = &node.kind
-                        {
-                            let texture_id = source.texture_slot(node);
-                            if source.has_texture(texture_id) {
-                                parts.push(CompositeMaskPartData {
-                                    mesh_id: source.mesh_slot(descendant),
-                                    texture_id,
-                                    transform: source.transform(descendant),
-                                    mask_threshold: part.mask_threshold,
-                                });
-                            }
-                        }
-                        stack.extend(source.tree().children(descendant));
-                    }
-                    CompositeMaskSourceData {
-                        opacity: composite.opacity,
-                        mask_threshold: composite.mask_threshold,
-                        parts,
-                    }
-                });
-                sources.push(MaskSourceData::Composite {
-                    node_id: mask_node_id.0,
-                    mode: mask.mode,
-                });
-            }
-            NodeKind::MeshGroup(_) | NodeKind::MotionResponse | NodeKind::Group => {}
-        }
-    }
-    sources
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-struct Depth {
-    local: f32,
-    sum: Option<f32>,
-    changed: bool,
-}
-
-// Record the swaps for a stable sort. Equal keys retain traversal order
-// even when visibility changes which drawables occupy those positions.
-#[derive(Debug, Default)]
-struct DrawOrder {
-    keys: Vec<u32>,
-    swaps: Vec<(usize, usize)>,
-}
-
-impl DrawOrder {
-    fn apply(&mut self, draws: &mut [DrawableInfo], order: &mut Vec<usize>) {
-        let keys = |d: &DrawableInfo| d.z_order().to_bits();
-        if draws.len() < 16 {
-            draws.sort_by(|a, b| a.z_order().total_cmp(&b.z_order()));
-            return;
-        }
-        if !self.keys.iter().copied().eq(draws.iter().map(keys)) {
-            self.keys.clear();
-            self.keys.extend(draws.iter().map(keys));
-            self.swaps.clear();
-            if draws.is_sorted_by(|a, b| a.z_order().total_cmp(&b.z_order()).is_le()) {
-                return;
-            }
-            order.clear();
-            order.extend(0..draws.len());
-            order.sort_unstable_by(|&a, &b| {
-                draws[a]
-                    .z_order()
-                    .total_cmp(&draws[b].z_order())
-                    .then(a.cmp(&b))
-            });
-            for i in 0..order.len() {
-                let mut j = i;
-                while order[j] != i {
-                    let next = order[j];
-                    self.swaps.push((j, next));
-                    order[j] = j;
-                    j = next;
-                }
-                order[j] = j;
-            }
-        }
-        for &(a, b) in &self.swaps {
-            draws.swap(a, b);
-        }
-    }
-}
-
+/// Kept between frames for its buffers alone.
 #[derive(Debug, Default)]
 pub struct Collector {
-    depths: Vec<Depth>,
-    root_order: DrawOrder,
-    order_scratch: Vec<usize>,
-    composite_orders: std::collections::HashMap<usize, DrawOrder>,
-    enabled_cum: Vec<bool>,
-    composite_ancestor: Vec<Option<NodeIdx>>,
-    composite_isolates: Vec<bool>,
-    // Structural pass-through verdict per composite; rebuilt when the
-    // structure revision or node count changes.
-    static_passthrough: Vec<Option<bool>>,
-    static_passthrough_len: usize,
-    static_passthrough_revision: u64,
+    /// Indexed by `NodeIdx.0`.
+    beneath: Vec<Beneath>,
+    found: Vec<Found>,
 }
 
 impl Collector {
-    pub(crate) fn collect_into<S: DrawSource + ?Sized>(
+    pub(crate) fn collect_into(
         &mut self,
-        source: &S,
-        render_list: &mut RenderList,
+        cache: &RenderCache,
+        puppet: &Puppet,
+        list: &mut RenderList,
     ) {
-        render_list.clear();
-
-        let n = source.node_count();
-        self.enabled_cum.resize(n, true);
-        self.composite_ancestor.resize(n, None);
-        self.composite_isolates.resize(n, false);
-
-        let revision = source.structure_revision();
-        if self.static_passthrough_len != n || self.static_passthrough_revision != revision {
-            self.depths.clear();
-            self.depths.resize(n, Depth::default());
-            self.composite_orders.clear();
-            self.static_passthrough.clear();
-            self.static_passthrough.resize(n, None);
-            self.static_passthrough_len = n;
-            self.static_passthrough_revision = revision;
-        }
-
-        source.visible_nodes().iter().copied().for_each(|node_id| {
-            let Some(node) = source.node(node_id) else {
-                return;
+        self.find(cache, puppet);
+        // Stable, so that equals keep the order of the tree.
+        self.found.sort_by(|a, b| a.z_order.total_cmp(&b.z_order));
+        list.clear();
+        let source = Source { cache, puppet };
+        for found in &self.found {
+            let Some(drawable) = source.drawable(found, &mut list.composite_mask_sources) else {
+                continue;
             };
-            let slot = node_id.0 as usize;
-
-            let parent = source.tree().get_parent(node_id);
-
-            // Puppet sums child first. Prefix sums would reassociate f32
-            // addition and can reverse the order of nearly tied parts.
-            let changed = parent.is_some_and(|p| self.depths[p.0 as usize].changed);
-            let depth = &mut self.depths[slot];
-            depth.changed = changed || depth.local.to_bits() != node.z_order.to_bits();
-            if depth.changed {
-                depth.local = node.z_order;
-                depth.sum = None;
-            }
-            let enabled = node.enabled
-                && parent
-                    .and_then(|p| self.enabled_cum.get(p.0 as usize).copied())
-                    .unwrap_or(true);
-            if slot < self.enabled_cum.len() {
-                self.enabled_cum[slot] = enabled;
-            }
-
-            let nearest_composite = parent.and_then(|p| {
-                let parent_node = source.node(p)?;
-                let parent_isolates = self
-                    .composite_isolates
-                    .get(p.0 as usize)
-                    .copied()
-                    .unwrap_or(true);
-                if matches!(parent_node.kind, NodeKind::Composite(_)) && parent_isolates {
-                    Some(p)
-                } else {
-                    self.composite_ancestor.get(p.0 as usize).copied().flatten()
-                }
-            });
-            if slot < self.composite_ancestor.len() {
-                self.composite_ancestor[slot] = nearest_composite;
-            }
-
-            if !enabled {
-                return;
-            }
-
-            match &node.kind {
-                NodeKind::Composite(composite) => {
-                    let isolates = nearest_composite.is_none()
-                        || !self.composite_is_passthrough_group(source, node_id, composite);
-                    if slot < self.composite_isolates.len() {
-                        self.composite_isolates[slot] = isolates;
-                    }
-                    if !isolates {
-                        return;
-                    }
-                    if composite.blend_mode.hides_at(composite.opacity) {
-                        // Mask-source collection reads the tree independently,
-                        // so visible consumers can still use this subtree.
-                        if slot < self.enabled_cum.len() {
-                            self.enabled_cum[slot] = false;
-                        }
-                        return;
-                    }
-                    let mask_sources = collect_mask_sources(
-                        node_id,
-                        source,
-                        &mut render_list.composite_mask_sources,
-                    );
-                    let info = DrawableInfo::Composite {
-                        node_id: node_id.0,
-                        z_order: *self.depths[slot]
-                            .sum
-                            .get_or_insert_with(|| source.accumulated_z(node_id)),
-                        blend_mode: composite.blend_mode,
-                        opacity: composite.opacity,
-                        tint: composite.tint,
-                        screen_tint: composite.screen_tint,
-                        mask_sources,
-                        mask_threshold: composite.mask_threshold,
-                    };
-
-                    // An isolating composite is a drawable of its enclosing
-                    // composite, so the outer's opacity/tint/blend/mask cover it.
-                    render_list.push(nearest_composite, info);
-                }
-                NodeKind::Part(part) => {
-                    let texture_id = source.texture_slot(node);
-                    if !source.has_texture(texture_id) {
-                        return;
-                    }
-                    if part.blend_mode.hides_at(part.opacity) {
-                        return;
-                    }
-
-                    let mask_sources = collect_mask_sources(
-                        node_id,
-                        source,
-                        &mut render_list.composite_mask_sources,
-                    );
-                    let info = DrawableInfo::Part {
-                        mesh_id: source.mesh_slot(node_id),
-                        texture_id,
-                        transform: source.transform(node_id),
-                        z_order: *self.depths[slot]
-                            .sum
-                            .get_or_insert_with(|| source.accumulated_z(node_id)),
-                        blend_mode: part.blend_mode,
-                        opacity: part.opacity,
-                        tint: part.tint,
-                        screen_tint: part.screen_tint,
-                        mask_sources,
-                        mask_threshold: part.mask_threshold,
-                    };
-
-                    render_list.push(nearest_composite, info);
-                }
-                NodeKind::MeshGroup(_) | NodeKind::MotionResponse | NodeKind::Group => {}
-            }
-        });
-
-        self.root_order
-            .apply(&mut render_list.root_drawables, &mut self.order_scratch);
-        for (&i, children) in &mut render_list.composite_children {
-            if children.len() > 1 {
-                self.composite_orders
-                    .entry(i as usize)
+            match found.composite {
+                Some(composite) => list
+                    .composite_children
+                    .entry(composite.0)
                     .or_default()
-                    .apply(children, &mut self.order_scratch);
+                    .push(drawable),
+                None => list.root_drawables.push(drawable),
             }
         }
     }
 
-    /// Only a composite whose slot would change nothing is flattened, so its
-    /// Parts interleave by z with the enclosing composite's. OVER is
-    /// associative, so dropping a no-op group boundary is exact.
-    fn composite_is_passthrough_group<S: DrawSource + ?Sized>(
-        &mut self,
-        source: &S,
-        node_id: NodeIdx,
-        composite: &CompositeData,
-    ) -> bool {
-        let slot = node_id.0 as usize;
-        let is_static = match self.static_passthrough.get(slot).copied().flatten() {
-            Some(cached) => cached,
-            None => {
-                let computed = composite_passthrough_static(source, node_id, composite);
-                if let Some(entry) = self.static_passthrough.get_mut(slot) {
-                    *entry = Some(computed);
-                }
-                computed
-            }
+    /// Lists the nodes that draw, in the order of the tree.
+    fn find(&mut self, cache: &RenderCache, puppet: &Puppet) {
+        const TOP: Beneath = Beneath {
+            shown: true,
+            composite: None,
         };
-        is_static && composite_passthrough_dynamic(composite)
+        self.found.clear();
+        self.beneath.clear();
+        self.beneath.resize(puppet.len(), TOP);
+        for &id in puppet.visible_nodes() {
+            let Some(node) = puppet.get(id) else {
+                continue;
+            };
+            let above = puppet
+                .tree()
+                .get_parent(id)
+                .map_or(TOP, |parent| self.beneath[parent.0 as usize]);
+            let mut beneath = Beneath {
+                shown: above.shown && node.enabled,
+                ..above
+            };
+            let draws = beneath.shown
+                && match &node.kind {
+                    NodeKind::Part(part) => {
+                        cache.texture_slot(part).is_some()
+                            && !part.blend_mode.hides_at(part.opacity)
+                    }
+                    NodeKind::Composite(composite)
+                        if above.composite.is_none() || !is_pass_through(puppet, id, composite) =>
+                    {
+                        // A mask still finds the parts of a hidden one.
+                        beneath.shown = !composite.blend_mode.hides_at(composite.opacity);
+                        beneath.composite = Some(id);
+                        beneath.shown
+                    }
+                    _ => false,
+                };
+            self.beneath[id.0 as usize] = beneath;
+            if draws {
+                self.found.push(Found {
+                    node: id,
+                    z_order: puppet.accumulated_z(id),
+                    composite: above.composite,
+                });
+            }
+        }
+    }
+}
+
+/// Whether what is in a composite looks the same drawn straight into the one
+/// around it, where it sorts by z among the rest. OVER is associative, so a
+/// group that changes nothing by itself can go.
+fn is_pass_through(puppet: &Puppet, id: NodeIdx, composite: &CompositeData) -> bool {
+    composite.opacity == 1.0
+        && composite.tint == Vec3::ONE
+        && composite.screen_tint == Vec3::ZERO
+        && composite.blend_mode == BlendMode::Normal
+        && composite.masks.is_empty()
+        && puppet
+            .tree()
+            .descendants(id)
+            .filter_map(|id| puppet.get(id))
+            .all(|node| match &node.kind {
+                NodeKind::Composite(_) => false,
+                NodeKind::Part(part) => part.blend_mode == BlendMode::Normal,
+                _ => true,
+            })
+}
+
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    cache: &'a RenderCache,
+    puppet: &'a Puppet,
+}
+
+impl Source<'_> {
+    /// Adds what it is masked by to `composites`.
+    fn drawable(
+        self,
+        found: &Found,
+        composites: &mut BTreeMap<u32, CompositeMaskSourceData>,
+    ) -> Option<DrawableInfo> {
+        let (id, z_order) = (found.node, found.z_order);
+        match &self.puppet.get(id)?.kind {
+            NodeKind::Part(part) => Some(DrawableInfo {
+                content: DrawableContent::Part {
+                    mesh_id: self.mesh(id),
+                    texture_id: self.texture(part),
+                    transform: self.puppet.transforms().get(id),
+                },
+                z_order,
+                blend_mode: part.blend_mode,
+                opacity: part.opacity,
+                tint: part.tint,
+                screen_tint: part.screen_tint,
+                mask_sources: self.mask_sources(&part.masks, composites),
+                mask_threshold: part.mask_threshold,
+            }),
+            NodeKind::Composite(composite) => Some(DrawableInfo {
+                content: DrawableContent::Composite { node_id: id.0 },
+                z_order,
+                blend_mode: composite.blend_mode,
+                opacity: composite.opacity,
+                tint: composite.tint,
+                screen_tint: composite.screen_tint,
+                mask_sources: self.mask_sources(&composite.masks, composites),
+                mask_threshold: composite.mask_threshold,
+            }),
+            NodeKind::MeshGroup(_) | NodeKind::MotionResponse | NodeKind::Group => None,
+        }
+    }
+
+    fn mask_sources(
+        self,
+        masks: &[Mask],
+        composites: &mut BTreeMap<u32, CompositeMaskSourceData>,
+    ) -> MaskSources {
+        let sources = masks.iter().filter_map(|mask| {
+            let (id, mode) = (mask.source, mask.mode);
+            match &self.puppet.get(id)?.kind {
+                NodeKind::Part(part) => Some(MaskSourceData::Part {
+                    mesh_id: self.mesh(id),
+                    texture_id: self.texture(part),
+                    transform: self.puppet.transforms().get(id),
+                    mode,
+                    mask_threshold: part.mask_threshold,
+                }),
+                NodeKind::Composite(composite) => {
+                    composites
+                        .entry(id.0)
+                        .or_insert_with(|| self.composite_mask_source(id, composite));
+                    Some(MaskSourceData::Composite {
+                        node_id: id.0,
+                        mode,
+                    })
+                }
+                NodeKind::MeshGroup(_) | NodeKind::MotionResponse | NodeKind::Group => None,
+            }
+        });
+        sources.collect()
+    }
+
+    /// Holds every part within the composite, shown or not.
+    fn composite_mask_source(
+        self,
+        id: NodeIdx,
+        composite: &CompositeData,
+    ) -> CompositeMaskSourceData {
+        let parts = self.puppet.tree().descendants(id).filter_map(|id| {
+            let NodeKind::Part(part) = &self.puppet.get(id)?.kind else {
+                return None;
+            };
+            Some(CompositeMaskPartData {
+                mesh_id: self.mesh(id),
+                texture_id: self.cache.texture_slot(part)?,
+                transform: self.puppet.transforms().get(id),
+                mask_threshold: part.mask_threshold,
+            })
+        });
+        CompositeMaskSourceData {
+            opacity: composite.opacity,
+            mask_threshold: composite.mask_threshold,
+            parts: parts.collect(),
+        }
+    }
+
+    fn mesh(self, id: NodeIdx) -> u32 {
+        self.cache.mesh_slot_of_node(id.0).unwrap_or(NO_SLOT)
+    }
+
+    fn texture(self, part: &PartData) -> u32 {
+        self.cache.texture_slot(part).unwrap_or(NO_SLOT)
     }
 }

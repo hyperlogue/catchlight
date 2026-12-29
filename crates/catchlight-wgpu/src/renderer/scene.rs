@@ -10,7 +10,7 @@ use super::targets::CompositeTexture;
 use super::{
     DeformSet, FrameTargets, RenderStats, RenderTarget, RendererError, RendererResult, WgpuRenderer,
 };
-use crate::{DrawableInfo, MaskSourceData, PrepareOptions, RenderCache, RenderList};
+use crate::{DrawableContent, MaskSourceData, PrepareOptions, RenderCache, RenderList};
 use catchlight_core::{BlendMode, Model, NodeId, NodeIdx, Puppet};
 use glam::{Mat4, Vec2};
 use std::{
@@ -249,24 +249,11 @@ impl Piece {
         let m = Mat4::from_translation(frame.center.extend(0.))
             * Mat4::from_scale(scale.extend(1.))
             * Mat4::from_translation((self.item.offset - frame.center).extend(0.));
-        for draw in self
-            .list
-            .root_drawables
-            .iter_mut()
-            .chain(self.list.composite_children.values_mut().flatten())
-        {
-            let masks = match draw {
-                DrawableInfo::Part {
-                    transform,
-                    mask_sources,
-                    ..
-                } => {
-                    *transform = m * *transform;
-                    mask_sources
-                }
-                DrawableInfo::Composite { mask_sources, .. } => mask_sources,
-            };
-            for mask in masks {
+        for draw in self.list.drawables_mut() {
+            if let DrawableContent::Part { transform, .. } = &mut draw.content {
+                *transform = m * *transform;
+            }
+            for mask in &mut draw.mask_sources {
                 if let MaskSourceData::Part { transform, .. } = mask {
                     *transform = m * *transform;
                 }
@@ -419,37 +406,7 @@ impl SceneRenderer {
                 .iter_mut()
                 .filter(|q| q.model == id && q.list.deform_set == Some(*set))
             {
-                // Each Composite belongs to exactly one contribution. Its stencil
-                // sources may also be used by siblings elsewhere on the plane.
-                let mut pending: Vec<_> = piece.list.root_drawables.iter().collect();
-                let mut children = BTreeMap::new();
-                while let Some(d) = pending.pop() {
-                    let masks = match d {
-                        DrawableInfo::Composite {
-                            node_id,
-                            mask_sources,
-                            ..
-                        } => {
-                            let nested = list.composite_children(*node_id);
-                            pending.extend(nested);
-                            children.insert(*node_id, nested.to_vec());
-                            mask_sources
-                        }
-                        DrawableInfo::Part { mask_sources, .. } => mask_sources,
-                    };
-                    for mask in masks {
-                        if let MaskSourceData::Composite { node_id, .. } = mask
-                            && let Some(s) = list.composite_mask_source(*node_id)
-                        {
-                            piece
-                                .list
-                                .composite_mask_sources
-                                .entry(*node_id)
-                                .or_insert_with(|| s.clone());
-                        }
-                    }
-                }
-                piece.list.composite_children = children;
+                piece.list.take_composites(&mut list);
             }
         }
         Ok(())
@@ -649,7 +606,7 @@ impl SceneRenderer {
                         || p.list
                             .root_drawables
                             .iter()
-                            .any(|d| d.blend_mode() != BlendMode::Normal));
+                            .any(|d| d.blend_mode != BlendMode::Normal));
                 let source = isolate
                     .then(|| buffer(&self.base, &mut scratch.isolated, &mut stats, tier.size));
                 let table = self

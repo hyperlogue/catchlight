@@ -5,7 +5,9 @@ mod masks;
 mod uploads;
 
 use super::{MeshError, MeshSource, StencilMode};
-use crate::{DrawableInfo, MaskSourceData, RenderContext, RenderList, WgpuRenderer};
+use crate::{
+    DrawableContent, DrawableInfo, MaskSourceData, RenderContext, RenderList, WgpuRenderer,
+};
 use catchlight_core::formats::clm::{ClmIndices, ClmMesh};
 use catchlight_core::{BlendMode, DecodedTexture, MaskMode};
 use glam::{Mat4, Vec3, vec3};
@@ -75,24 +77,9 @@ fn list(root_drawables: Vec<DrawableInfo>) -> RenderList {
     }
 }
 
-fn part(slot: u32, x: f32, blend_mode: BlendMode) -> DrawableInfo {
-    DrawableInfo::Part {
-        mesh_id: slot,
-        texture_id: 0,
-        transform: Mat4::from_translation(vec3(x, 0.0, 0.0)),
-        z_order: 0.0,
-        blend_mode,
-        opacity: 1.0,
-        tint: Vec3::ONE,
-        screen_tint: Vec3::ZERO,
-        mask_sources: Default::default(),
-        mask_threshold: 0.5,
-    }
-}
-
-fn composite(node_id: u32, opacity: f32, blend_mode: BlendMode) -> DrawableInfo {
-    DrawableInfo::Composite {
-        node_id,
+fn drawable(content: DrawableContent, opacity: f32, blend_mode: BlendMode) -> DrawableInfo {
+    DrawableInfo {
+        content,
         z_order: 0.0,
         blend_mode,
         opacity,
@@ -100,6 +87,25 @@ fn composite(node_id: u32, opacity: f32, blend_mode: BlendMode) -> DrawableInfo 
         screen_tint: Vec3::ZERO,
         mask_sources: Default::default(),
         mask_threshold: 0.5,
+    }
+}
+
+fn part(slot: u32, x: f32, blend_mode: BlendMode) -> DrawableInfo {
+    let content = DrawableContent::Part {
+        mesh_id: slot,
+        texture_id: 0,
+        transform: Mat4::from_translation(vec3(x, 0.0, 0.0)),
+    };
+    drawable(content, 1.0, blend_mode)
+}
+
+fn composite(node_id: u32, opacity: f32, blend_mode: BlendMode) -> DrawableInfo {
+    drawable(DrawableContent::Composite { node_id }, opacity, blend_mode)
+}
+
+fn place(drawable: &mut DrawableInfo, at: Mat4) {
+    if let DrawableContent::Part { transform, .. } = &mut drawable.content {
+        *transform = at;
     }
 }
 
@@ -114,16 +120,12 @@ fn mask(slot: u32, x: f32, mode: MaskMode) -> MaskSourceData {
 }
 
 fn masked(mut drawable: DrawableInfo, sources: &[MaskSourceData]) -> DrawableInfo {
-    let (DrawableInfo::Part { mask_sources, .. } | DrawableInfo::Composite { mask_sources, .. }) =
-        &mut drawable;
-    mask_sources.extend(sources.iter().cloned());
+    drawable.mask_sources.extend(sources.iter().cloned());
     drawable
 }
 
-fn tinted(mut drawable: DrawableInfo, color: Vec3) -> DrawableInfo {
-    let (DrawableInfo::Part { tint, .. } | DrawableInfo::Composite { tint, .. }) = &mut drawable;
-    *tint = color;
-    drawable
+fn tinted(drawable: DrawableInfo, tint: Vec3) -> DrawableInfo {
+    DrawableInfo { tint, ..drawable }
 }
 
 /// The pixel at a place in clip space.

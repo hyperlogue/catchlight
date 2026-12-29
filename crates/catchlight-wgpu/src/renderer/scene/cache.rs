@@ -70,34 +70,24 @@ impl Piece {
             return false;
         };
         let renderer = &tables[&self.model].renderer;
-        let active = |mesh: u32| renderer.is_deformed(set, mesh);
-        for draw in self.list.drawables() {
-            let masks = match draw {
-                DrawableInfo::Part {
-                    mesh_id,
-                    mask_sources,
-                    ..
-                } => {
-                    if active(*mesh_id) {
-                        return false;
-                    }
-                    mask_sources
-                }
-                DrawableInfo::Composite { mask_sources, .. } => mask_sources,
+        let drawn = self.list.drawables().flat_map(|draw| {
+            let own = match draw.content {
+                DrawableContent::Part { mesh_id, .. } => Some(mesh_id),
+                DrawableContent::Composite { .. } => None,
             };
-            if masks
-                .iter()
-                .any(|m| matches!(m, MaskSourceData::Part { mesh_id, .. } if active(*mesh_id)))
-            {
-                return false;
-            }
-        }
-        !self
+            let masks = draw.mask_sources.iter().filter_map(|mask| match mask {
+                MaskSourceData::Part { mesh_id, .. } => Some(*mesh_id),
+                MaskSourceData::Composite { .. } => None,
+            });
+            own.into_iter().chain(masks)
+        });
+        let covering = self
             .list
-            .composite_mask_sources
-            .values()
-            .flat_map(|m| &m.parts)
-            .any(|p| active(p.mesh_id))
+            .composite_mask_sources()
+            .flat_map(|(_, source)| source.parts.iter().map(|part| part.mesh_id));
+        !drawn
+            .chain(covering)
+            .any(|mesh| renderer.is_deformed(set, mesh))
     }
 }
 

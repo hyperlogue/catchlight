@@ -13,7 +13,8 @@ use catchlight_core::{
     MaskMode, Model, ModelComposite, ModelNodeKind, ModelPart, NodeId, Puppet, TexId,
 };
 use catchlight_wgpu::{
-    DrawableInfo, MaskSourceData, PrepareOptions, RenderCache, RenderList, WgpuRenderer, collect,
+    DrawableContent, DrawableInfo, MaskSourceData, PrepareOptions, RenderCache, RenderList,
+    WgpuRenderer, collect,
 };
 use std::path::PathBuf;
 
@@ -45,9 +46,9 @@ fn mesh_slot(scene: &Scene, id: &NodeId) -> u32 {
 fn parts(drawables: &[DrawableInfo]) -> Vec<u32> {
     drawables
         .iter()
-        .filter_map(|d| match d {
-            DrawableInfo::Part { mesh_id, .. } => Some(*mesh_id),
-            _ => None,
+        .filter_map(|d| match d.content {
+            DrawableContent::Part { mesh_id, .. } => Some(mesh_id),
+            DrawableContent::Composite { .. } => None,
         })
         .collect()
 }
@@ -55,9 +56,9 @@ fn parts(drawables: &[DrawableInfo]) -> Vec<u32> {
 fn composites(drawables: &[DrawableInfo]) -> Vec<u32> {
     drawables
         .iter()
-        .filter_map(|d| match d {
-            DrawableInfo::Composite { node_id, .. } => Some(*node_id),
-            _ => None,
+        .filter_map(|d| match d.content {
+            DrawableContent::Composite { node_id } => Some(node_id),
+            DrawableContent::Part { .. } => None,
         })
         .collect()
 }
@@ -118,14 +119,8 @@ fn a_part_mask_source_is_collected_with_its_mode() {
     let mask_sources = list
         .root_drawables()
         .iter()
-        .find_map(|d| match d {
-            DrawableInfo::Composite {
-                node_id,
-                mask_sources,
-                ..
-            } if *node_id == comp_slot => Some(mask_sources),
-            _ => None,
-        })
+        .find(|d| d.content == DrawableContent::Composite { node_id: comp_slot })
+        .map(|d| &d.mask_sources)
         .expect("the masked composite is a root drawable");
 
     assert_eq!(mask_sources.len(), 1);
@@ -611,7 +606,7 @@ fn cached_order_tracks_an_animated_ancestor_and_keeps_ties_stable() {
         assert!(
             list.root_drawables()
                 .iter()
-                .map(DrawableInfo::z_order)
+                .map(|d| d.z_order)
                 .eq(expected.iter().map(|p| p.1))
         );
     }

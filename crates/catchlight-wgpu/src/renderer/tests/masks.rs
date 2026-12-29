@@ -1,7 +1,5 @@
-use super::{at, composite, context, list, mask, masked, part, quad, tinted};
-use crate::{
-    CompositeMaskPartData, CompositeMaskSourceData, DrawableInfo, MaskSourceData, StencilMode,
-};
+use super::{at, composite, context, list, mask, masked, part, place, quad, tinted};
+use crate::{CompositeMaskPartData, CompositeMaskSourceData, MaskSourceData, StencilMode};
 use catchlight_core::{BlendMode, MaskMode};
 use glam::{Mat4, Vec3};
 
@@ -192,9 +190,7 @@ fn composite_masks_are_drawn_only_for_visible_content() {
     let stats = ctx.render(&list, CLEAR);
     assert_eq!(stats.total_draw_calls, 0);
     assert_eq!(stats.composite_slots_used, 0);
-    if let DrawableInfo::Part { transform, .. } = &mut list.root_drawables[0] {
-        *transform = Mat4::IDENTITY;
-    }
+    place(&mut list.root_drawables[0], Mat4::IDENTITY);
     let stats = ctx.render(&list, CLEAR);
     assert_eq!(stats.drawn_parts, 1);
     let pixels = ctx.read_rgba().unwrap();

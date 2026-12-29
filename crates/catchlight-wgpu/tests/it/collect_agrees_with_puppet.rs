@@ -4,7 +4,7 @@
 use crate::common;
 
 use catchlight_core::{Mesh, Model, ModelNodeKind, Puppet};
-use catchlight_wgpu::{DrawableInfo, WgpuRenderer, collect};
+use catchlight_wgpu::{WgpuRenderer, collect};
 
 /// Distinct z at every level so a dropped ancestor shows as a wrong sum.
 fn nested_model() -> (Model, Vec<&'static str>) {
@@ -72,12 +72,7 @@ fn a_drawables_z_and_opacity_are_the_puppets() {
     let drawn: Vec<(f32, f32)> = list
         .root_drawables()
         .iter()
-        .map(|drawable| match drawable {
-            DrawableInfo::Part {
-                z_order, opacity, ..
-            } => (*z_order, *opacity),
-            DrawableInfo::Composite { .. } => panic!("no composites in this model"),
-        })
+        .map(|drawable| (drawable.z_order, drawable.opacity))
         .collect();
     assert_eq!(drawn, expected, "collect and Puppet disagree");
 }
@@ -146,11 +141,11 @@ fn a_composite_does_not_fold_its_opacity_into_its_children() {
         Some(0.25),
         "the composite's own opacity"
     );
-    let [DrawableInfo::Part { opacity, .. }] = list.composite_children(composite_idx.0) else {
+    let [part] = list.composite_children(composite_idx.0) else {
         panic!("one part under the composite");
     };
     assert_eq!(
-        *opacity, 0.5,
+        part.opacity, 0.5,
         "the child carries its own opacity, not a product"
     );
     assert_eq!(

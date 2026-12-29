@@ -14,7 +14,7 @@ impl RenderList {
     /// to read the pixels behind it.
     #[must_use]
     pub fn needs_copyable_target(&self) -> bool {
-        self.drawables().any(|d| reads_behind(d.blend_mode()))
+        self.drawables().any(|d| reads_behind(d.blend_mode))
     }
 }
 

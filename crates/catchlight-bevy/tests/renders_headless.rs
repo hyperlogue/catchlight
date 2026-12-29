@@ -356,9 +356,9 @@ fn two_puppets_of_one_model_share_one_cache_and_both_reach_the_target() {
         "one frame uploads both puppets' draws at once, and so their deforms: {stats:?}",
     );
 
-    let x_of = |list: &catchlight_wgpu::RenderList| match &list.root_drawables()[0] {
-        catchlight_wgpu::DrawableInfo::Part { transform, .. } => transform.to_cols_array()[12],
-        other => panic!("expected a part, got {other:?}"),
+    let x_of = |list: &catchlight_wgpu::RenderList| match list.root_drawables()[0].content {
+        catchlight_wgpu::DrawableContent::Part { transform, .. } => transform.w_axis.x,
+        catchlight_wgpu::DrawableContent::Composite { .. } => panic!("expected a part"),
     };
     assert!(
         (x_of(&right_list) - x_of(&left_list) - 120.0).abs() < 1e-3,

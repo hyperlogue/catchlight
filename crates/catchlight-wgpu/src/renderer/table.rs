@@ -1,6 +1,7 @@
 //! What the vertex shader reads about each part a list draws.
 
 use super::Pipelines;
+use crate::DrawableInfo;
 use glam::{Vec2, Vec3, Vec4};
 
 /// Parts in one uniform binding. A page fits the 16 KiB every device binds,
@@ -32,6 +33,15 @@ pub(super) struct Appearance {
 }
 
 impl Appearance {
+    pub(super) const fn of(drawable: &DrawableInfo) -> Self {
+        Self {
+            opacity: drawable.opacity,
+            tint: drawable.tint,
+            screen_tint: drawable.screen_tint,
+            mask_threshold: drawable.mask_threshold,
+        }
+    }
+
     /// The texture as it is.
     pub(super) const PLAIN: Self = Self::mask(0.5);
 

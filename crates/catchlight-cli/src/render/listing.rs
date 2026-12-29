@@ -1,4 +1,4 @@
-use catchlight_wgpu::{DrawableInfo, RenderList};
+use catchlight_wgpu::{DrawableContent, DrawableInfo, RenderList};
 use std::fmt::Write as _;
 
 pub(super) fn listing(render_list: &RenderList) -> String {
@@ -11,27 +11,12 @@ pub(super) fn listing(render_list: &RenderList) -> String {
     );
     let _ = writeln!(out, "\n=== ROOT DRAWABLES (sorted by z-order) ===");
     for (idx, drawable) in render_list.root_drawables().iter().enumerate() {
-        match drawable {
-            DrawableInfo::Part { .. } => part_line(&mut out, idx, drawable),
-            DrawableInfo::Composite {
-                node_id,
-                z_order,
-                blend_mode,
-                opacity,
-                ..
-            } => {
-                let _ = writeln!(
-                    out,
-                    "[{idx}] Composite node_id={node_id} z_order={z_order:.2} \
-                     blend={blend_mode:?} opacity={opacity:.2}"
-                );
-            }
-        }
+        line(&mut out, idx, drawable);
     }
     for (composite_node_id, children) in render_list.composites() {
         let _ = writeln!(out, "\n=== COMPOSITE {composite_node_id} CHILDREN ===");
         for (idx, child) in children.iter().enumerate() {
-            part_line(&mut out, idx, child);
+            line(&mut out, idx, child);
         }
     }
     while out.ends_with('\n') {
@@ -40,29 +25,38 @@ pub(super) fn listing(render_list: &RenderList) -> String {
     out
 }
 
-fn part_line(out: &mut String, idx: usize, drawable: &DrawableInfo) {
-    let DrawableInfo::Part {
-        mesh_id,
-        texture_id,
-        transform,
+fn line(out: &mut String, idx: usize, drawable: &DrawableInfo) {
+    let DrawableInfo {
+        content,
         z_order,
         blend_mode,
+        opacity,
         mask_sources,
         ..
-    } = drawable
-    else {
-        return;
+    } = drawable;
+    let _ = match content {
+        DrawableContent::Composite { node_id } => writeln!(
+            out,
+            "[{idx}] Composite node_id={node_id} z_order={z_order:.2} \
+             blend={blend_mode:?} opacity={opacity:.2}"
+        ),
+        DrawableContent::Part {
+            mesh_id,
+            texture_id,
+            transform,
+        } => {
+            let pos = transform.project_point3(glam::Vec3::ZERO);
+            let masks = if mask_sources.is_empty() {
+                String::new()
+            } else {
+                format!(" masks={}", mask_sources.len())
+            };
+            writeln!(
+                out,
+                "[{idx}] Part entity={mesh_id} z_order={z_order:.2} texture={texture_id} \
+                 blend={blend_mode:?}{masks} pos=({:.1}, {:.1})",
+                pos.x, pos.y
+            )
+        }
     };
-    let pos = transform.project_point3(glam::Vec3::ZERO);
-    let masks = if mask_sources.is_empty() {
-        String::new()
-    } else {
-        format!(" masks={}", mask_sources.len())
-    };
-    let _ = writeln!(
-        out,
-        "[{idx}] Part entity={mesh_id} z_order={z_order:.2} texture={texture_id} \
-         blend={blend_mode:?}{masks} pos=({:.1}, {:.1})",
-        pos.x, pos.y
-    );
 }
