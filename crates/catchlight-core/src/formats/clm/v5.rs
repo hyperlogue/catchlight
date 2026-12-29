@@ -124,10 +124,7 @@ fn held(nodes: &[Value]) -> Held {
 pub(super) fn structure(section: &[u8]) -> Result<(ClmStructure, Vec<MigrationWarning>), ClmError> {
     let mut doc: Value = super::cbor_from_slice(section)?;
     let warnings = remove_spines(&mut doc)?;
-    let mut bytes = Vec::with_capacity(section.len());
-    ciborium::into_writer(&doc, &mut bytes).map_err(ClmError::Encode)?;
-    drop(doc);
-    Ok((super::cbor_from_slice(&bytes)?, warnings))
+    Ok((doc.deserialized().map_err(semantic)?, warnings))
 }
 
 fn remove_spines(doc: &mut Value) -> Result<Vec<MigrationWarning>, ClmError> {

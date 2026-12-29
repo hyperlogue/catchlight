@@ -20,6 +20,7 @@ use crate::id::{ExtensionKey, NodeId, ParamId, SlotId, TexId};
 use crate::interpolate::InterpolateMode;
 
 mod pack;
+mod read;
 mod v5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -697,8 +698,8 @@ fn cbor_into<T: Serialize>(value: &T, out: impl std::io::Write) -> Result<(), Cl
     ciborium::into_writer(value, out).map_err(ClmError::Encode)
 }
 
-fn cbor_from_slice<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, ClmError> {
-    ciborium::from_reader(bytes).map_err(ClmError::Decode)
+fn cbor_from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, ClmError> {
+    T::deserialize(&mut read::Reader::new(bytes, None)).map_err(ClmError::Decode)
 }
 
 /// Checked on read and on write, so a writer never leaves a marker without
@@ -1086,21 +1087,28 @@ fn decode_structure_section(
     file: &container::Container<'_>,
     budget: &mut crate::load_budget::LoadBudget,
 ) -> Result<(ClmStructure, Vec<MigrationWarning>), ClmError> {
-    let structure = if let Some(plain) = file.section(SECTION_STRUCTURE) {
-        budget.charge(
-            crate::load_budget::LoadResource::StructureBytes,
-            plain.len() as u64,
-        )?;
-        std::borrow::Cow::Borrowed(plain)
-    } else if let Some(packed) = file.section(SECTION_PACKED_STRUCTURE) {
-        std::borrow::Cow::Owned(pack::unpack(packed, budget)?)
-    } else {
-        return Err(ClmError::MissingSection("Structure"));
+    let doc = match (
+        file.section(SECTION_STRUCTURE),
+        file.section(SECTION_PACKED_STRUCTURE),
+    ) {
+        (Some(plain), _) => {
+            budget.charge(
+                crate::load_budget::LoadResource::StructureBytes,
+                plain.len() as u64,
+            )?;
+            if file.version == v5::VERSION {
+                return v5::structure(plain);
+            }
+            cbor_from_slice(plain)?
+        }
+        // Packing is newer than format 5.
+        (None, Some(packed)) if file.version != v5::VERSION => {
+            let unpacked = pack::Unpacked::open(packed, budget)?;
+            ClmStructure::deserialize(&mut unpacked.reader()).map_err(ClmError::Decode)?
+        }
+        _ => return Err(ClmError::MissingSection("Structure")),
     };
-    if file.version == v5::VERSION {
-        return v5::structure(&structure);
-    }
-    Ok((cbor_from_slice(&structure)?, Vec::new()))
+    Ok((doc, Vec::new()))
 }
 
 /// A structure-only container is never stored, so only the current format

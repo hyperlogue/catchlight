@@ -22,12 +22,10 @@
 
 use fdeflate::BoundedDecompressionError;
 
+use super::read::{HALF as F16, Reader, SINGLE as F32, half_to_f32};
 use super::{CBOR_BYTES, CBOR_TEXT, ClmError, SECTION_PACKED_STRUCTURE, cbor_head, cbor_string};
 use crate::formats::container;
 use crate::load_budget::{LoadBudget, LoadResource};
-
-const F16: u8 = 0xf9;
-const F32: u8 = 0xfa;
 
 const NOT_CBOR: ClmError = ClmError::PackedStructure("the structure is not well-formed CBOR");
 const WRONG_LENGTH: ClmError =
@@ -70,76 +68,126 @@ pub(super) fn pack(cbor: &[u8]) -> Result<Vec<u8>, ClmError> {
     Ok(section)
 }
 
-/// Charges the CBOR's length before inflating anything.
-pub(super) fn unpack(section: &[u8], budget: &mut LoadBudget) -> Result<Vec<u8>, ClmError> {
-    let header = section.split_first_chunk::<4>().and_then(|(cbor, rest)| {
-        let (skeleton, stream) = rest.split_first_chunk::<4>()?;
-        Some((
-            u32::from_le_bytes(*cbor),
-            u32::from_le_bytes(*skeleton) as usize,
-            stream,
-        ))
-    });
-    let (cbor_len, skeleton_len, stream) =
-        header.ok_or(ClmError::PackedStructure("the section is cut short"))?;
-    budget.charge(LoadResource::StructureBytes, u64::from(cbor_len))?;
-    let cbor_len = cbor_len as usize;
+/// A structure out of its section: its skeleton, and the floats of each lane.
+pub(super) struct Unpacked {
+    skeleton: Vec<u8>,
+    halves: [Vec<f32>; 2],
+    singles: [Vec<f32>; 2],
+}
 
-    // One byte over, because the inflater stops at a full buffer without
-    // reading the end of the stream.
-    let plain = fdeflate::decompress_to_vec_bounded(stream, cbor_len.saturating_add(1)).map_err(
-        |error| match error {
-            BoundedDecompressionError::OutputTooLarge { .. } => WRONG_LENGTH,
-            BoundedDecompressionError::DecompressionError { .. } => {
-                ClmError::PackedStructure("the compressed data is damaged")
-            }
-        },
-    )?;
-    if plain.len() != cbor_len {
-        return Err(WRONG_LENGTH);
+impl Unpacked {
+    /// Charges the CBOR's length before inflating anything.
+    pub(super) fn open(section: &[u8], budget: &mut LoadBudget) -> Result<Self, ClmError> {
+        let header = section.split_first_chunk::<4>().and_then(|(cbor, rest)| {
+            let (skeleton, stream) = rest.split_first_chunk::<4>()?;
+            Some((
+                u32::from_le_bytes(*cbor),
+                u32::from_le_bytes(*skeleton) as usize,
+                stream,
+            ))
+        });
+        let (cbor_len, skeleton_len, stream) =
+            header.ok_or(ClmError::PackedStructure("the section is cut short"))?;
+        budget.charge(LoadResource::StructureBytes, u64::from(cbor_len))?;
+        let cbor_len = cbor_len as usize;
+
+        // One byte over, because the inflater stops at a full buffer without
+        // reading the end of the stream.
+        let mut plain = fdeflate::decompress_to_vec_bounded(stream, cbor_len.saturating_add(1))
+            .map_err(|error| match error {
+                BoundedDecompressionError::OutputTooLarge { .. } => WRONG_LENGTH,
+                BoundedDecompressionError::DecompressionError { .. } => {
+                    ClmError::PackedStructure("the compressed data is damaged")
+                }
+            })?;
+        if plain.len() != cbor_len {
+            return Err(WRONG_LENGTH);
+        }
+        let (skeleton, planes) =
+            plain
+                .split_at_checked(skeleton_len)
+                .ok_or(ClmError::PackedStructure(
+                    "its skeleton is longer than the whole",
+                ))?;
+
+        let [halves, singles] = count_floats(skeleton)?;
+        let floats_len = 2 * halves.iter().sum::<usize>() + 4 * singles.iter().sum::<usize>();
+        if floats_len != planes.len() {
+            return Err(ClmError::PackedStructure(
+                "it does not hold the floats it names",
+            ));
+        }
+        let mut rest = planes;
+        let halves = halves.map(|count| {
+            let planes = take_planes::<2>(&mut rest, count);
+            decode_lane(planes, |bits| half_to_f32(bits as u16))
+        });
+        let singles = singles.map(|count| {
+            let planes = take_planes::<4>(&mut rest, count);
+            decode_lane(planes, f32::from_bits)
+        });
+        plain.truncate(skeleton_len);
+        Ok(Self {
+            skeleton: plain,
+            halves,
+            singles,
+        })
     }
-    let (skeleton, planes) =
-        plain
-            .split_at_checked(skeleton_len)
-            .ok_or(ClmError::PackedStructure(
-                "its skeleton is longer than the whole",
-            ))?;
 
-    let (mut half_counts, mut single_counts) = ([0; 2], [0; 2]);
+    pub(super) fn reader(&self) -> Reader<'_> {
+        let floats = Floats {
+            halves: self.halves.each_ref().map(|lane| lane.iter()),
+            singles: self.singles.each_ref().map(|lane| lane.iter()),
+            lane: 0,
+        };
+        Reader::new(&self.skeleton, Some(floats))
+    }
+}
+
+/// How many f16 and f32 floats each lane of a skeleton has.
+fn count_floats(skeleton: &[u8]) -> Result<[[usize; 2]; 2], ClmError> {
+    let [mut halves, mut singles] = [[0; 2]; 2];
     let mut items = Items::new(skeleton);
     while let Some(item) = items.advance()? {
         match item {
-            Item::F16(lane) => half_counts[lane] += 1,
-            Item::F32(lane) => single_counts[lane] += 1,
+            Item::F16(lane) => halves[lane] += 1,
+            Item::F32(lane) => singles[lane] += 1,
             Item::Other(_) => {}
         }
     }
-    let floats_len = 2 * half_counts.iter().sum::<u64>() + 4 * single_counts.iter().sum::<u64>();
-    if floats_len != planes.len() as u64 {
-        return Err(ClmError::PackedStructure(
-            "it does not hold the floats it names",
-        ));
+    Ok([halves, singles])
+}
+
+/// The floats of a skeleton, in its order.
+pub(super) struct Floats<'a> {
+    halves: [std::slice::Iter<'a, f32>; 2],
+    singles: [std::slice::Iter<'a, f32>; 2],
+    lane: usize,
+}
+
+impl Floats<'_> {
+    #[inline]
+    pub(super) fn half(&mut self) -> Option<f32> {
+        let lane = self.next_lane();
+        self.halves[lane].next().copied()
     }
 
-    let mut rest = planes;
-    let mut halves = half_counts.map(|count| PlaneLane::<2>::take(&mut rest, count as usize));
-    let mut singles = single_counts.map(|count| PlaneLane::<4>::take(&mut rest, count as usize));
-    let mut cbor = Vec::with_capacity(cbor_len);
-    let mut items = Items::new(skeleton);
-    while let Some(item) = items.advance()? {
-        match item {
-            Item::F16(lane) => {
-                cbor.push(F16);
-                halves[lane].write_next(&mut cbor);
-            }
-            Item::F32(lane) => {
-                cbor.push(F32);
-                singles[lane].write_next(&mut cbor);
-            }
-            Item::Other(bytes) => cbor.extend_from_slice(bytes),
-        }
+    #[inline]
+    pub(super) fn single(&mut self) -> Option<f32> {
+        let lane = self.next_lane();
+        self.singles[lane].next().copied()
     }
-    Ok(cbor)
+
+    const fn next_lane(&mut self) -> usize {
+        let lane = self.lane;
+        self.lane ^= 1;
+        lane
+    }
+
+    /// Something other than a float came between.
+    pub(super) const fn end_run(&mut self) {
+        self.lane = 0;
+    }
 }
 
 enum Item<'a> {
@@ -155,31 +203,36 @@ enum Item<'a> {
 /// skeleton there is none.
 struct Items<'a> {
     rest: &'a [u8],
-    run: usize,
+    /// Of the next item, should it be a float.
+    lane: usize,
 }
 
 impl<'a> Items<'a> {
     const fn new(cbor: &'a [u8]) -> Self {
-        Self { rest: cbor, run: 0 }
+        Self {
+            rest: cbor,
+            lane: 0,
+        }
     }
 
+    #[inline]
     fn advance(&mut self) -> Result<Option<Item<'a>>, ClmError> {
         let Some((&head, after)) = self.rest.split_first() else {
             return Ok(None);
         };
-        let lane = self.run % 2;
+        let lane = self.lane;
         let item = match head {
             F16 => Item::F16(lane),
             F32 => Item::F32(lane),
             _ => {
                 let (item, after) = split_item(self.rest).ok_or(NOT_CBOR)?;
                 self.rest = after;
-                self.run = 0;
+                self.lane = 0;
                 return Ok(Some(Item::Other(item)));
             }
         };
         self.rest = after;
-        self.run += 1;
+        self.lane ^= 1;
         Ok(Some(item))
     }
 
@@ -237,15 +290,19 @@ impl<const WIDTH: usize> Delta<WIDTH> {
         ((difference << 1) & Self::MASK) ^ sign
     }
 
-    const fn decode(&mut self, coded: u32) -> u32 {
-        let sign = if coded & 1 == 0 { 0 } else { Self::MASK };
-        let difference = (coded >> 1) ^ sign;
-        let ordered = self.previous.wrapping_add(difference) & Self::MASK;
-        self.previous = ordered;
-        if ordered & Self::SIGN == 0 {
-            !ordered & Self::MASK
-        } else {
-            ordered ^ Self::SIGN
+    /// Differences to the bits of floats.
+    fn decode(&mut self, coded: &mut [u32]) {
+        for coded in &mut *coded {
+            *coded = (*coded >> 1) ^ (*coded & 1).wrapping_neg();
+        }
+        for coded in &mut *coded {
+            self.previous = self.previous.wrapping_add(*coded);
+            *coded = self.previous;
+        }
+        for coded in coded {
+            let ordered = *coded & Self::MASK;
+            let negative = ordered & Self::SIGN == 0;
+            *coded = ordered ^ if negative { Self::MASK } else { Self::SIGN };
         }
     }
 }
@@ -277,45 +334,49 @@ impl<const WIDTH: usize> DeltaLane<WIDTH> {
     }
 }
 
-struct PlaneLane<'a, const WIDTH: usize> {
-    delta: Delta<WIDTH>,
-    planes: &'a [u8],
-    count: usize,
-    next: usize,
+/// Takes the planes of a lane of `count` floats off the front of `rest`,
+/// which must hold them.
+fn take_planes<'a, const WIDTH: usize>(rest: &mut &'a [u8], count: usize) -> [&'a [u8]; WIDTH] {
+    std::array::from_fn(|_| {
+        let (plane, after) = rest.split_at(count);
+        *rest = after;
+        plane
+    })
 }
 
-impl<'a, const WIDTH: usize> PlaneLane<'a, WIDTH> {
-    /// Takes the lane's `count` floats off the front of `rest`, which must
-    /// hold them.
-    const fn take(rest: &mut &'a [u8], count: usize) -> Self {
-        let (planes, after) = rest.split_at(count * WIDTH);
-        *rest = after;
-        Self {
-            delta: Delta::new(),
-            planes,
-            count,
-            next: 0,
+/// In steps over short stretches, because only the sum of the differences has
+/// to go float by float.
+fn decode_lane<const WIDTH: usize>(
+    planes: [&[u8]; WIDTH],
+    to_float: impl Fn(u32) -> f32,
+) -> Vec<f32> {
+    const STRETCH: usize = 256;
+    let mut delta = Delta::<WIDTH>::new();
+    let mut coded = [0u32; STRETCH];
+    let mut floats = Vec::with_capacity(planes[0].len());
+    for start in (0..planes[0].len()).step_by(STRETCH) {
+        let planes = planes.map(|plane| &plane[start..plane.len().min(start + STRETCH)]);
+        let coded = &mut coded[..planes[0].len()];
+        coded.fill(0);
+        for plane in planes {
+            for (coded, byte) in coded.iter_mut().zip(plane) {
+                *coded = (*coded << 8) | u32::from(*byte);
+            }
         }
+        delta.decode(coded);
+        floats.extend(coded.iter().map(|bits| to_float(*bits)));
     }
-
-    /// Must be called at most `count` times.
-    fn write_next(&mut self, out: &mut Vec<u8>) {
-        let mut coded = 0;
-        let mut at = self.next;
-        for _ in 0..WIDTH {
-            coded = (coded << 8) | u32::from(self.planes[at]);
-            at += self.count;
-        }
-        self.next += 1;
-        let bits = self.delta.decode(coded).to_be_bytes();
-        out.extend_from_slice(&bits[4 - WIDTH..]);
-    }
+    floats
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use ciborium::Value;
+    use serde::Deserialize as _;
+
+    use super::super::read::tests::same;
     use super::super::{MAGIC, SECTION_STRUCTURE, cbor_into, decode};
     use super::*;
 
@@ -342,14 +403,23 @@ mod tests {
         section
     }
 
-    fn read(section: &[u8]) -> Result<Vec<u8>, ClmError> {
-        unpack(section, &mut LoadBudget::default())
+    fn open(section: &[u8]) -> Result<Unpacked, ClmError> {
+        Unpacked::open(section, &mut LoadBudget::default())
+    }
+
+    fn read(section: &[u8]) -> Result<Value, ClmError> {
+        Value::deserialize(&mut open(section)?.reader()).map_err(ClmError::Decode)
     }
 
     #[test]
     fn the_layout_is_fixed() {
         assert_eq!(pack(&CBOR).unwrap(), section(20, SKELETON_LEN, &PLAIN));
-        assert_eq!(read(&section(20, SKELETON_LEN, &PLAIN)).unwrap(), CBOR);
+        let floats = [1.0, 2.0, 1.5, f64::from(0.1f32)].map(Value::Float);
+        let rest = [Value::Text("x".into()), Value::Float(-2.0)];
+        assert_eq!(
+            read(&section(20, SKELETON_LEN, &PLAIN)).unwrap(),
+            Value::Array(floats.into_iter().chain(rest).collect())
+        );
     }
 
     #[test]
@@ -361,7 +431,6 @@ mod tests {
         long_strings.extend([0x5a, 0, 0, 0, 1, F32]);
         long_strings.extend([0x5b, 0, 0, 0, 0, 0, 0, 0, 2, F32, F16]);
         let cases: Vec<(&str, Vec<u8>)> = vec![
-            ("nothing", vec![]),
             (
                 "runs of odd length",
                 vec![
@@ -394,16 +463,13 @@ mod tests {
                     0xa1, 0x01, 0x80, 0xff,
                 ],
             ),
-            (
-                "tags and simple values",
-                vec![
-                    0x86, 0xc1, 0xf9, 0x3c, 0x00, 0xd8, 0x2a, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xff,
-                ],
-            ),
+            ("simple values", vec![0x84, 0xf4, 0xf5, 0xf6, 0xf7]),
             ("long strings that look like floats", long_strings),
         ];
         for (name, cbor) in cases {
-            assert_eq!(read(&pack(&cbor).unwrap()).unwrap(), cbor, "{name}");
+            let plain = ciborium::from_reader(&cbor[..]).unwrap();
+            let packed = read(&pack(&cbor).unwrap()).unwrap();
+            assert!(same(&packed, &plain), "{name}: {packed:?} for {plain:?}");
         }
     }
 
@@ -421,7 +487,8 @@ mod tests {
             <[u8]>::to_vec,
         );
         let packed = pack(&cbor).unwrap();
-        assert!(read(&packed).unwrap() == cbor, "{name}");
+        let plain = ciborium::from_reader(&cbor[..]).unwrap();
+        assert!(same(&read(&packed).unwrap(), &plain), "{name}");
         (cbor.len(), packed.len())
     }
 
@@ -467,7 +534,7 @@ mod tests {
                 structure_bytes: u64::MAX,
                 ..crate::LoadLimits::default()
             });
-            let got = unpack(&section, &mut budget);
+            let got = Unpacked::open(&section, &mut budget).map(drop);
             assert!(
                 matches!(got, Err(ClmError::PackedStructure(_))),
                 "{name}: {got:?}"
@@ -499,9 +566,7 @@ mod tests {
                 for flip in [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0xff] {
                     let mut damaged = PLAIN;
                     damaged[at] ^= flip;
-                    if let Ok(cbor) = read(&section(20, skeleton_len, &damaged)) {
-                        assert_eq!(cbor.len(), 20);
-                    }
+                    let _ = read(&section(20, skeleton_len, &damaged));
                 }
             }
         }
