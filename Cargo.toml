@@ -239,3 +239,7 @@ opt-level = 3
 
 [profile.wasm-release.package.image-webp]
 opt-level = 3
+
+# The player once more, with SIMD; see `cargo xtask build-wasm`.
+[profile.wasm-release-simd]
+inherits = "wasm-release"

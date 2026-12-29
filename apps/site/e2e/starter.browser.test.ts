@@ -61,7 +61,7 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
     await page.getByRole("link", { name: "← Catchlight" }).click();
     await page.locator('a.home-demo[href="?demo=face"]').click();
     await page.getByRole("button", { name: "Start camera" }).waitFor();
-    expect(await wasmFiles()).toEqual(["player_bg.wasm"]);
+    expect(await wasmFiles()).toEqual([expect.stringMatching(/^player_(simd_)?bg\.wasm$/)]);
     expect(await page.locator("video").evaluate(video => (video as HTMLVideoElement).srcObject)).toBeNull();
     await page.getByRole("button", { name: "Start camera" }).click();
     await page.getByRole("status").filter({ hasText: "Tracking stopped" }).waitFor();
@@ -151,7 +151,7 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
     await page.getByRole("heading", { name: "Bring a character to life." }).waitFor();
     await page.getByRole("link", { name: /Try lip sync/ }).click();
     await page.getByRole("heading", { name: /Any voice/ }).waitFor();
-    expect(await wasmFiles()).toEqual(["player_bg.wasm"]);
+    expect(await wasmFiles()).toEqual([expect.stringMatching(/^player_(simd_)?bg\.wasm$/)]);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

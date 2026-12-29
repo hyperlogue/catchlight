@@ -1,15 +1,11 @@
 import { Player } from "@catchlight/player";
 import init, { MeshPlayer } from "@catchlight/wasm/mesh.js";
+import initPlayer, * as wasm from "@catchlight/wasm/player.js";
 import { renderer } from "../src/renderer";
 
 // Only this test page loads the standalone renderer. The game ships mesh WASM.
 export async function compare(fixtures: string[]) {
-  const glue = "/player_bg.js";
-  const wasm = await import(glue);
-  const { instance } = await WebAssembly.instantiateStreaming(fetch("/player_bg.wasm"), { "./player_bg.js": wasm });
-  wasm.__wbg_set_wasm(instance.exports);
-  (instance.exports.__wbindgen_start as () => void)();
-
+  await initPlayer({ module_or_path: "/player_bg.wasm" });
   const { memory } = await init({ module_or_path: "/data/others/plugin/catchlight/mesh_bg.wasm" });
   const model = new Uint8Array(await (await fetch("/data/others/lan-hero.clm")).arrayBuffer());
   const canvas = () => {

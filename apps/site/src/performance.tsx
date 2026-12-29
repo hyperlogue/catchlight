@@ -1,5 +1,5 @@
 import { Player } from "@catchlight/player";
-import * as wasm from "@catchlight/wasm/player.js";
+import init, * as wasm from "@catchlight/wasm/player.js";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { lan, loadExample } from "./examples.js";
@@ -19,6 +19,7 @@ async function openCharacter(mode: "face" | "lipsync", canvas: HTMLCanvasElement
 export async function start(mode: "face" | "lipsync" | "scene"): Promise<void> {
   const host = document.getElementById("editor");
   if (!host) throw new Error("index.html has no #editor to mount into");
+  await init();
   // WebGL2 owns its first canvas. Keep it across React's StrictMode remount.
   const canvas = document.createElement("canvas");
   const { player, title, view } = await (mode === "scene" ? openScene(canvas) : openCharacter(mode, canvas));

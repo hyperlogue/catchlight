@@ -29,9 +29,7 @@ try {
       path: join(import.meta.dir, "../../../tests/models", fixture + ".clm"),
     }));
   }
-  for (const file of ["player_bg.js", "player_bg.wasm"]) {
-    await page.route("**/" + file, route => route.fulfill({ path: join(import.meta.dir, "../../wasm", file) }));
-  }
+  await page.route("**/player_bg.wasm", route => route.fulfill({ path: join(import.meta.dir, "../../wasm/player_bg.wasm") }));
   await page.goto(server.url.href + "compare");
   const report = await page.evaluate(async fixtures => {
     const path = "/reference.js";

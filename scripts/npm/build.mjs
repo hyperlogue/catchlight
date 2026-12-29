@@ -14,7 +14,7 @@ const profile = 'wasm-release';
 const targetDir = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'],
   { encoding: 'utf8' })).target_directory;
 // The editor's module has everything in the player's.
-const wasmOf = { player: 'catchlight_player_wasm', 'editor-core': 'catchlight_editor_wasm' };
+const wasmOf = { player: 'player', 'editor-core': 'catchlight' };
 const output = resolve('dist/npm');
 rmSync(output, { recursive: true, force: true });
 mkdirSync(output, { recursive: true });
@@ -53,17 +53,21 @@ for (const name of ['player', 'editor-core', 'editor-web']) {
   pkg.sideEffects = name === 'editor-web' ? ['**/*.css'] : false;
   if (name in wasmOf) {
     const wasmDir = resolve(dest, 'dist/wasm');
-    execFileSync('wasm-bindgen', [
-      '--target', 'web', '--remove-name-section', '--out-dir', wasmDir, '--out-name', 'catchlight',
-      resolve(targetDir, target, profile, `${wasmOf[name]}.wasm`),
-    ], { stdio: 'inherit' });
-    pkg.exports['./wasm'] = {
-      types: './dist/wasm/catchlight.d.ts',
-      import: './dist/wasm/catchlight.js',
-      default: './dist/wasm/catchlight.js',
-    };
-    pkg.exports['./wasm/catchlight_bg.wasm'] = './dist/wasm/catchlight_bg.wasm';
+    const loader = `./dist/wasm/${wasmOf[name]}`;
+    pkg.exports['./wasm'] = { types: `${loader}.d.ts`, import: `${loader}.js`, default: `${loader}.js` };
+    pkg.exports['./wasm/catchlight_bg.wasm'] = `${loader}_bg.wasm`;
+    if (name === 'player') {
+      // Already built for the web, with a loader that chooses between two files.
+      for (const file of ['player.js', 'player.d.ts', 'player_bg.wasm', 'player_bg.wasm.d.ts', 'player_simd_bg.wasm']) {
+        cpSync(resolve('packages/wasm', file), resolve(wasmDir, file));
+      }
+      pkg.exports['./wasm/catchlight_simd_bg.wasm'] = `${loader}_simd_bg.wasm`;
+    }
     if (name === 'editor-core') {
+      execFileSync('wasm-bindgen', [
+        '--target', 'web', '--remove-name-section', '--out-dir', wasmDir, '--out-name', 'catchlight',
+        resolve(targetDir, target, profile, 'catchlight_editor_wasm.wasm'),
+      ], { stdio: 'inherit' });
       // Its own module, loaded only to read or write a .clp file.
       execFileSync('wasm-bindgen', [
         '--target', 'web', '--remove-name-section', '--out-dir', wasmDir, '--out-name', 'clp',

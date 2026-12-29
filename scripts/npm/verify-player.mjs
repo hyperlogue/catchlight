@@ -10,9 +10,11 @@ const BASE = ['--no-sandbox', '--no-first-run', '--disable-dev-shm-usage', '--us
 const TIERS = {
   webgpu: [...BASE, '--ozone-platform=x11', '--enable-skia-graphite',
     '--skia-graphite-dawn-backend=vulkan', '--enable-unsafe-webgpu'],
+  // Without WebAssembly SIMD as well, since a browser that old has no WebGPU either.
   webgl2: [...BASE, '--headless=new', '--enable-features=Vulkan', '--use-vulkan=native',
-    '--disable-features=WebGPUService'],
+    '--disable-features=WebGPUService', '--js-flags=--no-enable-sse4-1 --no-enable-ssse3'],
 };
+const WASM = { webgpu: 'player_simd_bg', webgl2: 'player_bg' };
 
 const PAGE = `
 import { Player, READBACK, ScenePlayer, encodeImage } from '@catchlight/player';
@@ -195,8 +197,9 @@ export async function playerDraws(root, output, releases) {
     assert.deepEqual(readdirSync(resolve(dir, 'node_modules')).filter(name => !name.startsWith('.')), ['@catchlight']);
     assert.deepEqual(readdirSync(resolve(dir, 'node_modules/@catchlight')), ['player']);
 
-    const size = name => statSync(resolve(output, name, 'dist/wasm/catchlight_bg.wasm')).size;
-    assert(size('player') < size('editor-core') * 0.6, 'The player must stay much smaller than the editor');
+    const size = file => statSync(resolve(output, file)).size;
+    assert(size('player/dist/wasm/player_bg.wasm') < size('editor-core/dist/wasm/catchlight_bg.wasm') * 0.6,
+      'The player must stay much smaller than the editor');
 
     const model = resolve(root, 'assets/characters/lan.clm');
     assert(!readFileSync(model).subarray(0, 40).toString('latin1').startsWith('version https://git-lfs'),
@@ -221,6 +224,11 @@ export async function playerDraws(root, output, releases) {
         try {
           const page = await browser.newPage();
           const errors = [];
+          const loaded = [];
+          page.on('request', request => {
+            const file = new URL(request.url()).pathname.split('/').pop();
+            if (file.endsWith('.wasm')) loaded.push(file);
+          });
           page.on('pageerror', error => errors.push(error.message));
           page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
           await page.goto(server.resolvedUrls.local[0]);
@@ -233,6 +241,8 @@ export async function playerDraws(root, output, releases) {
           console.log(`player on ${tier}:`, JSON.stringify(result));
           assert.deepEqual(errors, []);
           assert.equal(result.tier, tier);
+          assert(loaded.length === 1 && loaded[0].startsWith(`${WASM[tier]}-`),
+            `The loader must fetch ${WASM[tier]} alone, not ${loaded}`);
           if (tier === 'webgl2') assert.match(result.reuse, /^WebGL2 context lost.*fresh canvas/);
           assert(result.cast.left[0] > 0 && !result.cast.left[1], 'Only the left actor opens her mouth');
           assert(!result.cast.right[0] && result.cast.right[1] > 0, 'Only the right actor opens her mouth');

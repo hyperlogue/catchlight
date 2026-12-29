@@ -126,7 +126,7 @@ export function HeroStage() {
     const url = new URL(lan.file, new URL(import.meta.env.BASE_URL, location.href)).href;
     Promise.all([
       import("@catchlight/player"),
-      import("@catchlight/wasm/player.js"),
+      import("@catchlight/wasm/player.js").then(async wasm => { await wasm.default(); return wasm; }),
       downloadModel(url, lan.name, lan.size, (_label, _detail, fraction) => setProgress(fraction)),
     ]).then(async ([{ Player }, wasm, bytes]) => {
       if (disposed) return;

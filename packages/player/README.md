@@ -56,10 +56,12 @@ and `setBlinking(true)` makes the eyes blink. `Player.snapshot` draws a
 thumbnail with no canvas on the page. Call `player.dispose()` when the canvas
 goes away.
 
-Importing the package root does not load the WASM runtime. `init` loads the
-adjacent `catchlight_bg.wasm`, which bundlers such as Vite emit with the
-JavaScript. Serve it as `application/wasm`. To host it yourself, pass
-`{ module_or_path: url }` to `init`; the file is exported as
+Importing the package root does not load the WASM runtime. `init` loads one of
+two adjacent files, which bundlers such as Vite emit with the JavaScript: a
+faster one built with SIMD, or a plain one that older browsers run too, such as
+Safari before 18.2. Serve both as `application/wasm`. To host a file yourself,
+pass `{ module_or_path: url }` to `init`. They are exported as
+`@catchlight/player/wasm/catchlight_simd_bg.wasm` and
 `@catchlight/player/wasm/catchlight_bg.wasm`.
 
 [Project and demo](https://github.com/hyperlogue/catchlight#readme).
