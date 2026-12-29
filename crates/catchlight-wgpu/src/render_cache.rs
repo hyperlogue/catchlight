@@ -17,15 +17,14 @@ use std::{
 };
 
 use catchlight_core::components::{NodeIdx, NodeKind};
-use catchlight_core::formats::clm::{ClmIndices, ClmMesh};
+use catchlight_core::formats::clm::ClmMesh;
 use catchlight_core::load_budget::{LoadBudget, LoadLimits};
 use catchlight_core::{
-    Mesh, MeshIndices, Model, ModelMesh, ModelNodeKind, ModelTexture, Node, NodeId, NodeTree,
-    Puppet, TexId, UvCrop, Vec2,
+    Model, ModelMesh, ModelNodeKind, ModelTexture, Node, NodeId, NodeTree, Puppet, TexId, UvCrop,
 };
 
 use crate::collect::{Collector, DrawSource, NO_SLOT, RenderList};
-use crate::renderer::{DeformSet, RendererResult, WgpuRenderer};
+use crate::renderer::{DeformSet, MeshError, MeshSource, RendererResult, WgpuRenderer};
 
 /// Mesh slot in model order. Inactive parts leave holes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -73,6 +72,7 @@ pub struct CacheStats {
 
 struct UploadedMesh {
     id: NodeId,
+    node: NodeIdx,
     slot: u32,
     mesh: ModelMesh,
     uv_crop: Option<UvCrop>,
@@ -357,7 +357,7 @@ impl RenderCache {
             let reach = min.abs().max(max.abs()).max_element();
             Some((slot.0, deform.generation(), deform.offsets(), reach))
         });
-        renderer.upload_deforms(set, active)
+        renderer.stage_deforms(set, active)
     }
 
     pub(crate) fn node_of(&self, drawable: &crate::DrawableInfo) -> Option<&NodeId> {
@@ -554,6 +554,11 @@ impl RenderCache {
             fresh_slots,
             prepped,
         } = staged;
+        if self.stats.rebuilds == 0 {
+            // Another cache may have used this renderer before.
+            renderer.clear_meshes();
+        }
+        let same_model = self.generation == model.generation();
         renderer.retain_textures(&moved);
         renderer.upload_textures(
             fresh_slots
@@ -581,81 +586,73 @@ impl RenderCache {
         self.mesh_of_node = vec![None; self.node_ids.len()];
         let previous: HashMap<_, _> = self.meshes.iter().map(|up| (&up.id, up)).collect();
         let mut meshes = Vec::new();
-        let mut kept_meshes = Vec::new();
-        let mut fresh_meshes = Vec::new();
-        let mut mesh_count = 0;
-        for (slot, id) in self.node_ids.iter().enumerate() {
-            let Some(node) = model.node(id) else {
-                continue;
-            };
-            let ModelNodeKind::Part(part) = &node.kind else {
+        let mut moved_or_new = Vec::new();
+        let mut next_slot = 0;
+        for (index, id) in self.node_ids.iter().enumerate() {
+            let Some(ModelNodeKind::Part(part)) = model.node(id).map(|node| &node.kind) else {
                 continue;
             };
             let authored = part.mesh();
             if authored.verts.is_empty() {
                 continue;
             }
-            let next_mesh = mesh_count;
-            mesh_count += 1;
-            if !self.resident.contains(&NodeIdx(slot as u32)) {
+            let slot = next_slot;
+            next_slot += 1;
+            let node = NodeIdx(index as u32);
+            if !self.resident.contains(&node) {
                 continue;
             }
             let uv_crop = part
                 .albedo()
                 .and_then(|tex| texture_of_id.get(tex)?.uv_crop);
             // Serialized structure pushes have fresh storage for unchanged meshes.
-            if let Some(up) = previous.get(id).filter(|up| {
+            let kept = previous.get(id).filter(|up| {
                 up.uv_crop == uv_crop
-                    && renderer.has_mesh(up.slot)
                     && (std::ptr::eq::<ClmMesh>(&*up.mesh, authored) || *up.mesh == *authored)
-            }) {
-                kept_meshes.push((up.slot, next_mesh));
+            });
+            if kept.is_some() {
+                self.stats.meshes_kept += 1;
             } else {
-                fresh_meshes.push((slot, meshes.len()));
+                self.stats.mesh_uploads += 1;
+                if authored.uvs.is_empty() {
+                    tracing::warn!(
+                        node = %id,
+                        "part mesh has no uvs; substituting (0,0) for every vertex",
+                    );
+                }
             }
-            self.mesh_of_node[slot] = Some(MeshIdx(next_mesh));
+            moved_or_new.push(kept.is_none_or(|up| up.slot != slot));
+            self.mesh_of_node[index] = Some(MeshIdx(slot));
             meshes.push(UploadedMesh {
                 id: id.clone(),
-                slot: next_mesh,
+                node,
+                slot,
                 mesh: part.shared_mesh(),
                 uv_crop,
             });
         }
-        let layout_changed = !fresh_meshes.is_empty()
-            || meshes.len() != self.meshes.len()
-            || kept_meshes.iter().any(|(a, b)| a != b);
-        let deforms =
-            (layout_changed && self.generation == model.generation() && !self.users.is_empty())
-                .then(|| renderer.save_deforms());
-        renderer.retain_meshes(&kept_meshes, meshes.len());
-        self.stats.meshes_kept += kept_meshes.len() as u64;
-        for (node_slot, index) in fresh_meshes {
-            let up = &meshes[index];
-            let authored = &up.mesh;
-            let uv_crop = up.uv_crop;
-            let mesh = build_mesh(authored, uv_crop);
-            if mesh.uvs.is_empty() {
-                tracing::warn!(
-                    node = %up.id,
-                    "part mesh has no uvs; substituting (0,0) for every vertex",
-                );
+
+        let sources: Vec<_> = meshes
+            .iter()
+            .zip(moved_or_new)
+            .map(|(up, fresh)| MeshSource {
+                slot: up.slot,
+                mesh: &up.mesh,
+                uv_crop: up.uv_crop,
+                fresh,
+            })
+            .collect();
+        // One bad mesh must not blank every other part.
+        for error in renderer.set_meshes(&sources, same_model) {
+            let (MeshError::VertexUvMismatch { mesh_id, .. }
+            | MeshError::IndexOutOfBounds { mesh_id, .. }) = error;
+            self.stats.mesh_uploads -= 1;
+            self.stats.meshes_skipped += 1;
+            if let Ok(refused) = meshes.binary_search_by_key(&mesh_id, |up| up.slot) {
+                let refused = meshes.remove(refused);
+                self.mesh_of_node[refused.node.0 as usize] = None;
+                tracing::warn!(node = %refused.id, "skipping mesh that failed upload: {error}");
             }
-            // One bad mesh must not blank every other part.
-            match renderer.upload_mesh(up.slot, &mesh) {
-                Ok(()) => self.stats.mesh_uploads += 1,
-                Err(error) => {
-                    self.mesh_of_node[node_slot] = None;
-                    self.stats.meshes_skipped += 1;
-                    tracing::warn!(node = %up.id, "skipping mesh that failed upload: {error}");
-                }
-            }
-        }
-        if let Some(deforms) = deforms {
-            renderer.restore_deforms(deforms);
-        }
-        meshes.retain(|up| renderer.has_mesh(up.slot));
-        if layout_changed {
-            pack_mesh_pages(renderer, model, &meshes);
         }
         self.meshes = meshes;
 
@@ -670,74 +667,6 @@ pub fn collect(cache: &RenderCache, puppet: &Puppet) -> RenderList {
     let mut render_list = RenderList::default();
     Collector::default().collect_into(&CacheSource { cache, puppet }, &mut render_list);
     render_list
-}
-
-// A page duplicates static geometry so the original draws remain available
-// for masks, reordered parts and short runs. Only pack small, compatible parts.
-fn pack_mesh_pages(renderer: &mut WgpuRenderer, model: &Model, meshes: &[UploadedMesh]) {
-    use crate::renderer::{MIN_RUN, PAGE_SIZE};
-    let texture = |m: &UploadedMesh| match &model.node(&m.id)?.kind {
-        ModelNodeKind::Part(part)
-            if part.blend_mode == catchlight_core::BlendMode::Normal
-                && part.masks().is_empty()
-                && m.mesh.vertex_count() <= 2048
-                && m.mesh.triangle_count() <= 4096 =>
-        {
-            part.albedo()
-        }
-        _ => None,
-    };
-    for mut run in meshes.chunk_by(|a, b| a.slot + 1 == b.slot && texture(a) == texture(b)) {
-        if run.len() < MIN_RUN || texture(&run[0]).is_none() {
-            continue;
-        }
-        while run.len() >= MIN_RUN {
-            // WebGL reserves 0xffff for primitive restart.
-            let mut vertices = 0;
-            let count = run
-                .iter()
-                .take(PAGE_SIZE)
-                .take_while(|m| {
-                    vertices += m.mesh.vertex_count();
-                    u16::try_from(vertices).is_ok()
-                })
-                .count();
-            let (page, rest) = run.split_at(count);
-            renderer.pack_page(
-                page[0].slot,
-                page.iter().map(|m| build_mesh(&m.mesh, m.uv_crop)),
-            );
-            run = rest;
-        }
-    }
-}
-
-fn build_mesh(authored: &ClmMesh, uv_crop: Option<UvCrop>) -> Mesh {
-    let vertices: Vec<Vec2> = authored
-        .verts
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| Vec2::new(c[0], c[1]))
-        .collect();
-    let uvs: Vec<Vec2> = authored
-        .uvs
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| {
-            let uv = Vec2::new(c[0], c[1]);
-            match uv_crop {
-                Some(crop) => crop.map(uv),
-                None => uv,
-            }
-        })
-        .collect();
-    let indices = match &authored.indices {
-        ClmIndices::U16(v) => MeshIndices::U16(v.clone()),
-        ClmIndices::U32(v) => MeshIndices::U32(v.clone()),
-    };
-    Mesh::new(vertices, uvs, indices, Vec2::from_array(authored.origin))
 }
 
 struct CacheSource<'a> {

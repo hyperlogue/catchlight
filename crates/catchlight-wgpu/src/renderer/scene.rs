@@ -3,9 +3,15 @@ mod cache;
 mod disk;
 mod filter;
 
-use super::*;
+use super::blend::reads_behind;
+use super::paint::Painter;
+use super::table::{Appearance, PAGE, PAGE_BYTES, PartRecord};
+use super::targets::CompositeTexture;
+use super::{
+    DeformSet, FrameTargets, RenderStats, RenderTarget, RendererError, RendererResult, WgpuRenderer,
+};
 use crate::{DrawableInfo, MaskSourceData, PrepareOptions, RenderCache, RenderList};
-use catchlight_core::{Model, NodeId, NodeIdx, Puppet};
+use catchlight_core::{BlendMode, Model, NodeId, NodeIdx, Puppet};
 use glam::{Mat4, Vec2};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -210,12 +216,12 @@ fn buffer(
     size: (u32, u32),
 ) -> CompositeTexture {
     if let Some(t) = slot
-        && (t.texture.width(), t.texture.height()) == size
+        && t.size() == size
     {
         return t.clone();
     }
     stats.intermediates_created += 1;
-    let t = CompositeTexture::new(&base.shared, &base.device, size.0, size.1);
+    let t = CompositeTexture::new(&base.shared, &base.device, size);
     *slot = Some(t.clone());
     t
 }
@@ -460,7 +466,8 @@ impl SceneRenderer {
     // Equal reduction factors share a texel grid. Extending every border to
     // the widest kernel keeps the projection centred and avoids reallocating
     // colour, stencil and snapshot textures between passes of one submit.
-    fn prepare_passes(&mut self, pieces: &[Piece], size: (u32, u32), limit: u32) {
+    // Returns the first page of the filters' kernels.
+    fn prepare_passes(&mut self, pieces: &[Piece], size: (u32, u32), limit: u32) -> usize {
         // Keep the widest border for this viewport. Zoom can alternate
         // between neighboring kernel sizes and cached/uncached frames.
         if self.output.size != size {
@@ -473,16 +480,16 @@ impl SceneRenderer {
                 scratch.size = (0, 0);
             }
         }
-        // The common blit and every filter must fit before recording begins.
-        let mut uniforms = 1;
+        // The plain blit and every crop, then the kernel of each filter pass.
+        let mut blits = 1;
+        let mut kernels = 0;
         for run in pieces.chunk_by(Piece::same_run) {
             let tier = run[0].tier;
             if run[0].item.sigma == 0. {
                 continue;
             }
-            uniforms += u32::from(run[0].crop.is_some());
-            uniforms +=
-                filter::uniform_slots(self.blur_mode, tier, self.base.shared.part_uniform_stride);
+            blits += usize::from(run[0].crop.is_some());
+            kernels += filter::passes(self.blur_mode, tier);
             let pool = self.pool(tier);
             let scratch = self.padded.entry(pool).or_default();
             let extent = match pool {
@@ -493,7 +500,17 @@ impl SceneRenderer {
             scratch.size = scratch.size.max(extent);
         }
         self.padded.retain(|_, s| s.used);
-        self.base.begin_frame_uniforms(uniforms, false);
+        let WgpuRenderer {
+            device,
+            queue,
+            shared,
+            tables,
+            ..
+        } = &mut self.base;
+        let blit_pages = blits.div_ceil(PAGE);
+        tables.restart();
+        tables.reserve(device, queue, shared, (blit_pages + kernels) * PAGE);
+        blit_pages
     }
 
     pub fn render(
@@ -526,7 +543,7 @@ impl SceneRenderer {
             {
                 return Err(RendererError::Scene("invalid plane optics".into()));
             }
-            if is_dst_in_shader(item.blend_mode)
+            if reads_behind(item.blend_mode)
                 && target
                     .copy_source(self.base.shared.surface_format)
                     .is_none()
@@ -560,7 +577,7 @@ impl SceneRenderer {
             ..Default::default()
         };
         self.prepare_cache(&mut pieces, frame, size, limit, &mut stats);
-        self.prepare_passes(&pieces, size, limit);
+        let mut kernel_page = self.prepare_passes(&pieces, size, limit);
         let mut encoder =
             self.base
                 .device
@@ -576,27 +593,35 @@ impl SceneRenderer {
             table.renderer.update_camera(camera);
             table.used = false;
         }
-        self.base
-            .explicit_clear_pass(&mut encoder, target.view(), clear, "Scene output");
-        let uniform = self
-            .base
-            .write_part_uniform(1., glam::Vec3::ONE, glam::Vec3::ZERO, 0.5);
+        const PLAIN: u32 = 0;
+        let mut next_blit = PLAIN;
+        let mut blit = |base: &mut WgpuRenderer, record| {
+            base.tables.page(0)[next_blit as usize] = record;
+            next_blit += 1;
+            next_blit - 1
+        };
+        blit(
+            &mut self.base,
+            PartRecord::blit(Vec2::ZERO, Vec2::ONE, Appearance::PLAIN),
+        );
+        let mut clear = Some(clear);
         for run in pieces.chunk_by_mut(Piece::same_run) {
             let item = run[0].item;
             let mut tier = run[0].tier;
             stats.max_reduction = stats.max_reduction.max(tier.reduction);
             let crop = run[0].crop.take();
-            let final_uniform = crop.as_ref().map_or(uniform, |c| c.uniform(&mut self.base));
+            let record = crop
+                .as_ref()
+                .map_or(PLAIN, |crop| blit(&mut self.base, crop.record()));
             if let Some(cached) = &crop
                 && cached.hit
             {
+                let blend = item.blend_mode;
                 self.output.blit(
-                    &mut self.base,
+                    &self.base,
                     &mut encoder,
-                    target,
-                    &cached.image,
-                    item.blend_mode,
-                    final_uniform,
+                    (target, clear.take()),
+                    (&cached.image, record, blend),
                 );
                 stats.blur_cache_hits += 1;
                 continue;
@@ -612,17 +637,11 @@ impl SceneRenderer {
             let separate = item.blend_mode != BlendMode::Normal;
             let group = (separate || filtered.is_some())
                 .then(|| buffer(&self.base, &mut scratch.plane, &mut stats, tier.size));
-            let dest = group
-                .as_ref()
-                .map_or(target, |s| RenderTarget::copyable(&s.view));
-            if let Some(b) = &group {
-                self.base.explicit_clear_pass(
-                    &mut encoder,
-                    &b.view,
-                    wgpu::Color::TRANSPARENT,
-                    "Scene plane",
-                );
-            }
+            let mut transparent = Some(wgpu::Color::TRANSPARENT);
+            let (dest, clear_dest) = match &group {
+                Some(plane) => (RenderTarget::copyable(&plane.view), &mut transparent),
+                None => (target, &mut clear),
+            };
             for p in run {
                 p.project(frame, size, tier);
                 let isolate = !separate
@@ -637,28 +656,30 @@ impl SceneRenderer {
                     .tables
                     .get_mut(&p.model)
                     .ok_or_else(|| RendererError::Scene("missing resource table".into()))?;
-                let view = source
-                    .as_ref()
-                    .map_or(dest, |s| RenderTarget::copyable(&s.view));
+                let (view, clear_view) = match &source {
+                    Some(own) => (
+                        RenderTarget::copyable(&own.view),
+                        Some(wgpu::Color::TRANSPARENT),
+                    ),
+                    None => (dest, clear_dest.take()),
+                };
                 table.renderer.record_frame(
-                    (!table.used).then_some(0),
+                    !table.used,
                     &[&p.list],
                     &mut encoder,
                     view,
                     &mut scratch.targets,
-                    isolate.then_some(wgpu::Color::TRANSPARENT),
+                    clear_view,
                 );
                 table.used = true;
                 stats.contributions += 1;
-                if let Some(src) = source {
+                if let Some(own) = source {
                     stats.isolations += 1;
                     scratch.blit(
-                        &mut self.base,
+                        &self.base,
                         &mut encoder,
-                        dest,
-                        &src,
-                        BlendMode::Normal,
-                        uniform,
+                        (dest, clear_dest.take()),
+                        (&own, PLAIN, BlendMode::Normal),
                     );
                 }
             }
@@ -669,24 +690,31 @@ impl SceneRenderer {
                         None => buffer(&self.base, filtered, &mut stats, size),
                     };
                     let filter = self.filters.get(&self.base, self.blur_mode);
-                    filter.apply(&mut self.base, &mut encoder, &source, &out, tier, |base| {
-                        buffer(base, &mut scratch.intermediate, &mut stats, tier.size)
+                    let passes = filter::passes(self.blur_mode, tier);
+                    let between = (passes == 2).then(|| {
+                        buffer(&self.base, &mut scratch.intermediate, &mut stats, tier.size)
                     });
+                    let images: Vec<_> = std::iter::once(&source)
+                        .chain(&between)
+                        .chain([&out])
+                        .collect();
+                    filter.apply(&mut self.base, &mut encoder, &images, tier, kernel_page);
+                    kernel_page += passes;
                     source = out;
                     stats.filters += 1;
                 }
                 self.output.blit(
-                    &mut self.base,
+                    &self.base,
                     &mut encoder,
-                    target,
-                    &source,
-                    item.blend_mode,
-                    final_uniform,
+                    (target, clear.take()),
+                    (&source, record, item.blend_mode),
                 );
             }
         }
-        self.base.flush_part_uniform_writes();
-        self.base.frame_sizing_closed = false;
+        if let Some(clear) = clear {
+            self.output.clear(&self.base, &mut encoder, target, clear);
+        }
+        self.base.tables.upload(&self.base.queue);
         self.base.queue.submit([encoder.finish()]);
         if self.exact_borders {
             // Distinct radii may need many sizes. Only retain as many as
@@ -709,48 +737,33 @@ impl SceneRenderer {
 impl Scratch {
     fn blit(
         &mut self,
-        base: &mut WgpuRenderer,
+        base: &WgpuRenderer,
+        encoder: &mut wgpu::CommandEncoder,
+        (target, clear): (RenderTarget<'_>, Option<wgpu::Color>),
+        (source, record, blend): (&CompositeTexture, u32, BlendMode),
+    ) {
+        let mut canvas = self
+            .targets
+            .canvas(&base.shared, &base.device, target, clear);
+        Painter::new(
+            base,
+            encoder,
+            &mut self.targets,
+            &mut RenderStats::default(),
+        )
+        .blit(&mut canvas, source, record, blend);
+    }
+
+    fn clear(
+        &mut self,
+        base: &WgpuRenderer,
         encoder: &mut wgpu::CommandEncoder,
         target: RenderTarget<'_>,
-        source: &CompositeTexture,
-        mode: BlendMode,
-        uniform: u32,
+        color: wgpu::Color,
     ) {
-        let viewport = target.viewport();
-        let FrameScratch {
-            target_mask,
-            slot_mask,
-            composites,
-            snapshots,
-        } = self
+        let mut canvas = self
             .targets
-            .prepare(&base.shared, &base.device, target.size(), target.size());
-        let target = Dest {
-            view: target.view(),
-            texture: target.copy_source(base.shared.surface_format),
-            viewport,
-            partial: false,
-            mask: target_mask,
-        };
-        let blit = Blit {
-            source,
-            part_uniform_offset: uniform,
-            scissor: None,
-        };
-        if let Some(shader) = ShaderBlend::of(mode) {
-            snapshots.reset();
-            let mut ctx = PassCtx {
-                encoder,
-                list: &RenderList::default(),
-                slot_mask,
-                composites,
-                snapshots: Some(snapshots),
-                target,
-                labels: &ROOT_PASSES,
-            };
-            base.blit_composite_dst_in_shader(&mut ctx, blit, shader);
-        } else {
-            base.blit_composite(encoder, blit, target, mode);
-        }
+            .canvas(&base.shared, &base.device, target, Some(color));
+        base.begin_pass(encoder, &mut RenderStats::default(), &mut canvas);
     }
 }

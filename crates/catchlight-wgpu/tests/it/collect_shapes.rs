@@ -142,7 +142,6 @@ fn a_part_mask_source_is_collected_with_its_mode() {
         "got {:?}",
         mask_sources[0],
     );
-    assert_eq!(list.total_instance_count(), 3);
 }
 
 /// A Model refuses to author a composite mask source, so it comes from a file.
@@ -522,10 +521,6 @@ fn collect_and_collect_into_produce_the_same_list() {
         assert_eq!(
             parts(allocated.root_drawables()),
             parts(reused.root_drawables())
-        );
-        assert_eq!(
-            allocated.total_instance_count(),
-            reused.total_instance_count(),
         );
     });
 }

@@ -1,348 +1,127 @@
-use super::*;
+//! The textures a frame draws into: the host's target and the scratch around
+//! it.
+
+use super::pipelines::{CHANNELS, MASK_FORMAT, Masking};
+use super::{Pipelines, ScreenRect};
 
 #[derive(Clone)]
 pub struct CompositeTexture {
     pub(super) view: wgpu::TextureView,
-    // A dst-in-shader child blends against this composite's contents, and
-    // the snapshot copy needs the texture handle (COPY_SRC), not a view.
-    pub(super) texture: wgpu::Texture,
-    pub(super) blit_bind_group: wgpu::BindGroup,
-}
-
-impl CompositeTexture {
-    pub fn new(pipelines: &Pipelines, device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Composite Texture"),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: pipelines.surface_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let blit_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout: &pipelines.blit_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipelines.blit_sampler),
-                },
-            ],
-            label: Some("Composite blit bind group"),
-        });
-        Self {
-            view,
-            texture,
-            blit_bind_group,
-        }
-    }
-}
-
-/// Snapshot of the main color attachment for the dst-in-shader blit. The
-/// source must carry `COPY_SRC`.
-pub(super) struct SnapshotTexture {
     pub(super) texture: wgpu::Texture,
     pub(super) bind_group: wgpu::BindGroup,
 }
 
-impl SnapshotTexture {
-    pub(super) fn new(
-        pipelines: &Pipelines,
-        device: &wgpu::Device,
-        width: u32,
-        height: u32,
-    ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Framebuffer Snapshot Texture"),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: pipelines.surface_format,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+impl CompositeTexture {
+    pub(super) fn new(pipelines: &Pipelines, device: &wgpu::Device, size: (u32, u32)) -> Self {
+        let texture = create_texture(
+            device,
+            "Composite",
+            size,
+            pipelines.surface_format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout: &pipelines.snapshot_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipelines.snapshot_sampler),
-                },
-            ],
-            label: Some("Framebuffer Snapshot bind group"),
-        });
+        let bind_group =
+            pipelines.bind_texture(device, "Composite", &view, &pipelines.blit_sampler);
         Self {
+            view,
             texture,
             bind_group,
         }
     }
-}
 
-/// Allocates nothing until a dst-in-shader part shows up.
-pub struct FramebufferSnapshotPool {
-    pub(super) slots: Vec<SnapshotTexture>,
-    pub(super) cursor: usize,
-    pub(super) width: u32,
-    pub(super) height: u32,
-}
-
-impl Default for FramebufferSnapshotPool {
-    fn default() -> Self {
-        Self::new(1, 1)
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.texture.width(), self.texture.height())
     }
 }
 
-impl FramebufferSnapshotPool {
-    pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            slots: Vec::new(),
-            cursor: 0,
+fn create_texture(
+    device: &wgpu::Device,
+    label: &str,
+    (width, height): (u32, u32),
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
             width: width.max(1),
             height: height.max(1),
-        }
-    }
-
-    pub fn ensure_size(&mut self, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
-        if self.width != w || self.height != h {
-            self.width = w;
-            self.height = h;
-            self.slots.clear();
-            self.cursor = 0;
-        }
-    }
-
-    pub const fn reset(&mut self) {
-        self.cursor = 0;
-    }
-
-    pub const fn mark(&self) -> usize {
-        self.cursor
-    }
-
-    pub fn rewind(&mut self, mark: usize) {
-        self.cursor = self.cursor.min(mark);
-    }
-
-    pub(super) fn acquire(
-        &mut self,
-        pipelines: &Pipelines,
-        device: &wgpu::Device,
-    ) -> &SnapshotTexture {
-        if self.cursor >= self.slots.len() {
-            self.slots.push(SnapshotTexture::new(
-                pipelines,
-                device,
-                self.width,
-                self.height,
-            ));
-        }
-        let idx = self.cursor;
-        self.cursor += 1;
-        &self.slots[idx]
-    }
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
 }
 
-/// Viewport-sized offscreen textures reused across composites; `reset()` at
-/// the start of every frame.
-pub struct CompositePool {
-    pub(super) slots: Vec<CompositeTexture>,
-    pub(super) cursor: usize,
-    // Rewinds pull `cursor` back, so it cannot say how many slots a frame needed.
-    pub(super) peak: usize,
-    pub(super) width: u32,
-    pub(super) height: u32,
+/// Viewport-sized textures for composites. The encoder runs its passes in
+/// order, so a slot can be drawn again as soon as its blit is recorded.
+#[derive(Default)]
+struct Slots {
+    free: Vec<CompositeTexture>,
+    made: usize,
+    /// The most in use at once since the frame began.
+    peak: usize,
 }
 
-impl Default for CompositePool {
-    fn default() -> Self {
-        Self::new(1, 1)
-    }
-}
-
-impl CompositePool {
-    pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            slots: Vec::new(),
-            cursor: 0,
-            peak: 0,
-            width: width.max(1),
-            height: height.max(1),
-        }
-    }
-
-    pub fn ensure_size(&mut self, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
-        if self.width != w || self.height != h {
-            self.width = w;
-            self.height = h;
-            self.slots.clear();
-            self.cursor = 0;
-            self.peak = 0;
-        }
-    }
-
-    pub const fn reset(&mut self) {
-        self.cursor = 0;
-        self.peak = 0;
-    }
-
-    /// Lets non-nested composites share a slot instead of each growing the pool.
-    pub const fn mark(&self) -> usize {
-        self.cursor
-    }
-
-    /// Never moves the cursor forward, so a nested acquire that outlives its
-    /// mark is not freed under a recorded pass.
-    pub fn rewind(&mut self, mark: usize) {
-        self.cursor = self.cursor.min(mark);
-    }
-
-    pub fn acquire(&mut self, pipelines: &Pipelines, device: &wgpu::Device) -> CompositeTexture {
-        if self.cursor >= self.slots.len() {
-            self.slots.push(CompositeTexture::new(
-                pipelines,
-                device,
-                self.width,
-                self.height,
-            ));
-        }
-        let idx = self.cursor;
-        self.cursor += 1;
-        self.peak = self.peak.max(self.cursor);
-        self.slots[idx].clone()
-    }
-
-    /// `(peak_this_frame, capacity, width, height)`.
-    pub const fn stats(&self) -> (usize, usize, u32, u32) {
-        (self.peak, self.slots.len(), self.width, self.height)
-    }
-}
-
-/// Viewport-sized mask target shared across every puppet in a frame:
-/// `Depth24PlusStencil8` on the stencil path, otherwise a sampled color
-/// mask texture (WebGL fallback).
-pub struct StencilTarget {
+/// A copy of what is painted so far, for blends that read it. A pass reads it
+/// right after the copy, so one serves a whole frame.
+#[derive(Clone)]
+pub(super) struct Behind {
     pub(super) texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
-    /// `Some` exactly on the sampled-mask path.
-    pub(super) sampled: Option<wgpu::BindGroup>,
+    /// Without a mask.
+    pub(super) bind_group: wgpu::BindGroup,
 }
 
-impl StencilTarget {
-    fn new(pipelines: &Pipelines, device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+/// What masks are written to, the size of the view they clip.
+#[derive(Clone)]
+pub(super) struct MaskTarget {
+    pub(super) view: wgpu::TextureView,
+    /// One mask per channel; only where masks are sampled.
+    pub(super) channels: Option<[wgpu::BindGroup; CHANNELS]>,
+}
+
+impl MaskTarget {
+    fn new(pipelines: &Pipelines, device: &wgpu::Device, size: (u32, u32)) -> Self {
+        let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let (format, usage, layouts) = match &pipelines.masking {
+            Masking::Stencil => (wgpu::TextureFormat::Depth24PlusStencil8, attachment, None),
+            Masking::Sampled(layouts) => (
+                MASK_FORMAT,
+                attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+                Some(layouts),
+            ),
         };
-        match &pipelines.masks {
-            MaskPipelines::Stencil(_) => {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Stencil Texture"),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Depth24PlusStencil8,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                Self {
-                    texture,
-                    view,
-                    sampled: None,
-                }
-            }
-            MaskPipelines::Sampled(masks) => {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Mask Alpha Texture"),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: pipelines.surface_format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    layout: &masks.bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&masks.sampler),
-                        },
-                    ],
-                    label: Some("Mask Alpha bind group"),
-                });
-                Self {
-                    texture,
-                    view,
-                    sampled: Some(bind_group),
-                }
-            }
-        }
+        let view = create_texture(device, "Mask", size, format, usage)
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let channels = layouts.map(|layouts| {
+            std::array::from_fn(|channel| layouts.bind(device, &view, channel, None))
+        });
+        Self { view, channels }
     }
 
-    fn fits(&self, pipelines: &Pipelines, width: u32, height: u32) -> bool {
-        self.texture.width() == width
-            && self.texture.height() == height
-            && self.sampled.is_some() != pipelines.has_stencil()
-    }
-
-    fn ensure<'s>(
-        slot: &'s mut Option<Self>,
+    /// `slot`, replaced unless it has `size`.
+    fn ensure(
+        slot: &mut Option<Self>,
         pipelines: &Pipelines,
         device: &wgpu::Device,
-        (width, height): (u32, u32),
-    ) -> &'s Self {
-        if !slot
-            .as_ref()
-            .is_some_and(|mask| mask.fits(pipelines, width, height))
-        {
-            *slot = None;
-        }
-        slot.get_or_insert_with(|| Self::new(pipelines, device, width, height))
+        size: (u32, u32),
+    ) -> Self {
+        slot.take_if(|mask| {
+            let texture = mask.view.texture();
+            (texture.width(), texture.height()) != size
+                || mask.channels.is_some() == pipelines.has_stencil()
+        });
+        slot.get_or_insert_with(|| Self::new(pipelines, device, size))
+            .clone()
     }
-}
-
-/// [`FrameTargets::prepare`]'s hand-out for one frame.
-pub(super) struct FrameScratch<'a> {
-    pub(super) target_mask: &'a StencilTarget,
-    pub(super) slot_mask: &'a StencilTarget,
-    pub(super) composites: &'a mut CompositePool,
-    pub(super) snapshots: &'a mut FramebufferSnapshotPool,
 }
 
 /// What a frame draws into: a view of a texture's first mip level, sized by
@@ -355,8 +134,8 @@ pub struct RenderTarget<'a> {
 }
 
 impl<'a> RenderTarget<'a> {
-    /// `Overlay`, `ColorBurn` and `LinearBurn` draw as Normal-OVER: nothing
-    /// reads the destination back.
+    /// `Overlay`, `ColorBurn` and `LinearBurn` draw as Normal: nothing reads
+    /// the destination back.
     #[must_use]
     pub fn new(view: &'a wgpu::TextureView) -> Self {
         let texture = view.texture();
@@ -399,10 +178,6 @@ impl<'a> RenderTarget<'a> {
         self
     }
 
-    pub(super) const fn view(&self) -> &'a wgpu::TextureView {
-        self.view
-    }
-
     pub(super) const fn viewport(&self) -> ScreenRect {
         self.viewport
     }
@@ -412,11 +187,10 @@ impl<'a> RenderTarget<'a> {
         (texture.width(), texture.height())
     }
 
-    /// The texture dst-in-shader blends copy from, if any. Drops one the
-    /// snapshot copy cannot use, warning once, so a host's mistake takes the
-    /// Normal-OVER fallback instead of failing validation mid-frame. The format
-    /// may differ in sRGB-ness only: a surface renders through an sRGB view of
-    /// its native format.
+    /// The texture blends copy from, if any. Drops one that cannot be copied,
+    /// warning once, so a host's mistake takes the Normal fallback instead of
+    /// failing validation mid-frame. The format may differ in sRGB-ness only:
+    /// a surface renders through an sRGB view of its native format.
     pub(super) fn copy_source(&self, format: wgpu::TextureFormat) -> Option<&'a wgpu::Texture> {
         if !self.copyable {
             return None;
@@ -432,7 +206,7 @@ impl<'a> RenderTarget<'a> {
                     format = ?texture.format(),
                     pipelines = ?format,
                     "the render target's texture lacks COPY_SRC or does not match the \
-                     pipelines' format; Overlay, ColorBurn and LinearBurn draw as Normal-OVER",
+                     pipelines' format; Overlay, ColorBurn and LinearBurn draw as Normal",
                 );
             });
             return None;
@@ -441,8 +215,23 @@ impl<'a> RenderTarget<'a> {
     }
 }
 
-/// The viewport-sized scratch one view draws through: its mask targets,
-/// composite slots and framebuffer snapshots.
+/// A texture being painted: a frame's target or a composite's slot.
+pub(super) struct Canvas {
+    pub(super) view: wgpu::TextureView,
+    /// Present when blends may read back what is painted.
+    pub(super) texture: Option<wgpu::Texture>,
+    /// In the view's pixels. Every bound and scissor is relative to it.
+    pub(super) viewport: ScreenRect,
+    /// Whether `viewport` leaves part of the view uncovered.
+    pub(super) partial: bool,
+    pub(super) mask: MaskTarget,
+    /// What the next pass does first: `Clear` until one has run.
+    pub(super) load: wgpu::LoadOp<wgpu::Color>,
+    pub(super) label: &'static str,
+}
+
+/// The scratch one view draws through: its mask, composite slots and the copy
+/// blends read.
 ///
 /// Keep one per view and hand it to every frame of that view. It allocates on
 /// first use and rebuilds itself when the frame's size or pipelines change.
@@ -450,15 +239,15 @@ impl<'a> RenderTarget<'a> {
 /// submit at different sizes.
 #[derive(Default)]
 pub struct FrameTargets {
-    /// Viewport-sized, for composite slots.
-    mask: Option<StencilTarget>,
-    /// Target-sized, for a viewport smaller than its target; a mask attaches
-    /// beside a texture of its own size.
-    target_mask: Option<StencilTarget>,
-    composites: CompositePool,
-    snapshots: FramebufferSnapshotPool,
-    /// Composite slots and snapshots are textures of this format.
+    /// Of slots and the copy.
     format: Option<wgpu::TextureFormat>,
+    viewport: (u32, u32),
+    slots: Slots,
+    slot_mask: Option<MaskTarget>,
+    /// For a target larger than its viewport: a mask is attached beside a
+    /// texture of its own size.
+    target_mask: Option<MaskTarget>,
+    behind: Option<Behind>,
 }
 
 impl std::fmt::Debug for FrameTargets {
@@ -475,42 +264,117 @@ impl FrameTargets {
         Self::default()
     }
 
-    /// The masks for the target and for composite slots, which are one and
-    /// the same unless the viewport is smaller than the target.
-    pub(super) fn prepare(
+    /// Starts a frame on `target`.
+    pub(super) fn canvas(
         &mut self,
         pipelines: &Pipelines,
         device: &wgpu::Device,
-        target: (u32, u32),
-        viewport: (u32, u32),
-    ) -> FrameScratch<'_> {
-        if self.format != Some(pipelines.surface_format) {
+        target: RenderTarget<'_>,
+        clear: Option<wgpu::Color>,
+    ) -> Canvas {
+        let viewport = target.viewport();
+        let size = (viewport.width, viewport.height);
+        if self.format != Some(pipelines.surface_format) || self.viewport != size {
             *self = Self {
                 format: Some(pipelines.surface_format),
+                viewport: size,
                 ..Self::default()
             };
         }
-        self.composites.ensure_size(viewport.0, viewport.1);
-        self.snapshots.ensure_size(viewport.0, viewport.1);
-        let slot_mask = StencilTarget::ensure(&mut self.mask, pipelines, device, viewport);
-        let target_mask = if target == viewport {
-            self.target_mask = None;
-            slot_mask
+        self.slots.peak = 0;
+        let partial = target.size() != size;
+        let mask = if partial {
+            MaskTarget::ensure(&mut self.target_mask, pipelines, device, target.size())
         } else {
-            StencilTarget::ensure(&mut self.target_mask, pipelines, device, target)
+            MaskTarget::ensure(&mut self.slot_mask, pipelines, device, size)
         };
-        FrameScratch {
-            target_mask,
-            slot_mask,
-            composites: &mut self.composites,
-            snapshots: &mut self.snapshots,
+        Canvas {
+            view: target.view.clone(),
+            texture: target.copy_source(pipelines.surface_format).cloned(),
+            viewport,
+            partial,
+            mask,
+            load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+            label: "Frame",
         }
+    }
+
+    /// A transparent canvas of the viewport's size; return its texture with
+    /// [`Self::release`].
+    pub(super) fn slot(
+        &mut self,
+        pipelines: &Pipelines,
+        device: &wgpu::Device,
+        label: &'static str,
+    ) -> (CompositeTexture, Canvas) {
+        let slots = &mut self.slots;
+        let texture = slots.free.pop().unwrap_or_else(|| {
+            slots.made += 1;
+            CompositeTexture::new(pipelines, device, self.viewport)
+        });
+        slots.peak = slots.peak.max(slots.made - slots.free.len());
+        let (width, height) = self.viewport;
+        let canvas = Canvas {
+            view: texture.view.clone(),
+            texture: Some(texture.texture.clone()),
+            viewport: ScreenRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            partial: false,
+            mask: MaskTarget::ensure(&mut self.slot_mask, pipelines, device, self.viewport),
+            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            label,
+        };
+        (texture, canvas)
+    }
+
+    pub(super) fn release(&mut self, slot: CompositeTexture) {
+        self.slots.free.push(slot);
+    }
+
+    /// The copy for a canvas of `size`; one for a smaller canvas fits in it.
+    pub(super) fn behind(
+        &mut self,
+        pipelines: &Pipelines,
+        device: &wgpu::Device,
+        (width, height): (u32, u32),
+    ) -> &Behind {
+        self.behind
+            .take_if(|behind| behind.texture.width() < width || behind.texture.height() < height);
+        self.behind.get_or_insert_with(|| {
+            let texture = create_texture(
+                device,
+                "Behind",
+                (width, height),
+                pipelines.surface_format,
+                wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = pipelines.bind_behind(device, &view);
+            Behind {
+                texture,
+                view,
+                bind_group,
+            }
+        })
+    }
+
+    pub(super) const fn copied(&self) -> Option<&Behind> {
+        self.behind.as_ref()
+    }
+
+    /// The most composite slots this frame held at once.
+    pub(super) const fn slots_used(&self) -> usize {
+        self.slots.peak
     }
 
     /// Composite slots allocated so far; they are reused across frames.
     #[doc(hidden)]
     #[must_use]
     pub const fn composite_slots(&self) -> usize {
-        self.composites.stats().1
+        self.slots.made
     }
 }

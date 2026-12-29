@@ -57,15 +57,8 @@ pub(super) struct Crop {
 }
 
 impl Crop {
-    pub fn uniform(&self, base: &mut WgpuRenderer) -> u32 {
-        let data = PartUniform {
-            opacity: [1., self.scale.x, self.origin.x, self.origin.y],
-            tint: [1., 1., 1., self.scale.y],
-            ..PartUniform::default()
-        };
-        let offset = base.part_uniforms.reserve(base.shared.part_uniform_stride);
-        base.part_uniforms.write(offset, bytemuck::bytes_of(&data));
-        offset as u32
+    pub fn record(&self) -> PartRecord {
+        PartRecord::blit(self.origin, self.scale, Appearance::PLAIN)
     }
 }
 
@@ -76,8 +69,8 @@ impl Piece {
         let Some(set) = self.list.deform_set else {
             return false;
         };
-        let staged = &tables[&self.model].renderer.deform_sets[set.index as usize].staged;
-        let active = |mesh: u32| staged.contains(mesh as usize);
+        let renderer = &tables[&self.model].renderer;
+        let active = |mesh: u32| renderer.is_deformed(set, mesh);
         for draw in self.list.drawables() {
             let masks = match draw {
                 DrawableInfo::Part {

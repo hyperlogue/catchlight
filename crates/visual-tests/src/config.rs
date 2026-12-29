@@ -157,7 +157,7 @@ pub fn default_models(repo_root: &Path) -> Vec<ModelSpec> {
             default_zoom: 1.0,
             texture_halvings: 0,
         },
-        // The only model that reaches `blit.wgsl` with non-identity uniforms.
+        // The only model that draws composites with settings off the identity.
         ModelSpec {
             stem: "composite_blit_uniforms".into(),
             path: repro.join("composite_blit_uniforms.clm"),

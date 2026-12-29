@@ -1,16 +1,12 @@
 //! Lazy plane filters. Each pipeline compiles only on its first defocused frame.
-use super::{BlurMode, BlurTier, CompositeTexture, PartUniform, WgpuRenderer, disk};
+use super::{BlurMode, BlurTier, CompositeTexture, PAGE_BYTES, WgpuRenderer, disk};
 
-pub(super) const fn uniform_slots(mode: BlurMode, tier: BlurTier, stride: u64) -> u32 {
+/// Each pass reads its kernel from a page of its own.
+pub(super) const fn passes(mode: BlurMode, tier: BlurTier) -> usize {
+    const { assert!(size_of::<disk::Uniform>() as u64 <= PAGE_BYTES) };
     match mode {
-        BlurMode::Gaussian => {
-            const { assert!(size_of::<[f32; 8]>() <= size_of::<PartUniform>()) };
-            2
-        }
-        BlurMode::Disk => {
-            let slots = (size_of::<disk::Uniform>() as u64).div_ceil(stride) as u32;
-            if tier.reduction > 1 { 2 * slots } else { slots }
-        }
+        BlurMode::Disk if tier.reduction == 1 => 1,
+        BlurMode::Gaussian | BlurMode::Disk => 2,
     }
 }
 
@@ -36,65 +32,53 @@ pub(super) struct Filter {
 }
 
 impl Filter {
+    /// Filters the first of `images` into the last, through the one between
+    /// them when it takes two passes.
     pub(super) fn apply(
         &self,
         base: &mut WgpuRenderer,
         encoder: &mut wgpu::CommandEncoder,
-        source: &CompositeTexture,
-        out: &CompositeTexture,
+        images: &[&CompositeTexture],
         tier: BlurTier,
-        intermediate: impl FnOnce(&WgpuRenderer) -> CompositeTexture,
+        first_page: usize,
     ) {
-        let x = out.texture.width() as f32 / tier.size.0 as f32 / tier.reduction as f32;
-        let y = out.texture.height() as f32 / tier.size.1 as f32 / tier.reduction as f32;
-        match self.mode {
-            BlurMode::Gaussian => {
-                let tmp = intermediate(base);
-                self.pass(
-                    base,
-                    encoder,
-                    source,
-                    &tmp,
-                    &[1., 0., tier.sigma, 2., 1., 1., 0., 0.],
-                );
-                // Paired samples require a texel-centred grid. Upsampling
-                // in the vertical pass moves the samples off that grid.
-                let taps = if tier.reduction == 1 { 2. } else { 1. };
-                self.pass(
-                    base,
-                    encoder,
-                    &tmp,
-                    out,
-                    &[0., 1., tier.sigma, taps, x, y, 0., 0.],
-                );
-            }
-            BlurMode::Disk => {
-                if tier.reduction > 1 {
-                    let tmp = intermediate(base);
-                    self.pass(
-                        base,
-                        encoder,
-                        source,
-                        &tmp,
-                        disk::kernel(tier.sigma, tier.size, [1., 1.]).as_flattened(),
-                    );
-                    self.pass(
-                        base,
-                        encoder,
-                        &tmp,
-                        out,
-                        disk::kernel(0., tier.size, [x, y]).as_flattened(),
-                    );
-                } else {
-                    self.pass(
-                        base,
-                        encoder,
-                        source,
-                        out,
-                        disk::kernel(tier.sigma, tier.size, [x, y]).as_flattened(),
-                    );
+        for (i, pair) in images.windows(2).enumerate() {
+            let (source, dest) = (pair[0], pair[1]);
+            // The last pass crops the border away.
+            let crop = if i + 2 == images.len() {
+                let (width, height) = dest.size();
+                [
+                    width as f32 / tier.size.0 as f32 / tier.reduction as f32,
+                    height as f32 / tier.size.1 as f32 / tier.reduction as f32,
+                ]
+            } else {
+                [1., 1.]
+            };
+            let page = first_page + i;
+            let kernel = bytemuck::cast_slice_mut::<_, f32>(base.tables.page(page));
+            let length = match self.mode {
+                BlurMode::Gaussian => {
+                    let axis = [[1., 0.], [0., 1.]][i];
+                    // Paired samples require a texel-centred grid. Upsampling
+                    // in the vertical pass moves the samples off that grid.
+                    let taps = if i == 0 || tier.reduction == 1 {
+                        2.
+                    } else {
+                        1.
+                    };
+                    let [[x, y], [width, height]] = [axis, crop];
+                    kernel[..8].copy_from_slice(&[x, y, tier.sigma, taps, width, height, 0., 0.]);
+                    8
                 }
-            }
+                BlurMode::Disk => {
+                    let sigma = if i == 0 { tier.sigma } else { 0. };
+                    let disk = disk::kernel(sigma, tier.size, crop);
+                    let disk = disk.as_flattened();
+                    kernel[..disk.len()].copy_from_slice(disk);
+                    disk.len()
+                }
+            };
+            self.pass(base, encoder, source, dest, page, length * size_of::<f32>());
         }
     }
 }
@@ -188,19 +172,16 @@ impl Filter {
             }),
         }
     }
+
     fn pass(
         &self,
-        base: &mut WgpuRenderer,
+        base: &WgpuRenderer,
         encoder: &mut wgpu::CommandEncoder,
         source: &CompositeTexture,
         dest: &CompositeTexture,
-        data: &[f32],
+        page: usize,
+        kernel_bytes: usize,
     ) {
-        // Each pass needs a distinct aligned slot until the submit completes.
-        let bytes = bytemuck::cast_slice(data);
-        let aligned = (bytes.len() as u64).next_multiple_of(base.shared.part_uniform_stride);
-        let offset = base.part_uniforms.reserve(aligned);
-        base.part_uniforms.write(offset, bytes);
         let group = base.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Scene filter source"),
             layout: &self.pipeline.get_bind_group_layout(0),
@@ -216,9 +197,9 @@ impl Filter {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: base.part_uniforms.buffer(),
-                        offset,
-                        size: wgpu::BufferSize::new(bytes.len() as u64),
+                        buffer: &base.tables.buffer,
+                        offset: page as u64 * PAGE_BYTES,
+                        size: wgpu::BufferSize::new(kernel_bytes as u64),
                     }),
                 },
             ],

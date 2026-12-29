@@ -76,7 +76,7 @@ impl CatchlightRenderState {
 
     #[doc(hidden)]
     #[must_use]
-    pub fn camera_views_issued(&self, render_entity: Entity) -> Option<u32> {
+    pub fn views_issued(&self, render_entity: Entity) -> Option<u32> {
         Some(self.gpu_of(render_entity)?.submission.views_issued())
     }
 

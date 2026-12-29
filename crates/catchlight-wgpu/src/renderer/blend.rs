@@ -1,193 +1,166 @@
-use super::*;
+//! Blend modes as the GPU knows them.
 
-pub(super) const fn blend_mode_to_wgpu(mode: BlendMode) -> wgpu::BlendState {
+use catchlight_core::BlendMode;
+use wgpu::{BlendComponent, BlendFactor as F, BlendOperation as Op, BlendState};
+
+/// Color textures are premultiplied, so a source factor of One is the whole
+/// source.
+///
+/// Modes that scale the source by the destination scale alpha as well: OVER
+/// would write alpha where the color is 0, an opaque black halo in a
+/// transparent composite slot.
+pub(super) const fn blend_state(mode: BlendMode) -> BlendState {
+    const fn factors(src_factor: F, dst_factor: F, operation: Op) -> BlendComponent {
+        BlendComponent {
+            src_factor,
+            dst_factor,
+            operation,
+        }
+    }
+    const fn both(component: BlendComponent) -> BlendState {
+        BlendState {
+            color: component,
+            alpha: component,
+        }
+    }
+    const OVER: BlendComponent = BlendComponent::OVER;
     match mode {
-        // Premultiplied alpha: src already has RGB * A, so use One for src factor
-        BlendMode::Normal => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent::OVER,
+        BlendMode::Normal => both(OVER),
+        BlendMode::Multiply => both(factors(F::Dst, F::OneMinusSrcAlpha, Op::Add)),
+        BlendMode::Screen | BlendMode::LinearDodge => BlendState {
+            color: factors(F::One, F::OneMinusSrc, Op::Add),
+            alpha: OVER,
         },
-        BlendMode::Multiply => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            // Alpha uses the same factors as color. OVER would write
-            // srcA over a transparent composite slot (opaque black halo).
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        },
-        BlendMode::Screen => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent::OVER,
-        },
-        // Alpha must multiply by DstAlpha too: OVER would write alpha 1 where
-        // color is 0, an opaque-black halo once a deform shrinks the mask.
-        BlendMode::ClipToLower => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::DstAlpha,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::DstAlpha,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        },
-        BlendMode::SliceFromLower => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        },
-        BlendMode::ColorDodge => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        },
-        // Matches glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE_MINUS_SRC_ALPHA).
-        BlendMode::LinearDodge => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        },
-        BlendMode::Add => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        },
-        BlendMode::Subtract => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::ReverseSubtract,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::ReverseSubtract,
-            },
-        },
-        BlendMode::Darken => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Min,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Min,
-            },
-        },
-        BlendMode::Lighten => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Max,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Max,
-            },
-        },
-        // OneMinusDst's alpha is 1-dst.a, matching GL_ONE_MINUS_DST_COLOR.
-        BlendMode::Inverse => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::OneMinusDst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::OneMinusDst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        },
-        // Dst-reading modes draw via `blit_composite_dst_in_shader`; this OVER
-        // state only renders their src into the offscreen slot, premultiplied.
-        BlendMode::Overlay | BlendMode::ColorBurn | BlendMode::LinearBurn => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent::OVER,
-        },
+        BlendMode::ClipToLower => both(factors(F::DstAlpha, F::OneMinusSrcAlpha, Op::Add)),
+        BlendMode::SliceFromLower => both(factors(F::Zero, F::OneMinusSrcAlpha, Op::Add)),
+        BlendMode::ColorDodge => both(factors(F::Dst, F::One, Op::Add)),
+        BlendMode::Add => both(factors(F::One, F::One, Op::Add)),
+        BlendMode::Subtract => both(factors(F::One, F::One, Op::ReverseSubtract)),
+        BlendMode::Darken => both(factors(F::One, F::One, Op::Min)),
+        BlendMode::Lighten => both(factors(F::One, F::One, Op::Max)),
+        BlendMode::Inverse => both(factors(F::OneMinusDst, F::OneMinusSrcAlpha, Op::Add)),
+        // The shader blends, against a copy of what is behind.
+        BlendMode::Overlay | BlendMode::ColorBurn | BlendMode::LinearBurn => BlendState::REPLACE,
     }
 }
 
-pub(super) const fn is_dst_in_shader(mode: BlendMode) -> bool {
-    ShaderBlend::of(mode).is_some()
+/// Whether the blend's math reads the destination color, which no
+/// fixed-function state can express.
+pub(super) const fn reads_behind(mode: BlendMode) -> bool {
+    matches!(
+        mode,
+        BlendMode::Overlay | BlendMode::ColorBurn | BlendMode::LinearBurn
+    )
 }
 
-/// The dst-in-shader trio draws its source through Normal's OVER pipeline.
-pub(super) const fn canonical_part_blend(mode: BlendMode) -> BlendMode {
-    if is_dst_in_shader(mode) {
-        BlendMode::Normal
-    } else {
-        mode
-    }
-}
-
-/// Premultiplied OVER is associative, so a composite whose children all
-/// blend OVER can draw them straight to the parent target. The
-/// dst-in-shader trio qualifies only for its no-snapshot fallback.
+/// Premultiplied OVER is associative, so a composite whose children all blend
+/// OVER can draw them straight to its parent.
 pub(super) fn renders_as_over(mode: BlendMode) -> bool {
-    let s = blend_mode_to_wgpu(mode);
-    let over = wgpu::BlendComponent::OVER;
-    let eq = |c: &wgpu::BlendComponent| {
-        c.src_factor == over.src_factor
-            && c.dst_factor == over.dst_factor
-            && c.operation == over.operation
-    };
-    eq(&s.color) && eq(&s.alpha)
+    blend_state(mode) == blend_state(BlendMode::Normal)
 }
 
-/// A transparent src leaves dst unchanged, so a scissored composite blit
-/// matches the full-screen one. `Darken` (`min(0, dst) = 0`) is the sole
-/// exclusion; a unit test replays `blend_mode_to_wgpu` to keep this in sync.
-pub(super) const fn blend_transparent_src_is_identity(mode: BlendMode) -> bool {
+/// Whether a transparent source leaves the destination as it is, so that only
+/// what a drawable covers needs drawing. Darken takes the least of the two.
+pub(super) const fn keeps_what_it_misses(mode: BlendMode) -> bool {
     !matches!(mode, BlendMode::Darken)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn factor(f: F, s: [f32; 4], d: [f32; 4], channel: usize) -> f32 {
+        match f {
+            F::Zero => 0.0,
+            F::One => 1.0,
+            F::Src => s[channel],
+            F::OneMinusSrc => 1.0 - s[channel],
+            F::SrcAlpha => s[3],
+            F::OneMinusSrcAlpha => 1.0 - s[3],
+            F::Dst => d[channel],
+            F::OneMinusDst => 1.0 - d[channel],
+            F::DstAlpha => d[3],
+            F::OneMinusDstAlpha => 1.0 - d[3],
+            other => panic!("unhandled blend factor {other:?}"),
+        }
+    }
+
+    fn blend(mode: BlendMode, s: [f32; 4], d: [f32; 4]) -> [f32; 4] {
+        let state = blend_state(mode);
+        std::array::from_fn(|channel| {
+            let component = if channel < 3 {
+                state.color
+            } else {
+                state.alpha
+            };
+            let source = factor(component.src_factor, s, d, channel) * s[channel];
+            let behind = factor(component.dst_factor, s, d, channel) * d[channel];
+            match component.operation {
+                Op::Add => source + behind,
+                Op::Subtract => source - behind,
+                Op::ReverseSubtract => behind - source,
+                // Hardware ignores the factors here; every such mode has One.
+                Op::Min => source.min(behind),
+                Op::Max => source.max(behind),
+            }
+        })
+    }
+
+    fn fixed() -> impl Iterator<Item = BlendMode> {
+        BlendMode::ALL
+            .iter()
+            .copied()
+            .filter(|&mode| !reads_behind(mode))
+    }
+
+    #[test]
+    fn only_darken_marks_what_a_transparent_source_covers() {
+        let behind = [0.3, 0.6, 0.9, 0.5];
+        for mode in fixed() {
+            let kept = blend(mode, [0.0; 4], behind)
+                .iter()
+                .zip(behind)
+                .all(|(a, b)| (a - b).abs() < 1e-6);
+            assert_eq!(kept, keeps_what_it_misses(mode), "{mode:?}");
+        }
+    }
+
+    /// A blend-table edit that made a mode look like OVER would make
+    /// flattening silently wrong.
+    #[test]
+    fn only_normal_renders_as_over() {
+        for &mode in BlendMode::ALL {
+            assert_eq!(renders_as_over(mode), mode == BlendMode::Normal, "{mode:?}");
+        }
+    }
+
+    /// An opaque source over nothing must not leave alpha without color: a
+    /// transparent composite slot would show it as black.
+    #[test]
+    fn modes_scaled_by_the_destination_leave_an_empty_slot_empty() {
+        for mode in [
+            BlendMode::Multiply,
+            BlendMode::ColorDodge,
+            BlendMode::ClipToLower,
+            BlendMode::SliceFromLower,
+        ] {
+            assert_eq!(blend(mode, [1.0; 4], [0.0; 4]), [0.0; 4], "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn compared_and_summed_modes_use_the_whole_source() {
+        for mode in [
+            BlendMode::Add,
+            BlendMode::Subtract,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+        ] {
+            let state = blend_state(mode);
+            for component in [state.color, state.alpha] {
+                assert_eq!(component.src_factor, F::One, "{mode:?}");
+                assert_eq!(component.dst_factor, F::One, "{mode:?}");
+            }
+        }
+    }
 }

@@ -178,36 +178,6 @@ impl RenderList {
             .chain(self.composite_children.values().flatten())
     }
 
-    pub(crate) fn mask_source_parts(&self) -> usize {
-        self.composite_mask_sources
-            .values()
-            .map(|source| source.parts.len())
-            .sum()
-    }
-
-    /// Sized once at frame start; growing mid-frame would strand already
-    /// recorded passes on the old buffer.
-    #[must_use]
-    pub fn total_instance_count(&self) -> usize {
-        let mask_parts = |sources: &MaskSources| sources.iter().filter(|m| m.is_part()).count();
-        self.drawables()
-            .map(|d| match d {
-                DrawableInfo::Part { mask_sources, .. } => mask_parts(mask_sources) + 1,
-                DrawableInfo::Composite { mask_sources, .. } => mask_parts(mask_sources),
-            })
-            .sum::<usize>()
-            + self.mask_source_parts()
-    }
-
-    pub(crate) fn total_mask_source_count(&self) -> usize {
-        self.drawables()
-            .map(|d| match d {
-                DrawableInfo::Part { mask_sources, .. }
-                | DrawableInfo::Composite { mask_sources, .. } => mask_sources.len(),
-            })
-            .sum()
-    }
-
     /// Keeps every buffer for the next collection.
     pub(crate) fn clear(&mut self) {
         self.root_drawables.clear();

@@ -61,9 +61,8 @@ struct HarnessInner {
     pipelines: Arc<Pipelines>,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// One renderer per puppet so render caches and instance buffers never
-    /// overwrite each other. Keyed by model stem, plus frame position for
-    /// multi-puppet frames.
+    /// One renderer per puppet so render caches never overwrite each other.
+    /// Keyed by model stem, plus frame position for multi-puppet frames.
     contexts: HashMap<String, ContextSlot>,
     scene: Option<crate::scene::Fixture>,
     models: HashMap<String, ModelSpec>,

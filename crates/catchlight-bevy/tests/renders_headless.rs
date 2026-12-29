@@ -352,12 +352,8 @@ fn two_puppets_of_one_model_share_one_cache_and_both_reach_the_target() {
         .frame_stats(render_entity(&app, left))
         .expect("the puppets have a renderer");
     assert!(
-        stats.instance_slots_written >= 2,
-        "one frame carried both puppets' draws: {stats:?}",
-    );
-    assert_eq!(
-        stats.instance_buffer_writes, 1,
-        "and staged them under one cursor, flushed once: {stats:?}",
+        (1..=2).contains(&stats.queue_writes),
+        "one frame uploads both puppets' draws at once, and so their deforms: {stats:?}",
     );
 
     let x_of = |list: &catchlight_wgpu::RenderList| match &list.root_drawables()[0] {
@@ -383,14 +379,11 @@ fn two_puppets_of_one_model_share_one_cache_and_both_reach_the_target() {
 }
 
 /// bevy's graph makes the encoder and the submit, so the pass draws through
-/// `render_into` and takes its camera slot from a `Submission` token. The
-/// token has to be renewed every frame: one that stayed spans frames it can
-/// no longer see the boundaries of, and at one slot per camera per frame it
-/// would run the 64-slot ring out about a second in — the freeze this path
-/// used to have. So what the count says after any frame is this frame's
-/// views, never the sum.
+/// `render_into` with a `Submission` token. The token has to be renewed every
+/// frame: each view of one submit uploads after the views before it, so a
+/// token that stayed would grow the renderer's buffer forever.
 #[test]
-fn the_camera_slots_a_frame_takes_do_not_accumulate_across_frames() {
+fn a_submission_token_lasts_one_frame() {
     let mut app = render_app();
     let target = offscreen_target(&mut app);
     app.world_mut().spawn((
@@ -424,10 +417,9 @@ fn the_camera_slots_a_frame_takes_do_not_accumulate_across_frames() {
             .world()
             .resource::<CatchlightRenderState>();
         assert_eq!(
-            state.camera_views_issued(entity),
+            state.views_issued(entity),
             Some(1),
-            "frame {frame}: one camera drew one view, so this frame's token \
-             must have issued exactly one slot",
+            "frame {frame}: one camera drew one view",
         );
     }
 }

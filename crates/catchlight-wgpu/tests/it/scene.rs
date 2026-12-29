@@ -368,7 +368,7 @@ fn a_deforming_hidden_mask_only_invalidates_its_own_plane() {
 }
 
 #[test]
-fn model_switches_preserve_order_without_consuming_camera_slots() {
+fn model_switches_preserve_order() {
     let ctx = target();
     let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
     let (mut a, mut b) = (common::Build::new(), common::Build::new());

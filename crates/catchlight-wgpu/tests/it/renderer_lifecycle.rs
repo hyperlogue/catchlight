@@ -13,8 +13,8 @@ use crate::common;
 use crate::common::Scene;
 use catchlight_core::{Mesh, Model};
 use catchlight_wgpu::{
-    CAMERA_RING_SLOTS, FrameStats, FrameTargets, PipelineOptions, Pipelines, RenderList,
-    RenderStats, RenderTarget, RendererError, Submission, WgpuRenderer, create_orthographic_camera,
+    FrameStats, FrameTargets, PipelineOptions, Pipelines, RenderList, RenderStats, RenderTarget,
+    RendererError, Submission, WgpuRenderer, create_orthographic_camera,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -157,7 +157,6 @@ const CLEAR: wgpu::Color = wgpu::Color {
     a: 1.0,
 };
 
-/// One instance and one part-uniform slot per quad.
 fn grid_model(n: usize) -> Model {
     let mut build = common::Build::new();
     let tex = build.texture(common::solid_texture(4, 4, [220, 90, 40, 255]));
@@ -200,12 +199,10 @@ fn load_test_model(stem: &str) -> Model {
 }
 
 #[test]
-fn one_submit_per_frame_regardless_of_part_count() {
+fn a_frame_uploads_once_regardless_of_part_count() {
     let mut stage = Stage::new();
     let mut pool = FrameTargets::new();
 
-    // `write_buffer` batches at submit start, so each per-frame buffer must
-    // take exactly one queue write however many sites feed it.
     let cases: Vec<(&str, Model)> = vec![
         ("3 parts", grid_model(3)),
         ("40 parts", grid_model(40)),
@@ -229,154 +226,39 @@ fn one_submit_per_frame_regardless_of_part_count() {
              second submit the frame did not need",
         );
         assert_eq!(
-            fs.instance_buffer_writes, 1,
-            "{label}: instance data must reach the GPU in one write_buffer; \
-             write_buffer batches at submit start, so a second write to a live \
-             offset wins for every draw reading it",
+            fs.queue_writes, 1,
+            "{label}: undeformed parts need only their table",
         );
-        assert_eq!(
-            fs.part_uniform_buffer_writes, 1,
-            "{label}: part uniforms must reach the GPU in one write_buffer",
-        );
-        assert_eq!(
-            fs.camera_buffer_writes, 1,
-            "{label}: one camera slot written per frame",
-        );
-        assert_eq!(
-            fs.deform_buffer_writes, 0,
-            "{label}: undeformed parts have no pending uploads",
-        );
+        assert_eq!(fs.deform_buffer_writes, 0, "{label}");
     }
 
-    let mut scene = {
-        let mut renderer = stage.renderer();
-        let scene = stage.admit(&mut renderer, grid_model(40));
-        (renderer, scene)
-    };
-    let (stats, _) = stage.frame(&mut scene.0, &mut scene.1, &mut pool);
+    let mut renderer = stage.renderer();
+    let mut scene = stage.admit(&mut renderer, grid_model(40));
+    let (stats, _) = stage.frame(&mut renderer, &mut scene, &mut pool);
     assert_eq!(stats.drawn_parts, 40);
     assert_eq!(stats.total_draw_calls, 1);
 }
 
 #[test]
-fn no_buffer_grows_mid_frame_when_the_frame_fits() {
-    let mut stage = Stage::new();
-    let mut pool = FrameTargets::new();
-    let mut renderer = stage.renderer();
-    let mut scene = stage.admit(&mut renderer, grid_model(8));
-
-    let (_, fs) = stage.frame(&mut renderer, &mut scene, &mut pool);
-    assert_eq!(fs.instance_buffer_reallocs, 0);
-    assert_eq!(fs.part_uniform_buffer_reallocs, 0);
-    assert_eq!(
-        fs.deform_buffer_reallocs, 0,
-        "the deform atlas is sized at mesh-upload time, never inside a frame",
-    );
-    assert_eq!(fs.late_buffer_reallocs, 0);
-}
-
-#[test]
-fn no_buffer_grows_mid_frame_when_the_frame_outgrows_capacity() {
-    // Grows each buffer at most once, in the sizing phase: a mid-frame
-    // reallocation strands recorded passes on the freed buffer.
-    let parts = 600;
-
-    let mut stage = Stage::new();
-    let mut pool = FrameTargets::new();
-    let mut renderer = stage.renderer();
-    let mut scene = stage.admit(&mut renderer, grid_model(parts));
-
-    let (_, first) = stage.frame(&mut renderer, &mut scene, &mut pool);
-    assert_eq!(
-        first.instance_slots_budgeted, parts as u32,
-        "one instance per unmasked part",
-    );
-    assert_eq!(
-        first.part_uniform_slots_budgeted, parts as u32,
-        "one uniform slot per root drawable",
-    );
-    assert!(
-        first.instance_buffer_reallocs <= 1,
-        "the instance buffer grows once to fit the frame, not per draw",
-    );
-    assert!(
-        first.part_uniform_buffer_reallocs <= 1,
-        "the part-uniform buffer grows once to fit the frame, not per draw",
-    );
-    assert_eq!(
-        first.deform_buffer_reallocs, 0,
-        "the deform atlas grew before the frame, with the meshes",
-    );
-    assert_eq!(
-        first.late_buffer_reallocs, 0,
-        "growth after begin_frame_* strands the passes already recorded this frame",
-    );
-
-    for round in 2..=3 {
-        let (_, again) = stage.frame(&mut renderer, &mut scene, &mut pool);
-        assert_eq!(
-            (
-                again.instance_buffer_reallocs,
-                again.part_uniform_buffer_reallocs,
-                again.deform_buffer_reallocs,
-                again.late_buffer_reallocs,
-            ),
-            (0, 0, 0, 0),
-            "frame {round} is the same size as frame 1 and must reallocate nothing",
-        );
-    }
-
-    let mut small_renderer = stage.renderer();
-    let mut small = stage.admit(&mut small_renderer, grid_model(4));
-    stage.frame(&mut small_renderer, &mut small, &mut pool);
-    let (_, shrunk) = stage.frame(&mut renderer, &mut scene, &mut pool);
-    assert_eq!(shrunk.instance_buffer_reallocs, 0);
-    assert_eq!(shrunk.part_uniform_buffer_reallocs, 0);
-    assert_eq!(shrunk.late_buffer_reallocs, 0);
-}
-
-#[test]
-fn every_reserved_slot_is_written_exactly_once() {
-    let mut stage = Stage::new();
-    let mut pool = FrameTargets::new();
-
-    for parts in [3usize, 7, 33] {
+fn a_steady_loop_replaces_no_buffer_and_draws_the_same() {
+    for parts in [8, 600] {
+        let mut stage = Stage::new();
+        let mut pool = FrameTargets::new();
         let mut renderer = stage.renderer();
         let mut scene = stage.admit(&mut renderer, grid_model(parts));
-        let (_, fs) = stage.frame(&mut renderer, &mut scene, &mut pool);
 
+        let (_, first) = stage.frame(&mut renderer, &mut scene, &mut pool);
         assert!(
-            fs.instance_slots_reserved > 0,
-            "{parts}-part frame reserved no instances",
+            first.buffer_reallocs <= 1,
+            "{parts} parts: the table grows once to fit the frame",
         );
-        assert_eq!(
-            fs.instance_slots_written, fs.instance_slots_reserved,
-            "{parts}-part frame: every reserved instance slot must be written, once",
-        );
-        assert!(
-            fs.instance_slots_reserved <= fs.instance_slots_budgeted,
-            "{parts}-part frame reserved {} instance slots past the {} it sized for",
-            fs.instance_slots_reserved,
-            fs.instance_slots_budgeted,
-        );
-        assert!(
-            fs.instance_bytes_written > 0
-                && fs.instance_bytes_written % u64::from(fs.instance_slots_written) == 0,
-            "{parts}-part frame: instance writes must be whole stride-sized slots, \
-             got {} bytes over {} slots",
-            fs.instance_bytes_written,
-            fs.instance_slots_written,
-        );
-        assert_eq!(
-            fs.part_uniform_writes, 1,
-            "{parts}-part frame: all parts use identical appearance",
-        );
-        assert!(
-            fs.part_uniform_writes <= fs.part_uniform_slots_budgeted,
-            "{parts}-part frame wrote {} part-uniform slots past the {} it sized for",
-            fs.part_uniform_writes,
-            fs.part_uniform_slots_budgeted,
-        );
+        let drawn = stage.readback();
+        for round in 2..=4 {
+            let (stats, again) = stage.frame(&mut renderer, &mut scene, &mut pool);
+            assert_eq!(stats.drawn_parts, parts as u32);
+            assert_eq!(again.buffer_reallocs, 0, "{parts} parts, frame {round}");
+            assert!(stage.readback() == drawn, "{parts} parts, frame {round}");
+        }
     }
 }
 
@@ -395,9 +277,8 @@ fn shared_composite_pool_costs_the_deepest_puppet_not_the_sum() {
         let mut pool = FrameTargets::new();
         let mut renderer = stage.renderer();
         let mut scene = stage.admit(&mut renderer, load_test_model(stem));
-        let (stats, fs) = stage.frame(&mut renderer, &mut scene, &mut pool);
+        let (stats, _) = stage.frame(&mut renderer, &mut scene, &mut pool);
         let (peak, capacity) = (stats.composite_slots_used as usize, pool.composite_slots());
-        assert_eq!(fs.late_buffer_reallocs, 0);
         println!("{stem}: composite pool peak={peak} capacity={capacity}");
         alone.push((*stem, peak, capacity));
     }
@@ -445,16 +326,8 @@ fn shared_composite_pool_costs_the_deepest_puppet_not_the_sum() {
             clear,
         );
         assert_eq!(
-            fs.late_buffer_reallocs, 0,
-            "puppet {i} grew a buffer after its frame was sized",
-        );
-        assert_eq!(
-            fs.camera_buffer_writes, 1,
-            "puppet {i} must take a camera slot of its own in the shared submit",
-        );
-        assert_eq!(
-            fs.instance_buffer_writes, 1,
-            "puppet {i} owns its instance buffer and writes it once",
+            fs.queue_writes, 1,
+            "puppet {i} owns its table and writes it once",
         );
     }
     stage.queue.submit(std::iter::once(encoder.finish()));
@@ -475,102 +348,8 @@ fn shared_composite_pool_costs_the_deepest_puppet_not_the_sum() {
     );
 }
 
-/// Reuse across submissions is safe (queue order), so every owned frame binds
-/// slot 0 and a long-running loop never exhausts the ring.
-#[test]
-fn every_owned_frame_binds_camera_slot_zero() {
-    let mut stage = Stage::new();
-    let mut pool = FrameTargets::new();
-    let mut renderer = stage.renderer();
-    let mut scene = stage.admit(&mut renderer, grid_model(6));
-
-    let (stats, _) = stage.frame(&mut renderer, &mut scene, &mut pool);
-    assert!(stats.drawn_parts > 0, "frame 0 drew nothing");
-    assert_eq!(renderer.camera_dynamic_offset(), 0, "frame 0 is slot 0");
-    let first = stage.readback();
-
-    let frames = CAMERA_RING_SLOTS + 2;
-    let mut last = Vec::new();
-    for i in 1..frames {
-        let (stats, fs) = stage.frame(&mut renderer, &mut scene, &mut pool);
-        assert!(stats.drawn_parts > 0, "frame {i} drew nothing");
-        assert_eq!(
-            fs.camera_buffer_writes, 1,
-            "frame {i} must write exactly one camera slot",
-        );
-        assert_eq!(
-            renderer.camera_dynamic_offset(),
-            0,
-            "frame {i} owns its submit, so it must bind slot 0 like every other",
-        );
-        last = stage.readback();
-    }
-
-    assert_eq!(
-        stage.submits, frames,
-        "one submit per frame, {frames} frames",
-    );
-    assert_eq!(
-        first,
-        last,
-        "frame {} is past where the old ring wrapped and must match frame 0 \
-         pixel for pixel",
-        frames - 1,
-    );
-}
-
-/// Two views in one submission must read different slots, or `write_buffer`
-/// batching makes the second camera win for both.
-#[test]
-fn two_views_in_one_submission_bind_distinct_camera_slots() {
-    let mut stage = Stage::new();
-    let mut pool = FrameTargets::new();
-    let mut renderer = stage.renderer();
-    let mut scene = stage.admit(&mut renderer, grid_model(6));
-    let list = scene.frame(&mut renderer, 0.0);
-
-    let mut encoder = stage
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("two-view-frame"),
-        });
-
-    let mut submission = renderer.submission();
-    let aspect = W as f32 / H as f32;
-    renderer.update_camera(create_orthographic_camera(CAMERA_HEIGHT, aspect));
-    stage.record(
-        &mut renderer,
-        &mut submission,
-        &mut encoder,
-        &list,
-        &mut pool,
-        Some(CLEAR),
-    );
-    let first = renderer.camera_dynamic_offset();
-
-    renderer.update_camera(create_orthographic_camera(CAMERA_HEIGHT * 2.0, aspect));
-    stage.record(
-        &mut renderer,
-        &mut submission,
-        &mut encoder,
-        &list,
-        &mut pool,
-        None,
-    );
-    let second = renderer.camera_dynamic_offset();
-
-    stage.queue.submit(std::iter::once(encoder.finish()));
-    stage.submits += 1;
-
-    assert_ne!(
-        first, second,
-        "two views sharing a submission must bind distinct camera offsets",
-    );
-    assert_eq!(submission.views_issued(), 2, "two views, two slots");
-}
-
-/// Views in one submit cull differently, so their instance and part-uniform
-/// layouts differ; the second view must not overwrite the first's bytes.
+/// `write_buffer` lands before the whole submit, so a second view must not
+/// overwrite what the first draws from.
 #[test]
 fn two_views_in_one_submission_keep_their_own_draw_data() {
     let mut stage = Stage::new();
@@ -639,62 +418,53 @@ fn two_views_in_one_submission_keep_their_own_draw_data() {
     );
 }
 
-/// The view past the ring is refused before anything is recorded.
+/// Growing the table for a later view strands no pass recorded before it.
 #[test]
-fn a_submission_past_the_ring_is_refused_and_records_nothing() {
+fn views_that_outgrow_the_table_leave_the_earlier_ones_intact() {
+    const VIEWS: usize = 9;
     let mut stage = Stage::new();
     let mut pool = FrameTargets::new();
+    let model = grid_model(300);
     let mut renderer = stage.renderer();
-    let mut scene = stage.admit(&mut renderer, grid_model(4));
-    let list = scene.frame(&mut renderer, 0.0);
+    let mut scene = stage.admit(&mut renderer, model.clone());
+    stage.frame(&mut renderer, &mut scene, &mut pool);
+    let alone = stage.readback();
 
-    let mut encoder = stage
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("ring-bound-frame"),
-        });
-    let mut submission = renderer.submission();
-    for view in 0..CAMERA_RING_SLOTS {
-        let clear = (view == 0).then_some(CLEAR);
-        stage.record(
-            &mut renderer,
-            &mut submission,
-            &mut encoder,
-            &list,
-            &mut pool,
-            clear,
+    for looks_at_the_grid in [0, VIEWS - 1] {
+        let mut renderer = stage.renderer();
+        let mut scene = stage.admit(&mut renderer, model.clone());
+        let list = scene.frame(&mut renderer, 0.0);
+        let mut encoder = stage
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let mut submission = renderer.submission();
+        let mut grown = 0;
+        for view in 0..VIEWS {
+            let center = if view == looks_at_the_grid { 0.0 } else { 1e4 };
+            renderer.update_camera(catchlight_wgpu::create_orthographic_camera_at(
+                CAMERA_HEIGHT,
+                1.0,
+                catchlight_core::Vec2::splat(center),
+            ));
+            let clear = (view == 0).then_some(CLEAR);
+            let (_, fs) = stage.record(
+                &mut renderer,
+                &mut submission,
+                &mut encoder,
+                &list,
+                &mut pool,
+                clear,
+            );
+            grown += fs.buffer_reallocs;
+        }
+        assert!(grown > 0, "the views must not fit the first table");
+        assert_eq!(submission.views_issued() as usize, VIEWS);
+        stage.queue.submit(std::iter::once(encoder.finish()));
+        assert!(
+            stage.readback() == alone,
+            "view {looks_at_the_grid} of {VIEWS} draws as it does alone"
         );
     }
-    assert_eq!(submission.views_issued(), CAMERA_RING_SLOTS);
-
-    let before = renderer.frame_stats();
-    let refused = stage.try_record(
-        &mut renderer,
-        &mut submission,
-        &mut encoder,
-        &list,
-        &mut pool,
-        None,
-    );
-    match refused {
-        Err(RendererError::CameraViewsExhausted { limit }) => {
-            assert_eq!(limit, CAMERA_RING_SLOTS);
-        }
-        other => panic!("the view past the ring must be refused, got {other:?}"),
-    }
-    assert_eq!(
-        renderer.frame_stats(),
-        before,
-        "a refused view must record nothing: the counters are the last frame's",
-    );
-    assert_eq!(
-        submission.views_issued(),
-        CAMERA_RING_SLOTS,
-        "a refused view must not be counted as issued",
-    );
-
-    stage.queue.submit(std::iter::once(encoder.finish()));
-    stage.submits += 1;
 }
 
 #[test]

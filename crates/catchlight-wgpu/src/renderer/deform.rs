@@ -1,12 +1,17 @@
-use super::*;
+//! Every puppet's deforms, in one vertex buffer.
+
+use super::geometry::{Geometry, MeshRange};
+use super::{RendererError, RendererResult, WgpuRenderer};
+use glam::Vec2;
+use std::ops::Range;
 
 /// One puppet's copy of the cache's mesh layout in the deform atlas, so
 /// puppets sharing a [`crate::RenderCache`] do not overwrite each other's
 /// deforms within one submit. Only the renderer that issued it accepts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeformSet {
-    pub(super) renderer: u64,
-    pub(super) index: u32,
+    renderer: u64,
+    index: u32,
 }
 
 impl DeformSet {
@@ -17,150 +22,279 @@ impl DeformSet {
     }
 }
 
-#[derive(Default)]
-pub(super) struct DeformSetState {
-    /// Mesh slots with staged deform data, keyed to the `Deform`
-    /// generation that produced them. None rechecks bytes after a model rebake.
-    pub(super) staged: DenseMap<Option<u64>>,
-    // Mirror changes survive skipped draws and later views of the same set.
-    pending: DenseMap<()>,
-    active: Vec<u32>,
-    still_active: DenseMap<()>,
-    /// Per-mesh max absolute deform component. Deform is added in local
-    /// space, so expanding the local AABB by this bounds the deformed geometry.
-    pub(super) max: DenseMap<f32>,
-    /// The next upload zeroes the whole slice first, so a previous tenant's
-    /// bytes never draw.
-    pub(super) needs_clear: bool,
-    pub(super) live: bool,
+/// What a set holds for one mesh.
+#[derive(Clone, Copy, Default)]
+struct Staged {
+    /// Of the `Deform` staged last. None compares the offsets themselves.
+    generation: Option<u64>,
+    /// Whether a deform is staged; without one the offsets are zeros.
+    moves: bool,
+    /// Greatest absolute component. Deforms are added in the mesh's space, so
+    /// growing its bounds by this much holds the deformed mesh.
+    reach: f32,
+    /// Whether the buffer lacks what the mirror holds.
+    pending: bool,
+    named: bool,
 }
 
-impl DeformSetState {
-    pub(super) fn live() -> Self {
+#[derive(Default)]
+struct Set {
+    live: bool,
+    /// Holds what an earlier puppet left behind.
+    stale: bool,
+    /// By mesh slot.
+    meshes: Vec<Staged>,
+}
+
+pub(super) struct Deforms {
+    pub(super) buffer: wgpu::Buffer,
+    /// What the buffer is to hold: a copy of the mesh layout for each set.
+    mirror: Vec<Vec2>,
+    /// Vertices from one set to the next.
+    stride: usize,
+    /// Slot 0 is [`WgpuRenderer::first_deform_set`].
+    sets: Vec<Set>,
+    free: Vec<u32>,
+    /// Of the mirror, for the next upload.
+    writes: Vec<Range<usize>>,
+}
+
+const OFFSET: usize = size_of::<Vec2>();
+
+fn create_buffer(device: &wgpu::Device, vertices: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Deforms"),
+        size: (vertices.max(1) * OFFSET) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl Deforms {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
         Self {
-            live: true,
-            ..Self::default()
+            buffer: create_buffer(device, 0),
+            mirror: Vec::new(),
+            stride: 0,
+            sets: vec![Set {
+                live: true,
+                ..Set::default()
+            }],
+            free: Vec::new(),
+            writes: Vec::new(),
         }
     }
 
-    pub(super) fn invalidate(&mut self) {
-        self.staged.clear();
-        self.pending.clear();
-        self.active.clear();
-        self.still_active.clear();
-        self.max.clear();
-        self.needs_clear = true;
+    const fn place(&self, set: u32, mesh: &MeshRange) -> Range<usize> {
+        let base = set as usize * self.stride;
+        base + mesh.vertices.start..base + mesh.vertices.end
     }
-}
 
-pub struct SavedDeforms {
-    mirror: Vec<u8>,
-    staged: Vec<(usize, usize, usize, f32)>,
+    /// `set`'s copy of the mesh layout, to bind beside the static vertices.
+    pub(super) fn slice(&self, set: u32) -> wgpu::BufferSlice<'_> {
+        let base = set as usize * self.stride;
+        self.buffer.slice((base * OFFSET) as u64..)
+    }
+
+    /// By how much `set` can move a vertex of `slot`, per axis.
+    pub(super) fn reach(&self, set: u32, slot: u32) -> f32 {
+        self.sets
+            .get(set as usize)
+            .and_then(|set| set.meshes.get(slot as usize))
+            .map_or(0.0, |staged| staged.reach)
+    }
+
+    /// A model rebuild restarts the generations deforms count, so compare
+    /// offsets once instead.
+    pub(super) fn recheck(&mut self) {
+        for staged in self.sets.iter_mut().flat_map(|set| &mut set.meshes) {
+            staged.generation = None;
+        }
+    }
+
+    /// Moves to a new mesh layout. `kept` is the old one when its slots name
+    /// the same parts: a second puppet's activation can come after the first
+    /// one's list was collected, and that pose stays drawable.
+    pub(super) fn lay_out(
+        &mut self,
+        device: &wgpu::Device,
+        kept: Option<&Geometry>,
+        geometry: &Geometry,
+    ) {
+        let old = std::mem::take(&mut self.mirror);
+        let old_stride = std::mem::replace(&mut self.stride, geometry.vertex_count());
+        // A new buffer holds zeros.
+        self.buffer = create_buffer(device, self.stride * self.sets.len());
+        self.mirror
+            .resize(self.stride * self.sets.len(), Vec2::ZERO);
+        for index in 0..self.sets.len() {
+            let set = &mut self.sets[index];
+            let stale = std::mem::take(&mut set.stale);
+            let before = std::mem::take(&mut set.meshes);
+            set.meshes.resize(geometry.slots(), Staged::default());
+            let Some(kept) = kept.filter(|_| !stale) else {
+                continue;
+            };
+            for (slot, staged) in before.into_iter().enumerate().filter(|(_, s)| s.moves) {
+                let (Some(from), Some(to)) = (kept.mesh(slot as u32), geometry.mesh(slot as u32))
+                else {
+                    continue;
+                };
+                let from = index * old_stride + from.vertices.start..;
+                let to = self.place(index as u32, to);
+                let count = to.len();
+                self.mirror[to].copy_from_slice(&old[from][..count]);
+                self.sets[index].meshes[slot] = Staged {
+                    generation: None,
+                    pending: true,
+                    ..staged
+                };
+            }
+        }
+    }
+
+    fn acquire(&mut self) -> u32 {
+        let set = Set {
+            live: true,
+            stale: true,
+            meshes: Vec::new(),
+        };
+        if let Some(index) = self.free.pop() {
+            self.sets[index as usize] = set;
+            return index;
+        }
+        self.sets.push(Set {
+            stale: false,
+            ..set
+        });
+        self.sets.len() as u32 - 1
+    }
+
+    fn release(&mut self, index: u32) {
+        if index != 0
+            && let Some(set) = self.sets.get_mut(index as usize)
+            && std::mem::take(&mut set.live)
+        {
+            self.free.push(index);
+        }
+    }
+
+    /// Room for every set acquired so far.
+    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        let needed = self.stride * self.sets.len();
+        if self.mirror.len() >= needed {
+            return false;
+        }
+        let sets = self.sets.len().next_power_of_two();
+        self.mirror.resize(self.stride * sets, Vec2::ZERO);
+        self.buffer = create_buffer(device, self.mirror.len());
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.mirror));
+        true
+    }
+
+    /// Stages what `set`'s puppet moves; every other mesh returns to rest.
+    /// Each item is a mesh slot, its deform's generation, the offsets and the
+    /// greatest absolute component among them.
+    fn stage<'a>(
+        &mut self,
+        index: u32,
+        geometry: &Geometry,
+        moving: impl Iterator<Item = (u32, u64, &'a [Vec2], f32)>,
+    ) {
+        let base = index as usize * self.stride;
+        let Some(set) = self.sets.get_mut(index as usize).filter(|set| set.live) else {
+            tracing::warn!(set = index, "deforms for a set that is not in use");
+            return;
+        };
+        let stale = std::mem::take(&mut set.stale);
+        if stale {
+            self.mirror[base..base + self.stride].fill(Vec2::ZERO);
+            set.meshes.clear();
+        }
+        let blank = Staged {
+            pending: stale,
+            ..Staged::default()
+        };
+        set.meshes.resize(geometry.slots(), blank);
+        for (slot, generation, offsets, reach) in moving {
+            let (Some(mesh), Some(staged)) =
+                (geometry.mesh(slot), set.meshes.get_mut(slot as usize))
+            else {
+                continue;
+            };
+            if offsets.len() != mesh.vertices.len() {
+                tracing::warn!(
+                    slot,
+                    offsets = offsets.len(),
+                    vertices = mesh.vertices.len(),
+                    "a deform does not match its mesh; leaving the mesh at rest",
+                );
+                continue;
+            }
+            staged.named = true;
+            if staged.generation == Some(generation) {
+                continue;
+            }
+            let held = &mut self.mirror[base..][mesh.vertices.clone()];
+            if held != offsets {
+                held.copy_from_slice(offsets);
+                staged.pending = true;
+            }
+            staged.generation = Some(generation);
+            staged.moves = true;
+            staged.reach = reach;
+        }
+        for (slot, staged) in set.meshes.iter_mut().enumerate() {
+            if !std::mem::take(&mut staged.named)
+                && staged.moves
+                && let Some(mesh) = geometry.mesh(slot as u32)
+            {
+                self.mirror[base..][mesh.vertices.clone()].fill(Vec2::ZERO);
+                *staged = Staged {
+                    pending: true,
+                    ..Staged::default()
+                };
+            }
+        }
+    }
+
+    /// Asks for `slot` to be up to date by the next submit.
+    pub(super) fn require(&mut self, set: u32, slot: u32, mesh: &MeshRange) {
+        let place = self.place(set, mesh);
+        if let Some(staged) = self
+            .sets
+            .get_mut(set as usize)
+            .and_then(|set| set.meshes.get_mut(slot as usize))
+            && std::mem::take(&mut staged.pending)
+        {
+            self.writes.push(place);
+        }
+    }
+
+    /// Writes what was required, and returns how many writes and bytes it
+    /// took. Queue writes precede the submitted commands, so this can follow
+    /// the recording that found out which meshes are drawn.
+    pub(super) fn upload(&mut self, queue: &wgpu::Queue) -> (u32, u64) {
+        // A write costs as much as copying this many vertices more.
+        const GAP: usize = 4096;
+        self.writes.sort_unstable_by_key(|range| range.start);
+        let (mut writes, mut bytes) = (0, 0);
+        for run in self
+            .writes
+            .chunk_by(|before, after| after.start <= before.end + GAP)
+        {
+            let (first, last) = (&run[0], &run[run.len() - 1]);
+            let offsets: &[u8] = bytemuck::cast_slice(&self.mirror[first.start..last.end]);
+            queue.write_buffer(&self.buffer, (first.start * OFFSET) as u64, offsets);
+            writes += 1;
+            bytes += offsets.len() as u64;
+        }
+        self.writes.clear();
+        (writes, bytes)
+    }
 }
 
 impl WgpuRenderer {
-    // A second user's activation can repack the atlas after the first user
-    // has already collected a list for this frame. Keep that pose drawable.
-    pub(crate) fn save_deforms(&mut self) -> SavedDeforms {
-        let mut staged = Vec::new();
-        for (index, state) in self.deform_sets.iter().enumerate() {
-            let base = self.deform_base(index as u32);
-            for &slot in &state.active {
-                let slot = slot as usize;
-                if let Some(mesh) = self.mesh_buffers.get(slot) {
-                    staged.push((
-                        index,
-                        slot,
-                        (base + mesh.deform_offset) as usize,
-                        state.max.get(slot).copied().unwrap_or(0.),
-                    ));
-                }
-            }
-        }
-        SavedDeforms {
-            mirror: std::mem::take(&mut self.deform_upload_mirror),
-            staged,
-        }
-    }
-
-    pub(crate) fn restore_deforms(&mut self, saved: SavedDeforms) {
-        self.ensure_deform_sets_sized();
-        for state in self.deform_sets.iter_mut().filter(|s| s.live) {
-            state.needs_clear = false;
-            for slot in self.mesh_buffers.keys() {
-                state.pending.insert(slot, ());
-            }
-        }
-        for (index, slot, old, reach) in saved.staged {
-            let Some(mesh) = self.mesh_buffers.get(slot) else {
-                continue;
-            };
-            let start = (self.deform_base(index as u32) + mesh.deform_offset) as usize;
-            let size = mesh.deform_size as usize;
-            self.deform_upload_mirror[start..start + size]
-                .copy_from_slice(&saved.mirror[old..old + size]);
-            let state = &mut self.deform_sets[index];
-            state.active.push(slot as u32);
-            state.max.insert(slot, reach);
-            state.staged.insert(slot, None);
-        }
-    }
-
-    /// The mirror includes pending changes. Only legal between frames.
-    pub(super) fn ensure_deform_buffer_capacity(&mut self, needed: u64) {
-        let needed = needed.max(8);
-        if needed <= self.deform_buffer_capacity {
-            return;
-        }
-        self.note_realloc(RenderBuffer::Deform);
-        self.deform_buffer_capacity = needed.next_power_of_two();
-        self.deform_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Deform Buffer Atlas"),
-            size: self.deform_buffer_capacity,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        if !self.deform_upload_mirror.is_empty() {
-            self.note_queue_write(RenderBuffer::Deform);
-            self.queue
-                .write_buffer(&self.deform_buffer, 0, &self.deform_upload_mirror);
-        }
-    }
-
-    pub(super) fn reset_deform_buffer_layout(&mut self) {
-        self.deform_buffer_len = 0;
-        self.deform_upload_mirror.clear();
-        self.deform_inactive_scratch.clear();
-        // Every set's bytes moved: the mesh slots the offsets were derived
-        // from are all being handed out again.
-        for set in &mut self.deform_sets {
-            set.invalidate();
-        }
-    }
-
-    pub(super) fn reserve_deform_buffer(&mut self, size: u64) -> u64 {
-        let offset = self.deform_buffer_len;
-        let end = offset + size;
-        self.ensure_deform_buffer_capacity(end);
-        self.deform_buffer_len = end;
-        if self.deform_upload_mirror.len() < end as usize {
-            self.deform_upload_mirror.resize(end as usize, 0);
-        }
-        offset
-    }
-
-    /// Padded so every set's base stays 16-byte aligned (`set_vertex_buffer`
-    /// needs 4).
-    pub(super) const fn deform_stride(&self) -> u64 {
-        self.deform_buffer_len.next_multiple_of(16)
-    }
-
-    /// Where `set`'s copy of the mesh layout starts. Derived rather than
-    /// stored, so a rebuild that changes the stride moves every set at once.
-    pub(super) fn deform_base(&self, index: u32) -> u64 {
-        u64::from(index) * self.deform_stride()
-    }
-
     /// The set [`crate::RenderCache::refresh`] uploads into. It is never
     /// released.
     pub const fn first_deform_set(&self) -> DeformSet {
@@ -181,18 +315,9 @@ impl WgpuRenderer {
     /// Take a deform set for one more puppet of this renderer's model. Release
     /// it with [`Self::release_deform_set`] so the index is reused.
     pub fn acquire_deform_set(&mut self) -> DeformSet {
-        let index = match self.deform_free.pop() {
-            Some(index) => index,
-            None => {
-                self.deform_sets.push(DeformSetState::default());
-                (self.deform_sets.len() - 1) as u32
-            }
-        };
-        self.deform_sets[index as usize] = DeformSetState::live();
-        self.deform_sets[index as usize].needs_clear = true;
         DeformSet {
             renderer: self.id,
-            index,
+            index: self.deforms.acquire(),
         }
     }
 
@@ -200,183 +325,42 @@ impl WgpuRenderer {
     /// [`Self::first_deform_set`] or an already released set does nothing.
     pub fn release_deform_set(&mut self, set: DeformSet) -> RendererResult<()> {
         self.check_deform_set(set)?;
-        if set.index == 0 {
-            return Ok(());
-        }
-        let Some(state) = self.deform_sets.get_mut(set.index as usize) else {
-            return Ok(());
-        };
-        if !state.live {
-            return Ok(());
-        }
-        *state = DeformSetState::default();
-        self.deform_free.push(set.index);
+        self.deforms.release(set.index);
         Ok(())
     }
 
     #[doc(hidden)]
     pub fn live_deform_sets(&self) -> usize {
-        self.deform_sets.iter().filter(|s| s.live).count()
+        self.deforms.sets.iter().filter(|set| set.live).count()
     }
 
-    /// Runs at upload time because a set's base depends on the mesh layout,
-    /// which a rebuild can still change.
-    pub(super) fn ensure_deform_sets_sized(&mut self) {
-        let needed = self.deform_stride() * self.deform_sets.len() as u64;
-        if self.deform_upload_mirror.len() < needed as usize {
-            self.deform_upload_mirror.resize(needed as usize, 0);
-        }
-        self.ensure_deform_buffer_capacity(needed);
+    #[doc(hidden)]
+    pub const fn reserved_deform_bytes(&self) -> u64 {
+        (self.geometry.vertex_count() * OFFSET) as u64
     }
 
-    pub(super) fn deform_slice(&self, mesh: &MeshBuffer) -> wgpu::BufferSlice<'_> {
-        let start = self.deform_recording_base + mesh.deform_offset;
-        self.deform_buffer.slice(start..start + mesh.deform_size)
-    }
-
-    /// Meshes that went inactive are zeroed, otherwise the vertex shader keeps
-    /// reading a stale config's offsets. Refuses a set another renderer
-    /// issued. Each item is a mesh, its deform's generation, the offsets and
-    /// the greatest absolute component among them.
-    pub(crate) fn upload_deforms<'a>(
+    /// Refuses a set another renderer issued. A mesh `moving` does not name
+    /// returns to rest. Each item is a mesh slot, its deform's generation, the
+    /// offsets and the greatest absolute component among them.
+    pub(crate) fn stage_deforms<'a>(
         &mut self,
         set: DeformSet,
-        active: impl Iterator<Item = (u32, u64, &'a [glam::Vec2], f32)>,
+        moving: impl Iterator<Item = (u32, u64, &'a [Vec2], f32)>,
     ) -> RendererResult<()> {
         self.check_deform_set(set)?;
-        self.ensure_deform_sets_sized();
-        let base = self.deform_base(set.index);
-        let stride = self.deform_stride();
-        let Some(mut state) = self
-            .deform_sets
-            .get_mut(set.index as usize)
-            .filter(|state| state.live)
-            .map(std::mem::take)
-        else {
-            tracing::warn!(set = set.index, "upload_deforms: no such deform set");
-            return Ok(());
-        };
-        for &id in &state.active {
-            state.still_active.remove(id as usize);
+        if self.deforms.grow(&self.device, &self.queue) {
+            self.frame_stats.buffer_reallocs += 1;
         }
-        self.deform_inactive_scratch.clear();
-        std::mem::swap(&mut state.active, &mut self.deform_inactive_scratch);
-
-        if state.needs_clear {
-            state.needs_clear = false;
-            let end = (base + stride).min(self.deform_upload_mirror.len() as u64);
-            if end > base {
-                self.deform_upload_mirror[base as usize..end as usize].fill(0);
-                for slot in self.mesh_buffers.keys() {
-                    state.pending.insert(slot, ());
-                }
-            }
-        }
-        for (mesh_id, generation, combined, reach) in active {
-            let Some(buf) = self.mesh_buffers.get(mesh_id as usize) else {
-                continue;
-            };
-            if combined.len() != buf.vert_count as usize {
-                tracing::warn!(
-                    node = mesh_id,
-                    stack_len = combined.len(),
-                    buffer_len = buf.vert_count,
-                    "upload_deforms: deform length mismatch, skipping",
-                );
-                continue;
-            }
-            state.active.push(mesh_id);
-            if state.staged.get(mesh_id as usize).copied() == Some(Some(generation)) {
-                state.still_active.insert(mesh_id as usize, ());
-                continue;
-            }
-            let bytes: &[u8] = bytemuck::cast_slice(combined);
-            let start = (base + buf.deform_offset) as usize;
-            let end = start + bytes.len();
-            if self.deform_upload_mirror[start..end] != *bytes {
-                self.deform_upload_mirror[start..end].copy_from_slice(bytes);
-                state.pending.insert(mesh_id as usize, ());
-            }
-            state.staged.insert(mesh_id as usize, Some(generation));
-            state.still_active.insert(mesh_id as usize, ());
-            state.max.insert(mesh_id as usize, reach);
-        }
-
-        for &mesh_id in &self.deform_inactive_scratch {
-            if state.still_active.contains(mesh_id as usize) {
-                continue;
-            }
-            state.staged.remove(mesh_id as usize);
-            state.max.remove(mesh_id as usize);
-            let Some(buf) = self.mesh_buffers.get(mesh_id as usize) else {
-                continue;
-            };
-            let start = (base + buf.deform_offset) as usize;
-            let end = start + buf.deform_size as usize;
-            self.deform_upload_mirror[start..end].fill(0);
-            state.pending.insert(mesh_id as usize, ());
-        }
-
-        if let Some(slot) = self.deform_sets.get_mut(set.index as usize) {
-            *slot = state;
-        }
+        self.deforms.stage(set.index, &self.geometry, moving);
         Ok(())
     }
 
-    pub(super) fn require_deform(&mut self, mesh_id: u32) {
-        let slot = mesh_id as usize;
-        if let Some(state) = self.deform_sets.get_mut(self.deform_recording_set as usize)
-            && state.pending.take(slot).is_some()
-            && let Some(mesh) = self.mesh_buffers.get(slot)
-        {
-            let start = self.deform_recording_base + mesh.deform_offset;
-            self.deform_write_ranges
-                .push((start, start + mesh.deform_size));
-        }
-    }
-
-    // Queue writes precede the submitted command buffer, so we can wait until
-    // recording has identified every visible mesh, including mask sources.
-    pub(super) fn flush_deforms(&mut self) {
-        // Coalesce dirty ranges only across gaps this small: below it,
-        // one write over the untouched bytes beats a second write_buffer's
-        // fixed overhead; above it, the copied span is pure waste.
-        const DEFORM_MERGE_GAP: u64 = 4096;
-
-        let mut ranges = std::mem::take(&mut self.deform_write_ranges);
-        ranges.sort_unstable_by_key(|&(start, _)| start);
-        let mut written = 0u64;
-        let mut run: Option<(u64, u64)> = None;
-        for &(start, end) in &ranges {
-            match run {
-                Some((run_start, run_end)) if start <= run_end + DEFORM_MERGE_GAP => {
-                    run = Some((run_start, run_end.max(end)));
-                }
-                Some((run_start, run_end)) => {
-                    self.note_queue_write(RenderBuffer::Deform);
-                    self.queue.write_buffer(
-                        &self.deform_buffer,
-                        run_start,
-                        &self.deform_upload_mirror[run_start as usize..run_end as usize],
-                    );
-                    written += run_end - run_start;
-                    run = Some((start, end));
-                }
-                None => run = Some((start, end)),
-            }
-        }
-        if let Some((run_start, run_end)) = run {
-            self.note_queue_write(RenderBuffer::Deform);
-            self.queue.write_buffer(
-                &self.deform_buffer,
-                run_start,
-                &self.deform_upload_mirror[run_start as usize..run_end as usize],
-            );
-            written += run_end - run_start;
-        }
-        self.current_stats.deform_bytes_uploaded = written;
-
-        ranges.clear();
-        self.deform_write_ranges = ranges;
+    /// Whether `set` holds a deform for the mesh.
+    pub(super) fn is_deformed(&self, set: DeformSet, slot: u32) -> bool {
+        self.deforms
+            .sets
+            .get(set.index as usize)
+            .and_then(|set| set.meshes.get(slot as usize))
+            .is_some_and(|staged| staged.moves)
     }
 }

@@ -228,7 +228,7 @@ fn a_deform_set_is_refused_by_a_renderer_that_did_not_issue_it() {
 }
 
 #[test]
-fn one_frame_of_many_puppets_takes_one_write_per_frame_buffer() {
+fn one_frame_of_many_puppets_uploads_their_tables_and_deforms_once() {
     let model = one_quad_model();
     let mut ctx = ctx();
     let mut cache = RenderCache::prepare(&mut ctx.renderer, &model, PrepareOptions::default())
@@ -258,12 +258,9 @@ fn one_frame_of_many_puppets_takes_one_write_per_frame_buffer() {
     let frame = ctx.renderer.frame_stats();
 
     assert_eq!(stats.drawn_parts, 8);
-    // Eight one-list frames would each rewrite offset 0; the last would win.
-    assert_eq!(frame.instance_buffer_writes, 1, "{frame:?}");
-    assert_eq!(frame.part_uniform_buffer_writes, 1, "{frame:?}");
-    assert_eq!(frame.camera_buffer_writes, 1, "{frame:?}");
-    assert_eq!(frame.late_buffer_reallocs, 0, "{frame:?}");
-    assert_eq!(frame.instance_slots_written, 8, "{frame:?}");
+    assert_eq!(stats.deform_bytes_uploaded, 8 * 4 * 8, "eight quads");
+    assert_eq!(frame.deform_buffer_writes, 1, "{frame:?}");
+    assert_eq!(frame.queue_writes, 2, "{frame:?}");
 }
 
 #[test]

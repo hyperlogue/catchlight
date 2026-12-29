@@ -403,9 +403,10 @@ const NESTED_CELL_X: f32 = 180.0;
 const NESTED_OUTER_OPACITY: f32 = 0.6;
 const NESTED_INNER_OPACITY: f32 = 0.7;
 
-/// Each cell takes one `blit.wgsl` uniform off the identity, which no other
-/// fixture does. An opaque quad under a half-alpha one exercises three source
-/// alphas, which the alpha-scaled screen-tint term needs.
+/// Each cell takes one `part.wgsl` field of a composite off the identity,
+/// which no other fixture does. An opaque quad under a half-alpha one
+/// exercises three source alphas, which the alpha-scaled screen-tint term
+/// needs.
 fn composite_blit_uniforms() -> (ClmStructure, Vec<ClmTexture>) {
     let mut nodes = Vec::new();
     let root = push(&mut nodes, None, group_node("root"));
@@ -476,7 +477,7 @@ fn composite_blit_uniforms() -> (ClmStructure, Vec<ClmTexture>) {
 }
 
 /// The same cells as `composite_blit_uniforms`, on the parts themselves: each
-/// takes one `basic.wgsl` uniform off the identity.
+/// takes one `part.wgsl` field off the identity.
 fn part_uniforms() -> (ClmStructure, Vec<ClmTexture>) {
     let mut nodes = Vec::new();
     let root = push(&mut nodes, None, group_node("root"));
