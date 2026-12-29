@@ -87,6 +87,7 @@ pub struct CompositeMaskSourceData {
     pub parts: Vec<CompositeMaskPartData>,
 }
 
+/// What a puppet shows. A mesh has one place in it, and one part draws it.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RenderList {
     pub(crate) root_drawables: Vec<DrawableInfo>,

@@ -2,6 +2,7 @@ mod composites;
 mod culling;
 mod errors;
 mod masks;
+mod random;
 mod uploads;
 
 use super::{MeshError, MeshSource, StencilMode};
