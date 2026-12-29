@@ -1,0 +1,50 @@
+name: Retry macOS
+
+# GitHub is short of arm64 Macs. A job that gets none within 15 minutes is
+# cancelled before its first step, which turns CI red with nothing wrong.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: restart a job that got no machine
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt <= 3
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          TRY: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          job=$(gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$TRY/jobs?per_page=100" \
+            --jq 'first(.jobs[] | select(.conclusion == "cancelled" and .runner_id == 0) | .id)')
+          if [ -z "$job" ]; then
+            echo "Every job got a machine."
+            exit 0
+          fi
+          # A restart gets a machine a little less than half the time, whether it
+          # comes at once or hours later. The waits, in minutes, only keep all
+          # three from falling into one bad hour. The first needs none: the rest
+          # of CI has run on since the job was cancelled.
+          waits=(0 30 60)
+          sleep "${waits[TRY - 1]}m"
+          newest=$(gh api -X GET "repos/$GH_REPO/actions/workflows/$WORKFLOW/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 \
+            --jq '.workflow_runs[0] | "\(.id) \(.run_attempt)"')
+          if [ "$newest" != "$RUN $TRY" ]; then
+            echo "A newer commit or a restart by hand took over: $newest."
+            exit 0
+          fi
+          echo "Restarting job $job."
+          gh run rerun --job "$job"
