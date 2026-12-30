@@ -30,7 +30,7 @@ pub use super::pitch::CONTROL as BODY_PITCH;
 use super::posture::{self, Posture};
 use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Node, Param, Part};
-use super::tuck::Tuck;
+use super::tuck::{Rests, Tuck};
 use super::{arm_front, expression_art, limbs, mouth_draw};
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb8, Rgba8};
@@ -94,6 +94,8 @@ struct Known {
     touch: OnceLock<Option<Arc<Touch>>>,
     /// What the clothes hold of the hair.
     tuck: OnceLock<Option<Tuck>>,
+    /// Where long hair lies on the body.
+    rests: OnceLock<Option<Rests>>,
 }
 
 /// What a caller gives beside the artwork.
@@ -396,12 +398,14 @@ impl<'a> Builder<'a> {
         let (behind, hair) = self.hair();
         let mut hair = nodes(hair);
         hair.extend(self.hair_light().into_iter().map(Node::from));
-        if !hair.is_empty() {
+        if let Some(lifts) = self.hair_lifts().filter(|_| !hair.is_empty()) {
             let hair = Group {
                 guide_rows: self.rig.body.hanging_rows(),
-                ..Group::new("Hair", self.hair_lifts(), (8, 10), hair)
+                ..Group::new("Hair", lifts, (12, 24), hair)
             };
             children.push(hair.into());
+        } else {
+            children.append(&mut hair);
         }
         children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();

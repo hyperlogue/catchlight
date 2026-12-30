@@ -1,6 +1,8 @@
 //! How firmly the clothes hold hair as the head tilts. What they hide stays
 //! there, and the hair above that gives way. A strand in front of them that
 //! touches such hair is held along with it, so that the two stay together.
+//!
+//! And how firmly the body holds the hair that lies on it as a shoulder lifts.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,14 +26,98 @@ const CELLS: f64 = 40.0;
 /// How much nearer to the clothes a touch has to bring a strand to count.
 const NEARER: f64 = 0.01;
 
+/// How far above the body the hair that lies on it hangs freely again, in face
+/// heights.
+const HANGS: f64 = 0.35;
+/// How far below the top of the clothes hair has to reach to rest on them, in
+/// face heights. Hair that ends at the shoulders hangs clear of them.
+const LOW: f64 = 0.25;
+
+/// How far each place lies from hair that is held. At 1 nothing holds it.
+#[derive(Debug, Clone)]
+struct Far {
+    origin: DVec2,
+    cell: DVec2,
+    far: Grid<f64>,
+}
+
+impl Far {
+    /// `held` tells of a place on `hair`, and of the size of a cell there,
+    /// whether hair is held. That lets go of it over `give`.
+    fn of(
+        hair: &[&Layer],
+        a: &Anchors,
+        give: f64,
+        held: impl Fn(DVec2, DVec2) -> bool + Sync,
+    ) -> Option<Self> {
+        let place = Rect::union_all(hair.iter().map(|layer| layer.bbox(SOLID)))?;
+        let step = a.face.h() / CELLS;
+        let cell = dvec2(step / ASIDE, step);
+        let origin = dvec2(place.x0, place.y0) - give;
+        let size = (dvec2(place.w(), place.h()) + 2.0 * give) / cell;
+        let held = Mask::from_fn(size.y.ceil() as usize, size.x.ceil() as usize, |y, x| {
+            held(origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * cell, cell)
+        });
+        held.any().then(|| Self {
+            origin,
+            cell,
+            far: sample::distance(&held.not()).map(|far| far * step / give),
+        })
+    }
+
+    fn at(&self, p: DVec2) -> f64 {
+        let at = (p - self.origin) / self.cell - 0.5;
+        sample::at(&self.far, at.y, at.x, Edge::Nearest)
+    }
+}
+
+/// Where long hair lies on the body or ends at it. The body takes it along.
+#[derive(Debug, Clone)]
+pub struct Rests(Option<Far>);
+
+impl Rests {
+    /// Where `hair` does. None is long enough if it all ends at the shoulders.
+    #[must_use]
+    pub fn of(hair: &[&Layer], stack: &Stack, a: &Anchors) -> Option<Self> {
+        let low = a.shoulder_y + LOW * a.face.h();
+        let ends = hair.iter().filter_map(|layer| layer.bbox(SOLID));
+        if ends.map(|bounds| bounds.y1).fold(low, f64::max) <= low {
+            return None;
+        }
+        let mut body = hair::body(stack);
+        body.retain(|layer| layer.opacity > 0.0 && !passes(layer));
+        let under = |p: DVec2| {
+            let under = body.iter().filter(|under| under.sample(p) > 0.5);
+            under.map(|under| under.rank).max()
+        };
+        // A lock that goes behind a shoulder can be painted in front of it and
+        // end at its edge.
+        let around = [(0.0, 0.0), (0.0, 1.0), (0.0, 2.0), (-2.0, 0.0), (2.0, 0.0)];
+        Some(Self(Far::of(hair, a, HANGS * a.face.h(), |p, cell| {
+            let under = around.map(|(x, y)| under(p + dvec2(x, y) * cell));
+            let under = under.into_iter().flatten().min();
+            under.is_some_and(|under| {
+                let mut over = hair.iter().filter(|layer| layer.rank > under);
+                over.any(|layer| layer.sample(p) > 0.5)
+            })
+        })))
+    }
+
+    /// How firmly the body holds each place on hair, from 0 where it hangs from
+    /// the head to 1 where it lies on the body.
+    #[must_use]
+    pub fn share(&self, p: DVec2) -> f64 {
+        self.0
+            .as_ref()
+            .map_or(0.0, |far| 1.0 - smoothstep(far.at(p)))
+    }
+}
+
 /// What the clothes hold.
 #[derive(Debug, Clone)]
 pub struct Tuck {
-    origin: DVec2,
-    cell: DVec2,
-    /// How far each place lies from hair that the clothes hide. At 1 they hold
-    /// it no more.
-    far: Grid<f64>,
+    /// From hair that the clothes hide.
+    far: Far,
     give: f64,
     /// Where strands in front touch hair that is held, and how far that lies
     /// from what the clothes hide.
@@ -44,27 +130,19 @@ impl Tuck {
     pub fn of(hair: &[&Layer], stack: &Stack, a: &Anchors) -> Option<Self> {
         let mut clothes = hair::body(stack);
         clothes.retain(|layer| !passes(layer));
-        let place = Rect::union_all(hair.iter().map(|layer| layer.bbox(SOLID)))?;
         let give = GIVE * a.face.h();
-        let step = a.face.h() / CELLS;
-        let cell = dvec2(step / ASIDE, step);
-        let origin = dvec2(place.x0, place.y0) - give;
-        let size = (dvec2(place.w(), place.h()) + 2.0 * give) / cell;
         // Hair is often painted only just past the edge of a collar.
         let around = [DVec2::ZERO, DVec2::X, -DVec2::X, DVec2::Y, -DVec2::Y];
-        let hidden = Mask::from_fn(size.y.ceil() as usize, size.x.ceil() as usize, |y, x| {
-            let p = origin + dvec2(x as f64 + 0.5, y as f64 + 0.5) * cell;
+        let far = Far::of(hair, a, give, |p, cell| {
             let over = clothes.iter().filter(|layer| layer.sample(p) > 0.5);
             over.map(|layer| layer.rank).max().is_some_and(|rank| {
                 let near =
                     |layer: &Layer| around.iter().any(|by| layer.sample(p + by * cell) > 0.5);
                 hair.iter().any(|layer| layer.rank < rank && near(layer))
             })
-        });
-        hidden.any().then(|| Self {
-            origin,
-            cell,
-            far: sample::distance(&hidden.not()).map(|far| far * step / give),
+        })?;
+        Some(Self {
+            far,
             give,
             touched: BTreeMap::new(),
         })
@@ -81,7 +159,7 @@ impl Tuck {
                     let far = match &sides[from] {
                         Side::Strand(name) if !behind(name) => self.far_on(known(name), *at),
                         Side::Rest { front: true } => continue,
-                        Side::Strand(_) | Side::Rest { .. } => self.far(*at),
+                        Side::Strand(_) | Side::Rest { .. } => self.far.at(*at),
                     };
                     let far = far + parted;
                     let Side::Strand(name) = &sides[to] else {
@@ -97,12 +175,7 @@ impl Tuck {
         }
     }
 
-    fn far(&self, p: DVec2) -> f64 {
-        let at = (p - self.origin) / self.cell - 0.5;
-        sample::at(&self.far, at.y, at.x, Edge::Nearest)
-    }
-
-    /// The same on a strand in front, by what it has `touched`.
+    /// The distance on a strand in front, by what it has `touched`.
     fn far_on(&self, touched: &[(DVec2, f64)], p: DVec2) -> f64 {
         let far =
             |&(at, far): &(DVec2, f64)| far + ((p - at) * dvec2(ASIDE, 1.0)).length() / self.give;
@@ -115,7 +188,7 @@ impl Tuck {
     pub fn held(&self, front: Option<&str>) -> Option<Share<'_>> {
         let share = |far: f64| 1.0 - smoothstep(far);
         Some(match front {
-            None => Arc::new(move |p| share(self.far(p))),
+            None => Arc::new(move |p| share(self.far.at(p))),
             Some(strand) => {
                 let touched = self.touched.get(strand)?;
                 Arc::new(move |p| share(self.far_on(touched, p)))
@@ -184,6 +257,23 @@ mod tests {
         let above = low - DVec2::Y * 30.0;
         assert!(held(near, above) < held(near, low) - 0.2);
         assert_eq!(held(near, low + DVec2::X * 40.0), 0.0);
+    }
+
+    #[test]
+    fn a_lock_that_ends_at_the_edge_of_the_clothes_rests_on_them() {
+        let rests = |length: f64| {
+            let mut layers = portrait().layers;
+            layers[0] = solid("back hair", [85.0, 20.0, 130.0, length]);
+            layers.push(solid("front hair", [95.0, 20.0, 20.0, 159.0]));
+            let stack = Stack::new(portrait().world, layers);
+            let hair = ["back hair", "front hair"].map(|tag| stack.get(tag).unwrap());
+            Rests::of(&hair, &stack, &measure(&stack).unwrap())
+        };
+        assert!(rests(155.0).is_none());
+        let rests = rests(230.0).unwrap();
+        let share = |y| rests.share(dvec2(105.0, y));
+        assert!(share(177.0) > 0.9 && share(100.0) == 0.0);
+        assert!((0.1..0.9).contains(&share(155.0)), "{}", share(155.0));
     }
 
     #[test]

@@ -567,7 +567,8 @@ impl Body {
 
     /// Lifts the shoulder of one `side` by `amount`, from -1 dropped to 1 raised.
     /// The arm hangs from it, the slope up to the neck goes along less and
-    /// less, the waist stays, and a raised shoulder comes a little toward the neck.
+    /// less, the waist and the head stay, and a raised shoulder comes a little
+    /// toward the neck.
     #[must_use]
     pub fn lifted(&self, points: &[DVec2], side: &str, amount: f64, role: Role<'_>) -> Vec<DVec2> {
         let ends = if amount < 0.0 {
@@ -587,13 +588,10 @@ impl Body {
             let down = (waist - p.y) / (waist - joint.y).max(1.0);
             by * smoothstep(out) * smoothstep(down)
         };
-        // Hair lies on the shoulder from a little below the chin, and gives way
-        // to it from a little above.
-        let lies = |y: f64| smoothstep((y - self.a.chin_y) / (0.25 * self.a.face.h()) + 0.5);
         let points = points.iter();
         points
             .map(|&p| match role {
-                Role::Head => p + torso(p) * lies(p.y),
+                Role::Head => p,
                 Role::Torso => p + torso(p),
                 Role::Arm(arm) => p + torso(p).lerp(torso(arm.root), arm.free(p, 0.18)),
             })

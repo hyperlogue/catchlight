@@ -209,8 +209,23 @@ impl<'a> Builder<'a> {
         })
     }
 
-    pub(super) fn hair_lifts(&self) -> [Deform<'a>; 2] {
-        self.lifts(Carrier::Body(Role::Head))
+    /// How the body takes long hair along, if there is any. A raised shoulder
+    /// takes what lies on it. A dropped one also takes what the clothes hide, for
+    /// that is often painted no farther than to their edge.
+    pub(super) fn hair_lifts(&self) -> Option<[Deform<'a>; 2]> {
+        let rests = self.rig.rests()?;
+        let hidden = self.rig.tuck().and_then(|tuck| tuck.held(None));
+        let lifts = self.lifts(Carrier::Body(Role::Torso));
+        Some(lifts.map(|lift| {
+            let Deform { axes, field } = lift;
+            let hidden = hidden.clone();
+            Deform::new(axes, move |points, v| {
+                let hidden = hidden.as_ref().filter(|_| v[0] < 0.0);
+                let share = |p| rests.share(p).max(hidden.map_or(0.0, |held| held(p)));
+                let pairs = points.iter().zip(field(points, v));
+                pairs.map(|(&p, q)| p.lerp(q, share(p))).collect()
+            })
+        }))
     }
 
     fn carried(
@@ -259,7 +274,7 @@ impl<'a> Builder<'a> {
             })
         });
         let mut moves = vec![turned];
-        // Of the head, only the hair lies on the shoulders.
+        // The head stays, but for the hair that lies on the body.
         if !matches!(by, Carrier::Body(Role::Head)) {
             moves.extend(self.lifts(by));
         }

@@ -15,6 +15,7 @@
 //! - `Head` and `Hair Behind` lie in the head carriage.
 //! - `Hair`, `Face`, `Head Side`, `Jaw Shadow`, `Headwear`, `Eyewear`, `Nose`, `Mouth`,
 //!   and `Eye L`, `Brow L`, `Ear L` and the same with an `R` lie in the head.
+//!   There is no `Hair` where none hangs below the shoulders.
 //! - `shoulder l pivot`, `elbow l pivot` and the like turn the limbs.
 
 use std::collections::BTreeMap;

@@ -14,7 +14,7 @@ use crate::rig::hair_ride::{self, Ride, Slide};
 use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::painted_grid;
 use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Part};
-use crate::rig::tuck::Tuck;
+use crate::rig::tuck::{Rests, Tuck};
 use crate::rig::{fields, hair, hair_backing, hair_gloss};
 use crate::step::Step;
 use crate::tags::{self, HAIR_FILL, HAIR_SHADOW};
@@ -131,7 +131,16 @@ impl Rig {
         Some(tuck)
     }
 
-    fn tuck(&self) -> Option<&Tuck> {
+    /// Where long hair lies on the body.
+    pub(super) fn rests(&self) -> Option<&Rests> {
+        let rests = self.known.rests.get_or_init(|| {
+            let hair: Vec<_> = self.hair().collect();
+            Rests::of(&hair, &self.stack, &self.anchors)
+        });
+        rests.as_ref()
+    }
+
+    pub(super) fn tuck(&self) -> Option<&Tuck> {
         self.known.tuck.get()?.as_ref()
     }
 
@@ -251,13 +260,9 @@ impl<'a> Builder<'a> {
             rig.tilted(p, v[0] / 30.0).lerp(p, held)
         });
         let parts = parts.into_iter().map(Node::from).collect();
-        let [left, right] = self.hair_lifts();
-        Some(Group::new(
-            "Hair Behind",
-            [tilted, left, right],
-            (12, 24),
-            parts,
-        ))
+        let lifts = self.hair_lifts().into_iter().flatten();
+        let moves: Vec<_> = std::iter::once(tilted).chain(lifts).collect();
+        Some(Group::new("Hair Behind", moves, (12, 24), parts))
     }
 
     /// How a layer of hair turns with the head, and all that is `alike`.
@@ -755,22 +760,49 @@ mod tests {
     }
 
     #[test]
-    fn a_shrug_lifts_the_hair_on_the_shoulders_and_leaves_the_face() {
-        let rig = tucked();
-        let posed = Posed::of(&rig);
-        let hair = dvec2(93.0, 215.0);
-        let shows = |piece: &&Layer| piece.tag == "front hair" && piece.sample(hair) > 0.5;
-        let lock = &rig.pieces().iter().rfind(shows).unwrap().name;
-        for (lift, up) in [(1.0, 6.0), (-1.0, -3.0)] {
-            let pose = [("shoulder_left_lift", lift), ("shoulder_right_lift", lift)];
-            for part in ["face", "nose", "mouth-contact-stroke"] {
-                let [rest, lifted] = [&[][..], &pose].map(|pose| posed.shape(part, pose).1);
-                let most = rest.iter().zip(lifted).map(|(p, q)| p.distance(q));
-                let most = most.fold(0.0, f64::max);
-                assert!(most < 1e-3, "{part} moves by {most} at {lift}");
+    fn a_shrug_takes_along_only_the_hair_that_lies_on_the_body() {
+        let lying = dvec2(93.0, 215.0);
+        let shows = |piece: &&Layer| piece.tag == "front hair" && piece.sample(lying) > 0.5;
+        for (rig, long) in [
+            (tucked(), true),
+            (Rig::new(&character(), None).unwrap(), false),
+        ] {
+            let posed = Posed::of(&rig);
+            let lock = rig.pieces().iter().rfind(shows).map(|piece| &piece.name);
+            assert_eq!(lock.is_some(), long);
+            let hair = rig.pieces().iter().filter(|_| !long);
+            let hair = hair.filter(|piece| HairPiece::of(piece).is_some());
+            let still: Vec<_> = ["face", "nose", "mouth-contact-stroke"]
+                .into_iter()
+                .chain(hair.map(|piece| &*piece.name))
+                .collect();
+            assert!(long || still.len() > 3);
+            for (lift, up) in [(1.0, 6.0), (-1.0, -3.0)] {
+                let pose = [("shoulder_left_lift", lift), ("shoulder_right_lift", lift)];
+                for part in &still {
+                    let [rest, lifted] = [&[][..], &pose].map(|pose| posed.shape(part, pose).1);
+                    let most = rest.iter().zip(lifted).map(|(p, q)| p.distance(q));
+                    let most = most.fold(0.0, f64::max);
+                    assert!(most < 1e-3, "{part} moves by {most} at {lift}");
+                }
+                if let Some(lock) = lock {
+                    let rose = |part: &str, at: DVec2| (at.y - posed.place(&pose, part, at).y) / up;
+                    assert!(rose(lock, dvec2(93.0, 110.0)).abs() < 0.01);
+                    // Narrower than a cell of the grid that moves it, the lock
+                    // slides a little.
+                    let along = rose(lock, lying) / rose("torso", lying);
+                    assert!((0.6..1.05).contains(&along), "{lift}: {along}");
+                    // Hair may be painted no farther than to the edge of the
+                    // clothes that hide it, so it must not stay behind a drop.
+                    let hidden = dvec2(183.0, 200.0);
+                    let hides =
+                        |piece: &&Layer| piece.tag == "back hair" && piece.sample(hidden) > 0.5;
+                    let behind = &rig.pieces().iter().find(hides).unwrap().name;
+                    let along = rose(behind, hidden) / rose("torso", hidden);
+                    let range = if lift < 0.0 { 0.8..1.05 } else { -0.01..0.01 };
+                    assert!(range.contains(&along), "{lift}: {along}");
+                }
             }
-            let rose = hair.y - posed.place(&pose, lock, hair).y;
-            assert!(rose / up > 1.0, "{lift}: {rose}");
         }
     }
 
