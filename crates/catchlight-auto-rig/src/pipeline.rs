@@ -71,7 +71,7 @@ impl Character {
         }
         refuse_garment_tags(&stack)?;
         crate::rig::hair_scraps::clear(&mut stack.layers);
-        let mut stack = whole_limb::split_hands(stack);
+        let mut stack = whole_limb::split_arms(stack);
         let mut anchors = frame::measure(&stack)?;
         if crate::rig::eye_repair::repair(&mut stack, &picture, &anchors) {
             anchors = frame::measure(&stack)?;
@@ -131,7 +131,7 @@ impl Character {
             self.stack = Stack::new(self.stack.world, layers);
         }
         let none = Stack::new(self.stack.world, Vec::new());
-        self.stack = whole_limb::split_hands(std::mem::replace(&mut self.stack, none));
+        self.stack = whole_limb::split_arms(std::mem::replace(&mut self.stack, none));
         self.labels = self.stack.layers.iter().map(label).collect();
         Ok(())
     }

@@ -90,6 +90,14 @@ mod real {
         ("gaze-l", &[("gaze_x", -1.0)]),
         ("gaze-r", &[("gaze_x", 1.0)]),
         ("mouth-open", &[("mouth_open", 1.0)]),
+        (
+            "arms-in",
+            &[("elbow_left_bend", 1.0), ("elbow_right_bend", 1.0)],
+        ),
+        (
+            "arms-out",
+            &[("elbow_left_bend", -1.0), ("elbow_right_bend", -1.0)],
+        ),
     ];
 
     const fn usage() -> &'static str {

@@ -23,6 +23,9 @@ const UNDER: f64 = 0.04;
 /// torso's height, and starts within this share of it from the torso's top.
 const ARM_LENGTH: f64 = 0.6;
 const SHOULDER_DROP: f64 = 0.25;
+/// An upper arm's layer is a whole arm when it is taller than this many faces and
+/// than the torso. One in a pocket or bent on a table is shorter.
+const ARM_FACES: f64 = 2.6;
 
 /// A limb that may be given in one, two or three pieces.
 #[derive(Debug)]
@@ -83,9 +86,12 @@ pub fn separate(
     for limb in &LIMBS {
         for side in SIDES {
             let name = format!("{}-{side}", limb.whole);
-            let Some(at) = layers.iter().position(|l| l.name == name) else {
+            let at = layers.iter().position(|l| l.name == name);
+            let long = || long_upper_arm(layers, side).filter(|_| limb.whole == LIMBS[0].whole);
+            let Some(at) = at.or_else(long) else {
                 continue;
             };
+            let name = layers[at].name.clone();
             let tip = format!("{}-{side}", limb.pieces[2]);
             let count = if layers.iter().any(|l| l.name == tip) {
                 2
@@ -114,35 +120,50 @@ pub fn separate(
     Ok(())
 }
 
-/// `stack` with each arm painted whole on its hand's layer, as a See-through
-/// export paints its `handwear`, cut into its pieces. A side that already has
-/// an upper arm or a forearm, a hand with a drawn wrist, or a hand too short
-/// to be an arm is left as it is.
+fn position(layers: &[Layer], name: &str, side: &str) -> Option<usize> {
+    let name = format!("{name}-{side}");
+    layers.iter().position(|l| l.name == name)
+}
+
+/// One side's upper arm, if its layer holds the whole arm, down to the fingers.
+fn long_upper_arm(layers: &[Layer], side: &str) -> Option<usize> {
+    let at = position(layers, "upper-arm", side)?;
+    let given = |name| position(layers, name, side).is_some();
+    if given("forearm") || given("hand") {
+        return None;
+    }
+    let box_of = |name: &str| layers.iter().find(|l| l.name == name)?.bbox(SOLID);
+    let least = (ARM_FACES * box_of("face")?.h()).max(box_of("torso")?.h());
+    (layers[at].bbox(SOLID)?.h() > least).then_some(at)
+}
+
+/// One side's hand, if its layer holds the whole arm, as a See-through export
+/// paints its `handwear`. One with a drawn wrist is a hand alone.
+fn long_hand(layers: &[Layer], side: &str) -> Option<usize> {
+    let at = position(layers, "hand", side)?;
+    let given = |name| position(layers, name, side).is_some();
+    if given("upper-arm") || given("forearm") || layers[at].pivot.is_some() {
+        return None;
+    }
+    let torso = layers.iter().find(|l| l.name == "torso")?.bbox(SOLID)?;
+    let bounds = layers[at].bbox(SOLID)?;
+    let whole =
+        bounds.h() >= ARM_LENGTH * torso.h() && bounds.y0 <= torso.y0 + SHOULDER_DROP * torso.h();
+    whole.then_some(at)
+}
+
+/// `stack` with each arm painted whole on its upper arm's or its hand's layer cut
+/// into its pieces.
 #[must_use]
-pub fn split_hands(mut stack: Stack) -> Stack {
-    let Some(torso) = stack.piece("torso").and_then(|t| t.bbox(SOLID)) else {
-        return stack;
-    };
+pub fn split_arms(mut stack: Stack) -> Stack {
     let mut changed = false;
     for side in SIDES {
-        let piece = |name: &str| format!("{name}-{side}");
-        if stack.piece(&piece("upper-arm")).is_some() || stack.piece(&piece("forearm")).is_some() {
-            continue;
-        }
-        let Some(at) = stack.layers.iter().position(|l| l.name == piece("hand")) else {
+        let upper = long_upper_arm(&stack.layers, side);
+        let Some(at) = upper.or_else(|| long_hand(&stack.layers, side)) else {
             continue;
         };
-        let hand = &stack.layers[at];
-        let Some(bounds) = hand.bbox(SOLID) else {
-            continue;
-        };
-        if hand.pivot.is_some()
-            || bounds.h() < ARM_LENGTH * torso.h()
-            || bounds.y0 > torso.y0 + SHOULDER_DROP * torso.h()
-        {
-            continue;
-        }
-        let Some(cuts) = cut(hand, &LIMBS[0], 3, [None; 3]) else {
+        let arm = &stack.layers[at];
+        let Some(cuts) = cut(arm, &LIMBS[0], 3, [arm.pivot, None, None]) else {
             continue;
         };
         replace(&mut stack.layers, at, side, &cuts);
@@ -357,7 +378,7 @@ mod tests {
                 solid("torso", [90.0, 30.0, 120.0, 180.0]),
             ],
         );
-        let split = split_hands(stack);
+        let split = split_arms(stack);
         let names: Vec<&str> = split.layers.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(
             names,
@@ -387,6 +408,40 @@ mod tests {
         let elbow = forearm.pivot.unwrap();
         assert!((elbow.y - (40.0 + 0.42 * 200.0)).abs() < 6.0, "{elbow}");
         assert!(upper.pivot.unwrap().y < elbow.y && elbow.y < hand.pivot.unwrap().y);
+    }
+
+    #[test]
+    fn an_upper_arm_that_reaches_down_to_the_fingers_is_cut_like_a_whole_arm() {
+        let layers = |length| {
+            vec![
+                solid("upper-arm-l", [220.0, 40.0, 20.0, length]),
+                solid("torso", [90.0, 30.0, 120.0, 150.0]),
+                solid("face", [120.0, 0.0, 60.0, 65.0]),
+            ]
+        };
+        let names = |layers: &[Layer]| layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        let pieces = ["hand-l", "forearm-l", "upper-arm-l", "torso", "face"];
+
+        let mut long = layers(200.0);
+        let mut originals = BTreeMap::from([("upper-arm-l".to_owned(), long[0].clone())]);
+        let shoulder = BTreeMap::from([("shoulder-l".to_owned(), dvec2(230.0, 50.0))]);
+        separate(&mut long, &mut originals, &shoulder).unwrap();
+        assert_eq!(names(&long), pieces);
+        assert_eq!(originals.len(), 3);
+        assert_eq!(long[2].pivot, Some(dvec2(230.0, 50.0)));
+
+        let world = dvec2(300.0, 300.0);
+        assert_eq!(
+            names(&split_arms(Stack::new(world, layers(200.0))).layers),
+            pieces
+        );
+
+        // A hand in a pocket hides the end of the arm.
+        let mut short = layers(145.0);
+        separate(&mut short, &mut BTreeMap::new(), &BTreeMap::new()).unwrap();
+        assert_eq!(short, layers(145.0));
+        let short = Stack::new(world, short);
+        assert_eq!(split_arms(short.clone()), short);
     }
 
     #[test]
@@ -454,7 +509,7 @@ mod tests {
                 solid("torso", [90.0, 30.0, 120.0, 180.0]),
             ],
         );
-        assert_eq!(split_hands(hand.clone()), hand);
+        assert_eq!(split_arms(hand.clone()), hand);
         let pieces = Stack::new(
             dvec2(300.0, 300.0),
             vec![
@@ -463,6 +518,6 @@ mod tests {
                 solid("torso", [90.0, 30.0, 120.0, 180.0]),
             ],
         );
-        assert_eq!(split_hands(pieces.clone()), pieces);
+        assert_eq!(split_arms(pieces.clone()), pieces);
     }
 }

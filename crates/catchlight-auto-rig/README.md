@@ -270,11 +270,12 @@ side, `shoulder`, `elbow`, `wrist`, `hip`, `knee` and `ankle` rotate the
 corresponding segment and its children. Missing pivots are estimated from the
 painted pieces. They drive the standard humanoid controls
 `shoulder_left_swing`, `elbow_left_bend`, `wrist_left_bend`, `leg_left_swing`,
-`knee_left_bend` and `ankle_left_bend`, with matching right controls. A `hand-l`
-with no upper arm or forearm that runs from the shoulder, as a See-through
-`handwear` layer does, is cut into the three pieces. A face
-without a `blush-*` or `blush-deep-*` layer gets one that only the `blush`
-control shows. Omit absent parts and
+`knee_left_bend` and `ankle_left_bend`, with matching right controls. An
+`upper-arm-l` that reaches down to the fingers with no forearm or hand beside
+it, or a `hand-l` that runs from the shoulder with no upper arm or forearm, as
+a See-through `handwear` layer does, is cut into the three pieces.
+A face without a `blush-*` or `blush-deep-*` layer gets
+one that only the `blush` control shows. Omit absent parts and
 their joints. Reserve garment tags such as `topwear` for the `tag` field. The
 built model marks the humanoid `head`, `face` and `full_body` zones and the
 `chest` and `waist` landmarks.
