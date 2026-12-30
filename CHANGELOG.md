@@ -1,5 +1,70 @@
 # Changelog
 
+## [0.16.0] - 2026-12-29
+
+### New
+
+- **Auto-rig**
+  - **Shared head shape and neck bend.** Every new rig turns its head as one
+    solid shape, with no head reference to draw. Faces drawn turned aside
+    rotate to the front even and symmetric, with the hidden ear painted in.
+    Tilting bends the neck along its full length.
+  - **Eyes hold their aim.** On new rigs, eyes keep looking where the
+    drawing looks during a turn, and a full gaze reaches 45 degrees aside.
+    Looking at a point works as before. Code setting gaze controls directly
+    must now count from where the drawing looks, not from the head; in Rust,
+    `Humanoid::aim_tracked` converts a tracked face. Existing models play as
+    before until re-rigged, but update players first: 0.15 and older cannot
+    read these rigs' controls.
+  - **Moving hair shadows and gloss.** Hair shadows on skin and clothes
+    swing with their strands, and the gloss ring slides as the head turns.
+  - **Sleeves behind the body.** Seam lines in a `body_parts` map mark what
+    sits in front, black for arm and white for body, so a sleeve can emerge
+    from under a vest.
+  - **Faster, customizable rigging.** Rigging is faster. In Rust,
+    `catchlight-auto-rig` lets you edit layers, pieces, strands, and motion
+    between steps or swap in a step of your own.
+- **Player**
+  - **Faster SIMD build.** Browsers with SIMD and tail calls, such as Safari
+    18.2, load a faster player build; others get the plain one. If you host
+    the WASM yourself, `@catchlight/player` now has two files.
+- **Editor**
+  - **Skip rig steps.** Run `catchlight-editor rig --without <step>` to
+    leave out a rigging step.
+- **Core and rendering**
+  - **Faster posing and loading.** Posing a moving character takes a quarter
+    of the time or less, and a test character reaches its first frame in
+    half the time.
+
+### Fixed
+
+- **Auto-rig**
+  - **Gaps in blinks.** Both lashes stay on the closing eye's edge, leaving
+    no dots or gaps around creases and lash wings.
+  - **Hair and necks breaking in a tilt.** Touching locks move together,
+    hair behind the shoulders stays put, and collars and jaw lines leave no
+    patches on the neck.
+- **Core and rendering**
+  - **Rest pose shift and deform accuracy.** Vertices stay still at rest so
+    models match their art, and deforms are more accurate in motion.
+
+### Removed
+
+- **Auto-rig**
+  - **Unused head tuning keys.** Keys the new head ignores, such as
+    `headwear_follow` and `iris_shift`, are gone. `--tune` lists remaining
+    keys on an unknown name, and saved jobs drop old ones.
+- **Editor**
+  - **The head reference.** `--head-graph`, `CATCHLIGHT_HRNETV2`, its paid
+    image, and the 39 MB face landmark download are gone. Saved character
+    jobs open without it.
+- **Core and rendering**
+  - **Earlier evaluation and rendering APIs.** `Puppet::evaluate` replaces
+    `compute_transforms` and `combine_deforms`. `Deform` replaces
+    `DeformStack`. Use `EncodedTexture::charge` and
+    `EncodedTexture::prepare` instead of `prepare_textures`. The camera view
+    limit and `CAMERA_RING_SLOTS` are gone.
+
 ## [0.15.0] - 2026-12-23
 
 ### New
@@ -725,6 +790,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.16.0]: https://github.com/hyperlogue/catchlight/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/hyperlogue/catchlight/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/hyperlogue/catchlight/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/hyperlogue/catchlight/compare/v0.12.0...v0.13.0
