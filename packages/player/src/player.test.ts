@@ -37,7 +37,7 @@ async function open() {
     player.box = [-1, 0, 1, 4];
     player.zoneBoxes.set("head", [-1, 3, 1, 5]);
     player.names.clips = ["wave"];
-    player.warnings = ["a spine was removed"];
+    player.warnings = ["a node was moved"];
   });
   const canvas = { clientWidth: 200, clientHeight: 200, width: 0, height: 0 };
   const player = await Player.create(
@@ -56,7 +56,7 @@ describe("a player", () => {
     expect(view.background).toEqual([1, 0.5, 0]);
     expect(view.size).toEqual([200, 200]);
     expect(view.camera?.slice(0, 2)).toEqual([0, 2]);
-    expect(player.loadWarnings).toEqual(["a spine was removed"]);
+    expect(player.loadWarnings).toEqual(["a node was moved"]);
   });
 
   test("plays the clips it names and repaints", async () => {

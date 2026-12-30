@@ -29,7 +29,6 @@ import { workspaces } from "./workspaces.ts";
 import { draftClose, drawerKeyboard } from "./draft-close.ts";
 import { projectExchange } from "./project-exchange.ts";
 import { replayDemo } from "./replay.ts";
-import { migrated } from "./migrated.ts";
 import { sceneDemo } from "./scene.ts";
 import { chromium } from "playwright-core";
 
@@ -669,7 +668,6 @@ async function draws(): Promise<void> {
   await authoring(page, step, shots, tag);
   await draftClose(page, step, shots, tag);
   await drawerKeyboard(page, step, shots, tag);
-  await migrated(page, step, shots, tag);
   await projectExchange(page, step);
   await page.screenshot({ path: `${shots}/${tag}-final.png` });
 }

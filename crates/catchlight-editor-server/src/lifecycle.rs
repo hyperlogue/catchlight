@@ -792,3 +792,41 @@ pub fn register_official_extensions() -> Result<(), EditorError> {
         .clone()
         .map_err(EditorError::BadRequest)
 }
+
+#[cfg(test)]
+mod tests {
+    use catchlight_core::formats::clm::MigrationWarning;
+    use catchlight_editor_protocol::{Reply, Request};
+
+    use super::*;
+
+    /// A client that attaches later, as a page does to the session of a
+    /// launched server, reads the same from the list.
+    #[test]
+    fn opening_and_listing_a_model_tell_what_migrating_it_changed() {
+        let editor = Editor::new();
+        let model = Model::new();
+        let mut file = model.to_clm_file().unwrap();
+        file.migration_warnings.push(MigrationWarning {
+            nodes: model.roots().to_vec(),
+            message: "Moved the root.".into(),
+        });
+        let model = Model::from_clm_file(&file).unwrap();
+        let opened = editor.publish_session(model, None, None, None).unwrap();
+        let ResponseBody::Session { session, warnings } = opened.value else {
+            panic!("not a session")
+        };
+        assert_eq!(warnings, ["Moved the root."]);
+
+        let listed = editor.handle(Request::new(1, Command::SessionList));
+        let Reply::Ok {
+            body: ResponseBody::Sessions { sessions, .. },
+            ..
+        } = listed
+        else {
+            panic!("{listed:?}")
+        };
+        assert_eq!(sessions[0].session, session);
+        assert_eq!(sessions[0].warnings, warnings);
+    }
+}

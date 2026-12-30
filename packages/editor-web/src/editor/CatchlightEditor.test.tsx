@@ -19,13 +19,11 @@ import { createRoot } from "react-dom/client";
 
 import { CatchlightEditor } from "./CatchlightEditor.js";
 
-/** What the editor answers for a format-5 file with 100 spines: one line per kind of change. */
-const HUNDRED_SPINES = [
-  'Removed 100 spines, "Strand 0" (spine-0), "Strand 1" (spine-1), "Strand 2" (spine-2) and 97 more: this version of Catchlight has no spine nodes.',
-  'The art beneath 100 spines, "Strand 0" (spine-0), "Strand 1" (spine-1), "Strand 2" (spine-2) and 97 more, no longer bends. The 100 nodes directly beneath them moved up, each to its nearest ancestor that remains.',
-  'Dropped 100 bindings on 100 spines, "Strand 0" (spine-0), "Strand 1" (spine-1), "Strand 2" (spine-2) and 97 more; their params stay in the model.',
-  '"Bead 0" (bead-0), "Bead 1" (bead-1), "Bead 2" (bead-2) and 97 more could not keep their exact placement, because a removed spine\'s rotation and uneven scale combine into a skew; they were placed as close as possible.',
-  '100 spines, "Strand 0" (spine-0), "Strand 1" (spine-1), "Strand 2" (spine-2) and 97 more, were disabled, so their children are now disabled.',
+/** What opening an older file can answer: one line per kind of change. */
+const CHANGES = [
+  'Moved 100 nodes, "Strand 0" (strand-0), "Strand 1" (strand-1), "Strand 2" (strand-2) and 97 more, each up to its nearest ancestor that remains.',
+  'Dropped 100 bindings on 100 nodes, "Strand 0" (strand-0), "Strand 1" (strand-1), "Strand 2" (strand-2) and 97 more; their params stay in the model.',
+  '"Bead 0" (bead-0), "Bead 1" (bead-1), "Bead 2" (bead-2) and 97 more could not keep their exact placement; they were placed as close as possible.',
 ];
 
 describe("the assembled editor", () => {
@@ -558,18 +556,18 @@ describe("the assembled editor", () => {
     }
   });
 
-  test("a model with a hundred spines still opens with one short notice", async () => {
+  test("a model with many changes still opens with one short notice", async () => {
     const stop = stubObservers();
     const { editor, wasm } = await fakeStack();
     const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
-    wasm.migrated.push(...HUNDRED_SPINES);
+    wasm.migrated.push(...CHANGES);
     await run(() => button(view, "[data-catchlight-new]").click());
     await settle();
 
     expect(view.querySelectorAll("[data-catchlight-toast]")).toHaveLength(1);
-    expect(text(view, "[data-catchlight-notice]")).toBe(`${HUNDRED_SPINES[0]} (4 more in the Model tab.)`);
+    expect(text(view, "[data-catchlight-notice]")).toBe(`${CHANGES[0]} (2 more in the Model tab.)`);
 
     await unmount();
     editor.close();
@@ -579,7 +577,7 @@ describe("the assembled editor", () => {
   test("a model the launcher opened shows its notice once when the page attaches", async () => {
     const stop = stubObservers();
     const { editor, wasm } = await fakeStack();
-    wasm.migrated.push(...HUNDRED_SPINES);
+    wasm.migrated.push(...CHANGES);
     wasm.handle(JSON.stringify({ id: 900, cmd: "session_create", name: "launched" }));
     const other = await editor.newSession("other");
     const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
@@ -589,8 +587,8 @@ describe("the assembled editor", () => {
     const current = () => view.querySelector("[data-catchlight-session][data-current]")?.getAttribute("data-session");
     expect(current()).toBe("1");
     expect(view.querySelectorAll("[data-catchlight-toast]")).toHaveLength(1);
-    expect(text(view, "[data-catchlight-notice]")).toBe(`${HUNDRED_SPINES[0]} (4 more in the Model tab.)`);
-    expect(editor.session(1)?.openWarnings).toEqual(HUNDRED_SPINES);
+    expect(text(view, "[data-catchlight-notice]")).toBe(`${CHANGES[0]} (2 more in the Model tab.)`);
+    expect(editor.session(1)?.openWarnings).toEqual(CHANGES);
 
     await run(() => button(view, `[data-catchlight-session][data-session="${other.id}"] > button`).click());
     await settle();
@@ -613,7 +611,7 @@ describe("the assembled editor", () => {
     const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} manual />);
     await settle();
 
-    wasm.migrated.push(...HUNDRED_SPINES);
+    wasm.migrated.push(...CHANGES);
     await run(() => button(view, "[data-catchlight-new]").click());
     await settle();
     await settle();
@@ -641,7 +639,7 @@ describe("the assembled editor", () => {
     const warningIcon = await mount(<Icon name="warning" />);
     await settle();
 
-    wasm.migrated.push("Removed spine \"Hair\" (hair).", "Removed spine \"Tail\" (tail).");
+    wasm.migrated.push("Moved \"Hair\" (hair).", "Moved \"Tail\" (tail).");
     // Every timer started while it opens fires at once, so one that cleared
     // the notice would already have.
     const realTimeout = globalThis.setTimeout;
@@ -656,7 +654,7 @@ describe("the assembled editor", () => {
     }
 
     expect(text(view, "[data-catchlight-notice]")).toBe(
-      "Removed spine \"Hair\" (hair). (1 more in the Model tab.)",
+      "Moved \"Hair\" (hair). (1 more in the Model tab.)",
     );
     expect(view.querySelector("[data-catchlight-toast] svg")?.outerHTML).toBe(
       warningIcon.container.innerHTML,

@@ -59,33 +59,31 @@ fn health_counts_and_passes_on_a_real_model() {
 }
 
 #[test]
-fn health_lists_what_opening_changed_then_the_check() {
-    let (mut bench, session, _dir) = open("tests/models/legacy/format5_spines.clm");
-    let opened = bench.workbench.tabs()[0].warnings.clone();
-    assert!(!opened.is_empty(), "an older file is changed to open");
+fn health_lists_what_the_check_finds() {
+    let (mut bench, session, _dir) = open("tests/models/two_param_grid.clm");
     let parent = root(&bench.workbench, session);
-    bench
-        .workbench
-        .send(Command::NodeAdd {
-            session,
-            parent,
-            kind: NodeKindArg::Part,
-            name: Some("Blank".into()),
-            node: None,
-        })
-        .unwrap();
+    for name in ["Blank", "Bare"] {
+        bench
+            .workbench
+            .send(Command::NodeAdd {
+                session,
+                parent: parent.clone(),
+                kind: NodeKindArg::Part,
+                name: Some(name.into()),
+                node: None,
+            })
+            .unwrap();
+    }
     let health = panel(&bench.workbench, session).health;
-    assert_eq!(health.warnings[..opened.len()], opened[..]);
-    assert!(
-        health.warnings[opened.len()..]
-            .iter()
-            .any(|w| w.contains("\"Blank\" has no texture")),
-        "{health:?}"
-    );
-    assert_eq!(
-        health.summary.unwrap(),
-        format!("{} warnings", health.warnings.len())
-    );
+    for name in ["Blank", "Bare"] {
+        let found = format!("\"{name}\" has no texture");
+        assert!(
+            health.warnings.iter().any(|w| w.contains(&found)),
+            "{health:?}"
+        );
+    }
+    assert_eq!(health.warnings.len(), 2, "{health:?}");
+    assert_eq!(health.summary.unwrap(), "2 warnings");
 }
 
 #[test]

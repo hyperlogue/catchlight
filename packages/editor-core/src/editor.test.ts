@@ -186,25 +186,25 @@ describe("opening models", () => {
 
   test("a file in an older format opens with what reading it changed", async () => {
     const { editor, wasm } = await inTab();
-    wasm.migrated.push("Removed spine \"Hair\" (hair).");
+    wasm.migrated.push("Moved \"Hair\" (hair).");
 
     const old = await editor.openFile(new TextEncoder().encode("a model"), "old.clm");
     const current = await editor.openFile(new TextEncoder().encode("a model"), "new.clm");
 
-    expect(old.openWarnings).toEqual(["Removed spine \"Hair\" (hair)."]);
+    expect(old.openWarnings).toEqual(["Moved \"Hair\" (hair)."]);
     expect(current.openWarnings).toEqual([]);
   });
 
   test("a session opened elsewhere carries what reading it changed into the list and the attach", async () => {
     const { editor, wasm } = await inTab();
-    wasm.migrated.push("Removed spine \"Hair\" (hair).");
+    wasm.migrated.push("Moved \"Hair\" (hair).");
     wasm.handle(JSON.stringify({ id: 900, cmd: "session_create", name: "launched" }));
     await editor.newSession("current");
 
     const [launched, current] = await editor.listSessions();
-    expect(launched!.warnings).toEqual(["Removed spine \"Hair\" (hair)."]);
+    expect(launched!.warnings).toEqual(["Moved \"Hair\" (hair)."]);
     expect(current!.warnings).toBeUndefined();
-    expect((await editor.attachSession(launched!)).openWarnings).toEqual(["Removed spine \"Hair\" (hair)."]);
+    expect((await editor.attachSession(launched!)).openWarnings).toEqual(["Moved \"Hair\" (hair)."]);
     expect((await editor.attachSession(current!)).openWarnings).toEqual([]);
   });
 

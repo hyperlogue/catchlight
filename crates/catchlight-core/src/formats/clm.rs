@@ -20,7 +20,6 @@ use crate::interpolate::InterpolateMode;
 
 mod pack;
 mod read;
-mod v5;
 
 pub use read::Error as CborError;
 
@@ -155,6 +154,8 @@ impl CellValue for Vec<f32> {
 
 pub const MAGIC: [u8; 8] = *b"NYANPASU";
 pub const FORMAT_VERSION: u16 = 7;
+/// Differs from the current one only in storing the structure as plain CBOR.
+const OLDEST_VERSION: u16 = 6;
 
 const SECTION_STRUCTURE: u32 = 0;
 const SECTION_TEXTURES: u32 = 1;
@@ -190,7 +191,7 @@ pub enum ClmError {
     MissingSection(&'static str),
     #[error("packed structure: {0}")]
     PackedStructure(&'static str),
-    #[error("unsupported .clm format_version {0}")]
+    #[error("unsupported .clm format_version {0}{hint}", hint = last_reader(*.0))]
     UnsupportedVersion(u16),
     #[error(
         "these bytes carry a texture manifest, so they are a structure-only container rather \
@@ -211,6 +212,14 @@ pub enum ClmError {
     ReservedSectionKind(u32),
     #[error("section kind {0} appears twice; this format defines it once per file")]
     DuplicateSection(u32),
+}
+
+/// Which release to turn to for a version that is no longer read.
+const fn last_reader(version: u16) -> &'static str {
+    match version {
+        5 => "; catchlight-cli 0.16 is the last to migrate it",
+        _ => "",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -913,7 +922,7 @@ pub fn decode_structure_with_budget(
     if file.section(SECTION_EXTENSIONS).is_some() {
         return Err(ClmError::NotAStructure);
     }
-    let (doc, _) = decode_structure_section(&file, budget)?;
+    let doc = decode_structure_section(&file, budget)?;
     let textures = decode_texture_manifest(&file, budget)?;
     Ok(ClmStructureFile { doc, textures })
 }
@@ -983,10 +992,7 @@ pub(crate) fn decode_borrowed<'a>(
     if file.section(SECTION_TEXTURE_MANIFEST).is_some() {
         return Err(ClmError::StructureOnly);
     }
-    let (doc, migration_warnings) = decode_structure_section(&file, budget)?;
-    for warning in &migration_warnings {
-        tracing::warn!("{warning}");
-    }
+    let doc = decode_structure_section(&file, budget)?;
     let textures = match file.section(SECTION_TEXTURES) {
         Some(b) => decode_textures(b)?,
         None => Vec::new(),
@@ -1011,7 +1017,7 @@ pub(crate) fn decode_borrowed<'a>(
         textures,
         extensions,
         unknown_sections,
-        migration_warnings,
+        migration_warnings: Vec::new(),
     })
 }
 
@@ -1120,8 +1126,8 @@ fn texture_spans(section: &[u8]) -> Option<Vec<ClmTextureSpan<'_>>> {
 fn decode_structure_section(
     file: &container::Container<'_>,
     budget: &mut crate::load_budget::LoadBudget,
-) -> Result<(ClmStructure, Vec<MigrationWarning>), ClmError> {
-    let doc = match (
+) -> Result<ClmStructure, ClmError> {
+    match (
         file.section(SECTION_STRUCTURE),
         file.section(SECTION_PACKED_STRUCTURE),
     ) {
@@ -1130,19 +1136,14 @@ fn decode_structure_section(
                 crate::load_budget::LoadResource::StructureBytes,
                 plain.len() as u64,
             )?;
-            if file.version == v5::VERSION {
-                return v5::structure(plain);
-            }
-            cbor_from_slice(plain)?
+            cbor_from_slice(plain)
         }
-        // Packing is newer than format 5.
-        (None, Some(packed)) if file.version != v5::VERSION => {
+        (None, Some(packed)) => {
             let unpacked = pack::Unpacked::open(packed, budget)?;
-            ClmStructure::deserialize(&mut unpacked.reader()).map_err(ClmError::Decode)?
+            ClmStructure::deserialize(&mut unpacked.reader()).map_err(ClmError::Decode)
         }
-        _ => return Err(ClmError::MissingSection("Structure")),
-    };
-    Ok((doc, Vec::new()))
+        _ => Err(ClmError::MissingSection("Structure")),
+    }
 }
 
 /// A structure-only container is never stored, so only the current format
@@ -1155,11 +1156,9 @@ fn read_current_container(bytes: &[u8]) -> Result<container::Container<'_>, ClmE
     Ok(file)
 }
 
-/// Reads formats 5 to the current one. Format 6 differs from it only in
-/// storing the structure as plain CBOR.
 fn read_container(bytes: &[u8]) -> Result<container::Container<'_>, ClmError> {
     let file = container::read(bytes, &MAGIC)?;
-    if !(v5::VERSION..=FORMAT_VERSION).contains(&file.version) {
+    if !(OLDEST_VERSION..=FORMAT_VERSION).contains(&file.version) {
         return Err(ClmError::UnsupportedVersion(file.version));
     }
     let mut known = Vec::with_capacity(5);
@@ -1523,12 +1522,11 @@ mod tests {
     }
 
     /// All containers share a magic. Check the version before decoding sections.
-    /// Format 5 is migrated on read; see `tests/migrate_v5.rs`.
     #[test]
     fn an_older_or_newer_version_is_refused_not_silently_misread() {
         let (doc, textures) = sample();
         let bytes = encode(&doc, &textures, &[]).unwrap();
-        for version in (0..v5::VERSION).chain([FORMAT_VERSION + 1, u16::MAX]) {
+        for version in (0..OLDEST_VERSION).chain([FORMAT_VERSION + 1, u16::MAX]) {
             let mut bytes = bytes.clone();
             bytes[8..10].copy_from_slice(&version.to_le_bytes());
             match decode(&bytes) {
@@ -1536,6 +1534,10 @@ mod tests {
                 other => panic!("expected UnsupportedVersion({version}), got {other:?}"),
             }
         }
+        assert_eq!(
+            ClmError::UnsupportedVersion(5).to_string(),
+            "unsupported .clm format_version 5; catchlight-cli 0.16 is the last to migrate it"
+        );
     }
 
     #[test]
