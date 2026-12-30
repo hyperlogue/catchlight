@@ -124,22 +124,26 @@ impl Composition {
     }
 
     /// Construct a complete candidate before changing a live cast.
-    pub fn new(cast: Cast, model: impl FnMut(&str) -> Option<Model>, aspect: f32) -> Result<Self> {
-        Self::build(cast, model, aspect, false)
+    pub fn new(
+        cast: Cast,
+        mut model: impl FnMut(&str) -> Option<Model>,
+        aspect: f32,
+    ) -> Result<Self> {
+        Self::build(cast, &mut model, aspect, false)
     }
 
     /// View-only recovery of a Project cast while its source rigs are edited.
     pub fn preview(
         cast: Cast,
-        model: impl FnMut(&str) -> Option<Model>,
+        mut model: impl FnMut(&str) -> Option<Model>,
         aspect: f32,
     ) -> Result<Self> {
-        Self::build(cast, model, aspect, true)
+        Self::build(cast, &mut model, aspect, true)
     }
 
     fn build(
         cast: Cast,
-        mut model: impl FnMut(&str) -> Option<Model>,
+        model: &mut dyn FnMut(&str) -> Option<Model>,
         aspect: f32,
         preview: bool,
     ) -> Result<Self> {

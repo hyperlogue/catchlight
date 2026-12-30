@@ -1,13 +1,13 @@
 use super::{Drawn, Player, SharedScene};
 use crate::Playback;
+use catchlight_core::load::{ModelFormat, load_model};
 use catchlight_core::{
     Model, NodeId, ParamId, SortedMap, Vec2, camera::Framing, extension::Payload,
 };
-use catchlight_extension_scene::{Binding, Camera, Cast, Error, Placement};
-use catchlight_player::composition::{Composition, transition};
+use catchlight_extension_scene::{Binding, Camera, Cast, Error, Layout, Placement};
+use catchlight_player::composition::{Composition, Contribution, transition};
 use catchlight_wgpu::{BlurMode, PrepareOptions, SceneRenderer};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::prelude::*;
 
@@ -31,6 +31,19 @@ impl std::fmt::Debug for CastPlayer {
 }
 
 #[derive(Deserialize)]
+struct Actor {
+    id: String,
+}
+
+/// How much an actor shows of something, or nothing to leave that to it.
+#[derive(Deserialize)]
+struct Weight {
+    id: String,
+    name: String,
+    value: Option<f32>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Command {
     Install {
@@ -47,9 +60,7 @@ enum Command {
         id: String,
         reset: bool,
     },
-    Remove {
-        id: String,
-    },
+    Remove(Actor),
     Bind {
         id: String,
         binding: Binding,
@@ -65,48 +76,24 @@ enum Command {
         disk: bool,
     },
     GetCamera {},
-    Occupancy {
-        id: String,
-    },
-    Clips {
-        id: String,
-    },
-    Playing {
-        id: String,
-    },
+    Occupancy(Actor),
+    Clips(Actor),
+    Playing(Actor),
     Play {
         id: String,
         clip: String,
     },
-    Stop {
-        id: String,
-    },
-    Control {
-        id: String,
-        name: String,
-        value: Option<f32>,
-    },
+    Stop(Actor),
+    Control(Weight),
     Param {
         id: String,
         param: ParamId,
         value: f32,
     },
-    Expression {
-        id: String,
-        name: String,
-        value: Option<f32>,
-    },
-    Viseme {
-        id: String,
-        name: String,
-        value: Option<f32>,
-    },
-    Voice {
-        id: String,
-    },
-    ClearVoice {
-        id: String,
-    },
+    Expression(Weight),
+    Viseme(Weight),
+    Voice(Actor),
+    ClearVoice(Actor),
     Camera {
         camera: Camera,
     },
@@ -142,8 +129,23 @@ enum Command {
         point: Vec2,
     },
 }
+
+#[derive(Serialize)]
+struct Info<'a> {
+    layout: &'a Layout,
+    warnings: &'a [String],
+    cast: &'a Cast,
+    camera: Camera,
+    order: &'a [Contribution],
+}
+
+fn json(value: &impl Serialize) -> Result<String, Error> {
+    serde_json::to_string(value).map_err(|e| Error(e.to_string()))
+}
+
 impl CastPlayer {
-    fn execute(&self, cmd: Command, size: Vec2) -> Result<Value, Error> {
+    /// The answer is JSON.
+    fn execute(&self, cmd: Command, size: Vec2) -> Result<String, Error> {
         if !size.is_finite() || size.min_element() <= 0. {
             return Err(Error("empty scene viewport".into()));
         }
@@ -176,7 +178,7 @@ impl CastPlayer {
                     last_ms: None,
                 });
             }
-            return Ok(Value::Null);
+            return json(&());
         }
         let active = render
             .composition
@@ -184,37 +186,28 @@ impl CastPlayer {
             .ok_or_else(|| Error("set a scene first".into()))?;
         let live = &mut active.cast;
         let mut edited = None;
-        let result = match cmd {
+        let mut answer = None;
+        match cmd {
             Command::BlurMode { disk } => {
                 active.renderer.blur_mode = if disk {
                     BlurMode::Disk
                 } else {
                     BlurMode::Gaussian
                 };
-                Value::Null
             }
             Command::Install { .. } => return Err(Error("unexpected install".into())),
             Command::Place {
                 id,
                 model,
                 placement,
-            } => {
-                edited = Some(live.placing(id, model, placement));
-                Value::Null
-            }
-            Command::Slot { id, reset } => {
-                edited = Some(live.slot_change(&id, reset)?);
-                Value::Null
-            }
+            } => edited = Some(live.placing(id, model, placement)),
+            Command::Slot { id, reset } => edited = Some(live.slot_change(&id, reset)?),
             Command::Bind {
                 id,
                 binding,
                 remove,
-            } => {
-                edited = Some(live.binding(&id, binding, remove)?);
-                Value::Null
-            }
-            Command::Remove { id } => {
+            } => edited = Some(live.binding(&id, binding, remove)?),
+            Command::Remove(Actor { id }) => {
                 let mut c = live.cast().clone();
                 let i = c
                     .placements
@@ -225,7 +218,6 @@ impl CastPlayer {
                     c.cleared.push(slot);
                 }
                 edited = Some(c);
-                Value::Null
             }
             Command::Enable { id, node, enabled } => {
                 let mut c = live.cast().clone();
@@ -246,44 +238,41 @@ impl CastPlayer {
                     map.remove(&node);
                 }
                 edited = Some(c);
-                Value::Null
             }
-            Command::GetCamera {} => json!(live.view.camera()),
+            Command::GetCamera {} => answer = Some(json(&live.view.camera())?),
             Command::Info {} => {
-                json!({"layout":live.plan().layout,"warnings":live.plan().warnings,"cast":live.cast(),"camera":live.view.camera(),"order":live.contributions()})
+                answer = Some(json(&Info {
+                    layout: &live.plan().layout,
+                    warnings: &live.plan().warnings,
+                    cast: live.cast(),
+                    camera: live.view.camera(),
+                    order: live.contributions(),
+                })?);
             }
-            Command::Occupancy { id } => json!(live.occupancy(&id)?),
-            Command::Clips { id } => json!(live.playback_mut(&id)?.clips()),
-            Command::Playing { id } => json!(live.playback_mut(&id)?.playing()),
-            Command::Play { id, clip } => json!(live.playback_mut(&id)?.play(&clip)),
-            Command::Stop { id } => {
-                live.playback_mut(&id)?.stop();
-                Value::Null
+            Command::Occupancy(Actor { id }) => answer = Some(json(&live.occupancy(&id)?)?),
+            Command::Clips(Actor { id }) => answer = Some(json(&live.playback_mut(&id)?.clips())?),
+            Command::Playing(Actor { id }) => {
+                answer = Some(json(&live.playback_mut(&id)?.playing())?);
             }
+            Command::Play { id, clip } => {
+                answer = Some(json(&live.playback_mut(&id)?.play(&clip))?);
+            }
+            Command::Stop(Actor { id }) => live.playback_mut(&id)?.stop(),
             Command::Param { id, param, value } => {
-                json!(live.playback_mut(&id)?.set_param(&param, value))
+                answer = Some(json(&live.playback_mut(&id)?.set_param(&param, value))?);
             }
-            Command::Control { id, name, value } => {
+            Command::Control(Weight { id, name, value }) => {
                 live.playback_mut(&id)?.set_control(&name, value);
-                Value::Null
             }
-            Command::Expression { id, name, value } => {
+            Command::Expression(Weight { id, name, value }) => {
                 live.playback_mut(&id)?.set_expression_weight(&name, value);
-                Value::Null
             }
-            Command::Viseme { id, name, value } => {
+            Command::Viseme(Weight { id, name, value }) => {
                 live.playback_mut(&id)?.set_viseme_weight(&name, value);
-                Value::Null
             }
-            Command::Voice { id } => json!(live.playback_mut(&id)?.voice()),
-            Command::ClearVoice { id } => {
-                live.playback_mut(&id)?.clear_voice();
-                Value::Null
-            }
-            Command::Camera { camera } => {
-                live.view.set_camera(camera)?;
-                Value::Null
-            }
+            Command::Voice(Actor { id }) => answer = Some(json(&live.playback_mut(&id)?.voice())?),
+            Command::ClearVoice(Actor { id }) => live.playback_mut(&id)?.clear_voice(),
+            Command::Camera { camera } => live.view.set_camera(camera)?,
             Command::Move {
                 center,
                 height,
@@ -296,7 +285,6 @@ impl CastPlayer {
                     dolly,
                     transition(duration, &easing)?,
                 )?;
-                Value::Null
             }
             Command::Frame {
                 ids,
@@ -304,40 +292,37 @@ impl CastPlayer {
                 duration,
                 easing,
             } => {
-                if let Some(to) = live.framing(&ids, zone.as_deref(), aspect)? {
+                let to = live.framing(&ids, zone.as_deref(), aspect)?;
+                answer = Some(json(&to.is_some())?);
+                if let Some(to) = to {
                     live.view.move_to(to, transition(duration, &easing)?)?;
-                    Value::Bool(true)
-                } else {
-                    Value::Bool(false)
                 }
             }
             Command::Pause { paused } => {
                 live.view.paused = paused;
                 active.last_ms = None;
-                Value::Null
             }
             Command::Seek { seconds } => {
                 live.view.seek(seconds)?;
                 active.last_ms = None;
-                Value::Null
             }
             Command::Coordinates {
                 point,
                 plane,
                 inverse,
-            } => json!(live.coordinates(plane.as_deref(), point, size, inverse)?),
-            Command::Look { id, point } => {
-                live.look_at(&id, point, size)?;
-                Value::Null
+            } => {
+                let point = live.coordinates(plane.as_deref(), point, size, inverse)?;
+                answer = Some(json(&point)?);
             }
-            Command::Pick { point } => json!(live.pick(point, size)?),
-        };
+            Command::Look { id, point } => live.look_at(&id, point, size)?,
+            Command::Pick { point } => answer = Some(json(&live.pick(point, size)?)?),
+        }
         if let Some(cast) = edited {
             let next = live.candidate(cast, &self.models, aspect)?;
             next.prepare(&mut active.renderer)?;
             live.install(next);
         }
-        Ok(result)
+        answer.map_or_else(|| json(&()), Ok)
     }
 }
 impl Default for CastPlayer {
@@ -363,8 +348,8 @@ impl CastPlayer {
         if self.models.contains_key(&key) {
             return Err(format!("duplicate model {key}"));
         }
-        let playback = Playback::from_clm(bytes).map_err(|e| e.to_string())?;
-        self.models.insert(key, playback.model().clone());
+        let model = load_model(bytes, ModelFormat::Clm).map_err(|e| e.to_string())?;
+        self.models.insert(key, model);
         Ok(())
     }
     pub fn release(&mut self, key: &str) {
@@ -373,10 +358,8 @@ impl CastPlayer {
     pub fn command(&self, request: &str, width: f32, height: f32) -> Result<String, String> {
         let request = serde_json::from_str(request).map_err(|e| e.to_string())?;
         let cmd: Command = Payload::Json(request).read().map_err(|e| e.to_string())?;
-        let answer = self
-            .execute(cmd, Vec2::new(width, height))
-            .map_err(|e| e.to_string())?;
-        serde_json::to_string(&answer).map_err(|e| e.to_string())
+        self.execute(cmd, Vec2::new(width, height))
+            .map_err(|e| e.to_string())
     }
     #[must_use]
     #[wasm_bindgen(js_name = hasActor)]
