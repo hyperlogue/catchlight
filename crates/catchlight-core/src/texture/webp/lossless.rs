@@ -75,7 +75,7 @@ impl<'a> Bits<'a> {
 }
 
 const LONGEST: usize = 15;
-/// Bits that index the first table of a code.
+/// The most bits that index the first table of a code.
 const ROOT: u32 = 9;
 
 /// What the next bits say: a symbol, and how many of them stand for it.
@@ -88,14 +88,15 @@ struct Entry {
     more: u8,
 }
 
-/// The first table of a code, and those that it leads to.
-type Code<'a> = (&'a [Entry; 1 << ROOT], &'a [Entry]);
+/// The first table of a code, whose length is a power of two, and those that it
+/// leads to.
+type Code<'a> = (&'a [Entry], &'a [Entry]);
 
 /// Reads a symbol, up to 15 bits that are ready.
 #[inline(always)]
 fn symbol((first, others): Code<'_>, bits: &mut Bits<'_>) -> usize {
     let next = bits.window as usize;
-    let mut entry = first[next % first.len()];
+    let mut entry = first[next & (first.len() - 1)];
     if entry.more != 0 {
         let index = (next >> ROOT) & ((1 << entry.more) - 1);
         entry = others[usize::from(entry.value) + index];
@@ -104,7 +105,15 @@ fn symbol((first, others): Code<'_>, bits: &mut Bits<'_>) -> usize {
     entry.value.into()
 }
 
-/// The tables of a picture's codes, one after the other.
+/// Where the tables of a code begin, and how long the first is.
+#[derive(Clone, Copy)]
+struct Place {
+    start: usize,
+    len: usize,
+}
+
+/// The tables of a picture's codes, one after the other. None is longer than
+/// its code needs, as a file can have codes by the hundred thousand.
 #[derive(Default)]
 struct Tables {
     entries: Vec<Entry>,
@@ -115,13 +124,22 @@ struct Tables {
 }
 
 impl Tables {
-    /// The code whose tables begin at `start`.
-    fn code(&self, start: usize) -> Result<Code<'_>> {
-        self.entries[start..].split_first_chunk().ok_or(BAD_CODE)
+    fn code(&self, place: Place) -> Code<'_> {
+        self.entries[place.start..].split_at(place.len)
+    }
+
+    /// Adds the code of a single symbol, for which nothing has to be written.
+    fn add_only(&mut self, value: u16) -> Place {
+        let start = self.entries.len();
+        self.entries.push(Entry {
+            value,
+            ..Entry::default()
+        });
+        Place { start, len: 1 }
     }
 
     /// Adds the code that `lengths` tell of, zero for a symbol without one.
-    fn add(&mut self) -> Result<usize> {
+    fn add(&mut self) -> Result<Place> {
         let mut left = [0u16; LONGEST + 1];
         for length in &self.lengths {
             left[usize::from(*length)] += 1;
@@ -141,18 +159,15 @@ impl Tables {
             }
         }
 
-        let start = self.entries.len();
-        let others = start + (1 << ROOT);
-        if let [] | [_] = *self.sorted {
-            // It is the only one, so nothing has to be written for it.
-            let value = *self.sorted.first().ok_or(BAD_CODE)?;
-            let entry = Entry {
-                value,
-                ..Entry::default()
-            };
-            self.entries.resize(others, entry);
-            return Ok(start);
+        match *self.sorted {
+            [] => return Err(BAD_CODE),
+            [only] => return Ok(self.add_only(only)),
+            _ => {}
         }
+        let longest = left.iter().rposition(|count| *count > 0).unwrap_or(0) as u32;
+        let root = longest.min(ROOT);
+        let start = self.entries.len();
+        let others = start + (1 << root);
         self.entries.resize(others, Entry::default());
 
         let (mut code, mut free) = (0u32, 1);
@@ -165,7 +180,7 @@ impl Tables {
             if free < 0 {
                 return Err(BAD_CODE);
             }
-            if length <= ROOT {
+            if length <= root {
                 // What the bits so far say, they say whatever the next one is.
                 let half = 1 << (length - 1);
                 self.entries.copy_within(start..start + half, start + half);
@@ -213,21 +228,25 @@ impl Tables {
         if free != 0 {
             return Err(BAD_CODE);
         }
-        Ok(start)
+        Ok(Place {
+            start,
+            len: 1 << root,
+        })
     }
 
-    /// Reads a code for so many symbols. Where its tables begin.
-    fn read(&mut self, bits: &mut Bits<'_>, symbols: usize) -> Result<usize> {
+    /// Reads a code for so many symbols.
+    fn read(&mut self, bits: &mut Bits<'_>, symbols: usize) -> Result<Place> {
         self.lengths.clear();
         self.lengths.resize(symbols, 0);
         if bits.flag() {
             let two = bits.flag();
             let wide = bits.flag();
             let first = bits.read(if wide { 8 } else { 1 });
-            *self.lengths.get_mut(first).ok_or(BAD_CODE)? = 1;
-            if two {
-                *self.lengths.get_mut(bits.read(8)).ok_or(BAD_CODE)? = 1;
+            if !two && first < symbols {
+                return Ok(self.add_only(first as u16));
             }
+            *self.lengths.get_mut(first).ok_or(BAD_CODE)? = 1;
+            *self.lengths.get_mut(bits.read(8)).ok_or(BAD_CODE)? = 1;
             return self.add();
         }
 
@@ -254,7 +273,7 @@ impl Tables {
         while self.lengths.len() < symbols && written > 0 {
             written -= 1;
             bits.fill();
-            let symbol = symbol(self.code(of_lengths)?, bits);
+            let symbol = symbol(self.code(of_lengths), bits);
             let (length, times) = match symbol {
                 0..16 => (symbol as u8, 1),
                 16 => (last, 3 + bits.take(2)),
@@ -270,7 +289,7 @@ impl Tables {
             return Err(BAD_CODE);
         }
         bits.check()?;
-        self.entries.truncate(of_lengths);
+        self.entries.truncate(of_lengths.start);
         self.add()
     }
 }
@@ -418,12 +437,11 @@ fn read_pixels(
     // or a place in the cache, then those for red, blue, alpha and a distance.
     let symbols = [256 + LENGTHS + cache.pixels.len(), 256, 256, 256, DISTANCES];
     let mut tables = Tables::default();
-    let mut starts = Vec::new();
+    let mut places = Vec::new();
     for symbols in std::iter::repeat_n(symbols, last + 1).flatten() {
-        starts.push(tables.read(bits, symbols)?);
+        places.push(tables.read(bits, symbols)?);
     }
-    let codes = starts.iter().map(|start| tables.code(*start));
-    let codes = codes.collect::<Result<Vec<_>>>()?;
+    let codes: Vec<_> = places.iter().map(|place| tables.code(*place)).collect();
     let groups = codes.as_chunks::<5>().0;
 
     let from = bits;
@@ -791,4 +809,22 @@ pub fn read(data: &[u8], width: usize, height: usize) -> Result<Vec<Pixel>> {
     }
     undo(rest, &mut pixels, across);
     Ok(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_takes_the_room_it_needs() {
+        // One of the symbol 1, then one of 0 and 3.
+        let bits = &mut Bits::new(&[0b0011_1001, 0b0000_0011]);
+        let mut tables = Tables::default();
+        for symbols in [&[1][..], &[0, 3]] {
+            let place = tables.read(bits, 256).unwrap();
+            assert_eq!(tables.entries.len(), place.start + symbols.len());
+            let (first, _) = tables.code(place);
+            assert!(first.iter().map(|entry| &entry.value).eq(symbols));
+        }
+    }
 }
