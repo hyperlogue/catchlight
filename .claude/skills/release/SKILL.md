@@ -11,7 +11,10 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    Resume an incomplete release before choosing a new version. Draft release
    notes in a temporary directory with a dated version heading, concise
    user-visible bullets with bold lead-ins, and only `New`, `Fixed`, and
-   `Removed` sections (omit empty sections). Give each large feature, such as
+   `Removed` sections (omit empty sections). Within a section, nest the
+   bullets under one top-level bullet per area, in this order: `Auto-rig`,
+   `Player`, `Editor`, `Core and rendering` (omit empty areas; add one only
+   when a change fits none). Give each large feature, such as
    a new editing mode, one bullet for the whole feature and fold its parts
    into that bullet's sentences. Preserve existing changelog entries and
    include the version's compare link.
