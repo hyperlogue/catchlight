@@ -566,8 +566,9 @@ impl Canvas {
     fn add(&mut self, (top, start): (usize, usize), from: &[i16; 16], end: usize) {
         let rows = &mut self.0[top..top + 4];
         let four = |a: i32, b: i32, c: i32, d: i32| {
-            let more = |x: i32| x + ((x * 20091) >> 16);
-            let less = |x: i32| (x * 35468) >> 16;
+            // They only wrap around in a broken file.
+            let more = |x: i32| x + (x.wrapping_mul(20091) >> 16);
+            let less = |x: i32| x.wrapping_mul(35468) >> 16;
             let (even, odd) = ((a + c, a - c), (more(b) + less(d), less(b) - more(d)));
             [
                 even.0 + odd.0,
@@ -989,4 +990,16 @@ fn draw(
         }
     }
     (0..24).any(is_filled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_coefficients_of_a_broken_file_wrap_around() {
+        for value in [i16::MIN, i16::MAX] {
+            Canvas([[0; 32]; 26]).add((1, 1), &[value; 16], 16);
+        }
+    }
 }

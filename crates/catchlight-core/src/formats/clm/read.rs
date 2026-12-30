@@ -256,7 +256,7 @@ impl<'de> Reader<'de> {
                 floats.push(packed.next(*head).ok_or_else(cut_short)?);
             }
             reader.rest = rest;
-            contents.left = contents.left.map(|_| 0);
+            contents.left = contents.left.map(|left| left - len as u64);
         }
         while contents.has_next()? {
             floats.push(match contents.reader.float()? {
