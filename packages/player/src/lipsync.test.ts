@@ -176,7 +176,7 @@ describe("lip sync", () => {
           voices.get(id)!.pushVoice(samples, rate, reader);
         }
         command(request: string) {
-          const { op, id } = JSON.parse(request);
+          const [op, { id }] = only(Object.entries<{ id: string }>(JSON.parse(request)));
           const actor = voices.get(id)!;
           if (op === "voice") return actor.voice() ?? "null";
           if (op === "clear_voice") actor.clearVoice();
