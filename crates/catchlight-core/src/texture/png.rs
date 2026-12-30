@@ -200,20 +200,27 @@ pub fn decode(data: &[u8]) -> Result<Pixels, &'static str> {
     let longest = 1 + header.row_bytes(header.width as usize);
     let mut inflated = vec![0; WINDOW + longest.max(WINDOW)];
     let (mut read, mut filled) = (0, 0);
-    for (kind, mut data) in chunks {
+    let end: (&[u8; 4], &[u8]) = (b"IEND", &[]);
+    for (kind, mut data) in chunks.chain([end]) {
         match kind {
             b"PLTE" => picture.palette = data.as_chunks().0,
             b"tRNS" => picture.transparent = Some(data),
-            b"IDAT" => {
-                while !data.is_empty() && next.is_some() && !inflater.is_done() {
+            b"IDAT" | b"IEND" => {
+                let at_end = kind == b"IEND";
+                while next.is_some() && !inflater.is_done() {
                     if filled == inflated.len() {
                         let from = read.min(filled - WINDOW);
                         inflated.copy_within(from.., 0);
                         (read, filled) = (read - from, filled - from);
                     }
                     let (taken, written) = inflater
-                        .read(data, &mut inflated, filled, false)
+                        .read(data, &mut inflated, filled, at_end)
                         .map_err(|_| "its compressed data is damaged")?;
+                    // It takes a few bytes ahead, which can stand for more than
+                    // there was room to write.
+                    if (taken, written) == (0, 0) {
+                        break;
+                    }
                     data = &data[taken..];
                     filled += written;
                     while let Some(row) = next.take_if(|row| read + row.bytes < filled) {
@@ -223,8 +230,10 @@ pub fn decode(data: &[u8]) -> Result<Pixels, &'static str> {
                         next = rows.next();
                     }
                 }
+                if at_end {
+                    break;
+                }
             }
-            b"IEND" => break,
             [initial, ..] if initial.is_ascii_uppercase() => {
                 return Err("it has a part that is unknown and needed");
             }
@@ -527,6 +536,24 @@ pub(super) mod tests {
             chunks.extend(packed.chunks(7919).map(|part| (b"IDAT", part)));
             chunks.push((b"IEND", &[]));
             check(&file(&chunks), &format!("{width} by {height}"));
+        }
+    }
+
+    #[test]
+    fn one_whose_last_bytes_stand_for_much_of_it_reads_whole() {
+        for (width, height) in [(1, 1), (16, 16), (300, 200), (512, 512), (2000, 70)] {
+            for color in [[0; 4], [255, 80, 3, 255]] {
+                let header = header(width, height, 8, 6, false);
+                let row = [&[0], &*color.repeat(width as usize)].concat();
+                let rows = row.repeat(height as usize);
+                for level in [1, 6, 9] {
+                    let packed = miniz_oxide::deflate::compress_to_vec_zlib(&rows, level);
+                    let chunks = [(b"IHDR", &header[..]), (b"IDAT", &packed), (b"IEND", &[])];
+                    let data = file(&chunks);
+                    assert!(decode(&data).is_ok());
+                    check(&data, &format!("{width} by {height} at {level}"));
+                }
+            }
         }
     }
 
