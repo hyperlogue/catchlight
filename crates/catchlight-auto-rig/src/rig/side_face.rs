@@ -79,8 +79,26 @@ const fn byte(value: f32) -> u8 {
     value.clamp(0.0, 255.0) as u8
 }
 
+/// How far in from its outline each texel of `face` lies, in texels.
+pub(super) fn depth(face: &Layer) -> Grid<f64> {
+    sample::distance(&morph::fill_holes(&face.alpha.map(|&a| a >= 0.5)))
+}
+
+/// How much of a blush shows at each `depth` of a face `width` texels wide. It
+/// thins out toward the outline.
+pub(super) fn blush_shows(depth: &Grid<f64>, width: f64) -> Grid<f32> {
+    let reach = (0.12 * width).max(1.0);
+    depth.map(|&d| smoothstep(d / reach) as f32)
+}
+
+/// Whether `layer` is skin of the face, on which a blush can lie.
+pub(super) fn is_skin(layer: &Layer) -> bool {
+    let line = layer.name.starts_with(FACE_LINE) && !layer.name.contains(FACE_COVER);
+    line || layer.name == "face" || layer.name == HEADBACK
+}
+
 /// `layer` with the alpha that `fade` makes of each texel's, 0 to 255.
-fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
+pub(super) fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
     for y in 0..layer.image.h() {
         for x in 0..layer.image.w() {
             let pixel = &mut layer.image[(y, x)];
@@ -187,8 +205,7 @@ pub fn with_side_face(mut stack: Stack, drawn: &Anchors, back_hair: bool) -> Sta
             pixel[3] = byte(f32::from(pixel[3]) * keep);
         });
     }
-    let reach = (0.12 * bounds.w() * sx).max(1.0);
-    let cheek_fade = inside.map(|&d| smoothstep(d / reach) as f32);
+    let cheek_fade = blush_shows(&inside, bounds.w() * sx);
     let skin: Vec<String> = std::iter::once(bare.name.clone())
         .chain(lines.iter().map(|line| line.name.clone()))
         .filter(|name| !name.contains(FACE_COVER))
