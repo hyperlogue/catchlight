@@ -20,7 +20,10 @@
 
 use std::borrow::Cow;
 
-use serde::de::{self, DeserializeSeed, Visitor, value::SeqDeserializer};
+use serde::de::{
+    self, Deserialize as _, DeserializeSeed, Visitor,
+    value::{SeqAccessDeserializer, SeqDeserializer},
+};
 
 use super::pack::Floats;
 
@@ -120,8 +123,7 @@ impl<'de> Reader<'de> {
         };
         self.rest = rest;
         let float = match (&mut self.floats, head) {
-            (Some(floats), HALF) => floats.half().ok_or_else(cut_short)?,
-            (Some(floats), _) => floats.single().ok_or_else(cut_short)?,
+            (Some(floats), _) => floats.next(head).ok_or_else(cut_short)?,
             (None, HALF) => half_to_f32(u16::from_be_bytes(self.bytes()?)),
             (None, _) => f32::from_be_bytes(self.bytes()?),
         };
@@ -224,6 +226,47 @@ impl<'de> Reader<'de> {
         }
     }
 
+    /// The next item, if it is a number.
+    #[inline(never)]
+    fn next_number(&mut self) -> Result<f64, Error> {
+        Ok(match self.head()? {
+            Head::Float(value) => value.into(),
+            Head::Double(value) => value,
+            Head::Unsigned(value) => value as f64,
+            Head::Negative(value) => -1.0 - value as f64,
+            _ => return Err(expected("number")),
+        })
+    }
+
+    /// The next item, if it is an array of numbers.
+    fn next_floats(&mut self) -> Result<Vec<f32>, Error> {
+        let Head::Array(len) = self.head()? else {
+            return Err(expected("array"));
+        };
+        let mut contents = self.enter(len)?;
+        let len = contents.hint().unwrap_or(0);
+        let reader = &mut *contents.reader;
+        // A number takes at least a byte.
+        let mut floats = Vec::with_capacity(len.min(reader.rest.len()));
+        if let Some(packed) = &mut reader.floats
+            && let Some((heads, rest)) = reader.rest.split_at_checked(len)
+            && heads.iter().all(|head| matches!(*head, HALF | SINGLE))
+        {
+            for head in heads {
+                floats.push(packed.next(*head).ok_or_else(cut_short)?);
+            }
+            reader.rest = rest;
+            contents.left = contents.left.map(|_| 0);
+        }
+        while contents.has_next()? {
+            floats.push(match contents.reader.float()? {
+                Some(float) => float,
+                None => contents.reader.next_number()? as f32,
+            });
+        }
+        Ok(floats)
+    }
+
     /// Goes one level further down, until what it answers is dropped.
     fn enter(&mut self, left: Option<u64>) -> Result<Contents<'_, 'de>, Error> {
         if self.nested == MOST_NESTED {
@@ -279,6 +322,29 @@ fn visit_text<'de, V: Visitor<'de>>(text: Cow<'de, str>, visitor: V) -> Result<V
     }
 }
 
+/// By this name [`floats`] asks for a list of them.
+const FLOATS: &str = "floats";
+
+/// A list of floats, as most of a structure is. A [`Reader`] reads it whole,
+/// several times faster than serde can ask for one after another.
+pub(super) fn floats<'de, D: de::Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> {
+    struct List;
+
+    impl<'de> Visitor<'de> for List {
+        type Value = Vec<f32>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of numbers")
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(self, list: A) -> Result<Vec<f32>, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(list))
+        }
+    }
+
+    deserializer.deserialize_tuple_struct(FLOATS, 0, List)
+}
+
 #[cold]
 fn cut_short() -> Error {
     Reason::CutShort.into()
@@ -330,12 +396,7 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
         if let Some(value) = self.float()? {
             return visitor.visit_f32(value);
         }
-        visitor.visit_f64(match self.head()? {
-            Head::Double(value) => value,
-            Head::Unsigned(value) => value as f64,
-            Head::Negative(value) => -1.0 - value as f64,
-            _ => return Err(expected("number")),
-        })
+        visitor.visit_f64(self.next_number()?)
     }
 
     fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -394,10 +455,14 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
 
     fn deserialize_tuple_struct<V: Visitor<'de>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         _len: usize,
         visitor: V,
     ) -> Result<V::Value, Error> {
+        if name == FLOATS {
+            let floats = self.next_floats()?;
+            return visitor.visit_seq(SeqDeserializer::new(floats.into_iter()));
+        }
         self.deserialize_seq(visitor)
     }
 
@@ -643,6 +708,38 @@ pub(super) mod tests {
         for (cbor, value) in [(&[0x07][..], 7.0), (&[0x20], -1.0), (&[0x38, 0x63], -100.0)] {
             assert_eq!(read::<f32>(cbor).unwrap(), value);
         }
+    }
+
+    #[test]
+    fn a_list_of_floats_is_read_whole_whatever_its_numbers_are() {
+        let read = |list: &[u8]| {
+            let mut reader = Reader::new(list, None);
+            floats(&mut reader).map(|floats| (floats, reader.rest.len()))
+        };
+        // 1.0 as half, 0.5 as single, -2.0 as double, 3 and -1.
+        const NUMBERS: [u8; 19] = [
+            0xf9, 0x3c, 0x00, 0xfa, 0x3f, 0x00, 0x00, 0x00, 0xfb, 0xc0, 0, 0, 0, 0, 0, 0, 0, 0x03,
+            0x20,
+        ];
+        let values = vec![1.0, 0.5, -2.0, 3.0, -1.0];
+        for (start, end) in [
+            (&[0x85][..], &[][..]),
+            (&[0x98, 5], &[]),
+            (&[0x9f], &[0xff]),
+        ] {
+            let list = [start, &NUMBERS, end].concat();
+            for len in 0..list.len() {
+                assert!(read(&list[..len]).is_err(), "cut to {len}");
+            }
+            let more = [&*list, &[0x01]].concat();
+            assert_eq!(read(&more).unwrap(), (values.clone(), 1));
+        }
+        assert_eq!(read(&[0x80]).unwrap(), (vec![], 0));
+        assert!(read(&[0x81, 0x61, b'x']).is_err());
+        assert!(read(&[0x01]).is_err());
+
+        let json = serde_json::json!([1, 0.5, -2.0]);
+        assert_eq!(floats(json).unwrap(), [1.0, 0.5, -2.0]);
     }
 
     #[test]

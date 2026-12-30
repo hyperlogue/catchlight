@@ -68,11 +68,11 @@ pub(super) fn pack(cbor: &[u8]) -> Result<Vec<u8>, ClmError> {
     Ok(section)
 }
 
-/// A structure out of its section: its skeleton, and the floats of each lane.
+/// A structure out of its section: its skeleton, and the floats of each lane,
+/// first those that were f16.
 pub(super) struct Unpacked {
     skeleton: Vec<u8>,
-    halves: [Vec<f32>; 2],
-    singles: [Vec<f32>; 2],
+    lanes: [[Vec<f32>; 2]; 2],
 }
 
 impl Unpacked {
@@ -129,15 +129,13 @@ impl Unpacked {
         plain.truncate(skeleton_len);
         Ok(Self {
             skeleton: plain,
-            halves,
-            singles,
+            lanes: [halves, singles],
         })
     }
 
     pub(super) fn reader(&self) -> Reader<'_> {
         let floats = Floats {
-            halves: self.halves.each_ref().map(|lane| lane.iter()),
-            singles: self.singles.each_ref().map(|lane| lane.iter()),
+            lanes: self.lanes.each_ref().map(|[x, y]| [x.iter(), y.iter()]),
             lane: 0,
         };
         Reader::new(&self.skeleton, Some(floats))
@@ -146,42 +144,41 @@ impl Unpacked {
 
 /// How many f16 and f32 floats each lane of a skeleton has.
 fn count_floats(skeleton: &[u8]) -> Result<[[usize; 2]; 2], ClmError> {
-    let [mut halves, mut singles] = [[0; 2]; 2];
-    let mut items = Items::new(skeleton);
-    while let Some(item) = items.advance()? {
-        match item {
-            Item::F16(lane) => halves[lane] += 1,
-            Item::F32(lane) => singles[lane] += 1,
-            Item::Other(_) => {}
+    let [mut all, mut singles] = [[0; 2]; 2];
+    let mut rest = skeleton;
+    loop {
+        let floats = rest.iter().take_while(|head| matches!(**head, F16 | F32));
+        let (floats, after) = rest.split_at(floats.count());
+        all[0] += floats.len().div_ceil(2);
+        all[1] += floats.len() / 2;
+        let (pairs, last) = floats.as_chunks();
+        for [x, y] in pairs {
+            singles[0] += usize::from(*x == F32);
+            singles[1] += usize::from(*y == F32);
         }
+        singles[0] += usize::from(last == [F32]);
+        if after.is_empty() {
+            let halves = [all[0] - singles[0], all[1] - singles[1]];
+            return Ok([halves, singles]);
+        }
+        rest = split_item(after).ok_or(NOT_CBOR)?.1;
     }
-    Ok([halves, singles])
 }
 
 /// The floats of a skeleton, in its order.
 pub(super) struct Floats<'a> {
-    halves: [std::slice::Iter<'a, f32>; 2],
-    singles: [std::slice::Iter<'a, f32>; 2],
+    /// As [`Unpacked::lanes`] has them.
+    lanes: [[std::slice::Iter<'a, f32>; 2]; 2],
     lane: usize,
 }
 
 impl Floats<'_> {
+    /// The one that `head` is the head of.
     #[inline]
-    pub(super) fn half(&mut self) -> Option<f32> {
-        let lane = self.next_lane();
-        self.halves[lane].next().copied()
-    }
-
-    #[inline]
-    pub(super) fn single(&mut self) -> Option<f32> {
-        let lane = self.next_lane();
-        self.singles[lane].next().copied()
-    }
-
-    const fn next_lane(&mut self) -> usize {
-        let lane = self.lane;
-        self.lane ^= 1;
-        lane
+    pub(super) fn next(&mut self, head: u8) -> Option<f32> {
+        let lane = self.lane % 2;
+        self.lane = lane ^ 1;
+        self.lanes[usize::from(head == F32)][lane].next().copied()
     }
 
     /// Something other than a float came between.
@@ -199,8 +196,7 @@ enum Item<'a> {
 }
 
 /// Reads CBOR as a flat run of items, ignoring how they nest. A float yields
-/// its head alone: in CBOR its [`Items::payload`] must be read next, and in a
-/// skeleton there is none.
+/// its head alone, and its [`Items::payload`] must be read next.
 struct Items<'a> {
     rest: &'a [u8],
     /// Of the next item, should it be a float.
@@ -409,6 +405,31 @@ mod tests {
 
     fn read(section: &[u8]) -> Result<Value, ClmError> {
         Value::deserialize(&mut open(section)?.reader()).map_err(ClmError::Decode)
+    }
+
+    #[test]
+    fn a_list_among_other_floats_takes_its_own() {
+        // `[0.5f32, [1.0, 0.1f32, 1.5], [2.0, 7, 0.1f32], [], 3.0]`
+        let cbor = [
+            &[0x85, 0xfa][..],
+            &0.5f32.to_be_bytes(),
+            &[0x83, 0xf9, 0x3c, 0x00, 0xfa],
+            &0.1f32.to_be_bytes(),
+            &[0xf9, 0x3e, 0x00, 0x83, 0xf9, 0x40, 0x00, 0x07, 0xfa],
+            &0.1f32.to_be_bytes(),
+            &[0x80, 0xf9, 0x42, 0x00],
+        ]
+        .concat();
+        #[derive(serde::Deserialize)]
+        struct List(#[serde(deserialize_with = "super::super::read::floats")] Vec<f32>);
+        type Lists = (f32, List, List, List, f32);
+        let unpacked = open(&pack(&cbor).unwrap()).unwrap();
+        let (first, a, b, none, last) = Lists::deserialize(&mut unpacked.reader()).unwrap();
+        assert_eq!((first, last), (0.5, 3.0));
+        assert_eq!(
+            (a.0, b.0, none.0),
+            (vec![1.0, 0.1, 1.5], vec![2.0, 7.0, 0.1], vec![])
+        );
     }
 
     #[test]

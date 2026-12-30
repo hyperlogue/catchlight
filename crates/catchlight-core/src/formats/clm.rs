@@ -59,9 +59,9 @@ impl Default for ClmTransform {
 /// Flat `[x, y, …]` arrays, so CBOR does not repeat a per-element header.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClmMesh {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read::floats")]
     pub verts: Vec<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read::floats")]
     pub uvs: Vec<f32>,
     pub indices: ClmIndices,
     pub origin: [f32; 2],
@@ -119,6 +119,7 @@ pub enum ClmBindingValues {
 
 /// Kept sorted by `(y, x)` so save→save stays byte-stable.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(bound(deserialize = "T: CellValue"))]
 pub struct ClmCells<T> {
     #[serde(default)]
     pub cells: Vec<ClmCell<T>>,
@@ -126,10 +127,30 @@ pub struct ClmCells<T> {
 
 /// One authored keypoint: `(x, y)` indexes the binding's key grid.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "T: CellValue"))]
 pub struct ClmCell<T> {
     pub x: u32,
     pub y: u32,
+    #[serde(deserialize_with = "CellValue::read")]
     pub value: T,
+}
+
+/// What a cell can hold.
+pub trait CellValue: Sized {
+    #[doc(hidden)]
+    fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error>;
+}
+
+impl CellValue for f32 {
+    fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::deserialize(deserializer)
+    }
+}
+
+impl CellValue for Vec<f32> {
+    fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        read::floats(deserializer)
+    }
 }
 
 pub const MAGIC: [u8; 8] = *b"NYANPASU";
