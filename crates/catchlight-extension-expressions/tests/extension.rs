@@ -196,6 +196,7 @@ fn map(param: &str) -> ControlMapping {
     ControlMapping {
         param: pid(param),
         stops: [-1.0, 0.0, 1.0],
+        travel: None,
     }
 }
 
@@ -275,6 +276,7 @@ fn a_mapped_param_warns_only_when_its_control_reaches_every_setting_on_it() {
         ControlMapping {
             param: pid("tears"),
             stops: [0.0, 0.0, 1.0],
+            travel: None,
         },
     );
     humanoid.set("mouth_smile", map("smile"));

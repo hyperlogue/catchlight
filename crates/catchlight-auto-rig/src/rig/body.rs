@@ -62,6 +62,12 @@ pub struct Body {
     spine: Option<Spine>,
 }
 
+/// How far a shoulder rises and drops, in face heights.
+pub const SHOULDER_RISES: f64 = 0.16;
+pub const SHOULDER_DROPS: f64 = 0.08;
+/// How far a raised shoulder comes toward the neck, as a share of its rise.
+const LEANS_IN: f64 = 0.2;
+
 /// A chest turns farther from the viewer than the face above it, which
 /// looks back.
 const BODY_LEADS: f64 = 1.2;
@@ -548,6 +554,59 @@ impl Body {
         points.iter().map(breathe).collect()
     }
 
+    /// The shoulder of one `side`. A body drawn with its arms on it is widest at
+    /// its sleeves, a little outside of the joint.
+    fn shoulder(&self, side: &str) -> DVec2 {
+        if let Some(arm) = self.arms.get(side) {
+            return arm.root;
+        }
+        let out = if side == "l" { 1.0 } else { -1.0 };
+        let y = self.shoulder_y;
+        dvec2(self.middle(y) + out * 1.15 * self.half, y)
+    }
+
+    /// Lifts the shoulder of one `side` by `amount`, from -1 dropped to 1 raised.
+    /// The arm hangs from it, the slope up to the neck goes along less and
+    /// less, the waist stays, and a raised shoulder comes a little toward the neck.
+    #[must_use]
+    pub fn lifted(&self, points: &[DVec2], side: &str, amount: f64, role: Role<'_>) -> Vec<DVec2> {
+        let ends = if amount < 0.0 {
+            SHOULDER_DROPS
+        } else {
+            SHOULDER_RISES
+        };
+        let rise = amount * ends * self.a.face.h();
+        let joint = self.shoulder(side);
+        // An arm drawn over the middle still leaves a slope to climb.
+        let across = joint.x - self.middle(joint.y);
+        let reach = across.abs().max(0.5 * self.half).max(1.0) * across.signum();
+        let by = dvec2(-LEANS_IN * rise.max(0.0) * reach.signum(), -rise);
+        let waist = self.a.waist_y;
+        let torso = |p: DVec2| {
+            let out = (p.x - self.middle(p.y)) / reach;
+            let down = (waist - p.y) / (waist - joint.y).max(1.0);
+            by * smoothstep(out) * smoothstep(down)
+        };
+        // Hair lies on the shoulder from a little below the chin, and gives way
+        // to it from a little above.
+        let lies = |y: f64| smoothstep((y - self.a.chin_y) / (0.25 * self.a.face.h()) + 0.5);
+        let points = points.iter();
+        points
+            .map(|&p| match role {
+                Role::Head => p + torso(p) * lies(p.y),
+                Role::Torso => p + torso(p),
+                Role::Arm(arm) => p + torso(p).lerp(torso(arm.root), arm.free(p, 0.18)),
+            })
+            .collect()
+    }
+
+    /// How far a full breath lifts the shoulders.
+    #[must_use]
+    pub fn breath_lift(&self) -> f64 {
+        let at = self.shoulder("l");
+        at.y - self.breathing(&[at], 1.0, Role::Torso)[0].y
+    }
+
     #[must_use]
     pub fn translation(&self, amount: f64) -> DVec2 {
         dvec2(amount * self.length() * 0.06, 0.0)
@@ -691,6 +750,50 @@ mod tests {
         assert!(points[1].y - lifted[1].y > points[0].y - head[0].y);
         close(lifted[1], body.breathing(&points, 1.0, Role::Arm(arm))[1]);
         close(lifted[2], points[2]);
+    }
+
+    #[test]
+    fn a_shoulder_lifts_its_arm_and_leaves_the_other_side_and_the_waist() {
+        let body = body();
+        let [left, right] = ["l", "r"].map(|side| &body.arms[side]);
+        let hand = |arm: &Arm| arm.root + dvec2(0.0, arm.length);
+        let waist = dvec2(left.root.x, body.a.waist_y);
+        for (amount, rise) in [(1.0, SHOULDER_RISES), (-1.0, -SHOULDER_DROPS)] {
+            let lift = |p, role| body.lifted(&[p], "l", amount, role)[0] - p;
+            let rise = rise * body.a.face.h();
+            let raised = lift(left.root, Role::Torso);
+            assert!(
+                (raised.y + rise).abs() < 1e-9 && raised.x <= 0.0,
+                "{raised}"
+            );
+            close(lift(left.root, Role::Arm(left)), raised);
+            close(lift(hand(left), Role::Arm(left)), raised);
+            for (p, role) in [
+                (right.root, Role::Torso),
+                (hand(right), Role::Arm(right)),
+                (waist, Role::Torso),
+                (body.chin(), Role::Torso),
+                (
+                    body.chin() + dvec2(60.0, -0.2 * body.a.face.h()),
+                    Role::Head,
+                ),
+            ] {
+                close(lift(p, role), DVec2::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shoulder_on_the_middle_of_the_body_still_rests_as_drawn() {
+        let mut body = body();
+        let root = dvec2(body.middle(body.shoulder_y), body.shoulder_y);
+        body.arms.get_mut("l").unwrap().root = root;
+        let points = [root, root + dvec2(0.0, 40.0), root + dvec2(30.0, 0.0)];
+        for role in [Role::Torso, Role::Head, Role::Arm(&body.arms["l"])] {
+            assert_eq!(body.lifted(&points, "l", 0.0, role), points);
+            let raised = body.lifted(&points, "l", 1.0, role);
+            assert!(raised.iter().all(|p| p.is_finite()), "{raised:?}");
+        }
     }
 
     #[test]

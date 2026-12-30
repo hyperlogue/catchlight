@@ -27,6 +27,10 @@ pub enum AuthoringError {
     NoParam(ParamId),
     #[error("control {control:?} has a stop that is not finite: {stops:?}")]
     NonFiniteStop { control: String, stops: [f32; 3] },
+    #[error("control {0:?} moves nothing that the standard counts, so it takes no travel")]
+    NoTravel(String),
+    #[error("control {control:?} has a travel that is not finite: {travel:?}")]
+    NonFiniteTravel { control: String, travel: [f32; 2] },
     #[error("no control {0:?} is mapped")]
     NotMapped(String),
     #[error(
@@ -136,11 +140,16 @@ fn edit_distance(a: &str, b: &str) -> usize {
 /// a two-sided control spans the param's min, default and max, and a
 /// one-sided control rests at the default and reaches the end of the range
 /// farther from it.
+///
+/// `travel` is how far -1 and +1 move the model, in the unit of the control's
+/// [`Travel`](crate::Travel). Without it, a control that is on `param` already
+/// keeps what it had, and any other takes the usual.
 pub fn map(
     model: &mut Model,
     control_name: &str,
     param: &ParamId,
     stops: Option<[f32; 3]>,
+    travel: Option<[f32; 2]>,
     names: ControlNames,
 ) -> Result<Mapped, AuthoringError> {
     let standard = standard_control(control_name, names)?;
@@ -165,14 +174,31 @@ pub fn map(
             stops,
         });
     }
-    let mapping = ControlMapping {
-        param: param.clone(),
-        stops,
-    };
+    if let Some(travel) = travel {
+        if standard.and_then(|c| c.travel).is_none() {
+            return Err(AuthoringError::NoTravel(control_name.to_string()));
+        }
+        if !travel.iter().all(|t| t.is_finite()) {
+            return Err(AuthoringError::NonFiniteTravel {
+                control: control_name.to_string(),
+                travel,
+            });
+        }
+    }
     let humanoid = model
         .extension_or_default::<Humanoid>()
         .map_err(AuthoringError::Unreadable)?;
+    let kept = humanoid.mapping(control_name);
+    let kept = kept.filter(|m| m.param == *param).and_then(|m| m.travel);
+    let mut mapping = ControlMapping {
+        param: param.clone(),
+        stops,
+        travel: travel.or(kept),
+    };
     let replaced = humanoid.set(control_name, mapping.clone());
+    if let Some(set) = humanoid.mapping(control_name) {
+        mapping = set;
+    }
     Ok(Mapped { mapping, replaced })
 }
 

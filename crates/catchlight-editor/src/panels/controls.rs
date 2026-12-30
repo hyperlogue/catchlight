@@ -8,7 +8,7 @@ use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::controls::{
     ADD_TO_ZONE, AddKeyProblem, ControlCard, Controls, ControlsView, LANDMARK_KEY_EXAMPLE,
     LANDMARKS_HEADING, LANDMARKS_HINT, LandmarkPart, LandmarkPin, LandmarkRow, MAPPED_ONLY,
-    MarkKind, SET_LANDMARK, STOP_LABELS, UNMAPPED, USE_SELECTION, VERTEX_PLACEHOLDER,
+    MarkKind, SET_LANDMARK, STOP_LABELS, TRAVEL_LABELS, UNMAPPED, USE_SELECTION, VERTEX_PLACEHOLDER,
     VertexProblem, ZONE_KEY_EXAMPLE, ZONES_HEADING, ZONES_HINT, ZoneRow,
 };
 use catchlight_editor_workbench::panels::official::NodeChip;
@@ -217,6 +217,27 @@ impl View {
                 }))
             });
             body = body.child(number_group(fields));
+            if let Some(travel) = mapping.travel {
+                let fields = TRAVEL_LABELS.iter().enumerate().map(|(index, label)| {
+                    let control = name.clone();
+                    NumberField::new(
+                        id(format!("control {name} travel {index}")),
+                        format!("{name}: {label}, in {}", travel.unit),
+                        f64::from(travel.ends[index]),
+                    )
+                    .prefix(*label)
+                    .on_commit(cx.listener(move |this, value: &f64, _, cx| {
+                        let session = this.session;
+                        let control = control.clone();
+                        this.act(cx, |workbench| {
+                            workbench
+                                .set_control_travel(session, &control, index, *value as f32)
+                                .ok();
+                        });
+                    }))
+                });
+                body = body.child(number_group(fields));
+            }
         }
 
         let mut frame = div()

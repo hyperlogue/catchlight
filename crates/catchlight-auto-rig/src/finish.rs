@@ -25,7 +25,7 @@ pub fn visemes(model: &mut Model, rig: &Rig) -> Result<()> {
 pub fn controls(model: &mut Model, rig: &Rig) -> Result<()> {
     standard::mark_body(model, &standard::Waypoints::of(rig))?;
     standard::name_arm_copies(model)?;
-    standard::map_controls(model)?;
+    standard::map_controls(model, rig)?;
     standard::mark_gaze(model, rig.head_gaze());
     standard::move_to_controls(model)
 }

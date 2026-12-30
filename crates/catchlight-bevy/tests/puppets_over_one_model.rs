@@ -338,6 +338,7 @@ fn a_clips_control_lane_plays_through_the_models_mapping() {
             ControlMapping {
                 param: param.clone(),
                 stops: [0.0, 0.0, 0.75],
+                travel: None,
             },
         );
     *model

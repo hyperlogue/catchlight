@@ -758,6 +758,14 @@ export type Command =
      * The param values the control's -1, 0 and +1 land on.
      */
     stops?: [number, number, number] | null,
+    /**
+     * How far the control's -1 and +1 move the model, in its
+     * [`TravelUnit`]. Without it, a control that is
+     * on `param` already keeps what it had, and any other takes what a
+     * character from the auto-rig usually has. A control without a unit
+     * takes none.
+     */
+    travel?: [number, number] | null,
     nonstandard: boolean,
   }
   | {
@@ -3163,6 +3171,11 @@ export type ControlMappingInfo = {
    */
   stops: [number, number, number],
   /**
+   * How far its -1 and +1 move the model from how it is drawn, in the
+   * control's [`TravelUnit`]; absent for a control without one.
+   */
+  travel?: [number, number] | null,
+  /**
    * The values every command takes for the control, as `[min, max]`;
    * never the param's.
    */
@@ -3179,7 +3192,19 @@ export type StandardControlInfo = {
    * The values every command takes for the control, as `[min, max]`.
    */
   control_range: [number, number],
+  /**
+   * Present for a control that moves the head, the body or a limb: each
+   * mapping of it says how far.
+   */
+  travel_unit?: TravelUnit | null,
 };
+
+/**
+ * What a control's travel counts in.
+ */
+export type TravelUnit =
+  | "degrees"
+  | "face_heights";
 
 /**
  * A marked zone of `catchlight.humanoid`: it covers every part at or

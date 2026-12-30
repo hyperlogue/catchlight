@@ -580,7 +580,8 @@ pub enum StandardClip {
     Visemes,
     /// Each expression in turn.
     Expressions,
-    /// Torso, arms and legs to their extremes, arms raised and crossed.
+    /// Torso, shoulders, arms and legs to their extremes, arms raised and
+    /// crossed.
     Body,
     /// Hair and clothes: quick steps that set the motion responses going,
     /// each left to settle.

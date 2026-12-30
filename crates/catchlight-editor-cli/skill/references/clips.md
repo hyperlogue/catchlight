@@ -26,7 +26,7 @@ its mapping reaches; what the model lacks is left out.
 | `eyes` | gaze around, blinks, half blink, winks, wide, squint, brows | the lids, the whites, the lashes |
 | `visemes` | a sentence, then each viseme held | the mouth's shape, the teeth, the face around it |
 | `expressions` | each expression in turn | that each reads at a glance and stays on model |
-| `body` | torso, arms and legs to each extreme, arms raised, crossed, hands together | the shoulders, elbows, sleeves and hands |
+| `body` | torso, a shrug, arms and legs to each extreme, arms raised, crossed, hands together | the shoulders, elbows, sleeves and hands |
 | `motion` | quick steps, each left to settle | hair and clothes lag, swing and settle without jitter |
 | `idle` | the model's `idle` animation, or breathing, blinking and glancing | alive without drifting |
 

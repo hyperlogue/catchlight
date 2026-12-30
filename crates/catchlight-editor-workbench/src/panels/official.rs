@@ -238,6 +238,7 @@ pub(crate) enum Resend {
         control: String,
         param: ParamId,
         stops: Option<[f32; 3]>,
+        travel: Option<[f32; 2]>,
     },
     Zone {
         zone: String,
@@ -262,11 +263,13 @@ impl Resend {
                 control,
                 param,
                 stops,
+                travel,
             } => Command::HumanoidMap {
                 session,
                 control,
                 param,
                 stops,
+                travel,
                 nonstandard,
             },
             Self::Zone { zone, nodes } => Command::HumanoidMarkZone {

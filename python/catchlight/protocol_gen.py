@@ -2110,6 +2110,12 @@ class HumanoidMap:
     param: ParamId
     # The param values the control's -1, 0 and +1 land on.
     stops: tuple[float, float, float] | None = None
+    # How far the control's -1 and +1 move the model, in its
+    # [`TravelUnit`]. Without it, a control that is
+    # on `param` already keeps what it had, and any other takes what a
+    # character from the auto-rig usually has. A control without a unit
+    # takes none.
+    travel: tuple[float, float] | None = None
     nonstandard: bool = False
 
     def to_wire(self) -> dict[str, Any]:
@@ -6352,7 +6358,8 @@ class StandardClip(StrEnum):
     VISEMES = "visemes"
     # Each expression in turn.
     EXPRESSIONS = "expressions"
-    # Torso, arms and legs to their extremes, arms raised and crossed.
+    # Torso, shoulders, arms and legs to their extremes, arms raised and
+    # crossed.
     BODY = "body"
     # Hair and clothes: quick steps that set the motion responses going,
     # each left to settle.
@@ -6851,6 +6858,9 @@ class ControlMappingInfo:
     param: ParamId
     # The param values the control's -1, 0 and +1 land on.
     stops: tuple[float, float, float]
+    # How far its -1 and +1 move the model from how it is drawn, in the
+    # control's [`TravelUnit`]; absent for a control without one.
+    travel: tuple[float, float] | None = None
     # The values every command takes for the control, as `[min, max]`;
     # never the param's.
     control_range: tuple[float, float]
@@ -6863,6 +6873,17 @@ class StandardControlInfo:
     one_sided: bool
     # The values every command takes for the control, as `[min, max]`.
     control_range: tuple[float, float]
+    # Present for a control that moves the head, the body or a limb: each
+    # mapping of it says how far.
+    travel_unit: TravelUnit | None = None
+
+
+class TravelUnit(StrEnum):
+    """What a control's travel counts in."""
+
+    DEGREES = "degrees"
+    # The height of the drawn face, its forehead included.
+    FACE_HEIGHTS = "face_heights"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -10080,6 +10101,7 @@ __all__ = [
     "ExpressionInfo",
     "ControlMappingInfo",
     "StandardControlInfo",
+    "TravelUnit",
     "ZoneInfo",
     "LandmarkInfo",
     "LandmarkSlotInfo",

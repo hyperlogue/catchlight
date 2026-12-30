@@ -91,6 +91,14 @@ mod real {
         ("gaze-r", &[("gaze_x", 1.0)]),
         ("mouth-open", &[("mouth_open", 1.0)]),
         (
+            "shrug",
+            &[("shoulder_left_lift", 1.0), ("shoulder_right_lift", 1.0)],
+        ),
+        (
+            "slump",
+            &[("shoulder_left_lift", -1.0), ("shoulder_right_lift", -1.0)],
+        ),
+        (
             "arms-in",
             &[("elbow_left_bend", 1.0), ("elbow_right_bend", 1.0)],
         ),

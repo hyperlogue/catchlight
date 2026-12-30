@@ -131,6 +131,7 @@ impl Fixture {
             control: control.into(),
             param: pid(param),
             stops: None,
+            travel: None,
             nonstandard: false,
         }
     }
@@ -200,6 +201,9 @@ fn mapping(control: &str, param: &str, stops: [f32; 3]) -> ControlMappingInfo {
         control: control.into(),
         param: pid(param),
         stops,
+        travel: catchlight_extension_humanoid::control(control)
+            .and_then(|c| c.travel)
+            .map(|travel| travel.usual),
         control_range: catchlight_extension_humanoid::control_range(control),
     }
 }
@@ -232,6 +236,7 @@ fn humanoid_map_is_one_undo_step_and_a_repeat_keeps_the_revision() {
         control: "mouth_open".into(),
         param: pid("jaw"),
         stops: Some([0.0, 0.5, 1.0]),
+        travel: None,
         nonstandard: false,
     });
     assert!(
@@ -239,6 +244,29 @@ fn humanoid_map_is_one_undo_step_and_a_repeat_keeps_the_revision() {
     );
     f.undo();
     assert_eq!(f.humanoid().0, [mapped], "undo takes back one map");
+}
+
+#[test]
+fn a_mapping_records_how_far_the_control_goes() {
+    let mut f = Fixture::new();
+    let map = |f: &Fixture, control: &str, travel| Command::HumanoidMap {
+        session: f.session,
+        control: control.into(),
+        param: pid("turn"),
+        stops: None,
+        travel,
+        nonstandard: false,
+    };
+    f.ok(map(&f, "head_yaw", Some([-30.0, 12.0])));
+    f.ok(f.map("head_yaw", "turn"));
+    assert_eq!(f.humanoid().0[0].travel, Some([-30.0, 12.0]));
+
+    let before = f.rev();
+    for (control, travel) in [("mouth_open", [0.0, 1.0]), ("head_yaw", [f32::NAN, 1.0])] {
+        let refused = f.code(map(&f, control, Some(travel)));
+        assert_eq!(refused, ErrorCode::BadRequest, "{control}");
+    }
+    assert_eq!(f.rev(), before);
 }
 
 #[test]
@@ -250,6 +278,7 @@ fn each_mapping_and_standard_control_says_the_controls_own_range() {
         control: "mouth_funnel".into(),
         param: pid("jaw"),
         stops: Some([0.0, 0.0, 2.0]),
+        travel: None,
         nonstandard: false,
     });
     let ranges: Vec<(String, [f32; 3], [f32; 2])> = f
@@ -302,6 +331,7 @@ fn humanoid_map_refuses_what_the_extension_refuses() {
         control: "tail_wag".into(),
         param: pid("jaw"),
         stops: None,
+        travel: None,
         nonstandard: true,
     });
     assert_eq!(f.humanoid().0[0].control, "tail_wag");

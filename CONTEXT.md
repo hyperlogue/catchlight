@@ -494,6 +494,13 @@ land on, linear between them. The 0 stop need not be the param's default,
 and a stop may lie outside the param's range.
 _Avoid_: binding (that's a param driving a node)
 
+**Travel**:
+How far a control's -1 and +1 take the model from how it is drawn: in degrees
+for a turn, in heights of the drawn face for a shift. Every mapping of a
+control that turns or shifts the body records it, so that one gesture can look
+alike on models whose limits differ.
+_Avoid_: range (that's a param's), amplitude
+
 **Gaze**:
 Where the eyes look, by two controls an eye: aside and up. On a model whose
 eyes **hold their aim** it counts from where the drawing looks, 45 degrees at

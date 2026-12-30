@@ -205,6 +205,7 @@ fn control_cut() -> (Model, Clip) {
         ControlMapping {
             param: pid("roll"),
             stops: [-1., 0., 1.],
+            travel: None,
         },
     );
     let mut clip = cut_clip();

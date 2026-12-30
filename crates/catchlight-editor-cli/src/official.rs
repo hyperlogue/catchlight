@@ -33,6 +33,14 @@ pub enum HumanoidCmd {
         #[arg(long, allow_hyphen_values = true, value_parser = parse_floats::<3>,
               value_name = "LOW,MID,HIGH")]
         stops: Option<[f32; 3]>,
+        /// How far control -1 and +1 move the model from how it is drawn, in
+        /// the control's `travel_unit` from `humanoid controls`: degrees, or
+        /// heights of the drawn face. Measure it, and give it again when
+        /// `--stops` changes. Without it the control keeps what it had on this
+        /// param, or takes what the auto-rig usually builds.
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_floats::<2>,
+              value_name = "LOW,HIGH")]
+        travel: Option<[f32; 2]>,
         /// Keep a control name outside the standard list.
         #[arg(long)]
         nonstandard: bool,
@@ -194,6 +202,8 @@ struct Mapped<'a> {
     control: &'a str,
     param: &'a ParamId,
     stops: &'a [f32; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    travel: Option<[f32; 2]>,
     replaced: &'a Option<ControlMappingInfo>,
 }
 
@@ -266,6 +276,7 @@ pub fn humanoid(cli: &Cli, action: &HumanoidCmd, stream: &mut transport::Transpo
             control,
             param,
             stops,
+            travel,
             nonstandard,
         } => Plan::Edit(
             Command::HumanoidMap {
@@ -273,6 +284,7 @@ pub fn humanoid(cli: &Cli, action: &HumanoidCmd, stream: &mut transport::Transpo
                 control: control.clone(),
                 param: param.clone(),
                 stops: *stops,
+                travel: *travel,
                 nonstandard: *nonstandard,
             },
             HUMANOID,
@@ -580,6 +592,7 @@ fn edit_json(body: &ResponseBody) -> String {
             control: &mapping.control,
             param: &mapping.param,
             stops: &mapping.stops,
+            travel: mapping.travel,
             replaced,
         }),
         ResponseBody::HumanoidUnmapped { mapping } => pretty(mapping),

@@ -24,6 +24,7 @@ fn an_unregistered_program_carries_the_mappings_unchanged() {
         ControlMapping {
             param: pid("jaw"),
             stops: [0.0, 0.0, 1.0],
+            travel: None,
         },
     );
     humanoid.set(
@@ -31,6 +32,7 @@ fn an_unregistered_program_carries_the_mappings_unchanged() {
         ControlMapping {
             param: pid("tail"),
             stops: [1.0, 0.25, -1.0],
+            travel: None,
         },
     );
     let bytes = model.to_clm_bytes().unwrap();

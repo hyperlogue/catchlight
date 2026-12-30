@@ -77,6 +77,7 @@ fn controls(made: &Model, before: &Model, rigged: &mut Model, out: &mut Carried)
                     &name,
                     &mapping.param,
                     Some(mapping.stops),
+                    mapping.travel,
                     ControlNames::AllowNonstandard,
                 ) {
                     Ok(_) => out.kept(HandEditKind::Control, &name),

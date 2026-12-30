@@ -21,6 +21,7 @@ fn a_replica_reports_official_extensions_as_checked() {
         ControlMapping {
             param: jaw,
             stops: [0.0, 0.0, 1.0],
+            travel: None,
         },
     );
     let structure = model.to_structure_bytes().unwrap();

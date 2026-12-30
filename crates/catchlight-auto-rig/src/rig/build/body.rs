@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::DVec2;
 
-use super::{BODY_PITCH, BODY_ROLL, Builder, Rig, UNIT};
+use super::{BODY_PITCH, BODY_ROLL, Builder, ENDS, Rig, UNIT};
 use crate::error::Result;
 use crate::rig::body::{Lean, Role};
 use crate::rig::frame::{self, SIDES};
@@ -21,6 +21,10 @@ pub const BODY_MOVE_X: Param = Param::new("body_move_x", -10.0, 10.0, 0.0);
 pub const BODY_YAW: Param = Param::new("body_yaw", -7.5, 7.5, 0.0);
 /// Fills its chest with a breath.
 pub const BODY_MOVE_Y: Param = Param::new("body_move_y", 0.0, 1.0, 0.0);
+/// Raises the shoulder on the character's left, and the arm that hangs from it.
+pub const SHOULDER_LEFT_LIFT: Param = Param::new("shoulder_left_lift", -1.0, 1.0, 0.0);
+/// The same on its right.
+pub const SHOULDER_RIGHT_LIFT: Param = Param::new("shoulder_right_lift", -1.0, 1.0, 0.0);
 const MOVE_KEYS: [f64; 3] = [-10.0, 0.0, 10.0];
 
 fn halves(param: &Param) -> Axis {
@@ -237,9 +241,18 @@ impl<'a> Builder<'a> {
                 motion.breathing(&motion.turn(points, yaw, role), v[1], role)
             })
         });
+        let lifted = [("l", SHOULDER_LEFT_LIFT), ("r", SHOULDER_RIGHT_LIFT)];
+        let lifted = lifted.map(|(side, param)| {
+            Deform::new([Axis::new(&param, ENDS)], move |points, v| {
+                by.carry(points, |points, role| {
+                    motion.lifted(points, side, v[0], role)
+                })
+            })
+        });
+        let moves: Vec<_> = std::iter::once(turned).chain(lifted).collect();
         let turned = Group {
             guide_rows: breathing_rows,
-            ..Group::new(format!("{name} Yaw Breath"), [turned], cells, children)
+            ..Group::new(format!("{name} Yaw Breath"), moves, cells, children)
         };
         let axes = [
             Axis::new(&BODY_ROLL, [-10.0, -5.0, 0.0, 5.0, 10.0]),

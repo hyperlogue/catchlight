@@ -73,6 +73,7 @@ fn rig() -> Model {
         ControlMapping {
             param: pid("jaw"),
             stops: [-1.0, 0.0, 1.0],
+            travel: None,
         },
     );
     humanoid.set(
@@ -80,6 +81,7 @@ fn rig() -> Model {
         ControlMapping {
             param: pid("brow"),
             stops: [-1.0, 0.0, 1.0],
+            travel: None,
         },
     );
     *model.extension_or_default::<Expressions>().unwrap() = Expressions::from_groups(

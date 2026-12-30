@@ -66,6 +66,7 @@ pub fn motion_poses() -> Vec<Vec<(&'static str, f32)>> {
         .collect()
 }
 
+const LIFTS: [&str; 2] = ["shoulder_left_lift", "shoulder_right_lift"];
 const SHOULDERS: [&str; 2] = ["shoulder_left_swing", "shoulder_right_swing"];
 const ELBOWS: [&str; 2] = ["elbow_left_bend", "elbow_right_bend"];
 /// The arms posed together: the shoulders at one value and the elbows at
@@ -92,8 +93,9 @@ fn arms(shoulder: f32, elbow: f32) -> impl Iterator<Item = (&'static str, f32)> 
 /// The poses of the body clip that reach farthest from the body, which its
 /// camera must hold.
 pub fn body_poses() -> Vec<Vec<(&'static str, f32)>> {
-    let limbs = SHOULDERS
+    let limbs = LIFTS
         .into_iter()
+        .chain(SHOULDERS)
         .chain(ELBOWS)
         .chain(LEGS.into_iter().flatten().copied())
         .flat_map(|control| [vec![(control, 1.0)], vec![(control, -1.0)]]);
@@ -280,8 +282,8 @@ pub fn standard(cast: &Cast, which: StandardClip) -> Result<Made, String> {
             if body(&mut s) {
                 Ok(made(
                     "Body and arms",
-                    "Torso, arms and legs to each extreme, then arms raised, crossed and hands \
-                     together. Watch the shoulders, elbows, sleeves and hands.",
+                    "Torso, a shrug, arms and legs to each extreme, then arms raised, crossed \
+                     and hands together. Watch the shoulders, elbows, sleeves and hands.",
                     Shot::Body,
                     s,
                     0.4,
@@ -417,6 +419,7 @@ fn body(s: &mut Score) -> bool {
     for torso in ["body_yaw", "body_pitch", "body_roll"] {
         any |= both_ends(s, &[torso], GO, HOLD);
     }
+    any |= both_ends(s, &LIFTS, GO, HOLD);
     for (shoulder, elbow) in SHOULDERS.into_iter().zip(ELBOWS) {
         any |= both_ends(s, &[shoulder], GO, HOLD);
         any |= both_ends(s, &[elbow], GO, HOLD);

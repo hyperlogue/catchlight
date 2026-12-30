@@ -23,6 +23,7 @@ fn mapping(param: &str) -> ControlMapping {
     ControlMapping {
         param: pid(param),
         stops: [-1.0, 0.0, 1.0],
+        travel: None,
     }
 }
 

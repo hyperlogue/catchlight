@@ -93,6 +93,7 @@ fn each_group_lists_only_its_own_members_and_warnings() {
             "mouth_smile",
             &ParamId::new("param-1").unwrap(),
             None,
+            None,
             ControlNames::StandardOnly,
         )
         .unwrap();

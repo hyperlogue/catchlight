@@ -295,6 +295,7 @@ fn an_arm_moving_off_the_body_warns_where_any_other_part_fails() {
                 "shoulder_left_swing",
                 &swing,
                 None,
+                None,
                 catchlight_extension_humanoid::authoring::ControlNames::StandardOnly,
             )
             .expect("map the shoulder");
@@ -538,6 +539,7 @@ fn a_redrawn_mouth_fails_its_own_region_while_the_whole_body_passes() {
         &mut doll.model,
         "mouth_open",
         &jaw,
+        None,
         None,
         catchlight_extension_humanoid::authoring::ControlNames::StandardOnly,
     )

@@ -152,6 +152,10 @@ pub struct ControlMappingInfo {
     pub param: ParamId,
     /// The param values the control's -1, 0 and +1 land on.
     pub stops: [f32; 3],
+    /// How far its -1 and +1 move the model from how it is drawn, in the
+    /// control's [`TravelUnit`]; absent for a control without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel: Option<[f32; 2]>,
     /// The values every command takes for the control, as `[min, max]`;
     /// never the param's.
     pub control_range: [f32; 2],
@@ -187,6 +191,16 @@ pub struct LandmarkSlotInfo {
     pub vertex: Option<u32>,
 }
 
+/// What a control's travel counts in.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TravelUnit {
+    Degrees,
+    /// The height of the drawn face, its forehead included.
+    FaceHeights,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct StandardControlInfo {
@@ -195,6 +209,10 @@ pub struct StandardControlInfo {
     pub one_sided: bool,
     /// The values every command takes for the control, as `[min, max]`.
     pub control_range: [f32; 2],
+    /// Present for a control that moves the head, the body or a limb: each
+    /// mapping of it says how far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel_unit: Option<TravelUnit>,
 }
 
 /// One clip of `catchlight.animations`: an optional lead-in played once, then

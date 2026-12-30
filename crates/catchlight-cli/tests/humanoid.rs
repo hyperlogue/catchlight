@@ -28,7 +28,15 @@ fn list(path: &Path) -> Value {
 
 fn map(model: &mut Model, control: &str, param: &str, stops: Option<[f32; 3]>) {
     let param = ParamId::new(param).unwrap();
-    authoring::map(model, control, &param, stops, ControlNames::StandardOnly).unwrap();
+    authoring::map(
+        model,
+        control,
+        &param,
+        stops,
+        None,
+        ControlNames::StandardOnly,
+    )
+    .unwrap();
 }
 
 /// The first node with vertex slots, which a landmark can be pinned to.
@@ -49,7 +57,7 @@ fn controls_lists_the_standard_controls_without_a_file() {
     assert_eq!(listed.len(), CONTROLS.len());
     assert_eq!(
         listed[0],
-        json!({"name": "head_yaw", "one_sided": false, "control_range": [-1.0, 1.0]})
+        json!({"name": "head_yaw", "one_sided": false, "control_range": [-1.0, 1.0], "travel_unit": "degrees"})
     );
     assert!(
         listed.contains(

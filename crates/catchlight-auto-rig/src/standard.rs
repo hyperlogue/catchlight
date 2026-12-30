@@ -12,7 +12,7 @@
 //! setting its control can take moves to that control, which plays the same;
 //! a param with one value out of the control's reach stays a param entirely.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
 use catchlight_core::{Model, ModelNode, ModelNodeKind, Name, NodeId, ParamId, Puppet, Vec2};
@@ -25,10 +25,11 @@ use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
 use crate::rig::arm_front;
-use crate::rig::build::{BODY_PITCH, BODY_ROLL, HEAD_ROLL, Rig};
-use crate::rig::hair_gloss;
+use crate::rig::body::{SHOULDER_DROPS, SHOULDER_RISES};
+use crate::rig::build::{BODY_PITCH, BODY_ROLL, BODY_YAW, HEAD_ROLL, Rig};
 use crate::rig::layers::HairPiece;
 use crate::rig::tree::{Param, to_world};
+use crate::rig::{hair_gloss, limbs};
 
 fn authoring(error: impl std::fmt::Display) -> RigError {
     RigError::Expression(error.to_string())
@@ -38,8 +39,38 @@ fn authoring(error: impl std::fmt::Display) -> RigError {
 /// character's own left or up.
 const BACKWARD: [Param; 3] = [HEAD_ROLL, BODY_ROLL, BODY_PITCH];
 
-/// Maps each standard control that has a param of its name onto that param.
-pub fn map_controls(model: &mut Model) -> Result<()> {
+/// How far the default motion of `rig` takes each control, in the control's unit.
+fn travels(rig: &Rig) -> BTreeMap<String, [f64; 2]> {
+    let HeadGaze { yaw, pitch } = rig.head_gaze();
+    let head = [yaw, pitch].map(|ends| ends.map(|end| f64::from(end * HeadGaze::FULL)));
+    let (tuning, body) = (&rig.tuning, &rig.body);
+    let face = rig.anchors.face.h().max(1.0);
+    let even = |end: f64| [-end, end];
+    let lift = [-SHOULDER_DROPS, SHOULDER_RISES];
+    let own = [
+        ("head_yaw", head[0]),
+        ("head_pitch", head[1]),
+        ("head_roll", even(tuning.roll_degrees)),
+        (
+            "body_yaw",
+            even(BODY_YAW.max / 30.0 * tuning.body_turn_degrees),
+        ),
+        ("body_pitch", [-BODY_PITCH.max, -BODY_PITCH.min]),
+        ("body_roll", even(tuning.body_roll_degrees)),
+        ("body_move_x", even(body.translation(1.0).x / face)),
+        ("body_move_y", [0.0, body.breath_lift() / face]),
+        ("shoulder_left_lift", lift),
+        ("shoulder_right_lift", lift),
+    ];
+    let limbs = limbs::turns(&rig.stack).map(|(control, degrees)| (control, even(degrees)));
+    let own = own.map(|(control, ends)| (control.to_owned(), ends));
+    own.into_iter().chain(limbs).collect()
+}
+
+/// Maps each standard control that has a param of its name onto that param, and
+/// says how far `rig` moves by it.
+pub fn map_controls(model: &mut Model, rig: &Rig) -> Result<()> {
+    let travels = travels(rig);
     for control in &CONTROLS {
         let param = ParamId::new(control.name).map_err(authoring)?;
         if let Some(limits) = model.param(&param) {
@@ -48,7 +79,8 @@ pub fn map_controls(model: &mut Model) -> Result<()> {
                 .any(|param| param.id == control.name)
                 .then_some([limits.max, limits.default, limits.min]);
             let names = ControlNames::StandardOnly;
-            humanoid::map(model, control.name, &param, stops, names).map_err(authoring)?;
+            let travel = travels.get(control.name).map(|t| t.map(|end| end as f32));
+            humanoid::map(model, control.name, &param, stops, travel, names).map_err(authoring)?;
         }
     }
     Ok(())
@@ -134,7 +166,7 @@ pub fn move_to_controls(model: &mut Model) -> Result<()> {
 /// Names each split arm piece and its copies by where they are drawn, so
 /// a reader of the tree can tell them apart; their ids stay the layers'.
 pub fn name_arm_copies(model: &mut Model) -> Result<()> {
-    for (_, piece) in crate::rig::limbs::arm_pieces() {
+    for (_, piece) in limbs::arm_pieces() {
         let [front, reach] = arm_front::copies(&piece);
         let ids: Vec<NodeId> = [piece.as_str(), &front, &reach]
             .into_iter()

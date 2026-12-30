@@ -25,6 +25,7 @@ fn model() -> Model {
         ControlMapping {
             param: ParamId::new("closure").unwrap(),
             stops: [0.25, 0.25, 1.0],
+            travel: None,
         },
     );
     *m.extension_or_default::<Expressions>().unwrap() = Expressions::from_groups(
@@ -995,6 +996,7 @@ fn a_control_and_an_expression_move_the_evaluated_model() {
             model,
             "mouth_open",
             &ParamId::new("param-0").unwrap(),
+            None,
             None,
             names,
         )

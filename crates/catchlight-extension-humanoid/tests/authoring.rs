@@ -33,10 +33,12 @@ fn rig() -> Model {
     model
 }
 
+/// Of the head's turn, with its usual travel.
 fn mapping(param: &str, stops: [f32; 3]) -> ControlMapping {
     ControlMapping {
         param: pid(param),
         stops,
+        travel: Some([-22.0, 22.0]),
     }
 }
 
@@ -47,6 +49,7 @@ fn default_stops_follow_the_controls_sidedness_and_explicit_stops_are_kept() {
         &mut model,
         "head_yaw",
         &pid("turn"),
+        None,
         None,
         ControlNames::StandardOnly,
     )
@@ -63,6 +66,7 @@ fn default_stops_follow_the_controls_sidedness_and_explicit_stops_are_kept() {
         "mouth_open",
         &pid("jaw"),
         None,
+        None,
         ControlNames::StandardOnly,
     )
     .unwrap();
@@ -71,6 +75,7 @@ fn default_stops_follow_the_controls_sidedness_and_explicit_stops_are_kept() {
         &mut model,
         "eye_left_squint",
         &pid("lid"),
+        None,
         None,
         ControlNames::StandardOnly,
     )
@@ -85,6 +90,7 @@ fn default_stops_follow_the_controls_sidedness_and_explicit_stops_are_kept() {
         "head_yaw",
         &pid("turn"),
         Some([1.0, 0.0, -1.0]),
+        None,
         ControlNames::StandardOnly,
     )
     .unwrap();
@@ -109,6 +115,7 @@ fn a_nonstandard_name_is_refused_with_the_nearest_unless_allowed() {
         "head_yaww",
         &pid("turn"),
         None,
+        None,
         ControlNames::StandardOnly,
     )
     .unwrap_err();
@@ -129,6 +136,7 @@ fn a_nonstandard_name_is_refused_with_the_nearest_unless_allowed() {
         &mut model,
         "tail_wag",
         &pid("jaw"),
+        None,
         None,
         ControlNames::AllowNonstandard,
     )
@@ -176,6 +184,7 @@ fn a_missing_param_and_a_non_finite_stop_are_refused() {
             "head_yaw",
             &pid("ghost"),
             None,
+            None,
             ControlNames::StandardOnly
         )
         .unwrap_err(),
@@ -187,6 +196,7 @@ fn a_missing_param_and_a_non_finite_stop_are_refused() {
             "head_yaw",
             &pid("turn"),
             Some([0.0, f32::NAN, 1.0]),
+            None,
             ControlNames::StandardOnly
         )
         .unwrap_err(),
@@ -203,6 +213,7 @@ fn unmap_returns_the_mapping_and_the_last_one_takes_the_extension_with_it() {
         "head_yaw",
         &pid("turn"),
         None,
+        None,
         ControlNames::StandardOnly,
     )
     .unwrap();
@@ -210,6 +221,7 @@ fn unmap_returns_the_mapping_and_the_last_one_takes_the_extension_with_it() {
         &mut model,
         "mouth_open",
         &pid("jaw"),
+        None,
         None,
         ControlNames::StandardOnly,
     )
@@ -236,6 +248,7 @@ fn unmapping_what_is_not_mapped_is_refused() {
         &mut model,
         "mouth_open",
         &pid("jaw"),
+        None,
         None,
         ControlNames::StandardOnly,
     )
@@ -268,10 +281,38 @@ fn data_this_build_cannot_read_is_refused_rather_than_overwritten() {
             "head_yaw",
             &pid("turn"),
             None,
+            None,
             ControlNames::StandardOnly
         )
         .unwrap_err(),
         newer
     );
     assert_eq!(unmap(&mut model, "head_yaw").unwrap_err(), newer);
+}
+
+#[test]
+fn a_mapping_keeps_its_travel_on_the_same_param_and_starts_from_the_usual_on_another() {
+    let mut model = rig();
+    let mut set = |control: &str, param: &str, travel| {
+        let names = ControlNames::AllowNonstandard;
+        map(&mut model, control, &pid(param), None, travel, names)
+            .map(|mapped| mapped.mapping.travel)
+    };
+    assert_eq!(set("head_roll", "turn", None), Ok(Some([-15.0, 15.0])));
+    let own = Some([-10.0, 8.0]);
+    assert_eq!(set("head_roll", "turn", own), Ok(own));
+    assert_eq!(set("head_roll", "turn", None), Ok(own));
+    assert_eq!(set("head_roll", "jaw", None), Ok(Some([-15.0, 15.0])));
+
+    assert_eq!(set("mouth_open", "jaw", None), Ok(None));
+    for control in ["mouth_open", "tail_wag"] {
+        assert_eq!(
+            set(control, "jaw", own),
+            Err(AuthoringError::NoTravel(control.into()))
+        );
+    }
+    assert!(matches!(
+        set("head_roll", "jaw", Some([f32::NAN, 1.0])),
+        Err(AuthoringError::NonFiniteTravel { .. })
+    ));
 }

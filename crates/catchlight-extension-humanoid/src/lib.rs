@@ -32,7 +32,9 @@ pub mod names;
 pub use arkit::{ARKIT_BLEND_SHAPES, controls_from_arkit};
 pub use blink::Blink;
 pub use body::{Band, Body, Landmark, Zone};
-pub use controls::{CONTROLS, Control, ControlValues, clamp_control, control, control_range};
+pub use controls::{
+    CONTROLS, Control, ControlValues, Travel, TravelUnit, clamp_control, control, control_range,
+};
 pub use gaze::{Gaze, HeadGaze};
 pub use keys::{is_custom_key, is_well_formed_key};
 
@@ -61,6 +63,10 @@ pub mod codes {
 pub struct ControlMapping {
     pub param: ParamId,
     pub stops: [f32; 3],
+    /// How far -1 and +1 take this model from how it is drawn, in the unit of
+    /// the control's [`Travel`]. A mapping of a standard control has this if
+    /// and only if the control does, once it is [set](Humanoid::set).
+    pub travel: Option<[f32; 2]>,
 }
 
 impl ControlMapping {
@@ -95,6 +101,31 @@ fn reach(stops: [f32; 3], value: f32, (min, max): (f32, f32)) -> Option<f32> {
             let back = value_at(stops, c);
             (back - value).abs() <= 1e-5 * back.abs().max(value.abs()).max(1.0)
         })
+}
+
+fn usual_travel(name: &str) -> Option<[f32; 2]> {
+    Some(control(name)?.travel?.usual)
+}
+
+/// Gives each mapping that needs a travel the usual one, but the head's turn
+/// and nod what the data says of them.
+fn add_travel(payload: &mut serde_json::Value) {
+    let head = payload.get("head_gaze").cloned();
+    let Some(controls) = payload.get_mut("controls").and_then(|c| c.as_object_mut()) else {
+        return;
+    };
+    for (name, mapping) in controls {
+        let (Some(usual), Some(mapping)) = (usual_travel(name), mapping.as_object_mut()) else {
+            continue;
+        };
+        let turned = name
+            .strip_prefix("head_")
+            .and_then(|axis| {
+                serde_json::from_value::<[f32; 2]>(head.as_ref()?.get(axis)?.clone()).ok()
+            })
+            .map(|ends| ends.map(|end| end * HeadGaze::FULL));
+        mapping.insert("travel".into(), serde_json::json!(turned.unwrap_or(usual)));
+    }
 }
 
 fn value_at([low, mid, high]: [f32; 3], control: f32) -> f32 {
@@ -146,6 +177,8 @@ mod stored {
         pub(crate) param: u32,
         #[serde(deserialize_with = "stops")]
         pub(crate) stops: [f32; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(crate) travel: Option<[f32; 2]>,
     }
 
     /// JSON has no NaN or infinity: `serde_json` writes them as null, which
@@ -335,18 +368,48 @@ impl Humanoid {
         reach(stops, value, range)
     }
 
+    /// How far `value` of `control` moves the model from how it is drawn, in
+    /// the unit of the control's [`Travel`]; `None` for a control that is not
+    /// mapped or has no travel.
+    #[must_use]
+    pub fn travel_at(&self, control: &str, value: f32) -> Option<f32> {
+        let [low, high] = self.controls.get(control)?.travel?;
+        Some(value_at([low, 0.0, high], value))
+    }
+
+    /// The value of `control` that moves the model by `travel`, so that one
+    /// gesture looks alike on every model. One that goes less far gives its end
+    /// of that way.
+    #[must_use]
+    pub fn value_for(&self, control: &str, travel: f32) -> Option<f32> {
+        let [low, high] = self.controls.get(control)?.travel?;
+        let share = |end: f32| (end * travel > 0.0).then(|| (travel / end).min(1.0));
+        Some(match (share(low), share(high)) {
+            (_, Some(share)) => share,
+            (Some(share), None) => -share,
+            (None, None) => 0.0,
+        })
+    }
+
     /// Maps `control`, replacing and returning its previous mapping. A name
-    /// outside the standard list is kept; check reports it.
+    /// outside the standard list is kept; check reports it. Without a finite
+    /// travel, a control that needs one takes the [usual](Travel::usual).
     pub fn set(
         &mut self,
         control: impl Into<String>,
         mapping: ControlMapping,
     ) -> Option<ControlMapping> {
+        let control = control.into();
+        let given = mapping.travel.filter(|t| t.iter().all(|v| v.is_finite()));
         let stored = stored::Mapping {
             param: self.refs.intern(IdRef::Param(mapping.param)),
             stops: mapping.stops,
+            travel: match crate::control(&control) {
+                Some(standard) => standard.travel.map(|t| given.unwrap_or(t.usual)),
+                None => given,
+            },
         };
-        let previous = self.controls.insert(control.into(), stored);
+        let previous = self.controls.insert(control, stored);
         let out = previous.and_then(|m| self.resolve(&m));
         self.compact();
         out
@@ -385,6 +448,7 @@ impl Humanoid {
         Some(ControlMapping {
             param: param.clone(),
             stops: m.stops,
+            travel: m.travel,
         })
     }
 
@@ -406,13 +470,19 @@ impl catchlight_core::extension::Official for Humanoid {}
 
 impl Extension for Humanoid {
     const KEY: &'static str = "catchlight.humanoid";
-    /// Version 2 adds zones and landmarks, and version 3 where the head points.
-    const VERSION: u32 = 3;
+    /// Version 2 adds zones and landmarks, version 3 where the head points, and
+    /// version 4 how far each control moves the model.
+    const VERSION: u32 = 4;
 
-    fn migrate(from: u32, raw: RawExtension) -> Result<RawExtension, MigrationError> {
+    fn migrate(from: u32, mut raw: RawExtension) -> Result<RawExtension, MigrationError> {
         match from {
-            // What a later version adds reads as none.
-            1 | 2 => Ok(raw),
+            // What versions 2 and 3 add reads as none.
+            1..=3 => {
+                if let Payload::Json(json) = &mut raw.payload {
+                    add_travel(json);
+                }
+                Ok(raw)
+            }
             _ => Err(MigrationError::Unknown(from)),
         }
     }
@@ -428,6 +498,13 @@ impl Extension for Humanoid {
                 return Err(DecodeError::new(format!(
                     "control {name:?} names reference {}, which is not a param",
                     m.param
+                )));
+            }
+        }
+        for (name, m) in &stored.controls {
+            if usual_travel(name).is_some() && m.travel.is_none() {
+                return Err(DecodeError::new(format!(
+                    "control {name:?} must say how far it moves the model"
                 )));
             }
         }

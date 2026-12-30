@@ -2,7 +2,7 @@
 //! `catchlight.humanoid` as a maintained extension: its codec, the core's
 //! upkeep of its reference table, its check, and posing a puppet.
 
-use catchlight_core::extension::{Extension, IdRef, Payload, register_official};
+use catchlight_core::extension::{Extension, IdRef, Payload, RawExtension, register_official};
 use catchlight_core::{
     ExtensionValue, Model, ModelNode, ModelNodeKind, ModelParam, MotionResponse, Name, NodeId,
     ParamId, Puppet, ResponseInput, ResponseSource,
@@ -17,6 +17,7 @@ fn map(param: &str, stops: [f32; 3]) -> ControlMapping {
     ControlMapping {
         param: pid(param),
         stops,
+        travel: None,
     }
 }
 
@@ -125,8 +126,6 @@ fn mappings_round_trip_exactly_through_a_file_as_a_json_payload() {
 
 #[test]
 fn where_the_head_points_round_trips_and_older_data_has_none() {
-    use catchlight_core::extension::RawExtension;
-
     let mut humanoid = Humanoid::default();
     let Payload::Json(json) = humanoid.encode().payload else {
         panic!("not JSON");
@@ -343,9 +342,7 @@ fn copying_values_over_others_leaves_exactly_the_source() {
 
 #[test]
 fn limb_controls_mapped_before_they_were_standard_load_as_standard() {
-    use catchlight_core::extension::RawExtension;
-
-    let humanoid = Humanoid::decode(RawExtension {
+    let raw = RawExtension {
         version: 2,
         refs: vec![IdRef::Param(pid("smile")), IdRef::Param(pid("brow"))],
         payload: Payload::Json(serde_json::json!({
@@ -354,12 +351,11 @@ fn limb_controls_mapped_before_they_were_standard_load_as_standard() {
                 "shoulder_right_swing": {"param": 1, "stops": [-1.0, 0.0, 1.0]}
             }
         })),
-    })
-    .unwrap();
-    assert_eq!(
-        humanoid.mapping("elbow_left_bend"),
-        Some(map("smile", [-1.0, 0.0, 1.0]))
-    );
+    };
+    let humanoid = Humanoid::decode(Humanoid::migrate(2, raw).unwrap()).unwrap();
+    let elbow = humanoid.mapping("elbow_left_bend").unwrap();
+    assert_eq!(elbow.param, pid("smile"));
+    assert_eq!(elbow.travel, Some([-12.0, 12.0]));
     assert!(humanoid.check(&rig()).is_empty());
     for joint in [
         "shoulder_{}_swing",
@@ -374,4 +370,80 @@ fn limb_controls_mapped_before_they_were_standard_load_as_standard() {
             assert!(control.is_some_and(|c| !c.one_sided), "{name}");
         }
     }
+}
+
+/// Older data, as version 3 wrote it.
+fn older(controls: serde_json::Value, head_gaze: Option<serde_json::Value>) -> RawExtension {
+    let mut payload = serde_json::json!({"controls": controls});
+    if let Some(head) = head_gaze {
+        payload["head_gaze"] = head;
+    }
+    let refs = ["turn", "jaw"].map(|p| IdRef::Param(pid(p)));
+    RawExtension {
+        version: 3,
+        refs: refs.to_vec(),
+        payload: Payload::Json(payload),
+    }
+}
+
+#[test]
+fn older_mappings_take_the_travel_the_auto_rig_usually_builds() {
+    let stops = [-1.0, 0.0, 1.0];
+    let controls = serde_json::json!({
+        "head_yaw": {"param": 0, "stops": stops},
+        "head_roll": {"param": 0, "stops": stops},
+        "body_move_x": {"param": 0, "stops": stops},
+        "mouth_open": {"param": 1, "stops": stops},
+        "tail_wag": {"param": 1, "stops": stops},
+    });
+    let read = |raw| Humanoid::decode(Humanoid::migrate(3, raw).unwrap()).unwrap();
+    let travel = |humanoid: &Humanoid, name: &str| humanoid.mapping(name).unwrap().travel;
+    let old = read(older(controls.clone(), None));
+    for control in CONTROLS.iter().filter(|c| old.mapping(c.name).is_some()) {
+        let usual = control.travel.map(|t| t.usual);
+        assert_eq!(travel(&old, control.name), usual, "{}", control.name);
+    }
+    assert_eq!(travel(&old, "head_roll"), Some([-15.0, 15.0]));
+    assert_eq!(travel(&old, "tail_wag"), None);
+
+    // The data already said how far this head turns.
+    let head = serde_json::json!({"yaw": [-0.8, 0.4], "pitch": [-0.2, 0.2]});
+    let turned = read(older(controls.clone(), Some(head)));
+    assert_eq!(travel(&turned, "head_yaw"), Some([-36.0, 18.0]));
+    assert_eq!(travel(&turned, "head_roll"), Some([-15.0, 15.0]));
+
+    let current = older(controls, None);
+    let error = Humanoid::decode(current).unwrap_err().to_string();
+    assert!(error.contains("must say how far"), "{error}");
+}
+
+#[test]
+fn a_gesture_in_degrees_takes_each_model_as_far_as_it_goes() {
+    let mut humanoid = Humanoid::default();
+    let mut map_with = |travel| {
+        let mapping = ControlMapping {
+            travel,
+            ..map("turn", [-1.0, 0.0, 1.0])
+        };
+        humanoid.set("head_roll", mapping);
+        let values = [0.0, 5.0, -5.0, 90.0, -90.0].map(|t| humanoid.value_for("head_roll", t));
+        (
+            values.map(Option::unwrap),
+            humanoid.travel_at("head_roll", -0.5),
+        )
+    };
+    assert_eq!(
+        map_with(Some([-20.0, 10.0])),
+        ([0.0, 0.5, -0.25, 1.0, -1.0], Some(-10.0))
+    );
+    // One that was built the wrong way round still tilts as asked.
+    assert_eq!(
+        map_with(Some([10.0, -10.0])),
+        ([0.0, -0.5, 0.5, -1.0, 1.0], Some(5.0))
+    );
+    assert_eq!(map_with(Some([f32::NAN, 1.0])).1, Some(-7.5));
+
+    assert_eq!(humanoid.value_for("head_yaw", 5.0), None);
+    humanoid.set("mouth_open", map("jaw", [0.0, 0.0, 1.0]));
+    assert_eq!(humanoid.value_for("mouth_open", 5.0), None);
 }

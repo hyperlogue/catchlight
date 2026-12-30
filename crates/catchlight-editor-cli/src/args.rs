@@ -596,6 +596,13 @@ mod tests {
         ),
         (
             &[
+                "humanoid", "map", "head_yaw", "head.x", "--travel", "-22,22",
+            ],
+            "travel",
+            &[-22.0, 22.0],
+        ),
+        (
+            &[
                 "check",
                 "rest",
                 "--image",

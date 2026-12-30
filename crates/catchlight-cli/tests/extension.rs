@@ -271,6 +271,7 @@ fn get_prints_the_humanoid_mappings_in_their_envelope() {
         ControlMapping {
             param: param.clone(),
             stops: [0.0, 0.25, 1.0],
+            travel: None,
         },
     );
     std::fs::write(&path, model.to_clm_bytes().unwrap()).unwrap();

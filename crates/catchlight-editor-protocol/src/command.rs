@@ -1028,6 +1028,13 @@ pub enum Command {
         /// The param values the control's -1, 0 and +1 land on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stops: Option<[f32; 3]>,
+        /// How far the control's -1 and +1 move the model, in its
+        /// [`TravelUnit`]. Without it, a control that is
+        /// on `param` already keeps what it had, and any other takes what a
+        /// character from the auto-rig usually has. A control without a unit
+        /// takes none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        travel: Option<[f32; 2]>,
         #[serde(default)]
         nonstandard: bool,
     },

@@ -2405,7 +2405,15 @@ fn a_rerig_carries_what_was_set_by_hand_by_name_and_lists_the_rest() {
     jobs.editor
         .with_session(id, |s| {
             let names = ControlNames::AllowNonstandard;
-            authoring::map(&mut s.model, &control, &mapping.param, Some(stops), names).unwrap();
+            authoring::map(
+                &mut s.model,
+                &control,
+                &mapping.param,
+                Some(stops),
+                None,
+                names,
+            )
+            .unwrap();
             authoring::mark_zone(
                 &mut s.model,
                 "head",

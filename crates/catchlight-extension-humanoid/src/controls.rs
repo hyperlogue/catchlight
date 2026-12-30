@@ -10,12 +10,44 @@ use std::collections::BTreeMap;
 /// positive moving its foot toward the character's left. The arm and leg joints
 /// mirror instead: at +1 a shoulder swings its arm in across the body, and an
 /// elbow, a wrist, a knee or an ankle turns the piece below it toward the body's
-/// middle; at -1 each turns out, away from it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// middle; at -1 each turns out, away from it. A shoulder's lift is positive
+/// raising it, and the arm with it.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Control {
     pub name: &'static str,
     /// Uses only 0..1 rather than -1..1.
     pub one_sided: bool,
+    /// Set for a control that moves the head, the body or a limb.
+    pub travel: Option<Travel>,
+}
+
+/// What a control's travel counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TravelUnit {
+    Degrees,
+    /// The height of the drawn face, its forehead included, so that a length
+    /// means the same on a drawing of any size.
+    FaceHeights,
+}
+
+impl TravelUnit {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Degrees => "degrees",
+            Self::FaceHeights => "face_heights",
+        }
+    }
+}
+
+/// How the standard counts the travel of a control. Each
+/// [`ControlMapping`](crate::ControlMapping) says how far its own model goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Travel {
+    pub unit: TravelUnit,
+    /// Where -1 and +1 take a character from the auto-rig. A mapping that does
+    /// not say its own takes this.
+    pub usual: [f32; 2],
 }
 
 impl Control {
@@ -39,6 +71,29 @@ const fn two(name: &'static str) -> Control {
     Control {
         name,
         one_sided: false,
+        travel: None,
+    }
+}
+
+const fn turns(name: &'static str, [low, high]: [f32; 2]) -> Control {
+    let travel = Travel {
+        unit: TravelUnit::Degrees,
+        usual: [low, high],
+    };
+    Control {
+        travel: Some(travel),
+        ..two(name)
+    }
+}
+
+const fn shifts(name: &'static str, [low, high]: [f32; 2]) -> Control {
+    let travel = Travel {
+        unit: TravelUnit::FaceHeights,
+        usual: [low, high],
+    };
+    Control {
+        travel: Some(travel),
+        ..two(name)
     }
 }
 
@@ -46,31 +101,34 @@ const fn one(name: &'static str) -> Control {
     Control {
         name,
         one_sided: true,
+        travel: None,
     }
 }
 
 /// The standard controls: the two-sided ones, then the one-sided ones.
-pub const CONTROLS: [Control; 45] = [
-    two("head_yaw"),
-    two("head_pitch"),
-    two("head_roll"),
-    two("body_yaw"),
-    two("body_pitch"),
-    two("body_roll"),
-    two("body_move_x"),
-    two("body_move_y"),
-    two("leg_left_swing"),
-    two("leg_right_swing"),
-    two("shoulder_left_swing"),
-    two("shoulder_right_swing"),
-    two("elbow_left_bend"),
-    two("elbow_right_bend"),
-    two("wrist_left_bend"),
-    two("wrist_right_bend"),
-    two("knee_left_bend"),
-    two("knee_right_bend"),
-    two("ankle_left_bend"),
-    two("ankle_right_bend"),
+pub const CONTROLS: [Control; 47] = [
+    turns("head_yaw", [-22.0, 22.0]),
+    turns("head_pitch", [-12.0, 12.0]),
+    turns("head_roll", [-15.0, 15.0]),
+    turns("body_yaw", [-7.5, 7.5]),
+    turns("body_pitch", [-3.6, 2.5]),
+    turns("body_roll", [-10.0, 10.0]),
+    shifts("body_move_x", [-0.077, 0.077]),
+    shifts("body_move_y", [0.0, 0.028]),
+    turns("leg_left_swing", [-4.3, 4.3]),
+    turns("leg_right_swing", [-4.3, 4.3]),
+    shifts("shoulder_left_lift", [-0.08, 0.16]),
+    shifts("shoulder_right_lift", [-0.08, 0.16]),
+    turns("shoulder_left_swing", [-20.0, 20.0]),
+    turns("shoulder_right_swing", [-20.0, 20.0]),
+    turns("elbow_left_bend", [-12.0, 12.0]),
+    turns("elbow_right_bend", [-12.0, 12.0]),
+    turns("wrist_left_bend", [-6.0, 6.0]),
+    turns("wrist_right_bend", [-6.0, 6.0]),
+    turns("knee_left_bend", [-20.0, 20.0]),
+    turns("knee_right_bend", [-20.0, 20.0]),
+    turns("ankle_left_bend", [-12.0, 12.0]),
+    turns("ankle_right_bend", [-12.0, 12.0]),
     two("eye_left_open"),
     two("eye_right_open"),
     two("eye_left_gaze_x"),

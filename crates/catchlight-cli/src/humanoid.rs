@@ -16,6 +16,8 @@ pub struct StandardControl {
     pub name: &'static str,
     pub one_sided: bool,
     pub control_range: [f32; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub travel_unit: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -23,6 +25,9 @@ pub struct Mapping {
     pub control: String,
     pub param: String,
     pub stops: [f32; 3],
+    /// How far -1 and +1 move the model, in the control's `travel_unit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub travel: Option<[f32; 2]>,
     pub control_range: [f32; 2],
 }
 
@@ -84,6 +89,7 @@ pub fn controls() -> Vec<StandardControl> {
             name: c.name,
             one_sided: c.one_sided,
             control_range: control_range(c.name),
+            travel_unit: c.travel.map(|t| t.unit.name()),
         })
         .collect()
 }
@@ -97,6 +103,7 @@ pub fn list(path: &Path) -> Result<Listing, Error> {
             control: name.to_string(),
             param: m.param.to_string(),
             stops: m.stops,
+            travel: m.travel,
             control_range: control_range(name),
         })
         .collect();

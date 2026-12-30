@@ -1058,6 +1058,8 @@ mod tests {
             "mouth_press",
             "mouth_smile",
             "mouth_width",
+            "shoulder_left_lift",
+            "shoulder_right_lift",
             "teeth_upper_raise",
             "tongue_out",
         ];
@@ -1116,6 +1118,19 @@ mod tests {
             }
         }
 
+        // Each mapping says how far it goes, in degrees or in heights of the face.
+        let face_height = 1.0 / f64::from(humanoid.travel_at("body_move_x", 1.0).unwrap())
+            * (posed(&face, "body_move_x", 1.0)[0].x - brow.x);
+        let measured = portrait().anchors().face.h();
+        assert!((face_height / measured - 1.0).abs() < 0.02, "{face_height}");
+        let line = Points::on(&model, "face", &[brow, brow + DVec2::X * 20.0]).unwrap();
+        for value in [-1.0, 1.0] {
+            let at = posed(&line, "head_roll", value);
+            let tilt = (at[1] - at[0]).to_angle().to_degrees();
+            let said = f64::from(humanoid.travel_at("head_roll", value).unwrap());
+            assert!((tilt.abs() - said.abs()).abs() < 0.5, "{tilt} and {said}");
+        }
+
         // A chest that leans in looks larger.
         let chest = [-40.0, 40.0].map(|x| DVec2::new(x, -10.0));
         let torso = Points::on(&model, "torso", &chest).unwrap();
@@ -1168,7 +1183,7 @@ mod tests {
         let rig = character.rig(&guides).unwrap();
         let mut before = rig.model().unwrap();
         finish::visemes(&mut before, &rig).unwrap();
-        crate::standard::map_controls(&mut before).unwrap();
+        crate::standard::map_controls(&mut before, &rig).unwrap();
         finish::emotions(&mut before).unwrap();
         let after = portrait().build(&art).unwrap();
 

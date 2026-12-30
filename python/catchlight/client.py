@@ -1400,11 +1400,14 @@ class Client:
         param: ParamId,
         *,
         stops: tuple[float, float, float] | None = None,
+        travel: tuple[float, float] | None = None,
         nonstandard: bool = False,
     ) -> ResponseBodyHumanoidMapped:
         """Without `stops`, a two-sided control spans the param's min, default
         and max, and a one-sided one rests at the default and reaches the end
-        of the range farther from it.
+        of the range farther from it. `travel` is how far -1 and +1 move the
+        model, in the control's `travel_unit`; without it the control keeps
+        what it had on this param, or takes the auto-rig's usual.
         A control outside the standard list needs `nonstandard`."""
         return self._expect(
             HumanoidMap(
@@ -1412,6 +1415,7 @@ class Client:
                 control=control,
                 param=param,
                 stops=stops,
+                travel=travel,
                 nonstandard=nonstandard,
             ),
             ResponseBodyHumanoidMapped,

@@ -84,6 +84,20 @@ fn bendable(stack: &Stack, side: &str, limb: [Segment; 3]) -> [Segment; 3] {
     })
 }
 
+/// How many degrees each joint control of the limbs in `stack` turns its joint.
+pub fn turns(stack: &Stack) -> impl Iterator<Item = (String, f64)> {
+    SIDES.into_iter().flat_map(|side| {
+        let limbs = [ARM, LEG].map(|limb| bendable(stack, side, limb));
+        limbs.into_iter().flatten().map(move |segment| {
+            let degrees = match segment.joint {
+                "hip" => HIP_SWING.to_degrees(),
+                _ => segment.degrees,
+            };
+            (control(segment.joint, side), degrees)
+        })
+    })
+}
+
 /// Every arm piece's side and layer name.
 pub fn arm_pieces() -> impl Iterator<Item = (&'static str, String)> {
     SIDES

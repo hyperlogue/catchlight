@@ -124,6 +124,14 @@ const POSES: &[(&str, &[(&str, f32)])] = &[
     ("gaze-left", &[("gaze_x", -1.0)]),
     ("gaze-right", &[("gaze_x", 1.0)]),
     ("mouth-open", &[("mouth_open", 1.0)]),
+    (
+        "shrug",
+        &[("shoulder_left_lift", 1.0), ("shoulder_right_lift", 1.0)],
+    ),
+    (
+        "slump",
+        &[("shoulder_left_lift", -1.0), ("shoulder_right_lift", -1.0)],
+    ),
     ("blush", &[("blush", 1.0)]),
 ];
 

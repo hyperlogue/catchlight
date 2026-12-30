@@ -1129,9 +1129,10 @@ impl Editor {
                 control,
                 param,
                 stops,
+                travel,
                 nonstandard,
             } => self.edit_session_captured(session, stamp, |s| {
-                official::humanoid_map(&mut s.model, &control, &param, stops, nonstandard)
+                official::humanoid_map(&mut s.model, &control, &param, stops, travel, nonstandard)
             }),
             Command::HumanoidUnmap { session, control } => {
                 self.edit_session_captured(session, stamp, |s| {

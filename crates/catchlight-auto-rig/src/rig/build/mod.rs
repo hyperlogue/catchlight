@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use catchlight_core::Model;
 use glam::{DVec2, dvec2};
 
-pub use self::body::{BODY_MOVE_X, BODY_MOVE_Y, BODY_YAW};
+pub use self::body::{BODY_MOVE_X, BODY_MOVE_Y, BODY_YAW, SHOULDER_LEFT_LIFT, SHOULDER_RIGHT_LIFT};
 use self::turn::Travel;
 use super::body::Body;
 use super::cloth::{Cloth, Maps};

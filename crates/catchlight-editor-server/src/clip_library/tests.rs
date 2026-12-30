@@ -108,6 +108,7 @@ pub fn figure(head: bool) -> Model {
             control,
             &pid(param),
             Some(stops),
+            None,
             ControlNames::AllowNonstandard,
         )
         .unwrap();
@@ -265,6 +266,7 @@ fn a_glance_goes_as_far_on_a_model_whose_eyes_hold_their_aim() {
         &mut model,
         aside,
         &pid("arm"),
+        None,
         None,
         ControlNames::AllowNonstandard,
     )

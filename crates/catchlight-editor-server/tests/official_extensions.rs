@@ -96,6 +96,7 @@ fn a_session_checks_its_humanoid_and_expressions_as_the_extensions_do() {
         ControlMapping {
             param: ParamId::new("ghost").unwrap(),
             stops: [-1.0, 0.0, 1.0],
+            travel: None,
         },
     );
     let root = model.root().unwrap().clone();

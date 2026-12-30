@@ -207,7 +207,8 @@ stretches the upper sleeve like rubber. A gap that opens on a full
 outward swing is hidden paint the layer never had: extend the sleeve's
 hidden edge in the job, or keep the swing short of it by mapping less of
 the param, such as `humanoid map shoulder_left_swing shoulder_left_swing
---stops -0.7,0,1`. Check: the `body` clip's `shoulder_* -1` and
+--stops -0.7,0,1 --travel -14,20`, where `--travel` records the degrees the
+arm now swings at -1 and 1. Check: the `body` clip's `shoulder_* -1` and
 `body_roll` moments, and `check seams`.
 
 ## 7. The eyes are the split's redraw

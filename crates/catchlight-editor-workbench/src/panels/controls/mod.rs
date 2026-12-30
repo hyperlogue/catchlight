@@ -12,8 +12,7 @@ use catchlight_core::extension::Extension;
 use catchlight_editor_protocol::{
     Command, ControlMappingInfo, ParamId, ResponseBody, SessionId, StandardControlInfo,
 };
-use catchlight_extension_humanoid::Humanoid;
-use catchlight_extension_humanoid::control;
+use catchlight_extension_humanoid::{Humanoid, TravelUnit, control};
 
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
@@ -133,10 +132,21 @@ pub struct CardMapping {
     pub removed: bool,
     /// The param values the control's -1, 0 and +1 land on.
     pub stops: [f32; 3],
+    /// How far -1 and +1 move the model, for a control that has a unit.
+    pub travel: Option<CardTravel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardTravel {
+    pub ends: [f32; 2],
+    /// What a person reads after the numbers.
+    pub unit: &'static str,
 }
 
 /// The labels of the three stop fields.
 pub const STOP_LABELS: [&str; 3] = ["−1", "0", "+1"];
+/// The labels of the two travel fields.
+pub const TRAVEL_LABELS: [&str; 2] = ["−1 moves", "+1 moves"];
 
 struct Entry<'a> {
     name: &'a str,
@@ -285,6 +295,16 @@ fn card(
             label: found.map_or_else(|| format!("{} (removed)", m.param), |p| p.name.clone()),
             removed: found.is_none(),
             stops: m.stops,
+            travel: m
+                .travel
+                .zip(control(&m.control).and_then(|c| c.travel))
+                .map(|(ends, travel)| CardTravel {
+                    ends,
+                    unit: match travel.unit {
+                        TravelUnit::Degrees => "degrees",
+                        TravelUnit::FaceHeights => "face heights",
+                    },
+                }),
         }
     });
     ControlCard {
@@ -317,6 +337,7 @@ impl Workbench {
                     control: control.to_owned(),
                     param,
                     stops: None,
+                    travel: None,
                 },
             ),
             None => self
@@ -336,15 +357,7 @@ impl Workbench {
         index: usize,
         value: f32,
     ) -> Result<Sent, Refusal> {
-        let mapping = self
-            .replica(session)
-            .and_then(|r| current_mapping(r, control))
-            .ok_or_else(|| {
-                Refusal::new(
-                    catchlight_editor_protocol::ErrorCode::Edit,
-                    format!("{control} is not mapped"),
-                )
-            })?;
+        let mapping = self.mapped_control(session, control)?;
         let mut stops = mapping.stops;
         let slot = stops.get_mut(index).ok_or_else(|| {
             Refusal::new(
@@ -359,8 +372,53 @@ impl Workbench {
                 control: control.to_owned(),
                 param: mapping.param,
                 stops: Some(stops),
+                travel: None,
             },
         )
+    }
+
+    /// Says how far -1 (`index` 0) or +1 (`index` 1) of a mapped control moves
+    /// the model, in the control's unit.
+    pub fn set_control_travel(
+        &mut self,
+        session: SessionId,
+        control: &str,
+        index: usize,
+        value: f32,
+    ) -> Result<Sent, Refusal> {
+        let mapping = self.mapped_control(session, control)?;
+        let mut travel = mapping.travel;
+        let slot = travel.as_mut().and_then(|t| t.get_mut(index));
+        *slot.ok_or_else(|| {
+            Refusal::new(
+                catchlight_editor_protocol::ErrorCode::BadRequest,
+                format!("{control} has no such travel"),
+            )
+        })? = value;
+        self.send_official(
+            session,
+            Resend::Map {
+                control: control.to_owned(),
+                param: mapping.param,
+                stops: Some(mapping.stops),
+                travel,
+            },
+        )
+    }
+
+    fn mapped_control(
+        &self,
+        session: SessionId,
+        control: &str,
+    ) -> Result<ControlMappingInfo, Refusal> {
+        self.replica(session)
+            .and_then(|r| current_mapping(r, control))
+            .ok_or_else(|| {
+                Refusal::new(
+                    catchlight_editor_protocol::ErrorCode::Edit,
+                    format!("{control} is not mapped"),
+                )
+            })
     }
 }
 

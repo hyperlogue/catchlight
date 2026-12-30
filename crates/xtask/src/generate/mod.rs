@@ -220,6 +220,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::ExpressionInfo,
         proto::ControlMappingInfo,
         proto::StandardControlInfo,
+        proto::TravelUnit,
         proto::ZoneInfo,
         proto::LandmarkInfo,
         proto::LandmarkSlotInfo,

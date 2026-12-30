@@ -13,7 +13,7 @@ use catchlight_extension_expressions::{
 };
 use catchlight_extension_humanoid::authoring as humanoid;
 use catchlight_extension_humanoid::{
-    CONTROLS, ControlMapping, Humanoid, Landmark, Zone, control_range,
+    CONTROLS, ControlMapping, Humanoid, Landmark, TravelUnit as Unit, Zone, control_range,
 };
 
 use crate::EditorError;
@@ -47,6 +47,8 @@ pub const fn humanoid_code(e: &humanoid::AuthoringError) -> ErrorCode {
     match e {
         E::EmptyControlName
         | E::NonFiniteStop { .. }
+        | E::NoTravel(_)
+        | E::NonFiniteTravel { .. }
         | E::MalformedKey(_)
         | E::NoVertex { .. }
         | E::NotAPart(_)
@@ -108,6 +110,7 @@ fn mapping_info(control: &str, mapping: ControlMapping) -> ControlMappingInfo {
         control: control.to_string(),
         param: mapping.param,
         stops: mapping.stops,
+        travel: mapping.travel,
         control_range: control_range(control),
     }
 }
@@ -157,9 +160,17 @@ pub fn humanoid_map(
     control: &str,
     param: &ParamId,
     stops: Option<[f32; 3]>,
+    travel: Option<[f32; 2]>,
     nonstandard: bool,
 ) -> Result<ResponseBody, EditorError> {
-    let mapped = humanoid::map(model, control, param, stops, control_names(nonstandard))?;
+    let mapped = humanoid::map(
+        model,
+        control,
+        param,
+        stops,
+        travel,
+        control_names(nonstandard),
+    )?;
     Ok(ResponseBody::HumanoidMapped {
         mapping: mapping_info(control, mapped.mapping),
         replaced: mapped.replaced.map(|m| mapping_info(control, m)),
@@ -355,6 +366,10 @@ pub fn humanoid_get(model: &Model) -> Result<ResponseBody, EditorError> {
                 name: c.name.to_string(),
                 one_sided: c.one_sided,
                 control_range: [c.min(), c.max()],
+                travel_unit: c.travel.map(|t| match t.unit {
+                    Unit::Degrees => TravelUnit::Degrees,
+                    Unit::FaceHeights => TravelUnit::FaceHeights,
+                }),
             })
             .collect(),
     })

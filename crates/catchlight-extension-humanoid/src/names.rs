@@ -3,7 +3,7 @@
 //! the body` as "Right upper arm".
 
 /// Each standard control as a person names it.
-const CONTROL_LABELS: [(&str, &str); 45] = [
+const CONTROL_LABELS: [(&str, &str); 47] = [
     ("head_yaw", "Head turn"),
     ("head_pitch", "Head nod"),
     ("head_roll", "Head tilt"),
@@ -18,6 +18,8 @@ const CONTROL_LABELS: [(&str, &str); 45] = [
     ("knee_right_bend", "Right knee bend"),
     ("ankle_left_bend", "Left ankle bend"),
     ("ankle_right_bend", "Right ankle bend"),
+    ("shoulder_left_lift", "Left shoulder lift"),
+    ("shoulder_right_lift", "Right shoulder lift"),
     ("shoulder_left_swing", "Left shoulder swing"),
     ("shoulder_right_swing", "Right shoulder swing"),
     ("elbow_left_bend", "Left elbow bend"),

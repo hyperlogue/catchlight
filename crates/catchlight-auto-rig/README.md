@@ -274,7 +274,8 @@ painted pieces. They drive the standard humanoid controls
 `upper-arm-l` that reaches down to the fingers with no forearm or hand beside
 it, or a `hand-l` that runs from the shoulder with no upper arm or forearm, as
 a See-through `handwear` layer does, is cut into the three pieces.
-A face without a `blush-*` or `blush-deep-*` layer gets
+`shoulder_left_lift` and `shoulder_right_lift` raise and drop a shoulder with
+its arm on every body. A face without a `blush-*` or `blush-deep-*` layer gets
 one that only the `blush` control shows. Omit absent parts and
 their joints. Reserve garment tags such as `topwear` for the `tag` field. The
 built model marks the humanoid `head`, `face` and `full_body` zones and the

@@ -26,6 +26,7 @@ use catchlight_core::formats::clm::{ClmFile, ClmStructure};
 pub use crate::rig::body::Lean;
 pub use crate::rig::build::{
     BODY_MOVE_X, BODY_MOVE_Y, BODY_PITCH, BODY_ROLL, BODY_YAW, HEAD_PITCH, HEAD_ROLL, HEAD_YAW,
+    SHOULDER_LEFT_LIFT, SHOULDER_RIGHT_LIFT,
 };
 pub use crate::rig::hair::{Feel, Hold, Swing};
 pub use crate::rig::parts::PartMesh;

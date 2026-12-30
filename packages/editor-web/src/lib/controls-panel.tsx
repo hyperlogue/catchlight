@@ -4,6 +4,7 @@ import type {
   NodeId,
   ParamInfo,
   Session,
+  TravelUnit,
   TreeNode,
   ZoneInfo,
 } from "@catchlight/editor-core";
@@ -112,12 +113,13 @@ export function ControlsPanel({
   const showing = groups
     .map((g) => ({ ...g, entries: g.entries.filter((e) => !mappedOnly || e.mapping) }))
     .filter((g) => g.entries.length);
-  const map = (control: string, param: string, stops?: [number, number, number]) =>
+  const units = new Map(read.body.controls.map((c) => [c.name, c.travel_unit]));
+  const map = (control: string, param: string, range?: MappedRange) =>
     void command.run({
       cmd: "humanoid_map",
       control,
       param,
-      ...(stops ? { stops } : {}),
+      ...range,
       nonstandard: kept.has(control),
     });
   return (
@@ -148,7 +150,8 @@ export function ControlsPanel({
                 params={params}
                 value={inputs.controls[entry.name]}
                 warnings={entry.mapping ? warningsOn(warned, [entry.mapping.param]) : []}
-                onMap={(param, stops) => map(entry.name, param, stops)}
+                unit={units.get(entry.name) ?? undefined}
+                onMap={(param, range) => map(entry.name, param, range)}
                 onUnmap={() => void command.run({ cmd: "humanoid_unmap", control: entry.name })}
               />
             ))}
@@ -219,12 +222,24 @@ export function ControlsPanel({
   );
 }
 
+/** What a mapping says besides its param; what is left out the host fills in. */
+interface MappedRange {
+  stops: [number, number, number];
+  travel?: [number, number];
+}
+
+const TRAVEL_UNITS: Record<TravelUnit, string> = {
+  degrees: "degrees",
+  face_heights: "face heights",
+};
+
 function ControlCard({
   session,
   entry,
   params,
   value,
   warnings,
+  unit,
   onMap,
   onUnmap,
 }: {
@@ -233,7 +248,8 @@ function ControlCard({
   params: ParamInfo[];
   value: number | undefined;
   warnings: string[];
-  onMap: (param: string, stops?: [number, number, number]) => void;
+  unit: TravelUnit | undefined;
+  onMap: (param: string, range?: MappedRange) => void;
   onUnmap: () => void;
 }) {
   const { name, mapping, oneSided } = entry;
@@ -243,7 +259,14 @@ function ControlCard({
     if (!mapping || !stops) return;
     const next: [number, number, number] = [...stops];
     next[index] = to;
-    onMap(mapping.param, next);
+    onMap(mapping.param, { stops: next });
+  };
+  const travel = mapping?.travel;
+  const setTravel = (index: number, to: number) => {
+    if (!mapping || !stops || !travel) return;
+    const next: [number, number] = [...travel];
+    next[index] = to;
+    onMap(mapping.param, { stops, travel: next });
   };
   return (
     <div
@@ -309,6 +332,19 @@ function ControlCard({
               prefix={at}
               value={stops[i]!}
               onCommit={(v) => setStop(i, v)}
+            />
+          ))}
+        </div>
+      )}
+      {travel && unit && (
+        <div data-catchlight-control-travel="">
+          {(["−1 moves", "+1 moves"] as const).map((at, i) => (
+            <NumberField
+              key={at}
+              label={`${name}: ${at}, in ${TRAVEL_UNITS[unit]}`}
+              prefix={at}
+              value={travel[i]!}
+              onCommit={(v) => setTravel(i, v)}
             />
           ))}
         </div>
