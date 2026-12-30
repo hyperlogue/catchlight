@@ -8,7 +8,8 @@ use crate::{MotionResponse, NodeId, ParamId, ResponseSource, SortedMap};
 /// loaded replica return first.
 #[derive(Clone, Debug, Default)]
 pub(super) struct ResponseIndex {
-    rows: Vec<NodeId>,
+    /// Nothing is said of any.
+    rows: SortedMap<NodeId, ()>,
     owners: SortedMap<ParamId, NodeId>,
 }
 
@@ -57,19 +58,20 @@ impl Model {
         self.response_index.get_or_init(|| {
             let mut index = ResponseIndex::default();
             if self.response_count != 0 {
-                for (id, node) in &self.nodes {
-                    if matches!(node.kind, ModelNodeKind::MotionResponse(_)) {
-                        let at = index.rows.partition_point(|before| before < id);
-                        index.rows.insert(at, id.clone());
-                    }
-                }
-                for id in &index.rows {
-                    if let Some(ModelNodeKind::MotionResponse(r)) = self.node(id).map(|n| &n.kind)
-                        && let Some(p) = &r.output_param
-                    {
-                        index.owners.get_or_insert_with(p.clone(), || id.clone());
-                    }
-                }
+                index.rows.extend(
+                    self.nodes
+                        .iter()
+                        .filter(|(_, node)| matches!(node.kind, ModelNodeKind::MotionResponse(_)))
+                        .map(|(id, _)| (id.clone(), ())),
+                );
+                // The first of those with the same output owns it.
+                let outputs = index.rows.keys().rev().filter_map(|id| {
+                    let ModelNodeKind::MotionResponse(response) = &self.node(id)?.kind else {
+                        return None;
+                    };
+                    Some((response.output_param.clone()?, id.clone()))
+                });
+                index.owners = outputs.collect();
             }
             std::sync::Arc::new(index)
         })
@@ -81,7 +83,7 @@ impl Model {
     }
 
     fn responses(&self) -> impl Iterator<Item = (&ModelNode, &MotionResponse)> {
-        self.response_index().rows.iter().filter_map(|id| {
+        self.response_index().rows.keys().filter_map(|id| {
             let node = self.node(id)?;
             match &node.kind {
                 ModelNodeKind::MotionResponse(response) => Some((node, response)),
@@ -165,7 +167,7 @@ impl Model {
             index.owners.get(p)
         };
         let fragment = self.is_fragment();
-        for id in &index.rows {
+        for id in index.rows.keys() {
             let Some(node) = self.node(id) else { continue };
             let ModelNodeKind::MotionResponse(r) = &node.kind else {
                 continue;

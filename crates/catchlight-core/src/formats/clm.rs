@@ -727,13 +727,15 @@ pub(crate) fn cbor_from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Res
 /// Checked on read and on write, so a writer never leaves a marker without
 /// its bytes.
 pub fn check_extensions(doc: &ClmStructure, blobs: &[ClmExtensionBlob]) -> Result<(), ClmError> {
-    let mut carried: SortedMap<&ExtensionKey, &ClmExtensionBlob> = SortedMap::new();
-    for blob in blobs {
-        if carried.insert(&blob.key, blob).is_some() {
-            return Err(ClmError::ExtensionBytesDuplicate {
-                key: blob.key.clone(),
-            });
-        }
+    let carried: SortedMap<_, _> = blobs.iter().map(|blob| (&blob.key, blob)).collect();
+    let is_carried = |blob: &&ClmExtensionBlob| {
+        let kept = carried.get(&blob.key);
+        kept.is_some_and(|kept| std::ptr::eq(*kept, *blob))
+    };
+    if let Some(blob) = blobs.iter().find(|blob| !is_carried(blob)) {
+        return Err(ClmError::ExtensionBytesDuplicate {
+            key: blob.key.clone(),
+        });
     }
 
     for (key, value) in &doc.extensions {
@@ -741,15 +743,21 @@ pub fn check_extensions(doc: &ClmStructure, blobs: &[ClmExtensionBlob]) -> Resul
             continue;
         };
         let blob = carried
-            .remove(key)
+            .get(key)
             .ok_or_else(|| ClmError::ExtensionBytesMissing { key: key.clone() })?;
         check_marker(key, marker, &blob.data)?;
     }
 
     // Whatever the markers did not claim is a payload nothing names, whether
     // its key is absent from the structure or filed there as a JSON value.
-    if let Some((key, _)) = carried.into_iter().next() {
-        return Err(ClmError::ExtensionBytesOrphan { key: key.clone() });
+    let is_claimed = |key: &ExtensionKey| {
+        let value = doc.extensions.get(key);
+        value.is_some_and(|value| value.marker().is_some())
+    };
+    if let Some(key) = carried.keys().find(|key| !is_claimed(key)) {
+        return Err(ClmError::ExtensionBytesOrphan {
+            key: (*key).clone(),
+        });
     }
     Ok(())
 }

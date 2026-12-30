@@ -116,6 +116,9 @@ impl Clone for Lazy {
 
 impl Responses {
     pub(super) fn bake(puppet: &Puppet, model: &Model, previous: Self) -> Self {
+        /// How many points to look through for the same one, so that a file
+        /// with many loads as fast. One that is missed is only there twice.
+        const LAST: usize = 64;
         let mut out = Self {
             clock: previous.clock,
             remainder: previous.remainder,
@@ -124,6 +127,7 @@ impl Responses {
         let mut row_of_node = vec![None; puppet.len()];
         let mut retained: Vec<bool> = Vec::new();
         let mut old: Vec<_> = previous.rows.into_iter().map(Some).collect();
+        let mut next_old = 0;
         for (slot, id) in puppet.id_of_node.iter().enumerate() {
             let Some(node) = model.node(id) else { continue };
             let ModelNodeKind::MotionResponse(config) = &node.kind else {
@@ -167,8 +171,13 @@ impl Responses {
                             .and_then(super::super::model::Slot::vertex);
                         vertices.push(vertex);
                         if let Some(&part_node) = puppet.node_of_id.get(part) {
-                            let known = |p: &Point| p.part == part_node && p.vertex == vertex;
-                            let point = out.points.iter().position(known).unwrap_or_else(|| {
+                            let known = |at: &usize| {
+                                let point = &out.points[*at];
+                                point.part == part_node && point.vertex == vertex
+                            };
+                            let all = 0..out.points.len();
+                            let same = all.rev().take(LAST).find(known);
+                            let point = same.unwrap_or_else(|| {
                                 out.points.push(Point {
                                     part: part_node,
                                     vertex,
@@ -214,10 +223,11 @@ impl Responses {
                 sampled: false,
                 moving: false,
             };
-            let before = old
-                .iter_mut()
-                .find(|r| r.as_ref().is_some_and(|r| r.id == *id));
-            let saved = before.and_then(Option::take).filter(|r| {
+            // Most follow each other as they did.
+            let mut places = (next_old..old.len()).chain(0..next_old);
+            let before = places.find(|at| old[*at].as_ref().is_some_and(|r| r.id == *id));
+            next_old = before.map_or(next_old, |at| at + 1);
+            let saved = before.and_then(|at| old[at].take()).filter(|r| {
                 keep && r.config.inputs == config.inputs
                     && r.config.period_s == config.period_s
                     && r.config.damping_ratio == config.damping_ratio

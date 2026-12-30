@@ -1,6 +1,8 @@
-use std::{borrow::Borrow, fmt, marker::PhantomData, mem, slice, vec};
+use std::{borrow::Borrow, cmp::Ordering, fmt, marker::PhantomData, mem, slice, vec};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+use crate::rank::{Places, settle};
 
 /// A map in one sorted vector, for a few entries, as most maps of a character
 /// have.
@@ -45,7 +47,7 @@ impl<K, V> SortedMap<K, V> {
         self.0.iter_mut().map(|(key, value)| (&*key, value))
     }
 
-    pub fn keys(&self) -> impl ExactSizeIterator<Item = &K> {
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &K> + DoubleEndedIterator {
         self.0.iter().map(|(key, _)| key)
     }
 
@@ -104,6 +106,16 @@ impl<K: Ord, V> SortedMap<K, V> {
         }
     }
 
+    /// Puts entries that were added in any order in theirs, and keeps the last
+    /// one of each key.
+    fn settle(&mut self) {
+        if !self.0.is_sorted_by(|(a, _), (b, _)| a < b) {
+            let len = self.len();
+            let kept = settle(&mut self.0, len);
+            self.0.truncate(kept);
+        }
+    }
+
     pub fn get_or_insert_with(&mut self, key: K, value: impl FnOnce() -> V) -> &mut V {
         let at = self.find(&key).unwrap_or_else(|at| {
             self.0.insert(at, (key, value()));
@@ -117,6 +129,16 @@ impl<K: Ord, V> SortedMap<K, V> {
         K: Borrow<Q>,
     {
         self.find(key).ok().map(|at| self.0.remove(at).1)
+    }
+}
+
+impl<K: Ord, V> Places for Vec<(K, V)> {
+    fn order(&self, a: usize, b: usize) -> Ordering {
+        self[a].0.cmp(&self[b].0)
+    }
+
+    fn swap(&mut self, a: usize, b: usize) {
+        self.as_mut_slice().swap(a, b);
     }
 }
 
@@ -169,9 +191,8 @@ impl<K: Clone + PartialEq, V: Clone> Clone for SortedMap<K, V> {
 
 impl<K: Ord, V> Extend<(K, V)> for SortedMap<K, V> {
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, entries: I) {
-        for (key, value) in entries {
-            self.insert(key, value);
-        }
+        self.0.extend(entries);
+        self.settle();
     }
 }
 
@@ -214,9 +235,10 @@ impl<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>> Deserialize<'de> for S
 
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut out = SortedMap::new();
-                while let Some((key, value)) = map.next_entry()? {
-                    out.insert(key, value);
+                while let Some(entry) = map.next_entry()? {
+                    out.0.push(entry);
                 }
+                out.settle();
                 Ok(out)
             }
         }
@@ -253,6 +275,22 @@ mod tests {
                 }
                 _ => assert_eq!(ours.contains_key(&key), theirs.contains_key(&key)),
             }
+            assert!(ours.iter().eq(&theirs));
+        }
+    }
+
+    #[test]
+    fn entries_in_any_order_are_put_in_theirs() {
+        let mut bytes = crate::texture::tests::Bytes(2);
+        for len in (0..80).chain([4000]) {
+            let entries: Vec<_> = std::iter::from_fn(|| Some((bytes.next()?, bytes.next()?)))
+                .take(len)
+                .collect();
+            let mut ours: SortedMap<_, _> = entries.iter().copied().collect();
+            let mut theirs: BTreeMap<_, _> = entries.iter().copied().collect();
+            assert!(ours.iter().eq(&theirs));
+            ours.extend(entries.iter().map(|(key, value)| (*value, *key)));
+            theirs.extend(entries.iter().map(|(key, value)| (*value, *key)));
             assert!(ours.iter().eq(&theirs));
         }
     }

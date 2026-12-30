@@ -8,6 +8,7 @@ use catchlight_core::{
     camera::{CameraEasing, CameraMotion, CameraTransition, Framing},
     extension::ExtensionError,
     geometry::Bounds2,
+    sort_by_rank,
 };
 use catchlight_extension_scene::{
     Binding, Camera, CameraMove, Cast, CastMember, CastSlot, Effects, Error, Item, Layout,
@@ -800,7 +801,7 @@ impl View {
         let mut view = Self::new(camera);
         for m in moves {
             m.validate()?;
-            let timed = TimedMove {
+            view.moves.push(TimedMove {
                 start: m.start,
                 target: Framing {
                     center: m.center,
@@ -808,10 +809,10 @@ impl View {
                 },
                 dolly: m.dolly,
                 curve: transition(m.duration, &m.easing)?,
-            };
-            let at = view.moves.partition_point(|before| before.start <= m.start);
-            view.moves.insert(at, timed);
+            });
         }
+        // No start is negative, but it can be a zero with that sign.
+        sort_by_rank(&mut view.moves, |timed| (timed.start + 0.0).to_bits());
         view.seek(0.)?;
         Ok(view)
     }

@@ -62,7 +62,8 @@ impl Layout {
         layer: &str,
         defaults: &[ZoneBinding],
     ) -> Result<()> {
-        for (at, b) in defaults.iter().enumerate() {
+        let layers: SortedMap<_, _> = defaults.iter().map(|b| (&b.zone, &b.layer)).collect();
+        for b in defaults {
             if !is_well_formed_key(&b.zone)
                 || self.plane_of(&b.layer)?.id != self.plane_of(layer)?.id
             {
@@ -71,8 +72,7 @@ impl Layout {
                     b.zone, b.layer
                 )));
             }
-            let conflicts = |other: &ZoneBinding| other.zone == b.zone && other.layer != b.layer;
-            if defaults[..at].iter().any(conflicts) {
+            if layers.get(&b.zone).is_some_and(|layer| **layer != b.layer) {
                 return Err(Error(format!(
                     "{owner} has conflicting defaults for {}",
                     b.zone

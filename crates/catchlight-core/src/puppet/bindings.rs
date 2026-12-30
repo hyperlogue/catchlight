@@ -281,11 +281,15 @@ struct Axes {
 
 impl Axes {
     fn index(&mut self, slot: u32, positions: &[f32], mode: InterpolateMode) -> u32 {
+        /// How many of a param's to look through, so that a file with many
+        /// loads as fast. One that is missed is only there twice.
+        const LAST: usize = 16;
         let at = slot as usize;
         if self.of_slot.len() <= at {
             self.of_slot.resize(at + 1, Vec::new());
         }
-        let known = self.of_slot[at].iter().copied().find(|&axis| {
+        let mut last = self.of_slot[at].iter().rev().take(LAST).copied();
+        let known = last.find(|&axis| {
             let axis = &self.axes[axis as usize];
             axis.mode == mode && *axis.positions == *positions
         });

@@ -78,8 +78,10 @@ pub(super) fn watch(puppet: &Puppet, points: &mut [Point]) -> Watched {
 
 /// A vertex, and all that welds can pull it by.
 fn pulling(welds: &[Weld], part: NodeIdx, vertex: u32) -> Vec<(NodeIdx, u32)> {
+    let rank = |(part, vertex): &(NodeIdx, u32)| u64::from(part.0) << 32 | u64::from(*vertex);
     let mut vertices = vec![(part, vertex)];
     for weld in welds.iter().rev() {
+        let pulls = |vertex| vertices.binary_search_by_key(&rank(&vertex), rank).is_ok();
         // Pairs in a record all read the pose before that record.
         let more: Vec<_> = weld
             .pairs
@@ -87,17 +89,15 @@ fn pulling(welds: &[Weld], part: NodeIdx, vertex: u32) -> Vec<(NodeIdx, u32)> {
             .flat_map(|pair| {
                 let (a, b) = ((weld.a, pair.a_vert), (weld.b, pair.b_vert));
                 [
-                    (vertices.contains(&a) && pair.weight != 1.).then_some(b),
-                    (vertices.contains(&b) && pair.weight != 0.).then_some(a),
+                    (pulls(a) && pair.weight != 1.).then_some(b),
+                    (pulls(b) && pair.weight != 0.).then_some(a),
                 ]
             })
             .flatten()
             .collect();
-        for vertex in more {
-            if !vertices.contains(&vertex) {
-                vertices.push(vertex);
-            }
-        }
+        vertices.extend(more);
+        sort_by_rank(&mut vertices, rank);
+        vertices.dedup();
     }
     vertices
 }
