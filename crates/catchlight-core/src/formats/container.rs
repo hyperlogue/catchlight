@@ -49,6 +49,8 @@ pub enum ContainerError {
         len: u64,
         file_len: usize,
     },
+    #[error("the sections hold more bytes than the file, so some of them overlap")]
+    SectionsOverlap,
 }
 
 #[derive(Debug)]
@@ -234,6 +236,9 @@ pub fn read<'a>(
     }
 
     let file_len = bytes.len();
+    // Each section may be copied, so any number of them that share their bytes
+    // would take many times the size of the file.
+    let mut unclaimed = (file_len - table_end) as u64;
     let mut sections = Vec::with_capacity(count as usize);
     for i in 0..count as usize {
         let base = HEADER_LEN + i * SECTION_ENTRY_LEN;
@@ -268,6 +273,9 @@ pub fn read<'a>(
                     len,
                     file_len,
                 })?;
+        unclaimed = unclaimed
+            .checked_sub(len)
+            .ok_or(ContainerError::SectionsOverlap)?;
         sections.push(Section { kind, data });
     }
     Ok(Container { version, sections })
@@ -452,6 +460,38 @@ mod tests {
             Err(ContainerError::SectionOutOfBounds { kind: 5, .. }) => {}
             other => panic!("expected SectionOutOfBounds, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn sections_that_share_their_bytes_are_refused() {
+        let payload = [7u8; 100];
+        let section = |kind| Section {
+            kind,
+            data: &payload,
+        };
+        let bytes = write(MAGIC, 1, &[section(1), section(2), section(3)]).unwrap();
+        let first = HEADER_LEN + 3 * SECTION_ENTRY_LEN;
+        let offset_of = |at: usize| HEADER_LEN + at * SECTION_ENTRY_LEN + 4;
+
+        let mut shared = bytes.clone();
+        for at in 1..3 {
+            shared[offset_of(at)..][..8].copy_from_slice(&(first as u64).to_le_bytes());
+        }
+        shared.truncate(first + payload.len());
+        assert_eq!(
+            read(&shared, MAGIC).err(),
+            Some(ContainerError::SectionsOverlap)
+        );
+
+        // One that holds the table and the others as well.
+        let mut whole = bytes;
+        whole[offset_of(0)..][..8].copy_from_slice(&0u64.to_le_bytes());
+        let len = u32::try_from(whole.len()).unwrap();
+        whole[offset_of(0) + 8..][..4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(
+            read(&whole, MAGIC).err(),
+            Some(ContainerError::SectionsOverlap)
+        );
     }
 
     #[test]
