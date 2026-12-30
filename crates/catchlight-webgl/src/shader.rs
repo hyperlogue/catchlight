@@ -125,6 +125,8 @@ impl Program {
                 log += &gl.get_shader_info_log(shader).unwrap_or_default();
             }
             complain(&format!("a program failed to link: {log}"));
+            // Otherwise the program before it would draw in its place.
+            gl.use_program(None);
         }
     }
 }
