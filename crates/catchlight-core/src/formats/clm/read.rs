@@ -3,16 +3,53 @@
 //! Most of a structure is floats. `ciborium` reads from any source a few bytes
 //! at a time, which takes several times as long for each of them, and it could
 //! not read a packed structure, whose floats are apart from the rest. The two
-//! accept the same, but this refuses tags, as nothing here has a use for one,
-//! and the longer form of null and its like, which CBOR does not allow.
+//! accept the same, but this refuses tags and names stored as bytes, as nothing
+//! here has a use for them, and the longer form of null and its like, which
+//! CBOR does not allow.
+//!
+//! Whatever is generic here is compiled for every type there is to read, so it
+//! does no more than hand a visitor what others read: each method of the
+//! deserializer calls the one or two methods of a visitor that fit, never
+//! [`Reader::visit`], which knows all of them.
 
-use std::{borrow::Cow, io};
+use std::borrow::Cow;
 
 use serde::de::{self, DeserializeSeed, Visitor, value::SeqDeserializer};
 
 use super::pack::Floats;
 
-pub(super) type Error = ciborium::de::Error<io::Error>;
+/// Why CBOR could not be read.
+///
+/// A pointer, so that no result is larger for it.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct Error(Box<Reason>);
+
+#[derive(Debug, thiserror::Error)]
+enum Reason {
+    #[error("it ends in the middle of an item")]
+    CutShort,
+    #[error("a syntax error at byte {0}")]
+    Syntax(usize),
+    #[error("it nests more than {MOST_NESTED} levels deep")]
+    TooDeep,
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<Reason> for Error {
+    #[cold]
+    fn from(reason: Reason) -> Self {
+        Self(Box::new(reason))
+    }
+}
+
+impl de::Error for Error {
+    #[cold]
+    fn custom<T: std::fmt::Display>(message: T) -> Self {
+        Reason::Other(message.to_string()).into()
+    }
+}
 
 const MOST_NESTED: u32 = 256;
 
@@ -20,6 +57,11 @@ pub(super) const HALF: u8 = 0xf9;
 pub(super) const SINGLE: u8 = 0xfa;
 const DOUBLE: u8 = 0xfb;
 const LONG_SIMPLE: u8 = 0xf8;
+
+const FALSE: u8 = 20;
+const TRUE: u8 = 21;
+const NULL: u8 = 22;
+const UNDEFINED: u8 = 23;
 
 /// The start of an item. A length is `None` when a break ends it.
 enum Head {
@@ -96,7 +138,7 @@ impl<'de> Reader<'de> {
             26 => Some(u64::from(u32::from_be_bytes(self.bytes()?))),
             27 => Some(u64::from_be_bytes(self.bytes()?)),
             31 => None,
-            _ => return Err(Error::Syntax(at)),
+            _ => return Err(Reason::Syntax(at).into()),
         };
         Ok(match (first >> 5, argument) {
             (0, Some(value)) => Head::Unsigned(value),
@@ -110,7 +152,7 @@ impl<'de> Reader<'de> {
             (7, Some(bits)) if first == DOUBLE => Head::Double(f64::from_bits(bits)),
             // CBOR reserves the longer form for the values that need it.
             (7, Some(value)) if first != LONG_SIMPLE || value >= 32 => Head::Simple(value as u8),
-            _ => return Err(Error::Syntax(at)),
+            _ => return Err(Reason::Syntax(at).into()),
         })
     }
 
@@ -124,7 +166,7 @@ impl<'de> Reader<'de> {
                     Head::Break => return Ok(Cow::Owned(whole)),
                     Head::Text(Some(len)) if text => len,
                     Head::Bytes(Some(len)) if !text => len,
-                    _ => return Err(Error::Syntax(at)),
+                    _ => return Err(Reason::Syntax(at).into()),
                 };
                 whole.extend_from_slice(self.take(len)?);
             }
@@ -139,74 +181,64 @@ impl<'de> Reader<'de> {
         Ok(taken)
     }
 
-    fn visit_text<V: Visitor<'de>>(
-        &mut self,
-        len: Option<u64>,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
+    fn text(&mut self, len: Option<u64>) -> Result<Cow<'de, str>, Error> {
         let at = self.offset();
-        match self.string(len, true)? {
-            Cow::Borrowed(bytes) => match str::from_utf8(bytes) {
-                Ok(text) => visitor.visit_borrowed_str(text),
-                Err(_) => Err(Error::Syntax(at)),
-            },
-            Cow::Owned(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => visitor.visit_string(text),
-                Err(_) => Err(Error::Syntax(at)),
-            },
+        let text = match self.string(len, true)? {
+            Cow::Borrowed(bytes) => str::from_utf8(bytes).ok().map(Cow::Borrowed),
+            Cow::Owned(bytes) => String::from_utf8(bytes).ok().map(Cow::Owned),
+        };
+        text.ok_or_else(|| Reason::Syntax(at).into())
+    }
+
+    /// The next item, if it is text.
+    #[inline(never)]
+    fn next_text(&mut self) -> Result<Cow<'de, str>, Error> {
+        match self.head()? {
+            Head::Text(len) => self.text(len),
+            _ => Err(expected("text")),
         }
     }
 
-    /// Reads what `within` takes one level further down.
-    fn nest<T>(
-        &mut self,
-        left: Option<u64>,
-        within: impl FnOnce(Contents<'_, 'de>) -> Result<T, Error>,
-    ) -> Result<T, Error> {
+    /// Goes into the next item, if it is a map.
+    #[inline(never)]
+    fn next_map(&mut self) -> Result<Contents<'_, 'de>, Error> {
+        match self.head()? {
+            Head::Map(left) => self.enter(left),
+            _ => Err(expected("map")),
+        }
+    }
+
+    /// The next item, if it is an integer.
+    #[inline(never)]
+    fn next_integer(&mut self) -> Result<Integer, Error> {
+        match self.head()? {
+            Head::Unsigned(value) => Ok(Integer::Unsigned(value)),
+            Head::Negative(value) => Ok(Integer::Negative(value)),
+            _ => Err(expected("integer")),
+        }
+    }
+
+    /// Goes one level further down, until what it answers is dropped.
+    fn enter(&mut self, left: Option<u64>) -> Result<Contents<'_, 'de>, Error> {
         if self.nested == MOST_NESTED {
-            return Err(Error::RecursionLimitExceeded);
+            return Err(Reason::TooDeep.into());
         }
         self.nested += 1;
-        let read = within(Contents { reader: self, left });
-        self.nested -= 1;
-        read
+        Ok(Contents { reader: self, left })
     }
 
-    /// Visits the next item if its head is one of `kind`. A visitor may well
-    /// take others, such as an array for a struct.
-    fn visit_only<V: Visitor<'de>>(
-        &mut self,
-        visitor: V,
-        kind: &str,
-        is_kind: impl Fn(&Head) -> bool,
-    ) -> Result<V::Value, Error> {
-        let head = self.head()?;
-        if is_kind(&head) {
-            self.visit(head, visitor)
-        } else {
-            Err(expected(kind))
-        }
-    }
-
+    /// Visits the next item, whatever it is.
     fn visit<V: Visitor<'de>>(&mut self, head: Head, visitor: V) -> Result<V::Value, Error> {
-        const FALSE: u8 = 20;
-        const TRUE: u8 = 21;
-        const NULL: u8 = 22;
-        const UNDEFINED: u8 = 23;
-
         match head {
-            Head::Unsigned(value) => visitor.visit_u64(value),
-            Head::Negative(value) => match i64::try_from(value) {
-                Ok(value) => visitor.visit_i64(!value),
-                Err(_) => visitor.visit_i128(!i128::from(value)),
-            },
+            Head::Unsigned(value) => visit_integer(Integer::Unsigned(value), visitor),
+            Head::Negative(value) => visit_integer(Integer::Negative(value), visitor),
             Head::Bytes(len) => match self.string(len, false)? {
                 Cow::Borrowed(bytes) => visitor.visit_borrowed_bytes(bytes),
                 Cow::Owned(bytes) => visitor.visit_byte_buf(bytes),
             },
-            Head::Text(len) => self.visit_text(len, visitor),
-            Head::Array(len) => self.nest(len, |items| visitor.visit_seq(items)),
-            Head::Map(len) => self.nest(len, |items| visitor.visit_map(items)),
+            Head::Text(len) => visit_text(self.text(len)?, visitor),
+            Head::Array(len) => visitor.visit_seq(self.enter(len)?),
+            Head::Map(len) => visitor.visit_map(self.enter(len)?),
             Head::Float(value) => visitor.visit_f32(value),
             Head::Double(value) => visitor.visit_f64(value),
             Head::Simple(FALSE) => visitor.visit_bool(false),
@@ -218,12 +250,37 @@ impl<'de> Reader<'de> {
     }
 }
 
-fn cut_short() -> Error {
-    Error::Io(io::ErrorKind::UnexpectedEof.into())
+enum Integer {
+    Unsigned(u64),
+    /// Stands for −1 less this.
+    Negative(u64),
 }
 
+fn visit_integer<'de, V: Visitor<'de>>(value: Integer, visitor: V) -> Result<V::Value, Error> {
+    match value {
+        Integer::Unsigned(value) => visitor.visit_u64(value),
+        Integer::Negative(value) => match i64::try_from(value) {
+            Ok(value) => visitor.visit_i64(!value),
+            Err(_) => visitor.visit_i128(!i128::from(value)),
+        },
+    }
+}
+
+fn visit_text<'de, V: Visitor<'de>>(text: Cow<'de, str>, visitor: V) -> Result<V::Value, Error> {
+    match text {
+        Cow::Borrowed(text) => visitor.visit_borrowed_str(text),
+        Cow::Owned(text) => visitor.visit_string(text),
+    }
+}
+
+#[cold]
+fn cut_short() -> Error {
+    Reason::CutShort.into()
+}
+
+#[cold]
 fn expected(what: &str) -> Error {
-    de::Error::custom(format_args!("expected {what}"))
+    Reason::Other(format!("expected {what}")).into()
 }
 
 pub(super) fn half_to_f32(bits: u16) -> f32 {
@@ -238,6 +295,15 @@ pub(super) fn half_to_f32(bits: u16) -> f32 {
         rest | 0x7f80_0000
     };
     f32::from_bits(magnitude | sign)
+}
+
+/// Methods that do what another does.
+macro_rules! forward {
+    ($($to:ident: $($from:ident)*,)*) => {$($(
+        fn $from<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            self.$to(visitor)
+        }
+    )*)*};
 }
 
 impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
@@ -258,23 +324,34 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
         if let Some(value) = self.float()? {
             return visitor.visit_f32(value);
         }
-        self.visit_only(visitor, "float", |head| {
-            matches!(head, Head::Float(_) | Head::Double(_))
-        })
+        match self.head()? {
+            Head::Double(value) => visitor.visit_f64(value),
+            _ => Err(expected("float")),
+        }
+    }
+
+    fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visit_integer(self.next_integer()?, visitor)
+    }
+
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        match self.head()? {
+            Head::Simple(value @ (FALSE | TRUE)) => visitor.visit_bool(value == TRUE),
+            _ => Err(expected("bool")),
+        }
     }
 
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.visit_only(visitor, "text", |head| matches!(head, Head::Text(_)))
-    }
-
-    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_str(visitor)
+        visit_text(self.next_text()?, visitor)
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        const SIMPLE: u8 = 7 << 5;
         match self.rest.first() {
-            // Null and undefined.
-            Some(0xf6 | 0xf7) => self.deserialize_any(visitor),
+            Some(&head) if [SIMPLE | NULL, SIMPLE | UNDEFINED].contains(&head) => {
+                self.head()?;
+                visitor.visit_none()
+            }
             _ => visitor.visit_some(self),
         }
     }
@@ -290,7 +367,7 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
     /// Bytes are a list of numbers too.
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self.head()? {
-            head @ Head::Array(_) => self.visit(head, visitor),
+            Head::Array(len) => visitor.visit_seq(self.enter(len)?),
             Head::Bytes(len) => {
                 let bytes = self.string(len, false)?;
                 visitor.visit_seq(SeqDeserializer::new(bytes.iter().copied()))
@@ -317,7 +394,7 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.visit_only(visitor, "map", |head| matches!(head, Head::Map(_)))
+        visitor.visit_map(self.next_map()?)
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -342,16 +419,21 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
             Head::Text(_) => self.rest = before,
             _ => return Err(expected("enum")),
         }
-        self.nest(None, |items| visitor.visit_enum(items))
+        visitor.visit_enum(self.enter(None)?)
     }
 
     fn is_human_readable(&self) -> bool {
         false
     }
 
+    forward! {
+        deserialize_i64: deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i128
+            deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128,
+        deserialize_str: deserialize_string deserialize_char deserialize_identifier,
+    }
+
     serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 char bytes byte_buf unit
-        unit_struct identifier ignored_any
+        bytes byte_buf unit unit_struct ignored_any
     }
 }
 
@@ -360,6 +442,12 @@ struct Contents<'a, 'de> {
     reader: &'a mut Reader<'de>,
     /// Contents or entries still to come; `None` when a break ends them.
     left: Option<u64>,
+}
+
+impl Drop for Contents<'_, '_> {
+    fn drop(&mut self) {
+        self.reader.nested -= 1;
+    }
 }
 
 impl Contents<'_, '_> {
@@ -441,11 +529,11 @@ impl<'de> de::VariantAccess<'de> for Contents<'_, 'de> {
     }
 
     fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<S::Value, Error> {
-        seed.deserialize(self.reader)
+        seed.deserialize(&mut *self.reader)
     }
 
     fn tuple_variant<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, Error> {
-        de::Deserializer::deserialize_seq(self.reader, visitor)
+        de::Deserializer::deserialize_seq(&mut *self.reader, visitor)
     }
 
     fn struct_variant<V: Visitor<'de>>(
@@ -453,7 +541,7 @@ impl<'de> de::VariantAccess<'de> for Contents<'_, 'de> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        de::Deserializer::deserialize_map(self.reader, visitor)
+        de::Deserializer::deserialize_map(&mut *self.reader, visitor)
     }
 }
 
@@ -579,9 +667,7 @@ pub(super) mod tests {
     fn nesting_ends_somewhere() {
         let deep = |levels: usize| [vec![0x81; levels], vec![0x01]].concat();
         assert!(read::<Value>(&deep(MOST_NESTED as usize)).is_ok());
-        assert!(matches!(
-            read::<Value>(&deep(MOST_NESTED as usize + 1)),
-            Err(Error::RecursionLimitExceeded)
-        ));
+        let error = read::<Value>(&deep(MOST_NESTED as usize + 1)).unwrap_err();
+        assert!(matches!(*error.0, Reason::TooDeep), "{error}");
     }
 }

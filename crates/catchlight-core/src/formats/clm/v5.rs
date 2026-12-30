@@ -453,5 +453,5 @@ fn write_head(node: &mut Value, head: &Head) -> Result<(), ClmError> {
 }
 
 fn semantic(error: impl std::fmt::Display) -> ClmError {
-    ClmError::Decode(ciborium::de::Error::Semantic(None, error.to_string()))
+    ClmError::Decode(serde::de::Error::custom(error))
 }

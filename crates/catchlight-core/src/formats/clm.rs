@@ -23,6 +23,8 @@ mod pack;
 mod read;
 mod v5;
 
+pub use read::Error as CborError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextureAlpha {
     PremultipliedSrgb,
@@ -163,7 +165,7 @@ pub enum ClmError {
     #[error("extension \"{key}\"'s bytes do not hash to what its marker says")]
     ExtensionHashMismatch { key: ExtensionKey },
     #[error("CBOR decode: {0}")]
-    Decode(#[source] ciborium::de::Error<std::io::Error>),
+    Decode(#[source] CborError),
     #[error("missing {0} section")]
     MissingSection(&'static str),
     #[error("packed structure: {0}")]
@@ -698,7 +700,7 @@ fn cbor_into<T: Serialize>(value: &T, out: impl std::io::Write) -> Result<(), Cl
     ciborium::into_writer(value, out).map_err(ClmError::Encode)
 }
 
-fn cbor_from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, ClmError> {
+pub(crate) fn cbor_from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, ClmError> {
     T::deserialize(&mut read::Reader::new(bytes, None)).map_err(ClmError::Decode)
 }
 

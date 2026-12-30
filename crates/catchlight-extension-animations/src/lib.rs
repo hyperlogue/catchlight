@@ -503,11 +503,7 @@ impl Extension for Animations {
     const VERSION: u32 = 1;
 
     fn decode(raw: RawExtension) -> Result<Self, DecodeError> {
-        let Payload::Bytes(bytes) = &raw.payload else {
-            return Err(DecodeError::new("the payload is JSON, not CBOR bytes"));
-        };
-        let clips: Vec<stored::Clip> =
-            ciborium::from_reader(&bytes[..]).map_err(DecodeError::new)?;
+        let clips: Vec<stored::Clip> = raw.payload.read_cbor()?;
         let refs = RefTable::from(raw.refs);
         for (i, clip) in clips.iter().enumerate() {
             if clips[..i].iter().any(|c| c.name == clip.name) {

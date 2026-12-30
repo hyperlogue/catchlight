@@ -108,6 +108,17 @@ impl Payload {
         }
     }
 
+    /// Reads bytes that are CBOR, many times faster than `ciborium` where most
+    /// of them are floats.
+    pub fn read_cbor<'a, T: Deserialize<'a>>(&'a self) -> Result<T, DecodeError> {
+        match self {
+            Self::Bytes(bytes) => {
+                crate::formats::clm::cbor_from_slice(bytes).map_err(DecodeError::new)
+            }
+            Self::Json(_) => Err(DecodeError::new("the payload is JSON, not CBOR bytes")),
+        }
+    }
+
     pub fn json_mut(&mut self) -> Result<&mut serde_json::Value, MigrationError> {
         match self {
             Self::Json(value) => Ok(value),
