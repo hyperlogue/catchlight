@@ -124,6 +124,7 @@ const POSES: &[(&str, &[(&str, f32)])] = &[
     ("gaze-left", &[("gaze_x", -1.0)]),
     ("gaze-right", &[("gaze_x", 1.0)]),
     ("mouth-open", &[("mouth_open", 1.0)]),
+    ("blush", &[("blush", 1.0)]),
 ];
 
 fn set_pose(puppet: &mut Puppet, model: &Model, params: &[(&str, f32)]) {
@@ -291,7 +292,7 @@ fn every_step_can_be_skipped_independently() {
             .build_with_guides(&guides)
             .unwrap_or_else(|err| panic!("skipping {step} failed: {err}"));
         assert_valid_poses(&model, &format!("without-{step}"));
-        if matches!(step, Step::HairStrands | Step::Emotions) {
+        if matches!(step, Step::Blush | Step::HairStrands | Step::Emotions) {
             assert!(
                 model.to_clm_bytes().unwrap() != unthinned_bytes,
                 "skipping {step} unexpectedly produced identical output"

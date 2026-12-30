@@ -1,4 +1,5 @@
 pub mod arm_front;
+pub mod blush;
 pub mod body;
 pub mod build;
 pub mod cloth;

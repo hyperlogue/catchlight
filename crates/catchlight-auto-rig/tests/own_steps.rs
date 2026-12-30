@@ -144,6 +144,7 @@ fn the_steps_by_hand_build_the_same_model() {
 
     let mut rig = character.clone().uncut(&guides).unwrap();
     let whole = rig.pieces().len();
+    cut::blush(&mut rig);
     cut::arms(&mut rig);
     cut::hair(&mut rig);
     cut::limbs(&mut rig);

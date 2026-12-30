@@ -62,6 +62,7 @@ fn one_lock(rig: &mut Rig) {
 let character = Character::read_layer_stack("portrait.layers".as_ref())?;
 let guides = character.guides(&ExpressionArt::default())?;
 let mut rig = character.uncut(&guides)?;
+cut::blush(&mut rig);
 cut::arms(&mut rig);
 one_lock(&mut rig); // in the place of cut::hair
 cut::limbs(&mut rig);
@@ -271,7 +272,9 @@ painted pieces. They drive the standard humanoid controls
 `shoulder_left_swing`, `elbow_left_bend`, `wrist_left_bend`, `leg_left_swing`,
 `knee_left_bend` and `ankle_left_bend`, with matching right controls. A `hand-l`
 with no upper arm or forearm that runs from the shoulder, as a See-through
-`handwear` layer does, is cut into the three pieces. Omit absent parts and
+`handwear` layer does, is cut into the three pieces. A face
+without a `blush-*` or `blush-deep-*` layer gets one that only the `blush`
+control shows. Omit absent parts and
 their joints. Reserve garment tags such as `topwear` for the `tag` field. The
 built model marks the humanoid `head`, `face` and `full_body` zones and the
 `chest` and `waist` landmarks.

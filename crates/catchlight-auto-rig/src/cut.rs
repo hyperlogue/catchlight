@@ -7,14 +7,15 @@
 use crate::Rig;
 use crate::rig::body::Lean;
 use crate::rig::hair::{Cutting, Hair};
-use crate::rig::{arm_front, cloth as garments, hair_shadow as shades, posture};
+use crate::rig::{arm_front, blush as paint, cloth as garments, hair_shadow as shades, posture};
 use crate::step::{LeftOut, Step};
 
 type Cut = fn(&mut Rig);
 
 /// Every step but those that were `left_out`.
 pub(crate) fn all(rig: &mut Rig, left_out: LeftOut) {
-    let steps: [(Option<Step>, Cut); 6] = [
+    let steps: [(Option<Step>, Cut); 7] = [
+        (Some(Step::Blush), blush),
         (Some(Step::ArmOrder), arms),
         (Some(Step::HairStrands), hair),
         (None, limbs),
@@ -27,6 +28,12 @@ pub(crate) fn all(rig: &mut Rig, left_out: LeftOut) {
             cut(rig);
         }
     }
+}
+
+/// Lays a blush over each cheek of a face that has none on a layer of its own.
+/// It is hidden until the `blush` control brings it out.
+pub fn blush(rig: &mut Rig) {
+    rig.recut(|stack, rig| paint::add(stack, &rig.anchors));
 }
 
 /// Splits each arm that the body covers in part, so that it can pass in front.

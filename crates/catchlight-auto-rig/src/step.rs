@@ -7,6 +7,7 @@ pub enum Step {
     NeckShadow,
     FarEar,
     BackHair,
+    Blush,
     ArmOrder,
     HairStrands,
     HairShadow,
@@ -20,10 +21,11 @@ pub enum Step {
 
 impl Step {
     /// In the order they are taken.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::NeckShadow,
         Self::FarEar,
         Self::BackHair,
+        Self::Blush,
         Self::ArmOrder,
         Self::HairStrands,
         Self::HairShadow,
@@ -43,6 +45,7 @@ impl Step {
             ),
             Self::FarEar => ("far-ear", "paint the ear that a turned head hides"),
             Self::BackHair => ("back-hair", "paint back hair where other pieces hide it"),
+            Self::Blush => ("blush", "give a face drawn without a blush one to show"),
             Self::ArmOrder => ("arm-order", "let the arms pass in front of the body"),
             Self::HairStrands => ("hair-strands", "cut the hair into strands that swing"),
             Self::HairShadow => ("hair-shadow", "let the shade the hair casts go with it"),

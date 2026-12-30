@@ -286,6 +286,27 @@ pub fn cheek([x0, _, x1, y1]: [f64; 4], outward: f64) -> Cheek {
     }
 }
 
+impl Cheek {
+    /// How far `at` is from its middle, by its radius.
+    #[must_use]
+    pub fn away(&self, at: DVec2) -> f64 {
+        ((at - self.centre) / self.radius).length()
+    }
+}
+
+/// A blush in the tone of the skin for each of the `zones` of a face, which give
+/// how [far away](Cheek::away) each texel is from one cheek.
+#[must_use]
+pub fn painted_blush(image: &Rgba8, zones: Vec<Grid<f64>>) -> Option<Vec<Rgba8>> {
+    let face = Face::read(image, zones)?;
+    let zones = face.zones.iter();
+    Some(
+        zones
+            .map(|zone| synthesize(&face.core, zone, face.skin))
+            .collect(),
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct Blush {
     pub overlay: Rgba8,
@@ -314,7 +335,9 @@ struct Face {
 }
 
 impl Face {
-    fn read(image: &Rgba8, cheeks: &[Cheek]) -> Option<Self> {
+    /// `zones` tell how far each place is from the middle of each cheek, by its
+    /// radius.
+    fn read(image: &Rgba8, zones: Vec<Grid<f64>>) -> Option<Self> {
         let (h, w) = image.shape();
         let width = w as f64;
         let inside = image.map(|p| p[3] > 250);
@@ -324,15 +347,6 @@ impl Face {
         let light = light(image);
         let luma = light.map(|&p| luminance(p));
         let green = light.map(|&[r, g, _]| g / r.max(1e-4));
-        let zones: Vec<Grid<f64>> = cheeks
-            .iter()
-            .map(|cheek| {
-                Grid::from_fn(h, w, |y, x| {
-                    let at = dvec2(x as f64 + 0.5, y as f64 + 0.5);
-                    ((at - cheek.centre) / cheek.radius).length()
-                })
-            })
-            .collect();
         let mut ring = Mask::from_fn(h, w, |y, x| {
             let around = |zone: &Grid<f64>| zone[(y, x)] > 1.3 && zone[(y, x)] < 2.2;
             core[(y, x)] && zones.iter().any(around)
@@ -463,7 +477,13 @@ impl Face {
 
 #[must_use]
 pub fn split_blush(image: &Rgba8, cheeks: &[Cheek], covered: &Mask) -> Option<(Rgba8, Vec<Blush>)> {
-    let face = Face::read(image, cheeks)?;
+    let (h, w) = image.shape();
+    let zone = |cheek: &Cheek| {
+        Grid::from_fn(h, w, |y, x| {
+            cheek.away(dvec2(x as f64 + 0.5, y as f64 + 0.5))
+        })
+    };
+    let face = Face::read(image, cheeks.iter().map(zone).collect())?;
     let mut peaks: Vec<_> = face.zones.iter().map(|zone| face.peak(zone)).collect();
     if peaks.iter().any(Option::is_some) && plain_skin(image, covered).is_none() {
         peaks.fill(None);
