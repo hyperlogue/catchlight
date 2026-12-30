@@ -373,9 +373,10 @@ impl CastPlayer {
     pub fn command(&self, request: &str, width: f32, height: f32) -> Result<String, String> {
         let request = serde_json::from_str(request).map_err(|e| e.to_string())?;
         let cmd: Command = Payload::Json(request).read().map_err(|e| e.to_string())?;
-        self.execute(cmd, Vec2::new(width, height))
-            .map(|v| v.to_string())
-            .map_err(|e| e.to_string())
+        let answer = self
+            .execute(cmd, Vec2::new(width, height))
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&answer).map_err(|e| e.to_string())
     }
     #[must_use]
     #[wasm_bindgen(js_name = hasActor)]

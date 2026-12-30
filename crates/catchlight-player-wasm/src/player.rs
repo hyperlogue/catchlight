@@ -8,6 +8,7 @@ use catchlight_core::ParamId;
 use catchlight_core::geometry::Bounds2;
 use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::{Gpu, Playback, Viewport};
@@ -276,6 +277,13 @@ impl Player {
     #[must_use]
     #[wasm_bindgen(js_name = modelStats)]
     pub fn model_stats(&self) -> String {
+        #[derive(Serialize)]
+        struct Stats {
+            nodes: usize,
+            textures: usize,
+            texels: u64,
+        }
+
         let scene = self.scene.borrow();
         let model = scene.scene.playback().model();
         let textures = model.texture_ids();
@@ -289,7 +297,12 @@ impl Player {
             })
             .map(|(w, h)| u64::from(w) * u64::from(h))
             .sum();
-        serde_json::json!({ "nodes": model.node_count(), "textures": textures.len(), "texels": texels }).to_string()
+        let stats = Stats {
+            nodes: model.node_count(),
+            textures: textures.len(),
+            texels,
+        };
+        serde_json::to_string(&stats).unwrap_or_else(|_| "{}".to_string())
     }
 
     #[must_use]
