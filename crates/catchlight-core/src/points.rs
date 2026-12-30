@@ -24,8 +24,13 @@ impl Points {
     }
 
     #[inline(always)]
-    pub const fn load(points: &[Vec2; LANES]) -> Self {
-        Self::new(points[0], points[1], points[2], points[3])
+    pub fn load(points: &[Vec2; LANES]) -> Self {
+        // Two reads, where picking out each number can become eight.
+        let [ab, cd]: [Vec4; 2] = bytemuck::cast(*points);
+        Self {
+            x: Vec4::new(ab.x, ab.z, cd.x, cd.z),
+            y: Vec4::new(ab.y, ab.w, cd.y, cd.w),
+        }
     }
 
     /// The points at four places of a longer list.

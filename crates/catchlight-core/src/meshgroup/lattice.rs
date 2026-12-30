@@ -21,12 +21,10 @@ pub type Weights = [Vec4; 3];
 
 #[derive(Debug, Clone, Copy)]
 struct Triangle {
-    /// The first corner.
-    first: Vec2,
-    /// How the weights of the second and third corner grow away from the
-    /// first. Not numbers for a triangle without an area, which so holds
-    /// nothing.
-    second: Vec2,
+    /// The first corner, and how the weight of the second grows away from it.
+    /// Not a number for a triangle without an area, which so holds nothing.
+    first_two: [Vec2; 2],
+    /// How the weight of the third corner grows away from the first.
     third: Vec2,
     corners: [u32; 3],
     /// The triangle across the side that faces each corner, or [`NONE`].
@@ -42,8 +40,7 @@ impl Triangle {
     fn new(vertices: &[Vec2], corners: [u32; 3]) -> Self {
         let corner = |k: usize| vertices.get(corners[k] as usize).copied();
         let none = Self {
-            first: Vec2::ZERO,
-            second: Vec2::NAN,
+            first_two: [Vec2::ZERO, Vec2::NAN],
             third: Vec2::NAN,
             corners: [0; 3],
             beyond: [NONE; 3],
@@ -60,8 +57,7 @@ impl Triangle {
             return none;
         }
         Self {
-            first: a,
-            second: (-ac.perp() / area).as_vec2(),
+            first_two: [a, (-ac.perp() / area).as_vec2()],
             third: (ab.perp() / area).as_vec2(),
             corners,
             beyond: [NONE; 3],
@@ -73,15 +69,17 @@ impl Triangle {
         let [a, b, c] = self.corners.map(|i| vertices[i as usize]);
         let (lower, upper) = (a.min(b).min(c), a.max(b).max(c));
         let size = upper - lower;
-        let steepest = self.second.length().max(self.third.length()) * size.length();
+        let [_, second] = self.first_two;
+        let steepest = second.length().max(self.third.length()) * size.length();
         let share = 2.0 * RIM + 8.0 * f32::EPSILON * steepest;
         let padding = size * share + lower.abs().max(upper.abs()) * (4.0 * f32::EPSILON);
         (lower - padding, upper + padding)
     }
 
     fn weights(&self, p: Vec2) -> [f32; 3] {
-        let from = p - self.first;
-        let (second, third) = (from.dot(self.second), from.dot(self.third));
+        let [first, second] = self.first_two;
+        let from = p - first;
+        let (second, third) = (from.dot(second), from.dot(self.third));
         [1.0 - second - third, second, third]
     }
 }
@@ -206,7 +204,7 @@ impl Lattice {
             &self.triangles[c as usize],
             &self.triangles[d as usize],
         );
-        let row = |t: &Triangle| Vec4::new(t.first.x, t.first.y, t.second.x, t.second.y);
+        let row = |t: &Triangle| bytemuck::cast::<_, Vec4>(t.first_two);
         let columns = Mat4::from_cols(row(a), row(b), row(c), row(d)).transpose();
         let third = Points::new(a.third, b.third, c.third, d.third);
         let (x, y) = (at.x - columns.x_axis, at.y - columns.y_axis);
@@ -307,7 +305,7 @@ impl Bins {
     fn new(vertices: &[Vec2], triangles: &[Triangle]) -> Self {
         let holding: Vec<_> = (0..)
             .zip(triangles)
-            .filter(|(_, triangle)| triangle.second.is_finite())
+            .filter(|(_, triangle)| triangle.first_two[1].is_finite())
             .map(|(id, triangle)| (id, triangle.bounds(vertices)))
             .collect();
         if holding.is_empty() {
@@ -408,7 +406,7 @@ mod tests {
     fn scan(lattice: &Lattice, p: Vec2) -> Option<u32> {
         let least = |t: &Triangle| t.weights(p).into_iter().fold(f32::INFINITY, f32::min);
         let triangles = (0..).zip(&lattice.triangles);
-        let sound = triangles.filter(|(_, t)| t.second.is_finite());
+        let sound = triangles.filter(|(_, t)| t.first_two[1].is_finite());
         let within = sound
             .map(|(id, t)| (id, least(t)))
             .filter(|(_, l)| *l > -RIM);

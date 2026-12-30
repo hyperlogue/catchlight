@@ -227,8 +227,8 @@ codegen-units = 1
 # editor has, is among them because the decoders are generic over their reader,
 # so they compile inside it.
 #
-# Core has 2 rather than 3, with which a model is posed 1 % faster for a player
-# that is 13 kB larger to download.
+# Core has 2 rather than 3, with which a frame takes as long and the player is
+# 8 kB larger to download.
 [profile.wasm-release.package.catchlight-core]
 opt-level = 2
 

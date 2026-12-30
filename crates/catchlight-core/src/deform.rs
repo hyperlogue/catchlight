@@ -199,31 +199,31 @@ fn add_together<const N: usize>(sum: &mut [Vec2], cells: [(f32, &[Vec2]); N]) {
         (Vec4::splat(share), &cell[..count])
     });
     for (i, sum) in sum.iter_mut().enumerate() {
-        let mut total = Vec4::from_array(*sum);
+        // A cast is one read, where `Vec4::from_array` can become four.
+        let mut total: Vec4 = bytemuck::cast(*sum);
         for (share, cell) in &cells {
-            total += *share * Vec4::from_array(cell[i]);
+            total += *share * bytemuck::cast::<_, Vec4>(cell[i]);
         }
         *sum = total.to_array();
     }
 }
 
 fn span_of(offsets: &[Vec2]) -> (Vec2, Vec2) {
-    // Not `Vec2::min`: a comparison is cheaper than a minimum that orders NaN,
+    let (mut least, mut most) = (Vec4::INFINITY, Vec4::NEG_INFINITY);
+    // Not `Vec4::min`: a comparison is cheaper than a minimum that orders NaN,
     // and this runs over every vertex of every part that moved. No comparison
     // admits a NaN, so one is left out of the box.
-    fn widen<const N: usize>(least: &mut [f32; N], most: &mut [f32; N], at: &[f32; N]) {
-        for k in 0..N {
-            least[k] = if at[k] < least[k] { at[k] } else { least[k] };
-            most[k] = if at[k] > most[k] { at[k] } else { most[k] };
-        }
-    }
-    let (mut least, mut most) = ([f32::INFINITY; 4], [f32::NEG_INFINITY; 4]);
+    let mut widen = |pair: [Vec2; 2]| {
+        let at: Vec4 = bytemuck::cast(pair);
+        least = Vec4::select(at.cmplt(least), at, least);
+        most = Vec4::select(at.cmpgt(most), at, most);
+    };
     let (pairs, last) = offsets.as_chunks::<2>();
     for pair in pairs {
-        widen(&mut least, &mut most, bytemuck::cast_ref(pair));
+        widen(*pair);
     }
     if let [last] = last {
-        widen(&mut least, &mut most, bytemuck::cast_ref(&[*last; 2]));
+        widen([*last; 2]);
     }
     let axis = |k: usize| {
         let (least, most) = (least[k].min(least[k + 2]), most[k].max(most[k + 2]));
