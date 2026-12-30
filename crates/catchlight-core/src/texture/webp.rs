@@ -40,26 +40,39 @@ struct File<'a> {
     height: u32,
     has_alpha: bool,
     picture: Picture<'a>,
+    /// Where the picture begins and how large it is. Only a frame of an
+    /// animation can leave some of the file's size empty.
+    area: [u32; 4],
 }
 
 fn open(data: &[u8]) -> Result<File<'_>> {
     let rest = data.strip_prefix(b"RIFF").and_then(|rest| rest.get(4..));
     let rest = rest.and_then(|rest| rest.strip_prefix(b"WEBP"));
-    let (mut told, mut alpha) = (None, None);
-    for (kind, data) in Chunks(rest.ok_or("it does not begin as a WebP does")?) {
+    let mut chunks = Chunks(rest.ok_or("it does not begin as a WebP does")?);
+    let number = |[a, b, c]: [u8; 3]| u32::from_le_bytes([a, b, c, 0]);
+    let (mut told, mut alpha, mut frame, mut before_frame) = (None, None, None, false);
+    while let Some((kind, data)) = chunks.next() {
         let (width, height, has_alpha, picture) = match (kind, data) {
             (b"VP8X", &[flags, _, _, _, w0, w1, w2, h0, h1, h2, ..]) => {
-                if flags & 2 != 0 {
-                    return Err("it is animated");
-                }
-                let side = |bytes| u32::from_le_bytes(bytes) + 1;
+                before_frame = flags & 2 != 0;
                 told = Some((
-                    side([w0, w1, w2, 0]),
-                    side([h0, h1, h2, 0]),
+                    number([w0, w1, w2]) + 1,
+                    number([h0, h1, h2]) + 1,
                     flags & 16 != 0,
                 ));
                 continue;
             }
+            // An animation is a still picture of its first frame.
+            (b"ANMF", data) if before_frame => {
+                let (places, data) = data.split_first_chunk::<16>().ok_or(CUT_SHORT)?;
+                let [x, y, width, height] =
+                    [0, 3, 6, 9].map(|at| number([places[at], places[at + 1], places[at + 2]]));
+                frame = Some([2 * x, 2 * y, width + 1, height + 1]);
+                before_frame = false;
+                chunks = Chunks(data);
+                continue;
+            }
+            _ if before_frame => continue,
             (b"ALPH", _) => {
                 alpha = Some(data);
                 continue;
@@ -74,8 +87,11 @@ fn open(data: &[u8]) -> Result<File<'_>> {
             }
             _ => continue,
         };
-        let has_alpha = told.map_or(has_alpha, |(.., has_alpha)| has_alpha);
-        if told.is_some_and(|(w, h, _)| (w, h) != (width, height)) {
+        let size = (width, height);
+        let (width, height, has_alpha) = told.unwrap_or((width, height, has_alpha));
+        let area = frame.unwrap_or([0, 0, width, height]);
+        let [x, y, across, down] = area;
+        if size != (across, down) || x + across > width || y + down > height {
             return Err("it is not as large as it says");
         }
         image_len(width, height)?;
@@ -84,6 +100,7 @@ fn open(data: &[u8]) -> Result<File<'_>> {
             height,
             has_alpha,
             picture,
+            area,
         });
     }
     Err("it holds no picture")
@@ -100,9 +117,10 @@ pub fn decode(data: &[u8]) -> Result<Pixels> {
         height,
         has_alpha,
         picture,
+        area,
     } = open(data)?;
-    let (across, down) = (width as usize, height as usize);
-    let pixels = match picture {
+    let [x, y, across, down] = area.map(|side| side as usize);
+    let mut pixels = match picture {
         Picture::Lossless(data) => {
             let mut pixels = lossless::read(&data[lossless::HEAD..], across, down)?;
             if !has_alpha {
@@ -118,8 +136,17 @@ pub fn decode(data: &[u8]) -> Result<Pixels> {
             pixels
         }
     };
+    let is_whole = area == [0, 0, width, height];
+    if !is_whole {
+        let mut all = vec![[0; 4]; width as usize * height as usize];
+        let rows = all.chunks_exact_mut(width as usize).skip(y);
+        for (to, from) in rows.zip(pixels.chunks_exact(across)) {
+            to[x..][..across].copy_from_slice(from);
+        }
+        pixels = all;
+    }
     Ok(Pixels {
-        has_alpha,
+        has_alpha: has_alpha || !is_whole,
         image: DecodedTexture {
             width,
             height,
@@ -229,6 +256,26 @@ mod tests {
             config.partitions = below(4);
             config
         }
+
+        /// Three pictures one after the other, the first with empty sides,
+        /// which are left out of its frame.
+        fn animation(&mut self, width: usize, height: usize) -> Vec<u8> {
+            let mut frames = [0; 3].map(|_| self.picture(width, height));
+            let [left, top] = [width, height].map(|side| self.below(side));
+            for (at, pixel) in frames[0].as_chunks_mut().0.iter_mut().enumerate() {
+                if at % width < left || at / width < top {
+                    *pixel = [0; 4];
+                }
+            }
+            let (width, height) = (width as u32, height as u32);
+            let config = self.config();
+            let mut animation = ::webp::AnimEncoder::new(width, height, &config);
+            for (at, frame) in (0..).zip(&frames) {
+                let frame = ::webp::AnimFrame::from_rgba(frame, width, height, 100 * at);
+                animation.add_frame(frame);
+            }
+            animation.encode().to_vec()
+        }
     }
 
     #[test]
@@ -257,16 +304,41 @@ mod tests {
     }
 
     #[test]
+    fn an_animation_is_read_as_its_first_frame() {
+        let mut random = Random(11);
+        let mut parts = 0;
+        for round in 0..100 {
+            let [width, height] = [0; 2].map(|_| 1 + random.below(60));
+            let file = random.animation(width, height);
+            let theirs = ::webp::AnimDecoder::new(&file).decode().unwrap();
+            let theirs = theirs.get_frame(0).unwrap();
+
+            let ours = decode(&file).unwrap();
+            let size = (width as u32, height as u32);
+            assert_eq!(dimensions(&file).unwrap(), size, "round {round}");
+            assert_eq!((ours.image.width, ours.image.height), size, "round {round}");
+            assert!(ours.image.rgba == theirs.get_image(), "round {round}");
+            parts += usize::from(open(&file).unwrap().area[2..] != [size.0, size.1]);
+        }
+        assert!(parts > 50, "only {parts} frames that are a part");
+    }
+
+    #[test]
     fn a_broken_file_is_refused_or_read_as_something_else() {
         let mut random = Random(9);
-        for _ in 0..60 {
+        for round in 0..90 {
             let [width, height] = [0; 2].map(|_| 1 + random.below(40));
             let picture = random.picture(width, height);
-            let file = ::webp::Encoder::from_rgba(&picture, width as u32, height as u32)
+            let still = ::webp::Encoder::from_rgba(&picture, width as u32, height as u32)
                 .encode_advanced(&random.config())
                 .unwrap();
+            assert!(decode(&still[..still.len() / 2]).is_err());
+            let file = match round % 3 {
+                0 => random.animation(width, height),
+                _ => still.to_vec(),
+            };
             for _ in 0..20 {
-                let mut broken = file.to_vec();
+                let mut broken = file.clone();
                 for _ in 0..1 + random.below(4) {
                     let at = random.below(broken.len());
                     broken[at] = random.below(256) as u8;
@@ -278,7 +350,6 @@ mod tests {
                     assert_eq!(read.image.rgba.len() as u64, 4 * u64::from(width * height));
                 }
             }
-            assert!(decode(&file[..file.len() / 2]).is_err());
         }
     }
 }
