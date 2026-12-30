@@ -7,7 +7,8 @@
 use crate::render_cache::RenderCache;
 use crate::renderer::DeformSet;
 use catchlight_core::{
-    BlendMode, CompositeData, Mask, MaskMode, NodeIdx, NodeKind, PartData, Puppet, SortedMap,
+    BlendMode, CompositeData, Mask, MaskMode, NodeIdx, NodeKind, PartData, Puppet, SortedMap, rank,
+    sort_by_rank,
 };
 use glam::{Mat4, Vec3};
 use smallvec::SmallVec;
@@ -230,8 +231,8 @@ impl Collector {
         list: &mut RenderList,
     ) {
         self.find(cache, puppet);
-        // Stable, so that equals keep the order of the tree.
-        self.found.sort_by(|a, b| a.z_order.total_cmp(&b.z_order));
+        // Equals keep the order of the tree.
+        sort_by_rank(&mut self.found, |found| rank(found.z_order).into());
         list.clear();
         let source = Source { cache, puppet };
         for found in &self.found {

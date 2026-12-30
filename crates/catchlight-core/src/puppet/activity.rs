@@ -1,6 +1,6 @@
 //! Compile reachability at activation time. All lists use the model's dense slots.
 use super::{HashSet, Model, NodeId, NodeIdx, NodeKind, Puppet, bake::BindingInput};
-use crate::{ModelNodeKind, ResponseSource, SortedMap, TextureIdx};
+use crate::{ModelNodeKind, ResponseSource, SortedMap, TextureIdx, sort_by_rank};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Default)]
@@ -213,7 +213,7 @@ impl Puppet {
                 _ => None,
             })
             .collect();
-        textures.sort_unstable_by_key(|t| t.0);
+        sort_by_rank(&mut textures, |texture| texture.0.into());
         textures.dedup();
         state.textures = textures.into();
         let (nodes, used) = (frame.nodes.len(), |id: NodeIdx| required.contains(&id));

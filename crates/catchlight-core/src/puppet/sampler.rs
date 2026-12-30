@@ -8,6 +8,7 @@ use glam::Vec2;
 
 use crate::components::{NodeIdx, NodeKind};
 use crate::model::Model;
+use crate::rank::sort_by_rank;
 use crate::weld::Weld;
 
 use super::Puppet;
@@ -56,14 +57,14 @@ pub(super) fn watch(puppet: &Puppet, points: &mut [Point]) -> Watched {
         }
         let params = nodes.iter().filter_map(|node| params_of.get(node));
         point.params = params.flatten().copied().collect();
-        point.params.sort_unstable();
+        sort_by_rank(&mut point.params, |slot| (*slot).into());
         point.params.dedup();
         watched.nodes.extend(nodes);
     }
     for node in &watched.nodes {
         if matches!(puppet.frame.nodes[node.0 as usize].kind, NodeKind::Part(_)) {
             let vertices = watched.vertices.entry(*node).or_default();
-            vertices.sort_unstable();
+            sort_by_rank(vertices, |vertex| (*vertex).into());
             vertices.dedup();
         }
     }
@@ -118,7 +119,7 @@ impl Sampler {
             .compile(model, frame.nodes.len(), used, vertices);
         frame.bindings = Arc::new(bindings);
         let mut slots: Vec<_> = points.iter().flat_map(|p| &p.params).copied().collect();
-        slots.sort_unstable();
+        sort_by_rank(&mut slots, |slot| (*slot).into());
         slots.dedup();
         Self {
             frame,

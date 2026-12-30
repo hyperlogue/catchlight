@@ -793,7 +793,7 @@ impl View {
         let mut view = Self::new(camera);
         for m in moves {
             m.validate()?;
-            view.moves.push(TimedMove {
+            let timed = TimedMove {
                 start: m.start,
                 target: Framing {
                     center: m.center,
@@ -801,9 +801,10 @@ impl View {
                 },
                 dolly: m.dolly,
                 curve: transition(m.duration, &m.easing)?,
-            });
+            };
+            let at = view.moves.partition_point(|before| before.start <= m.start);
+            view.moves.insert(at, timed);
         }
-        view.moves.sort_by(|a, b| a.start.total_cmp(&b.start));
         view.seek(0.)?;
         Ok(view)
     }

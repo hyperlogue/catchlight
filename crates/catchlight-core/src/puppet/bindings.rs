@@ -9,6 +9,7 @@ use smallvec::SmallVec;
 use crate::components::{Node, NodeIdx, NodeKind};
 use crate::interpolate::{InterpolateMode, Keys, read_cells, read_value};
 use crate::model::{BindingTarget, DeformCells, DenseGrid, ModelBinding, ScalarTarget};
+use crate::rank::sort_by_rank;
 
 use super::ScratchTransform;
 use super::params::Params;
@@ -70,7 +71,7 @@ struct ByNode<T> {
 impl<T> ByNode<T> {
     /// Items that share a node keep their order.
     fn new(nodes: usize, mut items: Vec<(NodeIdx, T)>) -> Self {
-        items.sort_by_key(|(node, _)| node.0);
+        sort_by_rank(&mut items, |(node, _)| node.0.into());
         let start = |node| items.partition_point(|(of, _)| of.0 < node) as u32;
         Self {
             starts: (0..=nodes as u32).map(start).collect(),

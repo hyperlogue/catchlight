@@ -15,10 +15,12 @@ use catchlight_core::load_budget::LoadBudget;
 use catchlight_core::texture::EncodedTexture;
 use catchlight_core::{
     BlendMode, CompositeData, MaskMode, Mat4, MeshIndices, Model, ModelTexture, NodeId, NodeIdx,
-    NodeKind, PartData, Puppet, TexId, Vec2, Vec3,
+    NodeKind, PartData, Puppet, TexId, Vec2, Vec3, sort_by_rank,
 };
 use catchlight_extension_humanoid::Body;
 use serde::Serialize;
+
+use crate::readout::rank_in;
 
 /// A radius query samples at most this many points along each axis; a wider
 /// one spaces them further apart.
@@ -747,7 +749,7 @@ impl HitTester {
                 node,
             }));
             drawables.clone_from(listed);
-            drawables.sort_by(|a, b| a.scope.cmp(&b.scope).then(a.z.total_cmp(&b.z)));
+            sort_by_rank(drawables, |drawn| rank_in(drawn.scope, drawn.z));
         }
     }
 }

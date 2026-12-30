@@ -5,7 +5,7 @@ use catchlight_core::geometry::{EvaluatedGeometry, EvaluatedMesh};
 use catchlight_core::model::DenseGrid;
 use catchlight_core::{
     BindingTarget, Mat4, Mesh, Model, ModelBinding, ModelNodeKind, NodeId, NodeIdx, NodeKind,
-    ParamId, PartData, Puppet, ResponseSource, Vec2,
+    ParamId, PartData, Puppet, ResponseSource, Vec2, rank, sort_by_rank,
 };
 use serde::Serialize;
 
@@ -67,6 +67,12 @@ struct Drawn {
     node: NodeIdx,
 }
 
+/// Ranks what is drawn: the picture's own first, then what each composite is
+/// drawn from, back to front.
+pub fn rank_in(scope: Option<u32>, z: f32) -> u64 {
+    scope.map_or(0, |slot| u64::from(slot) + 1) << 32 | u64::from(rank(z))
+}
+
 /// A reusable list of visible nodes sorted back to front within each composite.
 #[derive(Debug, Default)]
 pub struct DrawOrder {
@@ -101,12 +107,7 @@ impl DrawOrder {
                 node,
             });
         });
-        drawn.sort_unstable_by(|a, b| {
-            a.scope
-                .cmp(&b.scope)
-                .then(a.z.total_cmp(&b.z))
-                .then(a.node.0.cmp(&b.node.0))
-        });
+        sort_by_rank(drawn, |drawn| rank_in(drawn.scope, drawn.z));
     }
 }
 
@@ -333,7 +334,9 @@ fn edges_of(mesh: &Mesh) -> Vec<[u32; 2]> {
             }
         }
     }
-    edges.sort_unstable();
+    sort_by_rank(&mut edges, |[from, to]| {
+        u64::from(*from) << 32 | u64::from(*to)
+    });
     edges.dedup();
     edges
 }

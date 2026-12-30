@@ -6,7 +6,7 @@ use super::bounds::ScreenBounds;
 use super::table::{Appearance, PartRecord};
 use super::{RenderStats, WgpuRenderer};
 use crate::collect::{DrawableContent, DrawableInfo, MaskSourceData, RenderList};
-use catchlight_core::{BlendMode, MaskMode};
+use catchlight_core::{BlendMode, MaskMode, sort_by_rank};
 use glam::{Mat4, Vec2};
 use std::ops::Range;
 
@@ -450,5 +450,5 @@ fn sort_into_layers(items: &mut [Item]) {
             .unwrap_or(0);
         item.layer = under + u32::from(reads_behind(item.blend));
     }
-    items.sort_by_key(|item| item.layer);
+    sort_by_rank(items, |item| item.layer.into());
 }

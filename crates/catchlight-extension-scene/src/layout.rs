@@ -1,5 +1,5 @@
 use super::*;
-use catchlight_core::{BlendMode, Model, ModelNodeKind};
+use catchlight_core::{BlendMode, Model, ModelNodeKind, rank, sort_by_rank};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,10 +130,9 @@ pub struct Plan {
 
 impl Plan {
     fn sorted(mut self) -> Self {
-        self.layout.planes.sort_by(|a, b| {
-            a.depth
-                .partial_cmp(&b.depth)
-                .unwrap_or(std::cmp::Ordering::Equal)
+        // Added to zero, a negative one is no longer below it.
+        sort_by_rank(&mut self.layout.planes, |plane| {
+            rank(plane.depth + 0.0).into()
         });
         self
     }

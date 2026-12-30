@@ -59,13 +59,12 @@ impl Model {
         self.response_index.get_or_init(|| {
             let mut index = ResponseIndex::default();
             if self.response_count != 0 {
-                index.rows.extend(
-                    self.nodes
-                        .iter()
-                        .filter(|(_, node)| matches!(node.kind, ModelNodeKind::MotionResponse(_)))
-                        .map(|(id, _)| id.clone()),
-                );
-                index.rows.sort_unstable();
+                for (id, node) in &self.nodes {
+                    if matches!(node.kind, ModelNodeKind::MotionResponse(_)) {
+                        let at = index.rows.partition_point(|before| before < id);
+                        index.rows.insert(at, id.clone());
+                    }
+                }
                 for id in &index.rows {
                     if let Some(ModelNodeKind::MotionResponse(r)) = self.node(id).map(|n| &n.kind)
                         && let Some(p) = &r.output_param

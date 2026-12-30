@@ -20,7 +20,7 @@ use catchlight_core::components::{NodeIdx, NodeKind, PartData};
 use catchlight_core::formats::clm::ClmMesh;
 use catchlight_core::load_budget::{LoadBudget, LoadLimits};
 use catchlight_core::{
-    Model, ModelMesh, ModelNodeKind, ModelTexture, NodeId, Puppet, TexId, UvCrop,
+    Model, ModelMesh, ModelNodeKind, ModelTexture, NodeId, Puppet, TexId, UvCrop, sort_by_rank,
 };
 
 use crate::collect::{Collector, DrawableContent, DrawableInfo, RenderList};
@@ -517,7 +517,7 @@ impl RenderCache {
             uploads.push((texture.slot, upload));
             uploaded.push(texture);
         }
-        uploaded.sort_unstable_by_key(|texture| texture.slot);
+        sort_by_rank(&mut uploaded, |texture| texture.slot.into());
         Ok(Some(Rebuild {
             resident,
             nodes,

@@ -2,6 +2,7 @@
 
 use super::geometry::{Geometry, MeshRange};
 use super::{RendererError, RendererResult, WgpuRenderer};
+use catchlight_core::sort_by_rank;
 use glam::Vec2;
 use std::ops::Range;
 
@@ -277,7 +278,7 @@ impl Deforms {
     pub(super) fn upload(&mut self, queue: &wgpu::Queue) -> (u32, u64) {
         // A write costs as much as copying this many vertices more.
         const GAP: usize = 4096;
-        self.writes.sort_unstable_by_key(|range| range.start);
+        sort_by_rank(&mut self.writes, |range| range.start as u64);
         let (mut writes, mut bytes) = (0, 0);
         for run in self
             .writes

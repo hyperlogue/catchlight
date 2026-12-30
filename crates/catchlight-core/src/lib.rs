@@ -15,6 +15,7 @@ pub mod motion_response;
 pub mod node;
 mod points;
 pub mod puppet;
+mod rank;
 mod sorted_map;
 mod srgb;
 pub mod texture;
@@ -50,6 +51,7 @@ pub use puppet::{
     GlobalTransforms, Motion, ParamLimits, Puppet, ResponseClock, ResponseInputSample,
     ResponseTrace, ScratchTransform,
 };
+pub use rank::{rank, sort_by_rank};
 pub use sorted_map::SortedMap;
 pub use texture::{
     DecodedTexture, EncodedTexture, PreppedTexture, TextureError, TextureFormat, UvCrop,

@@ -6,6 +6,7 @@ use glam::{Affine2, Mat2, Vec2};
 use crate::components::{Node, NodeIdx, NodeKind, PartData};
 use crate::meshgroup::affine2_from_mat4;
 use crate::puppet::Place;
+use crate::rank::sort_by_rank;
 
 /// Each unordered `{a, b}` pair appears in at most one record.
 #[derive(Debug, Clone)]
@@ -40,7 +41,9 @@ pub fn seams_of(welds: &[Weld]) -> Vec<Seam> {
             pairs.flat_map(|pair| [(weld.a.0, pair.a_vert), (weld.b.0, pair.b_vert)])
         })
         .collect();
-    welded.sort_unstable();
+    sort_by_rank(&mut welded, |(part, vertex)| {
+        u64::from(*part) << 32 | u64::from(*vertex)
+    });
     welded.dedup();
     welded
         .chunk_by(|a, b| a.0 == b.0)

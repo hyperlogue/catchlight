@@ -9,10 +9,10 @@
 
 use catchlight_core::components::Mask;
 use catchlight_core::texture::EncodedTexture;
-use catchlight_core::{MaskMode, Model, NodeIdx, NodeKind, PartData, Puppet, Vec2};
+use catchlight_core::{MaskMode, Model, NodeIdx, NodeKind, PartData, Puppet, Vec2, sort_by_rank};
 
 use crate::hit::{Plane, blended, cross, lowers, raises};
-use crate::readout::{drawables, posed};
+use crate::readout::{drawables, posed, rank_in};
 
 /// [`Coverage::owner`] where no part reaches half alpha on its own.
 pub const NO_PART: u32 = u32::MAX;
@@ -214,11 +214,7 @@ impl Coverage {
         drawables(model, puppet, |scope, node, _| {
             drawn.push((scope.map(|s| s.0), puppet.accumulated_z(node), node));
         });
-        drawn.sort_unstable_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(a.1.total_cmp(&b.1))
-                .then(a.2.0.cmp(&b.2.0))
-        });
+        sort_by_rank(&mut drawn, |(scope, z, _)| rank_in(*scope, *z));
         let mut painter = Painter {
             puppet,
             paint,
