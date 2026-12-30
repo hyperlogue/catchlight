@@ -182,7 +182,7 @@ impl RenderContext {
         let buffer = self
             .readback
             .as_ref()
-            .ok_or(crate::RendererError::ReadbackSize {
+            .ok_or_else(|| crate::RendererError::ReadbackSize {
                 width: self.target.width(),
                 height: self.target.height(),
             })?;
