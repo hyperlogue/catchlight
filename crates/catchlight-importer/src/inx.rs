@@ -1,11 +1,10 @@
 use std::io::Read;
-use std::sync::Arc;
 use thiserror::Error;
 
 use catchlight_core::load_budget::{
     LoadBudget, LoadLimitError, LoadResource, MAX_TEXTURE_DIMENSION,
 };
-use catchlight_core::texture::{EncodedTexture, TextureFormat};
+use catchlight_core::texture::{EncodedTexture, TextureError, TextureFormat};
 
 use crate::read::{read_be_u32, read_n, read_u8, read_vec};
 
@@ -48,8 +47,8 @@ pub enum InxParseError {
     #[error("BC7 decode failed: {0}")]
     Bc7Decode(#[source] image_dds::error::CreateImageError),
 
-    #[error("BC7 PNG re-encode failed: {0}")]
-    Bc7Encode(#[source] image::ImageError),
+    #[error("Failed to write a texture as PNG: {0}")]
+    TextureEncode(#[source] image::ImageError),
 
     #[error("{what} size {size} exceeds limit of {limit} bytes")]
     SizeExceedsLimit {
@@ -62,7 +61,7 @@ pub enum InxParseError {
     TextureTooLarge { width: u32, height: u32, limit: u32 },
 
     #[error("Failed to read texture header: {0}")]
-    TextureHeader(#[source] image::ImageError),
+    TextureHeader(#[source] TextureError),
 
     #[error(transparent)]
     LoadLimit(#[from] LoadLimitError),
@@ -156,26 +155,27 @@ fn parse_texture<R: Read>(
     };
 
     let raw = read_vec(data, tex_length)?;
-    let (tex_data, width, height): (Arc<[u8]>, u32, u32) = if tex_encoding == 2 {
-        let (png, width, height) = decode_bc7_dds_to_png(&raw)?;
-        (png.into(), width, height)
+    let data = if tex_encoding == 2 {
+        decode_bc7_dds_to_png(&raw)?
     } else {
-        let (width, height) = image_dimensions(&raw, format.to_image_format())?;
-        (raw.into(), width, height)
+        raw
     };
-    budget.check_texture_dimensions(width, height)?;
-    Ok(EncodedTexture {
+    let texture = EncodedTexture {
         format,
-        data: tex_data,
+        data: data.into(),
         premultiplied: true,
-    })
+    };
+    let (width, height) = texture.dimensions().map_err(InxParseError::TextureHeader)?;
+    check_texture_dims(width, height)?;
+    budget.check_texture_dimensions(width, height)?;
+    Ok(texture)
 }
 
 fn placeholder_texture() -> Result<EncodedTexture, InxParseError> {
     let mut png = Vec::new();
     image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .map_err(InxParseError::TextureHeader)?;
+        .map_err(InxParseError::TextureEncode)?;
     Ok(EncodedTexture {
         format: TextureFormat::Png,
         data: png.into(),
@@ -183,25 +183,15 @@ fn placeholder_texture() -> Result<EncodedTexture, InxParseError> {
     })
 }
 
-fn image_dimensions(bytes: &[u8], format: image::ImageFormat) -> Result<(u32, u32), InxParseError> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
-    reader.set_format(format);
-    let (width, height) = reader
-        .into_dimensions()
-        .map_err(InxParseError::TextureHeader)?;
-    check_texture_dims(width, height)?;
-    Ok((width, height))
-}
-
-fn decode_bc7_dds_to_png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), InxParseError> {
+fn decode_bc7_dds_to_png(bytes: &[u8]) -> Result<Vec<u8>, InxParseError> {
     let dds = image_dds::ddsfile::Dds::read(bytes).map_err(InxParseError::Bc7DdsParse)?;
     let (width, height) = (dds.get_width(), dds.get_height());
     check_texture_dims(width, height)?;
     let img = image_dds::image_from_dds(&dds, 0).map_err(InxParseError::Bc7Decode)?;
     let mut out = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-        .map_err(InxParseError::Bc7Encode)?;
-    Ok((out, width, height))
+        .map_err(InxParseError::TextureEncode)?;
+    Ok(out)
 }
 
 fn parse_textures<R: Read>(

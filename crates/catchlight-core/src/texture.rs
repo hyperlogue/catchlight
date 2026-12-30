@@ -9,6 +9,10 @@ use crate::formats::clm::TextureAlpha;
 use crate::load_budget::{LoadBudget, LoadLimitError};
 use crate::srgb;
 
+mod png;
+mod tga;
+mod webp;
+
 /// Premultiplied LINEAR colour stored as `Rgba8UnormSrgb` bytes. Premultiplied
 /// storage makes filtering correct at an alpha edge without a bleed pass.
 #[derive(Clone)]
@@ -85,16 +89,13 @@ impl DecodedTexture {
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum TextureError {
-    #[error("texture decode failed: {0}")]
-    Decode(#[source] Arc<image::ImageError>),
+    #[error("cannot read the {format:?} image: {reason}")]
+    Decode {
+        format: TextureFormat,
+        reason: String,
+    },
     #[error(transparent)]
     Limit(#[from] LoadLimitError),
-}
-
-impl TextureError {
-    fn decode(error: image::ImageError) -> Self {
-        Self::Decode(Arc::new(error))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -104,14 +105,20 @@ pub enum TextureFormat {
     Webp,
 }
 
-impl TextureFormat {
-    #[must_use]
-    pub const fn to_image_format(self) -> image::ImageFormat {
-        match self {
-            Self::Png => image::ImageFormat::Png,
-            Self::Tga => image::ImageFormat::Tga,
-            Self::Webp => image::ImageFormat::WebP,
-        }
+/// An image as stored, before anything is made of its alpha.
+struct Pixels {
+    image: DecodedTexture,
+    /// Whether it stores any; without, it is opaque throughout.
+    has_alpha: bool,
+}
+
+/// The bytes of an image's pixels, which a header of a few bytes may claim to
+/// be any number.
+fn image_len(width: u32, height: u32) -> Result<usize, &'static str> {
+    const MOST: u64 = 512 << 20;
+    match (u64::from(width) * u64::from(height)).checked_mul(4) {
+        Some(len @ ..=MOST) => Ok(len as usize),
+        _ => Err("it is too large"),
     }
 }
 
@@ -135,18 +142,27 @@ impl std::fmt::Debug for EncodedTexture {
 }
 
 impl EncodedTexture {
+    fn unread(&self, reason: impl Into<String>) -> TextureError {
+        TextureError::Decode {
+            format: self.format,
+            reason: reason.into(),
+        }
+    }
+
     /// From the image header alone, without a pixel decode.
-    pub fn dimensions(&self) -> Result<(u32, u32), image::ImageError> {
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(&self.data[..]));
-        reader.set_format(self.format.to_image_format());
-        reader.into_dimensions()
+    pub fn dimensions(&self) -> Result<(u32, u32), TextureError> {
+        match self.format {
+            TextureFormat::Png => png::dimensions(&self.data).map_err(|e| self.unread(e)),
+            TextureFormat::Tga => tga::dimensions(&self.data).map_err(|e| self.unread(e)),
+            TextureFormat::Webp => webp::dimensions(&self.data).map_err(|e| self.unread(e)),
+        }
     }
 
     /// Charges `budget` for the texture as full-size RGBA8 by its header alone,
     /// since a few kilobytes of PNG can state any size. Do this for every
     /// texture of a model before decoding any.
     pub fn charge(&self, budget: &mut LoadBudget) -> Result<(), TextureError> {
-        let (width, height) = self.dimensions().map_err(TextureError::decode)?;
+        let (width, height) = self.dimensions()?;
         budget.check_texture_dimensions(width, height)?;
         Ok(())
     }
@@ -164,12 +180,11 @@ impl EncodedTexture {
         // What a crop cuts away need not be premultiplied, but averaging needs
         // all of it to be.
         let crop_first = texture_halvings == 0;
-        let decoded = if crop_first {
-            self.decode_as_stored()
+        let mut decoded = if crop_first {
+            self.pixels()?.image
         } else {
-            self.decode()
+            self.decode()?
         };
-        let mut decoded = decoded.map_err(TextureError::decode)?;
         let source_size = [decoded.width, decoded.height];
         for _ in 0..texture_halvings {
             decoded = decoded.halved();
@@ -211,20 +226,19 @@ impl EncodedTexture {
     /// Output encodes premultiplied *linear* color, for upload as `Rgba8UnormSrgb`.
     /// Premultiplied storage makes alpha-edge bilinear filtering correct without an
     /// alpha-bleed pass.
-    pub fn decode(&self) -> Result<DecodedTexture, image::ImageError> {
-        let mut decoded = self.decode_as_stored()?;
+    pub fn decode(&self) -> Result<DecodedTexture, TextureError> {
+        let mut decoded = self.pixels()?.image;
         apply_premultiply_lut(&mut decoded.rgba, self.premultiply_lut());
         Ok(decoded)
     }
 
     /// Before [`Self::premultiply_lut`] is applied.
-    fn decode_as_stored(&self) -> Result<DecodedTexture, image::ImageError> {
-        let img = image::load_from_memory_with_format(&self.data, self.format.to_image_format())?;
-        Ok(DecodedTexture {
-            width: img.width(),
-            height: img.height(),
-            rgba: img.into_rgba8().into_raw(),
-        })
+    fn pixels(&self) -> Result<Pixels, TextureError> {
+        match self.format {
+            TextureFormat::Png => png::decode(&self.data).map_err(|e| self.unread(e)),
+            TextureFormat::Tga => tga::decode(&self.data).map_err(|e| self.unread(e)),
+            TextureFormat::Webp => webp::decode(&self.data).map_err(|e| self.unread(e)),
+        }
     }
 
     fn premultiply_lut(&self) -> &'static PremultiplyLut {
@@ -237,14 +251,11 @@ impl EncodedTexture {
 
     /// The size and the alpha channel alone, a byte per texel, top row first;
     /// `None` for an image that stores no alpha, which is opaque throughout.
-    pub fn decode_alpha(&self) -> Result<(u32, u32, Option<Vec<u8>>), image::ImageError> {
-        let img = image::load_from_memory_with_format(&self.data, self.format.to_image_format())?;
-        let (width, height) = (img.width(), img.height());
-        if !img.color().has_alpha() {
-            return Ok((width, height, None));
-        }
-        let alpha = img.into_rgba8().pixels().map(|pixel| pixel.0[3]).collect();
-        Ok((width, height, Some(alpha)))
+    pub fn decode_alpha(&self) -> Result<(u32, u32, Option<Vec<u8>>), TextureError> {
+        let Pixels { image, has_alpha } = self.pixels()?;
+        let pixels = image.rgba.as_chunks::<4>().0;
+        let alpha = has_alpha.then(|| pixels.iter().map(|pixel| pixel[3]).collect());
+        Ok((image.width, image.height, alpha))
     }
 }
 
@@ -465,8 +476,23 @@ const fn align_up(v: i64) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Bytes that look random, the same each time.
+    pub struct Bytes(pub u64);
+
+    impl Iterator for Bytes {
+        type Item = u8;
+
+        fn next(&mut self) -> Option<u8> {
+            self.0 = self
+                .0
+                .wrapping_mul(0x5851_F42D_4C95_7F2D)
+                .wrapping_add(0x1405_7B7E_F767_814F);
+            Some((self.0 >> 56) as u8)
+        }
+    }
 
     const ROOMY: u32 = u32::MAX;
 
@@ -566,7 +592,7 @@ mod tests {
         wrong_format.format = TextureFormat::Tga;
         assert!(matches!(
             wrong_format.prepare(0, ROOMY),
-            Err(TextureError::Decode(_))
+            Err(TextureError::Decode { .. })
         ));
     }
 
@@ -590,7 +616,7 @@ mod tests {
         for (lossless, faded) in [(false, false), (false, true), (true, false), (true, true)] {
             let what = format!("lossless {lossless}, faded {faded}");
             let picture = ramp(width, height, faded);
-            let webp = webp::Encoder::from_rgba(&picture, width, height)
+            let webp = ::webp::Encoder::from_rgba(&picture, width, height)
                 .encode_simple(lossless, 90.0)
                 .unwrap();
             let webp = EncodedTexture {
@@ -624,31 +650,16 @@ mod tests {
     /// Header states `width` x `height`; the image data is not a deflate stream,
     /// so a decode fails while `dimensions` succeeds.
     fn png_stating(width: u32, height: u32) -> EncodedTexture {
-        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
-            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-            let start = out.len();
-            out.extend_from_slice(kind);
-            out.extend_from_slice(body);
-            let mut crc = u32::MAX;
-            for &byte in &out[start..] {
-                crc ^= u32::from(byte);
-                for _ in 0..8 {
-                    crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
-                }
-            }
-            out.extend_from_slice(&(!crc).to_be_bytes());
-        }
-        let mut data = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
-        let mut header = Vec::new();
-        header.extend_from_slice(&width.to_be_bytes());
-        header.extend_from_slice(&height.to_be_bytes());
-        header.extend_from_slice(&[8, 6, 0, 0, 0]);
-        chunk(&mut data, b"IHDR", &header);
-        chunk(&mut data, b"IDAT", &[0xFF; 16]);
-        chunk(&mut data, b"IEND", &[]);
+        let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
+        header.extend([8, 6, 0, 0, 0]);
+        let chunks = [
+            (b"IHDR", &header[..]),
+            (b"IDAT", &[0xFF; 16]),
+            (b"IEND", &[]),
+        ];
         EncodedTexture {
             format: TextureFormat::Png,
-            data: data.into(),
+            data: png::tests::file(&chunks).into(),
             premultiplied: false,
         }
     }
@@ -693,7 +704,7 @@ mod tests {
         texture.charge(budget).unwrap();
         texture.charge(budget).unwrap();
         let err = texture.prepare(0, ROOMY).unwrap_err();
-        assert!(matches!(err, TextureError::Decode(_)), "{err:?}");
+        assert!(matches!(err, TextureError::Decode { .. }), "{err:?}");
 
         let budget = &mut budget_of(both - 1);
         texture.charge(budget).unwrap();

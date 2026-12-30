@@ -15,7 +15,7 @@ thiserror.workspace = true
 tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-image.workspace = true
+image-webp = "0.2.5"
 bytemuck.workspace = true
 smallvec.workspace = true
 ciborium.workspace = true
@@ -34,6 +34,7 @@ ts-rs = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 
 [dev-dependencies]
+image.workspace = true
 webp.workspace = true
 
 [features]
