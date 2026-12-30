@@ -196,6 +196,23 @@ impl<'a> Builder<'a> {
         sorted
     }
 
+    /// How what `by` carries goes along with each shoulder that lifts.
+    fn lifts(&self, by: Carrier<'a>) -> [Deform<'a>; 2] {
+        let motion = &self.rig.body;
+        let lifts = [("l", SHOULDER_LEFT_LIFT), ("r", SHOULDER_RIGHT_LIFT)];
+        lifts.map(|(side, param)| {
+            Deform::new([Axis::new(&param, ENDS)], move |points, v| {
+                by.carry(points, |points, role| {
+                    motion.lifted(points, side, v[0], role)
+                })
+            })
+        })
+    }
+
+    pub(super) fn hair_lifts(&self) -> [Deform<'a>; 2] {
+        self.lifts(Carrier::Body(Role::Head))
+    }
+
     fn carried(
         &self,
         name: &str,
@@ -241,15 +258,11 @@ impl<'a> Builder<'a> {
                 motion.breathing(&motion.turn(points, yaw, role), v[1], role)
             })
         });
-        let lifted = [("l", SHOULDER_LEFT_LIFT), ("r", SHOULDER_RIGHT_LIFT)];
-        let lifted = lifted.map(|(side, param)| {
-            Deform::new([Axis::new(&param, ENDS)], move |points, v| {
-                by.carry(points, |points, role| {
-                    motion.lifted(points, side, v[0], role)
-                })
-            })
-        });
-        let moves: Vec<_> = std::iter::once(turned).chain(lifted).collect();
+        let mut moves = vec![turned];
+        // Of the head, only the hair lies on the shoulders.
+        if !matches!(by, Carrier::Body(Role::Head)) {
+            moves.extend(self.lifts(by));
+        }
         let turned = Group {
             guide_rows: breathing_rows,
             ..Group::new(format!("{name} Yaw Breath"), moves, cells, children)

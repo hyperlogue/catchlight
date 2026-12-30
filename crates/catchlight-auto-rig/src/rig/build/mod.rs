@@ -394,8 +394,15 @@ impl<'a> Builder<'a> {
         let mut children: Vec<Node<'a>> = Vec::new();
         children.extend(self.headback().map(Node::from));
         let (behind, hair) = self.hair();
-        children.extend(nodes(hair));
-        children.extend(self.hair_light().into_iter().map(Node::from));
+        let mut hair = nodes(hair);
+        hair.extend(self.hair_light().into_iter().map(Node::from));
+        if !hair.is_empty() {
+            let hair = Group {
+                guide_rows: self.rig.body.hanging_rows(),
+                ..Group::new("Hair", self.hair_lifts(), (8, 10), hair)
+            };
+            children.push(hair.into());
+        }
         children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();
         let features = self.features(&mut face.children)?;

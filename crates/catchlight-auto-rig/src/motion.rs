@@ -13,7 +13,7 @@
 //!   were cut out of a body drawn in one piece, with one called `Left Arm
 //!   Planted` and the like around them.
 //! - `Head` and `Hair Behind` lie in the head carriage.
-//! - `Face`, `Head Side`, `Jaw Shadow`, `Headwear`, `Eyewear`, `Nose`, `Mouth`,
+//! - `Hair`, `Face`, `Head Side`, `Jaw Shadow`, `Headwear`, `Eyewear`, `Nose`, `Mouth`,
 //!   and `Eye L`, `Brow L`, `Ear L` and the same with an `R` lie in the head.
 //! - `shoulder l pivot`, `elbow l pivot` and the like turn the limbs.
 

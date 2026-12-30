@@ -251,7 +251,13 @@ impl<'a> Builder<'a> {
             rig.tilted(p, v[0] / 30.0).lerp(p, held)
         });
         let parts = parts.into_iter().map(Node::from).collect();
-        Some(Group::new("Hair Behind", [tilted], (12, 24), parts))
+        let [left, right] = self.hair_lifts();
+        Some(Group::new(
+            "Hair Behind",
+            [tilted, left, right],
+            (12, 24),
+            parts,
+        ))
     }
 
     /// How a layer of hair turns with the head, and all that is `alike`.
@@ -745,6 +751,26 @@ mod tests {
                     assert!(hair(at).distance(head) < 0.1, "{end} {tilt} {at}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_shrug_lifts_the_hair_on_the_shoulders_and_leaves_the_face() {
+        let rig = tucked();
+        let posed = Posed::of(&rig);
+        let hair = dvec2(93.0, 215.0);
+        let shows = |piece: &&Layer| piece.tag == "front hair" && piece.sample(hair) > 0.5;
+        let lock = &rig.pieces().iter().rfind(shows).unwrap().name;
+        for (lift, up) in [(1.0, 6.0), (-1.0, -3.0)] {
+            let pose = [("shoulder_left_lift", lift), ("shoulder_right_lift", lift)];
+            for part in ["face", "nose", "mouth-contact-stroke"] {
+                let [rest, lifted] = [&[][..], &pose].map(|pose| posed.shape(part, pose).1);
+                let most = rest.iter().zip(lifted).map(|(p, q)| p.distance(q));
+                let most = most.fold(0.0, f64::max);
+                assert!(most < 1e-3, "{part} moves by {most} at {lift}");
+            }
+            let rose = hair.y - posed.place(&pose, lock, hair).y;
+            assert!(rose / up > 1.0, "{lift}: {rose}");
         }
     }
 
