@@ -94,7 +94,7 @@ pub fn dimensions(data: &[u8]) -> Result<(u32, u32), &'static str> {
     Ok((header.width, header.height))
 }
 
-/// Every pixel a pass holds: from where on, and how far apart, across and down.
+/// The pixels of a pass: from where on, and how far apart, across and down.
 struct Pass {
     from: [usize; 2],
     step: [usize; 2],
@@ -123,11 +123,18 @@ const INTERLACED: [Pass; 7] = {
     ]
 };
 
-impl Header {
-    const fn passes(&self) -> &'static [Pass] {
-        if self.interlaced { &INTERLACED } else { &WHOLE }
-    }
+/// A row of a pass.
+struct Row {
+    /// Its first pixel, and how many apart they are.
+    from: usize,
+    step: usize,
+    pixels: usize,
+    /// Without the one that names its filter.
+    bytes: usize,
+    first_of_pass: bool,
+}
 
+impl Header {
     const fn channels(&self) -> usize {
         match self.color {
             Color::Gray | Color::Indexed => 1,
@@ -137,104 +144,84 @@ impl Header {
         }
     }
 
-    /// How many pixels a pass has across and down, and the bytes in one of its
-    /// rows after the one that names its filter.
-    fn extent(&self, pass: &Pass) -> [usize; 3] {
-        let count = |size: u32, axis: usize| {
-            (size as usize)
-                .saturating_sub(pass.from[axis])
-                .div_ceil(pass.step[axis])
+    /// Whether a row is stored as the picture has it.
+    fn is_as_shown(&self) -> bool {
+        self.color == Color::Rgba && self.depth == 8 && !self.interlaced
+    }
+
+    const fn row_bytes(&self, pixels: usize) -> usize {
+        (pixels * self.channels() * self.depth).div_ceil(8)
+    }
+
+    /// In the order they are stored.
+    fn rows(&self) -> impl Iterator<Item = Row> {
+        let passes = if self.interlaced {
+            &INTERLACED[..]
+        } else {
+            &WHOLE
         };
-        let (across, down) = (count(self.width, 0), count(self.height, 1));
-        let row = (across * self.channels() * self.depth).div_ceil(8);
-        // A pass with nothing across has no rows either.
-        [across, if across == 0 { 0 } else { down }, row]
+        let (width, height) = (self.width as usize, self.height as usize);
+        passes.iter().flat_map(move |pass| {
+            let ([x, first], [step, down]) = (pass.from, pass.step);
+            let pixels = width.saturating_sub(x).div_ceil(step);
+            // A pass with nothing across has no rows either.
+            let end = if pixels == 0 { 0 } else { height };
+            (first..end).step_by(down).map(move |y| Row {
+                from: y * width + x,
+                step,
+                pixels,
+                bytes: self.row_bytes(pixels),
+                first_of_pass: y == first,
+            })
+        })
     }
 }
 
 pub fn decode(data: &[u8]) -> Result<Pixels, &'static str> {
+    /// How far back a repetition in the compressed data reaches.
+    const WINDOW: usize = 1 << 15;
+
     let (header, chunks) = open(data)?;
-    let len = image_len(header.width, header.height)?;
-    let rows = header.passes().iter().map(|pass| {
-        let [_, down, row] = header.extent(pass);
-        down * (row + 1)
-    });
-    let mut rows = vec![0; rows.sum()];
-    let parts = inflate(chunks, &mut rows)?;
-
-    let pixel_bytes = (header.channels() * header.depth).div_ceil(8);
-    let mut left = &mut rows[..];
-    for pass in header.passes() {
-        let [_, down, row] = header.extent(pass);
-        let (mine, rest) = left.split_at_mut(down * (row + 1));
-        unfilter(mine, row, pixel_bytes)?;
-        left = rest;
-    }
-
-    let has_alpha =
-        matches!(header.color, Color::GrayAlpha | Color::Rgba) || parts.transparent.is_some();
-    let rgba = if header.color == Color::Rgba && header.depth == 8 && !header.interlaced {
-        rows.truncate(len);
-        rows
-    } else {
-        let mut rgba = vec![0; len];
-        let pixels = rgba.as_chunks_mut::<4>().0;
-        let sampled = Sampled {
-            header: &header,
-            parts,
-        };
-        let mut left = &rows[..];
-        for pass in header.passes() {
-            let [across, down, row] = header.extent(pass);
-            let (mine, rest) = left.split_at(down * (row + 1));
-            for (y, row) in mine.chunks_exact(row.max(1)).take(down).enumerate() {
-                let from = (pass.from[1] + y * pass.step[1]) * header.width as usize;
-                let into = pixels[from + pass.from[0]..].iter_mut();
-                for (x, pixel) in into.step_by(pass.step[0]).take(across).enumerate() {
-                    *pixel = sampled.pixel(row, x);
-                }
-            }
-            left = rest;
-        }
-        rgba
-    };
-    Ok(Pixels {
-        has_alpha,
-        image: DecodedTexture {
-            width: header.width,
-            height: header.height,
-            rgba,
-        },
-    })
-}
-
-/// What an image has besides its rows.
-struct Parts<'a> {
-    palette: &'a [[u8; 3]],
-    /// The alpha of the palette's first colors, or else the samples of the
-    /// one color that does not show.
-    transparent: Option<&'a [u8]>,
-}
-
-fn inflate<'a>(chunks: Chunks<'a>, rows: &mut [u8]) -> Result<Parts<'a>, &'static str> {
-    let mut parts = Parts {
+    let mut rows = header.rows();
+    let mut next = rows.next();
+    let mut picture = Picture {
+        rgba: vec![0; image_len(header.width, header.height)?],
         palette: &[],
         transparent: None,
+        row: Vec::new(),
+        above: Vec::new(),
+        header: &header,
     };
-    let mut filled = 0;
+
     let mut inflater = Decompressor::new();
     inflater.ignore_adler32();
+    // A little is inflated at a time, so that a row is still in the processor's
+    // cache when it is read.
+    let longest = 1 + header.row_bytes(header.width as usize);
+    let mut inflated = vec![0; WINDOW + longest.max(WINDOW)];
+    let (mut read, mut filled) = (0, 0);
     for (kind, mut data) in chunks {
         match kind {
-            b"PLTE" => parts.palette = data.as_chunks().0,
-            b"tRNS" => parts.transparent = Some(data),
+            b"PLTE" => picture.palette = data.as_chunks().0,
+            b"tRNS" => picture.transparent = Some(data),
             b"IDAT" => {
-                while !data.is_empty() && filled < rows.len() && !inflater.is_done() {
-                    let (read, written) = inflater
-                        .read(data, rows, filled, false)
+                while !data.is_empty() && next.is_some() && !inflater.is_done() {
+                    if filled == inflated.len() {
+                        let from = read.min(filled - WINDOW);
+                        inflated.copy_within(from.., 0);
+                        (read, filled) = (read - from, filled - from);
+                    }
+                    let (taken, written) = inflater
+                        .read(data, &mut inflated, filled, false)
                         .map_err(|_| "its compressed data is damaged")?;
-                    data = &data[read..];
+                    data = &data[taken..];
                     filled += written;
+                    while let Some(row) = next.take_if(|row| read + row.bytes < filled) {
+                        let end = read + 1 + row.bytes;
+                        picture.put(&row, inflated[read], &inflated[read + 1..end])?;
+                        read = end;
+                        next = rows.next();
+                    }
                 }
             }
             b"IEND" => break,
@@ -244,121 +231,72 @@ fn inflate<'a>(chunks: Chunks<'a>, rows: &mut [u8]) -> Result<Parts<'a>, &'stati
             _ => {}
         }
     }
-    if filled < rows.len() {
+    if next.is_some() {
         return Err("it is cut short");
     }
-    Ok(parts)
+    Ok(Pixels {
+        has_alpha: matches!(header.color, Color::GrayAlpha | Color::Rgba)
+            || picture.transparent.is_some(),
+        image: DecodedTexture {
+            width: header.width,
+            height: header.height,
+            rgba: picture.rgba,
+        },
+    })
 }
 
-/// Undoes the filters of rows of `row` bytes, each after the byte that names
-/// its filter, and closes the gaps those bytes leave.
-fn unfilter(rows: &mut [u8], row: usize, pixel_bytes: usize) -> Result<(), &'static str> {
-    let first = vec![0; row];
-    for y in 0..rows.len() / (row + 1) {
-        let at = y * (row + 1);
-        let (done, rest) = rows.split_at_mut(at);
-        let above = match y {
-            0 => &first[..],
-            _ => &done[(y - 1) * row..][..row],
-        };
-        let filter = rest[0];
-        let line = &mut rest[1..=row];
-        match (filter, pixel_bytes) {
-            (0, _) => {}
-            (1, 4) => words(line, above, |x, left, _| add(x, left)),
-            (2, _) => {
-                let (fours, bytes) = line.as_chunks_mut();
-                let (up_fours, up_bytes) = above.as_chunks();
-                for (x, up) in fours.iter_mut().zip(up_fours) {
-                    *x = add(u32::from_ne_bytes(*x), u32::from_ne_bytes(*up)).to_ne_bytes();
-                }
-                for (x, up) in bytes.iter_mut().zip(up_bytes) {
-                    *x = x.wrapping_add(*up);
-                }
-            }
-            (3, 4) => words(line, above, |x, left, up| {
-                add(x, (left & up) + (((left ^ up) & 0xfefe_fefe) >> 1))
-            }),
-            (4, 4) => paeth::<4>(line, above),
-            (4, _) => match pixel_bytes {
-                1 => paeth::<1>(line, above),
-                2 => paeth::<2>(line, above),
-                3 => paeth::<3>(line, above),
-                6 => paeth::<6>(line, above),
-                _ => paeth::<8>(line, above),
-            },
-            (1 | 3, _) => {
-                for i in 0..row {
-                    let left = i.checked_sub(pixel_bytes).map_or(0, |i| line[i]);
-                    let guess = match filter {
-                        1 => left,
-                        _ => ((u16::from(left) + u16::from(above[i])) / 2) as u8,
-                    };
-                    line[i] = line[i].wrapping_add(guess);
-                }
-            }
-            _ => return Err("a row has an unknown filter"),
-        }
-        rows.copy_within(at + 1..=at + row, y * row);
-    }
-    Ok(())
-}
-
-/// Adds each of four bytes to its like.
-const fn add(a: u32, b: u32) -> u32 {
-    const LOW: u32 = 0x7f7f_7f7f;
-    ((a & LOW) + (b & LOW)) ^ ((a ^ b) & !LOW)
-}
-
-/// Has `finish` make each pixel of four bytes from how it is stored, the one to
-/// its left and the one above it.
-fn words(row: &mut [u8], above: &[u8], finish: impl Fn(u32, u32, u32) -> u32) {
-    let mut left = 0;
-    for (pixel, up) in row.as_chunks_mut().0.iter_mut().zip(above.as_chunks().0) {
-        left = finish(u32::from_ne_bytes(*pixel), left, u32::from_ne_bytes(*up));
-        *pixel = left.to_ne_bytes();
-    }
-}
-
-/// Adds to each byte its like to the left, above, or above that to the left:
-/// whichever is nearest to what the three suggest.
-fn paeth<const PIXEL: usize>(row: &mut [u8], above: &[u8]) {
-    let (mut left, mut corner) = ([0; PIXEL], [0; PIXEL]);
-    let above = above.as_chunks::<PIXEL>().0;
-    for (pixel, up) in row.as_chunks_mut::<PIXEL>().0.iter_mut().zip(above) {
-        for i in 0..PIXEL {
-            let [a, b, c] = [left[i], up[i], corner[i]].map(i16::from);
-            // The usual three distances come down to where this lies, and no
-            // branch has to be guessed for it.
-            let threshold = 3 * c - (a + b);
-            let (low, high) = (a.min(b), a.max(b));
-            let nearest = if high <= threshold { low } else { c };
-            let nearest = if threshold <= low { high } else { nearest };
-            pixel[i] = pixel[i].wrapping_add(nearest as u8);
-        }
-        (left, corner) = (*pixel, *up);
-    }
-}
-
-/// What the samples of a row stand for.
-struct Sampled<'a> {
+struct Picture<'a> {
     header: &'a Header,
-    parts: Parts<'a>,
+    palette: &'a [[u8; 3]],
+    /// The alpha of the palette's first colors, or else the samples of the
+    /// one color that does not show.
+    transparent: Option<&'a [u8]>,
+    /// The last two rows, where they are not stored as the picture is.
+    row: Vec<u8>,
+    above: Vec<u8>,
+    rgba: Vec<u8>,
 }
 
-impl Sampled<'_> {
-    fn pixel(&self, row: &[u8], x: usize) -> [u8; 4] {
+impl Picture<'_> {
+    fn put(&mut self, row: &Row, filter: u8, stored: &[u8]) -> Result<(), &'static str> {
+        let pixel_bytes = self.header.row_bytes(1);
+        if row.first_of_pass {
+            self.above.clear();
+            self.above.resize(row.bytes, 0);
+        }
+        if self.header.is_as_shown() {
+            let (before, rest) = self.rgba.split_at_mut(4 * row.from);
+            let above = if row.first_of_pass {
+                &self.above
+            } else {
+                &before[before.len() - row.bytes..]
+            };
+            return unfilter(filter, pixel_bytes, stored, above, &mut rest[..row.bytes]);
+        }
+        self.row.resize(row.bytes, 0);
+        unfilter(filter, pixel_bytes, stored, &self.above, &mut self.row)?;
+        for x in 0..row.pixels {
+            let at = 4 * (row.from + x * row.step);
+            let pixel = self.pixel(x);
+            self.rgba[at..at + 4].copy_from_slice(&pixel);
+        }
+        std::mem::swap(&mut self.row, &mut self.above);
+        Ok(())
+    }
+
+    /// What the samples of a pixel of the last row stand for.
+    fn pixel(&self, x: usize) -> [u8; 4] {
         let depth = self.header.depth;
         let channels = self.header.channels();
         let stored = |channel: usize| {
             let at = x * channels + channel;
             match depth {
-                16 => u16::from_be_bytes([row[2 * at], row[2 * at + 1]]),
-                8 => row[at].into(),
+                16 => u16::from_be_bytes([self.row[2 * at], self.row[2 * at + 1]]),
+                8 => self.row[at].into(),
                 _ => {
                     let bit = at * depth;
                     let below = 8 - depth - bit % 8;
-                    u16::from(row[bit / 8] >> below) & ((1 << depth) - 1)
+                    u16::from(self.row[bit / 8] >> below) & ((1 << depth) - 1)
                 }
             }
         };
@@ -369,27 +307,109 @@ impl Sampled<'_> {
                 _ => (value * 255 / ((1 << depth) - 1)) as u8,
             }
         };
-        let key = |channel: usize| {
-            let key = self.parts.transparent?.as_chunks::<2>().0.get(channel)?;
-            Some(u16::from_be_bytes(*key))
+        let hidden = |channel: usize| {
+            let hidden = self.transparent?.as_chunks().0.get(channel)?;
+            Some(u16::from_be_bytes(*hidden))
         };
-        let unless_key = || {
-            let shows = (0..channels).any(|channel| key(channel) != Some(stored(channel)));
+        let unless_hidden = || {
+            let shows = (0..channels).any(|channel| hidden(channel) != Some(stored(channel)));
             if shows { 255 } else { 0 }
         };
         match self.header.color {
-            Color::Gray => [byte(0), byte(0), byte(0), unless_key()],
+            Color::Gray => [byte(0), byte(0), byte(0), unless_hidden()],
             Color::GrayAlpha => [byte(0), byte(0), byte(0), byte(1)],
-            Color::Rgb => [byte(0), byte(1), byte(2), unless_key()],
+            Color::Rgb => [byte(0), byte(1), byte(2), unless_hidden()],
             Color::Rgba => [byte(0), byte(1), byte(2), byte(3)],
             Color::Indexed => {
                 let index = usize::from(stored(0));
-                let [r, g, b] = self.parts.palette.get(index).copied().unwrap_or_default();
-                let alpha = self.parts.transparent.and_then(|alpha| alpha.get(index));
+                let [r, g, b] = self.palette.get(index).copied().unwrap_or_default();
+                let alpha = self.transparent.and_then(|alpha| alpha.get(index));
                 [r, g, b, alpha.copied().unwrap_or(255)]
             }
         }
     }
+}
+
+/// Undoes the filter of a row.
+fn unfilter(
+    filter: u8,
+    pixel_bytes: usize,
+    stored: &[u8],
+    above: &[u8],
+    row: &mut [u8],
+) -> Result<(), &'static str> {
+    match (filter, pixel_bytes) {
+        (0, _) => row.copy_from_slice(stored),
+        (1, 4) => pixels(stored, above, row, |x, left, _, _| add(x, left)),
+        (2, _) => {
+            let bytes = stored.iter().zip(above);
+            for (byte, (x, up)) in row.iter_mut().zip(bytes) {
+                *byte = x.wrapping_add(*up);
+            }
+        }
+        (3, 4) => pixels(stored, above, row, |x, left, up, _| {
+            add(x, (left & up) + (((left ^ up) & 0xfefe_fefe) >> 1))
+        }),
+        (4, 4) => pixels(stored, above, row, |x, left, up, corner| {
+            // Most of a drawing is flat or empty.
+            if left == corner {
+                return add(x, up);
+            }
+            if up == corner {
+                return add(x, left);
+            }
+            let [left, up, corner] = [left, up, corner].map(u32::to_le_bytes);
+            let nearest = std::array::from_fn(|i| nearest(left[i], up[i], corner[i]));
+            add(x, u32::from_le_bytes(nearest))
+        }),
+        (1 | 3 | 4, _) => {
+            for i in 0..row.len() {
+                let up = above[i];
+                let (left, corner) = match i.checked_sub(pixel_bytes) {
+                    Some(i) => (row[i], above[i]),
+                    None => (0, 0),
+                };
+                let guess = match filter {
+                    1 => left,
+                    3 => left.midpoint(up),
+                    _ => nearest(left, up, corner),
+                };
+                row[i] = stored[i].wrapping_add(guess);
+            }
+        }
+        _ => return Err("a row has an unknown filter"),
+    }
+    Ok(())
+}
+
+/// Has `finish` make each pixel of four bytes from what is stored for it, and
+/// the pixels to its left, above it, and above that to the left.
+fn pixels(stored: &[u8], above: &[u8], row: &mut [u8], finish: impl Fn(u32, u32, u32, u32) -> u32) {
+    let (mut left, mut corner) = (0, 0);
+    let stored = stored.as_chunks().0.iter().zip(above.as_chunks().0);
+    for (pixel, (x, up)) in row.as_chunks_mut().0.iter_mut().zip(stored) {
+        let up = u32::from_le_bytes(*up);
+        left = finish(u32::from_le_bytes(*x), left, up, corner);
+        corner = up;
+        *pixel = left.to_le_bytes();
+    }
+}
+
+/// Adds each of four bytes to its like.
+const fn add(a: u32, b: u32) -> u32 {
+    const LOW: u32 = 0x7f7f_7f7f;
+    ((a & LOW) + (b & LOW)) ^ ((a ^ b) & !LOW)
+}
+
+/// The one of the three that is nearest to `left + up - corner`.
+fn nearest(left: u8, up: u8, corner: u8) -> u8 {
+    let [a, b, c] = [left, up, corner].map(i16::from);
+    // The three distances come down to where this lies, and no branch has to
+    // be guessed for it.
+    let threshold = 3 * c - (a + b);
+    let (low, high) = (a.min(b), a.max(b));
+    let nearest = if high <= threshold { low } else { c };
+    (if threshold <= low { high } else { nearest }) as u8
 }
 
 #[cfg(test)]
@@ -455,17 +475,13 @@ pub(super) mod tests {
                         let data = file(&[(b"IHDR", &header)]);
                         let (parsed, _) = open(&data).unwrap();
                         let mut rows = Vec::new();
-                        for pass in parsed.passes() {
-                            let [_, down, row] = parsed.extent(pass);
-                            for _ in 0..down {
-                                rows.push(bytes.next().unwrap() % 5);
-                                // Some with few values, so that one is often the
-                                // color that does not show.
-                                let few = case < 4;
-                                rows.extend(
-                                    bytes.by_ref().take(row).map(|b| if few { 0 } else { b }),
-                                );
-                            }
+                        for row in parsed.rows() {
+                            rows.push(bytes.next().unwrap() % 5);
+                            // Some with one value, which may be the color that
+                            // does not show.
+                            let one = case < 4;
+                            let stored = bytes.by_ref().take(row.bytes);
+                            rows.extend(stored.map(|b| if one { 0 } else { b }));
                         }
                         let packed = miniz_oxide::deflate::compress_to_vec_zlib(&rows, 1);
                         let (start, end) = packed.split_at(packed.len() / 3);
@@ -489,6 +505,28 @@ pub(super) mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn one_larger_than_what_is_inflated_at_a_time_reads_whole() {
+        let mut bytes = Bytes(5);
+        let noise: Vec<u8> = bytes.by_ref().take(30_000).collect();
+        for (width, height) in [(301, 270), (16_384, 9), (3, 40_000)] {
+            let header = header(width, height, 8, 6, false);
+            let mut rows = Vec::new();
+            for y in 0..height as usize {
+                rows.push(bytes.next().unwrap() % 5);
+                // Repeats from nearly as far back as anything can.
+                let from = (y * 4 * width as usize) % noise.len();
+                let stored = noise.iter().cycle().skip(from);
+                rows.extend(stored.take(4 * width as usize));
+            }
+            let packed = miniz_oxide::deflate::compress_to_vec_zlib(&rows, 9);
+            let mut chunks = vec![(b"IHDR", &header[..])];
+            chunks.extend(packed.chunks(7919).map(|part| (b"IDAT", part)));
+            chunks.push((b"IEND", &[]));
+            check(&file(&chunks), &format!("{width} by {height}"));
         }
     }
 
