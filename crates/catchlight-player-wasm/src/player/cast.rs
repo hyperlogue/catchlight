@@ -1,6 +1,5 @@
 use super::{Drawn, Player, SharedScene};
 use crate::Playback;
-use catchlight_core::load::{ModelFormat, load_model};
 use catchlight_core::{
     Model, NodeId, ParamId, SortedMap, Vec2, camera::Framing, extension::Payload,
 };
@@ -348,8 +347,10 @@ impl CastPlayer {
         if self.models.contains_key(&key) {
             return Err(format!("duplicate model {key}"));
         }
-        let model = load_model(bytes, ModelFormat::Clm).map_err(|e| e.to_string())?;
-        self.models.insert(key, model);
+        // A model keeps what posing it worked out, and each change to a cast
+        // starts from copies of these.
+        let playback = Playback::from_clm(bytes).map_err(|e| e.to_string())?;
+        self.models.insert(key, playback.model().clone());
         Ok(())
     }
     pub fn release(&mut self, key: &str) {
