@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use catchlight_core::extension::{
     DecodeError, Extension, ExtensionError, IdRef, MergeRefused, MigrationError, Official, Payload,
-    RawExtension, Receipt, RegisterError, RemovedRef, Unread, Warning, codes, register,
+    RawExtension, Receipt, RefTable, RegisterError, RemovedRef, Unread, Warning, codes, register,
     register_official, sealed,
 };
 use catchlight_core::formats::clm::{ClmIndices, ClmMesh, TextureAlpha, TextureEncoding};
@@ -516,6 +516,19 @@ fn removing_an_id_marks_it_reconciles_typed_slots_and_leaves_raw_markers() {
     assert!(raw.refs.iter().all(IdRef::is_removed), "{:?}", raw.refs);
     assert!(model.extension::<RemoveTyped>().unwrap().0.notes.is_empty());
     assert!(model.extension::<RemoveTyped>().unwrap().0.refs.is_empty());
+}
+
+#[test]
+fn compacting_a_table_drops_what_is_unused_and_joins_what_is_equal() {
+    let r = rig();
+    let (node, param) = (IdRef::Node(r.part), IdRef::Param(r.param));
+    let unused = IdRef::Texture(r.texture);
+    let entries = [&node, &unused, &param, &node, &param].map(Clone::clone);
+    let mut table = RefTable::from(entries.to_vec());
+    let mut used = [4, 3, 2, 0];
+    table.compact(&mut used);
+    assert_eq!(*table, [param, node]);
+    assert_eq!(used, [0, 1, 0, 1]);
 }
 
 #[test]

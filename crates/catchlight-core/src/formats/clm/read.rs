@@ -267,6 +267,18 @@ impl<'de> Reader<'de> {
         Ok(floats)
     }
 
+    /// Refuses a list of more than so many items next, of which what reads a
+    /// tuple would leave the rest.
+    fn check_length(&mut self, most: usize) -> Result<(), Error> {
+        let before = self.rest;
+        let head = self.head()?;
+        self.rest = before;
+        match head {
+            Head::Array(Some(len)) if len > most as u64 => Err(expected("a shorter array")),
+            _ => Ok(()),
+        }
+    }
+
     /// Goes one level further down, until what it answers is dropped.
     fn enter(&mut self, left: Option<u64>) -> Result<Contents<'_, 'de>, Error> {
         if self.nested == MOST_NESTED {
@@ -445,25 +457,22 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
         }
     }
 
-    fn deserialize_tuple<V: Visitor<'de>>(
-        self,
-        _len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
+    fn deserialize_tuple<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, Error> {
+        self.check_length(len)?;
         self.deserialize_seq(visitor)
     }
 
     fn deserialize_tuple_struct<V: Visitor<'de>>(
         self,
         name: &'static str,
-        _len: usize,
+        len: usize,
         visitor: V,
     ) -> Result<V::Value, Error> {
         if name == FLOATS {
             let floats = self.next_floats()?;
             return visitor.visit_seq(SeqDeserializer::new(floats.into_iter()));
         }
-        self.deserialize_seq(visitor)
+        self.deserialize_tuple(len, visitor)
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -676,6 +685,8 @@ pub(super) mod tests {
                 (Err(_), Err(_)) => {}
                 // JSON writes 1.0 as 1.
                 (Ok(_), Err(theirs)) if theirs.to_string().contains("expected float") => {}
+                // Theirs leaves the rest of a list that is too long for a tuple.
+                (Err(ours), Ok(_)) if ours.to_string().contains("shorter array") => {}
                 _ => panic!("{what} {cbor:x?}: {ours:?} for {theirs:?}"),
             }
         }
@@ -740,6 +751,15 @@ pub(super) mod tests {
 
         let json = serde_json::json!([1, 0.5, -2.0]);
         assert_eq!(floats(json).unwrap(), [1.0, 0.5, -2.0]);
+    }
+
+    #[test]
+    fn a_tuple_takes_a_list_of_its_length_only() {
+        for len in 0..5u8 {
+            let list = [&[0x80 | len][..], &[1; 4][..len.into()]].concat();
+            assert_eq!(read::<[f32; 2]>(&list).is_ok(), len == 2, "{len}");
+            assert_eq!(read::<glam::Vec2>(&list).is_ok(), len == 2, "{len}");
+        }
     }
 
     #[test]

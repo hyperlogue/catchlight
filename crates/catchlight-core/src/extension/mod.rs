@@ -320,11 +320,8 @@ impl RefTable {
         let old = std::mem::take(&mut self.0);
         let mut moved = vec![None; old.len()];
         for index in indices {
-            let old_index = *index as usize;
-            *index = *moved[old_index].get_or_insert_with(|| {
-                self.0.push(old[old_index].clone());
-                (self.0.len() - 1) as u32
-            });
+            let at = *index as usize;
+            *index = *moved[at].get_or_insert_with(|| self.intern(old[at].clone()));
         }
     }
 }
