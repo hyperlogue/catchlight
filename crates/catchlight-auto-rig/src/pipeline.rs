@@ -1083,6 +1083,49 @@ mod tests {
         assert_eq!(expressions.count(Group::Viseme), 21);
     }
 
+    #[test]
+    fn the_controls_take_the_body_the_way_the_standard_says() {
+        use crate::rig::fixture::Points;
+        use catchlight_extension_humanoid::Humanoid;
+        use glam::DVec2;
+
+        let model = portrait().build(&ExpressionArt::default()).unwrap();
+        let humanoid = model.extension::<Humanoid>().unwrap();
+        let posed = |points: &Points, control: &str, value: f32| {
+            let mapping = humanoid.mapping(control).unwrap();
+            let pose = [(&mapping.param, mapping.value_at(value).into())];
+            points.posed(&model, &pose).unwrap()
+        };
+
+        let brow = DVec2::new(0.0, 115.0);
+        let face = Points::on(&model, "face", &[brow]).unwrap();
+        for (control, way) in [
+            ("head_yaw", DVec2::X),
+            ("head_pitch", DVec2::Y),
+            ("head_roll", DVec2::X),
+            ("body_yaw", DVec2::X),
+            ("body_roll", DVec2::X),
+            ("body_move_x", DVec2::X),
+        ] {
+            for value in [-1.0, 1.0] {
+                let travel = posed(&face, control, value)[0] - brow;
+                assert!(
+                    travel.dot(way) * f64::from(value) > 0.5,
+                    "{control} at {value}: {travel}"
+                );
+            }
+        }
+
+        // A chest that leans in looks larger.
+        let chest = [-40.0, 40.0].map(|x| DVec2::new(x, -10.0));
+        let torso = Points::on(&model, "torso", &chest).unwrap();
+        let [back, forward] = [1.0, -1.0].map(|value| {
+            let at = posed(&torso, "body_pitch", value);
+            at[1].x - at[0].x
+        });
+        assert!(forward > back + 5.0, "{forward} and {back}");
+    }
+
     /// Every param's value once a player has applied the weighted
     /// expressions and visemes, as a frame would.
     fn evaluate(

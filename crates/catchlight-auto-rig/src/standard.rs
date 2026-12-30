@@ -25,22 +25,30 @@ use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
 use crate::rig::arm_front;
-use crate::rig::build::Rig;
+use crate::rig::build::{BODY_PITCH, BODY_ROLL, HEAD_ROLL, Rig};
 use crate::rig::hair_gloss;
 use crate::rig::layers::HairPiece;
-use crate::rig::tree::to_world;
+use crate::rig::tree::{Param, to_world};
 
 fn authoring(error: impl std::fmt::Display) -> RigError {
     RigError::Expression(error.to_string())
 }
 
+/// These grow toward the viewer's left or forward, and their controls toward the
+/// character's own left or up.
+const BACKWARD: [Param; 3] = [HEAD_ROLL, BODY_ROLL, BODY_PITCH];
+
 /// Maps each standard control that has a param of its name onto that param.
 pub fn map_controls(model: &mut Model) -> Result<()> {
     for control in &CONTROLS {
         let param = ParamId::new(control.name).map_err(authoring)?;
-        if model.param(&param).is_some() {
+        if let Some(limits) = model.param(&param) {
+            let stops = BACKWARD
+                .iter()
+                .any(|param| param.id == control.name)
+                .then_some([limits.max, limits.default, limits.min]);
             let names = ControlNames::StandardOnly;
-            humanoid::map(model, control.name, &param, None, names).map_err(authoring)?;
+            humanoid::map(model, control.name, &param, stops, names).map_err(authoring)?;
         }
     }
     Ok(())
