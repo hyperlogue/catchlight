@@ -540,7 +540,7 @@ fn a_cached_typed_read_does_not_go_stale_after_an_id_change() {
         model.extension::<Cached>().unwrap().0.refs
     );
 
-    // A removal on a cached slot reconciles the promoted data.
+    // A removal leaves its marker, as where nothing has read the data.
     model
         .set_extension(
             key(CachedRemoval::KEY),
@@ -549,8 +549,10 @@ fn a_cached_typed_read_does_not_go_stale_after_an_id_change() {
         .unwrap();
     model.extension::<CachedRemoval>().unwrap();
     model.delete_texture(&r.texture).unwrap();
+    let gone = IdRef::Removed(RemovedRef::Texture(r.texture.clone()));
+    assert_eq!(model.extension::<CachedRemoval>().unwrap().0.refs[2], gone);
     assert_eq!(
-        model.extension::<CachedRemoval>().unwrap().0.texts(),
+        model.extension_mut::<CachedRemoval>().unwrap().0.texts(),
         ["note 0", "note 1", "note 3"]
     );
 }

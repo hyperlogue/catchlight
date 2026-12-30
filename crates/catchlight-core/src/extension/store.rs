@@ -1,5 +1,6 @@
 //! How a model holds its extensions.
 
+use std::any::Any;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -54,11 +55,13 @@ impl fmt::Debug for Typed {
 
 #[derive(Clone, Debug)]
 pub enum Stored {
-    /// A plain value, or a maintained one not yet decoded. A typed read fills
-    /// `decoded`; for a plain value it stays empty.
+    /// A plain value, or a maintained one that nothing wrote to as its type. A
+    /// typed read fills `decoded`; for a plain value it stays empty. It holds
+    /// the data alone, so a program that only reads does not carry the code
+    /// that edits, merges and checks it.
     Value {
         value: ExtensionValue,
-        decoded: OnceLock<Result<Arc<Typed>, Unread>>,
+        decoded: OnceLock<Result<Arc<dyn Any + Send + Sync>, Unread>>,
     },
     Typed(Arc<Typed>),
 }
@@ -94,17 +97,7 @@ impl Stored {
         }
     }
 
-    /// The decoded data when it is at hand without a registry lookup.
-    pub(crate) fn decoded(&self) -> Option<&Arc<Typed>> {
-        match self {
-            Self::Typed(typed) => Some(typed),
-            Self::Value { decoded, .. } => decoded.get()?.as_ref().ok(),
-        }
-    }
-
-    /// Rewrites each entry `f` maps. Returns whether a typed slot changed. A
-    /// raw slot whose decode is cached is promoted first, so the cache never
-    /// disagrees with the table.
+    /// Rewrites each entry `f` maps. Returns whether a typed slot changed.
     fn rewrite(&mut self, f: &impl Fn(&IdRef) -> Option<IdRef>) -> bool {
         let Some(refs) = self.refs() else {
             return false;
@@ -112,22 +105,15 @@ impl Stored {
         if !refs.iter().any(|r| f(r).is_some()) {
             return false;
         }
-        let promoted = match self {
-            Self::Value { decoded, .. } => match decoded.take() {
-                Some(Ok(typed)) => Some(typed),
-                _ => None,
-            },
-            Self::Typed(_) => None,
-        };
-        if let Some(typed) = promoted {
-            *self = Self::Typed(typed);
-        }
         let refs = match self {
             Self::Typed(typed) => Arc::make_mut(typed).data_mut().dyn_refs_mut(),
             Self::Value {
                 value: ExtensionValue::Maintained(raw),
-                ..
-            } => &mut raw.refs[..],
+                decoded,
+            } => {
+                decoded.take();
+                &mut raw.refs[..]
+            }
             Self::Value { .. } => return false,
         };
         for r in refs.iter_mut() {

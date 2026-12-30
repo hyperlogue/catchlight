@@ -104,22 +104,20 @@ impl Model {
             .map
             .get(T::KEY)
             .ok_or(ExtensionError::Missing)?;
-        let typed = match stored {
-            Stored::Typed(typed) => typed,
+        let data: &dyn Any = match stored {
+            Stored::Typed(typed) => &*typed.data,
             Stored::Value {
                 value: ExtensionValue::Maintained(raw),
                 decoded,
-            } => decoded
-                .get_or_init(|| {
-                    decode_as::<T>(raw.clone()).map(|data| Arc::new(Typed::new(Box::new(data))))
-                })
-                .as_ref()
-                .map_err(|why| ExtensionError::Unread(why.clone()))?,
+            } => {
+                let read = decoded.get_or_init(|| Ok(Arc::new(decode_as::<T>(raw.clone())?)));
+                &**read
+                    .as_ref()
+                    .map_err(|why| ExtensionError::Unread(why.clone()))?
+            }
             Stored::Value { .. } => return Err(ExtensionError::NotMaintained),
         };
-        (&*typed.data as &dyn Any)
-            .downcast_ref::<T>()
-            .ok_or(ExtensionError::WrongType)
+        data.downcast_ref::<T>().ok_or(ExtensionError::WrongType)
     }
 
     /// Copy-on-write: unshares the data only if a clone or a history snapshot
@@ -142,29 +140,27 @@ impl Model {
                 value: ExtensionValue::Maintained(raw),
                 decoded,
             } => {
-                let typed = match decoded.get() {
-                    Some(Ok(typed)) => (**typed).clone(),
+                let read = match decoded.get() {
+                    Some(Ok(data)) => {
+                        let data = data.downcast_ref::<T>();
+                        data.ok_or(ExtensionError::WrongType)?.clone()
+                    }
                     Some(Err(why)) => return Err(ExtensionError::Unread(why.clone())),
-                    None => Typed::new(Box::new(
-                        decode_as::<T>(raw.clone()).map_err(ExtensionError::Unread)?,
-                    )),
+                    None => decode_as::<T>(raw.clone()).map_err(ExtensionError::Unread)?,
                 };
-                if !(&*typed.data as &dyn Any).is::<T>() {
-                    return Err(ExtensionError::WrongType);
-                }
-                Some(typed)
+                Some(read)
             }
             Stored::Value { .. } => return Err(ExtensionError::NotMaintained),
         };
-        if let Some(mut typed) = promoted {
+        if let Some(mut data) = promoted {
             let key = extension_key::<T>()?;
             // A raw slot keeps its removed references until its first write.
             // Out of the map while it reconciles, as in `remove_in_extensions`.
             self.extensions.map.remove(&key);
-            typed.data_mut().dyn_reconcile(self);
+            data.reconcile(self);
             self.extensions
                 .map
-                .insert(key, Stored::Typed(Arc::new(typed)));
+                .insert(key, Stored::typed(Box::new(data)));
         }
         self.bump();
         match self.extensions.map.get_mut(T::KEY) {
@@ -221,15 +217,13 @@ impl Model {
         stored: &Stored,
         key: &ExtensionKey,
     ) -> Option<Result<Arc<Typed>, crate::extension::Unread>> {
-        if let Some(typed) = stored.decoded() {
-            return Some(Ok(typed.clone()));
-        }
         match stored {
+            Stored::Typed(typed) => Some(Ok(typed.clone())),
             Stored::Value {
                 value: ExtensionValue::Maintained(raw),
                 ..
             } => decode_registered(key.as_ref(), raw),
-            _ => None,
+            Stored::Value { .. } => None,
         }
     }
 

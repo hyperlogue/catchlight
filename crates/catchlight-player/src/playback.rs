@@ -137,12 +137,10 @@ impl Playback {
     /// Plays an empty model, until [`Self::update_model`] fills it.
     #[must_use]
     pub fn new() -> Self {
-        register_extensions();
         Self::of(Model::new())
     }
 
     pub fn from_clm(bytes: &[u8]) -> Result<Self, LoadError> {
-        register_extensions();
         let mut playback = Self::of(load_model(bytes, ModelFormat::Clm)?);
         // A page measures the rest pose to frame it before any frame runs.
         playback.tick(0.0);
@@ -644,15 +642,4 @@ pub fn drawn_bounds(model: &Model, puppet: &Puppet) -> Option<Bounds2> {
     // also poison the box, and a camera fitted to NaN shows nothing at all.
     (min.x <= max.x && min.y <= max.y && min.is_finite() && max.is_finite())
         .then_some(Bounds2 { min, max })
-}
-
-/// Registering the same types again is a no-op, and no other type takes
-/// these keys.
-fn register_extensions() {
-    let _ = catchlight_core::extension::register_official::<Animations>()
-        .and_then(|()| catchlight_core::extension::register_official::<Humanoid>())
-        .and_then(|()| catchlight_core::extension::register_official::<Expressions>())
-        .and_then(|()| {
-            catchlight_core::extension::register_official::<catchlight_extension_scene::Scene>()
-        });
 }
