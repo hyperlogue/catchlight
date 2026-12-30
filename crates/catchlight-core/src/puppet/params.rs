@@ -8,6 +8,7 @@ use smallvec::SmallVec;
 use crate::components::NodeIdx;
 use crate::id::ParamId;
 use crate::model::Pose;
+use crate::sorted_map::SortedMap;
 
 /// A param as the bake holds it.
 #[derive(Debug, Clone)]
@@ -74,7 +75,7 @@ pub(super) struct Params {
     slots: Vec<Slot>,
     /// Values posed for params this model does not have; promoted by the next
     /// rebake that gives the Id a slot.
-    overflow: HashMap<ParamId, f32>,
+    overflow: SortedMap<ParamId, f32>,
     /// Moves with every change to a value.
     generation: u64,
 }
@@ -94,7 +95,7 @@ impl Params {
                 baked,
                 slot_of,
                 slots,
-                overflow: HashMap::new(),
+                overflow: SortedMap::new(),
                 generation: self.generation.wrapping_add(1),
             },
         );

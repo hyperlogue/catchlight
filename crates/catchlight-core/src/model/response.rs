@@ -1,17 +1,15 @@
 //! A response reads the pose, named part slots and its immediate parent.
 //! Parent-before-child tree order is therefore also evaluation order. Only
 //! one driver may own an art output; an ordinary binding can still read it.
-use std::collections::HashMap;
-
 use super::{Model, ModelError, ModelNode, ModelNodeKind};
-use crate::{MotionResponse, NodeId, ParamId, ResponseSource};
+use crate::{MotionResponse, NodeId, ParamId, ResponseSource, SortedMap};
 
 /// Stable order fixes which diagnostic a native server and a separately
 /// loaded replica return first.
 #[derive(Clone, Debug, Default)]
 pub(super) struct ResponseIndex {
     rows: Vec<NodeId>,
-    owners: HashMap<ParamId, NodeId>,
+    owners: SortedMap<ParamId, NodeId>,
 }
 
 /// A motion response the rest of the model contradicts. An edit reports it as
@@ -69,7 +67,7 @@ impl Model {
                     if let Some(ModelNodeKind::MotionResponse(r)) = self.node(id).map(|n| &n.kind)
                         && let Some(p) = &r.output_param
                     {
-                        index.owners.entry(p.clone()).or_insert_with(|| id.clone());
+                        index.owners.get_or_insert_with(p.clone(), || id.clone());
                     }
                 }
             }

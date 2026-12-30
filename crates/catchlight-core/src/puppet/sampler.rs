@@ -1,12 +1,12 @@
 //! The pose as motion responses read it: without what they do to it, and
 //! evaluated no further than the points they watch need.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::Vec2;
 
-use crate::components::{NodeIdx, NodeKind};
+use crate::components::{Node, NodeIdx, NodeKind};
+use crate::dense_set::DenseSet;
 use crate::model::Model;
 use crate::rank::sort_by_rank;
 use crate::weld::Weld;
@@ -30,50 +30,55 @@ pub(super) struct Point {
 /// What all points together depend on.
 #[derive(Debug, Default)]
 pub(super) struct Watched {
-    nodes: HashSet<NodeIdx>,
-    /// Of each part among the nodes, the vertices that matter, ascending.
-    vertices: HashMap<NodeIdx, Vec<u32>>,
+    nodes: DenseSet,
+    /// By node, the vertices of a part that matter, ascending.
+    vertices: Vec<Option<Vec<u32>>>,
 }
 
 /// Finds what each point depends on.
 pub(super) fn watch(puppet: &Puppet, points: &mut [Point]) -> Watched {
-    let mut params_of: HashMap<_, Vec<u32>> = HashMap::new();
+    let mut params_of = vec![Vec::new(); puppet.len()];
     for input in &puppet.plan.inputs {
         if input.moves_geometry() && puppet.is_evaluated(input.node) {
             let slots = input.slots().filter(|s| !puppet.params.is_reserved(*s));
-            params_of.entry(input.node).or_default().extend(slots);
+            params_of[input.node.0 as usize].extend(slots);
         }
     }
-    let mut watched = Watched::default();
+    let mut watched = DenseSet::default();
+    let is_part = |node: &Node| matches!(node.kind, NodeKind::Part(_));
+    let parts = puppet.frame.nodes.iter().map(is_part);
+    let mut vertices: Vec<_> = parts.map(|part| part.then(Vec::new)).collect();
     for point in points {
         let Some(vertex) = point.vertex else { continue };
-        let mut nodes = HashSet::new();
+        let mut nodes = DenseSet::default();
         for (part, vertex) in pulling(&puppet.frame.welds, point.part, vertex) {
-            watched.vertices.entry(part).or_default().push(vertex);
+            vertices[part.0 as usize]
+                .get_or_insert_default()
+                .push(vertex);
             let mut above = Some(part);
-            while let Some(node) = above.filter(|node| nodes.insert(*node)) {
+            while let Some(node) = above.filter(|node| nodes.insert(node.0)) {
                 above = puppet.frame.tree.get_parent(node);
             }
         }
-        let params = nodes.iter().filter_map(|node| params_of.get(node));
-        point.params = params.flatten().copied().collect();
+        let params = nodes.iter().flat_map(|node| &params_of[node as usize]);
+        point.params = params.copied().collect();
         sort_by_rank(&mut point.params, |slot| (*slot).into());
         point.params.dedup();
-        watched.nodes.extend(nodes);
+        watched.extend(nodes.iter());
     }
-    for node in &watched.nodes {
-        if matches!(puppet.frame.nodes[node.0 as usize].kind, NodeKind::Part(_)) {
-            let vertices = watched.vertices.entry(*node).or_default();
-            sort_by_rank(vertices, |vertex| (*vertex).into());
-            vertices.dedup();
-        }
+    for vertices in vertices.iter_mut().flatten() {
+        sort_by_rank(vertices, |vertex| (*vertex).into());
+        vertices.dedup();
     }
-    watched
+    Watched {
+        nodes: watched,
+        vertices,
+    }
 }
 
 /// A vertex, and all that welds can pull it by.
-fn pulling(welds: &[Weld], part: NodeIdx, vertex: u32) -> HashSet<(NodeIdx, u32)> {
-    let mut vertices = HashSet::from([(part, vertex)]);
+fn pulling(welds: &[Weld], part: NodeIdx, vertex: u32) -> Vec<(NodeIdx, u32)> {
+    let mut vertices = vec![(part, vertex)];
     for weld in welds.iter().rev() {
         // Pairs in a record all read the pose before that record.
         let more: Vec<_> = weld
@@ -88,7 +93,11 @@ fn pulling(welds: &[Weld], part: NodeIdx, vertex: u32) -> HashSet<(NodeIdx, u32)
             })
             .flatten()
             .collect();
-        vertices.extend(more);
+        for vertex in more {
+            if !vertices.contains(&vertex) {
+                vertices.push(vertex);
+            }
+        }
     }
     vertices
 }
@@ -113,7 +122,7 @@ impl Sampler {
         let Watched { nodes, vertices } = &**watched;
         let mut frame = puppet.frame.clone();
         frame.cut_down(nodes, vertices);
-        let used = |node| nodes.contains(&node);
+        let used = |node: NodeIdx| nodes.contains(node.0);
         let bindings = puppet
             .plan
             .compile(model, frame.nodes.len(), used, vertices);
@@ -133,10 +142,10 @@ impl Sampler {
     /// Takes over an edit in progress to a node's vertices.
     pub(super) fn set_scratch_deform(&mut self, id: NodeIdx, offsets: Option<&[Vec2]>) {
         let node = self.frame.nodes.get_mut(id.0 as usize);
-        let Some(deform) = node.and_then(crate::Node::deform_mut) else {
+        let Some(deform) = node.and_then(Node::deform_mut) else {
             return;
         };
-        match (offsets, self.watched.vertices.get(&id)) {
+        match (offsets, &self.watched.vertices[id.0 as usize]) {
             (Some(offsets), Some(vertices)) => {
                 let offset = |v: &u32| offsets.get(*v as usize).copied().unwrap_or_default();
                 let offsets: Vec<_> = vertices.iter().map(offset).collect();
@@ -162,7 +171,7 @@ impl Sampler {
         self.frame.evaluate(&self.params);
         for point in points {
             point.position = point.vertex.and_then(|vertex| {
-                let vertices = self.watched.vertices.get(&point.part)?;
+                let vertices = self.watched.vertices[point.part.0 as usize].as_ref()?;
                 let kept = vertices.binary_search(&vertex).ok()?;
                 self.frame.position(point.part, kept as u32)
             });

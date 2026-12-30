@@ -62,8 +62,7 @@ impl Layout {
         layer: &str,
         defaults: &[ZoneBinding],
     ) -> Result<()> {
-        let mut keys = HashMap::new();
-        for b in defaults {
+        for (at, b) in defaults.iter().enumerate() {
             if !is_well_formed_key(&b.zone)
                 || self.plane_of(&b.layer)?.id != self.plane_of(layer)?.id
             {
@@ -72,9 +71,8 @@ impl Layout {
                     b.zone, b.layer
                 )));
             }
-            if let Some(old) = keys.insert(&b.zone, &b.layer)
-                && old != &b.layer
-            {
+            let conflicts = |other: &ZoneBinding| other.zone == b.zone && other.layer != b.layer;
+            if defaults[..at].iter().any(conflicts) {
                 return Err(Error(format!(
                     "{owner} has conflicting defaults for {}",
                     b.zone
@@ -100,7 +98,7 @@ impl Layout {
         } = request;
         let base = self.plane_of(layer)?;
         let mut zone_keys = SortedMap::new();
-        let mut nodes = HashMap::new();
+        let mut nodes: SortedMap<&NodeId, &String> = SortedMap::new();
         for b in defaults {
             zone_keys.insert(&b.zone, (false, &b.layer));
         }
@@ -158,7 +156,7 @@ impl Layout {
             }
             Ok(())
         };
-        let mut overrides = HashMap::new();
+        let mut overrides = SortedMap::new();
         for (node, dest) in nodes {
             if let Err(e) = validate(node, dest) {
                 layout::issue(strict, warnings, format!("{owner}: {e}"))?;
@@ -166,9 +164,10 @@ impl Layout {
                 overrides.insert(node, dest);
             }
         }
-        let mut zones: HashMap<NodeId, (bool, &String, &String)> = HashMap::new();
+        let zone_keys: Vec<_> = zone_keys.into_iter().collect();
+        let mut zone_of: HashMap<NodeId, usize> = HashMap::new();
         let humanoid = model.extension::<Humanoid>().ok();
-        'zone: for (key, (required, dest)) in zone_keys {
+        'zone: for (at, &(key, (required, dest))) in zone_keys.iter().enumerate() {
             let Some(members) = humanoid.and_then(|h| h.zone(key)).filter(|v| !v.is_empty()) else {
                 if required {
                     layout::issue(strict, warnings, format!("{owner} has no zone {key}"))?;
@@ -180,7 +179,8 @@ impl Layout {
                     layout::issue(strict, warnings, format!("{owner} zone {key}: {e}"))?;
                     continue 'zone;
                 }
-                if let Some(&(priority, prior, old)) = zones.get(id)
+                if let Some(&prior) = zone_of.get(id)
+                    && let (prior, (priority, old)) = zone_keys[prior]
                     && priority == required
                     && old != dest
                 {
@@ -193,8 +193,8 @@ impl Layout {
                 }
             }
             for id in members {
-                if required || !zones.contains_key(&id) {
-                    zones.insert(id, (required, key, dest));
+                if required || !zone_of.contains_key(&id) {
+                    zone_of.insert(id, at);
                 }
             }
         }
@@ -209,8 +209,11 @@ impl Layout {
             let node = model
                 .node(id)
                 .ok_or_else(|| Error(format!("{owner}: missing root {id}")))?;
-            let chosen = overrides.get(id).map(|s| s.as_str()).or(inherited);
-            let zone = zones.get(id).map_or(zone, |(_, _, s)| s.as_str());
+            let chosen = overrides.get(&id).map(|s| s.as_str()).or(inherited);
+            let zone = match zone_of.get(id) {
+                Some(&at) => zone_keys[at].1.1,
+                None => zone,
+            };
             out.layers.insert(id.clone(), chosen.unwrap_or(zone).into());
             stack.extend(node.children().iter().map(|child| (child, chosen, zone)));
         }

@@ -193,7 +193,7 @@ async fn request_device(
 /// message is logged once by its first line, which names the failure; the
 /// lines after it vary: a broken pipeline repeats its error every frame.
 fn log_uncaptured_errors(device: &wgpu::webgpu::GpuDevice) {
-    let mut logged = std::collections::HashSet::new();
+    let mut logged = Vec::new();
     let log = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
         let error = js_sys::Reflect::get(&event, &"error".into()).unwrap_or(event);
         let class = js_sys::Reflect::get(&error, &"constructor".into())
@@ -205,14 +205,11 @@ fn log_uncaptured_errors(device: &wgpu::webgpu::GpuDevice) {
             .ok()
             .and_then(|m| m.as_string())
             .unwrap_or_default();
-        if logged.len() >= 64
-            || !logged.insert(format!(
-                "{class}: {}",
-                message.lines().next().unwrap_or_default()
-            ))
-        {
+        let line = format!("{class}: {}", message.lines().next().unwrap_or_default());
+        if logged.len() >= 64 || logged.contains(&line) {
             return;
         }
+        logged.push(line);
         web_sys::console::error_1(&JsValue::from_str(&format!(
             "catchlight: WebGPU {class}: {message}"
         )));

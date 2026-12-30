@@ -20,7 +20,8 @@ use catchlight_core::components::{NodeIdx, NodeKind, PartData};
 use catchlight_core::formats::clm::ClmMesh;
 use catchlight_core::load_budget::{LoadBudget, LoadLimits};
 use catchlight_core::{
-    Model, ModelMesh, ModelNodeKind, ModelTexture, NodeId, Puppet, TexId, UvCrop, sort_by_rank,
+    DenseSet, Model, ModelMesh, ModelNodeKind, ModelTexture, NodeId, Puppet, SortedMap, TexId,
+    UvCrop, sort_by_rank,
 };
 
 use crate::collect::{Collector, DrawableContent, DrawableInfo, RenderList};
@@ -88,7 +89,7 @@ impl UploadedTexture {
 
 /// Decoded and uploaded in full before any live model table is replaced.
 pub struct Rebuild {
-    resident: HashSet<NodeIdx>,
+    resident: DenseSet,
     nodes: Vec<NodeId>,
     uploaded: Vec<UploadedTexture>,
     /// The slots kept textures had and now have.
@@ -109,8 +110,8 @@ pub struct RenderCache {
     /// Indexed by `TextureIdx.0`. A resident texture keeps its slot until the
     /// next model edit.
     texture_slots: Vec<Option<u32>>,
-    users: HashMap<DeformSet, Arc<[NodeIdx]>>,
-    resident: HashSet<NodeIdx>,
+    users: SortedMap<DeformSet, Arc<[NodeIdx]>>,
+    resident: DenseSet,
     /// In slot order.
     uploaded: Vec<UploadedTexture>,
     meshes: Vec<UploadedMesh>,
@@ -148,14 +149,14 @@ impl RenderCache {
         options: PrepareOptions,
         puppet: &Puppet,
     ) -> RendererResult<Self> {
-        Self::prepare_many(renderer, model, options, HashMap::new(), puppet)
+        Self::prepare_many(renderer, model, options, SortedMap::new(), puppet)
     }
 
     pub(crate) fn prepare_many(
         renderer: &mut WgpuRenderer,
         model: &Model,
         options: PrepareOptions,
-        users: HashMap<DeformSet, Arc<[NodeIdx]>>,
+        users: SortedMap<DeformSet, Arc<[NodeIdx]>>,
         puppet: &Puppet,
     ) -> RendererResult<Self> {
         let mut cache = Self {
@@ -165,7 +166,7 @@ impl RenderCache {
             node_ids: Vec::new(),
             mesh_of_node: Vec::new(),
             users,
-            resident: HashSet::new(),
+            resident: DenseSet::default(),
             texture_slots: Vec::new(),
             uploaded: Vec::new(),
             meshes: Vec::new(),
@@ -181,7 +182,7 @@ impl RenderCache {
                 .values()
                 .flat_map(|v| v.iter())
                 .chain(puppet.render_nodes().iter())
-                .copied()
+                .map(|node| node.0)
                 .collect(),
         )?;
         if let Some(initial) = initial {
@@ -269,9 +270,10 @@ impl RenderCache {
         &mut self,
         renderer: &mut WgpuRenderer,
         model: &Model,
-        next: HashMap<DeformSet, Arc<[NodeIdx]>>,
+        next: SortedMap<DeformSet, Arc<[NodeIdx]>>,
     ) -> RendererResult<()> {
-        let resident = next.values().flat_map(|v| v.iter().copied()).collect();
+        let nodes = next.values().flat_map(|v| v.iter());
+        let resident = nodes.map(|node| node.0).collect();
         let staged = self.stage(renderer, model, resident)?;
         self.commit_users(renderer, model, next, staged);
         Ok(())
@@ -281,7 +283,7 @@ impl RenderCache {
         &mut self,
         renderer: &mut WgpuRenderer,
         model: &Model,
-        next: HashMap<DeformSet, Arc<[NodeIdx]>>,
+        next: SortedMap<DeformSet, Arc<[NodeIdx]>>,
         staged: Option<Rebuild>,
     ) {
         if let Some(staged) = staged {
@@ -323,7 +325,7 @@ impl RenderCache {
                 .is_some_and(|r| Arc::ptr_eq(r, puppet.render_nodes()))
         {
             let mut next = if changed {
-                HashMap::new()
+                SortedMap::new()
             } else {
                 self.users.clone()
             };
@@ -417,7 +419,7 @@ impl RenderCache {
         &self,
         renderer: &WgpuRenderer,
         model: &Model,
-        resident: HashSet<NodeIdx>,
+        resident: DenseSet,
     ) -> RendererResult<Option<Rebuild>> {
         if self.stats.rebuilds > 0
             && self.generation == model.generation()
@@ -430,10 +432,10 @@ impl RenderCache {
         let nodes = model.nodes_in_order();
         let textures: HashSet<_> = resident
             .iter()
-            .filter_map(|idx| {
-                let node = model.node(nodes.get(idx.0 as usize)?)?;
+            .filter_map(|index| {
+                let node = model.node(nodes.get(index as usize)?)?;
                 if let ModelNodeKind::Part(part) = &node.kind {
-                    part.albedo()
+                    part.albedo().map(TexId::as_str)
                 } else {
                     None
                 }
@@ -443,7 +445,7 @@ impl RenderCache {
             .texture_ids()
             .iter()
             .enumerate()
-            .filter(|(_, id)| textures.contains(id))
+            .filter(|(_, id)| textures.contains(id.as_str()))
             .filter_map(|(slot, id)| Some((id, model.texture(id)?, slot as u32)))
             .collect();
         debug_assert_eq!(
@@ -453,8 +455,7 @@ impl RenderCache {
         );
 
         // Matched by Id, never by slot: deleting a texture shifts later slots.
-        let previous: HashMap<&TexId, &UploadedTexture> =
-            self.uploaded.iter().map(|up| (&up.id, up)).collect();
+        let previous = place_of_id(self.uploaded.iter().map(|up| up.id.as_str()));
         let mut uploaded = Vec::with_capacity(wanted.len());
         let mut moved = Vec::new();
         let mut fresh = Vec::new();
@@ -464,14 +465,12 @@ impl RenderCache {
         limits.decoded_texture_bytes = self.options.max_decoded_texture_bytes;
         let mut budget = LoadBudget::new(limits);
         for &(id, texture, slot) in &wanted {
-            if let Some(up) = previous.get(id).filter(|up| up.holds(texture)) {
+            let previous = previous.get(id.as_str()).map(|at| &self.uploaded[*at]);
+            if let Some(up) = previous.filter(|up| up.holds(texture)) {
                 let [width, height] = up.source_size;
                 budget.check_texture_dimensions(width, height)?;
                 moved.push((up.slot, slot));
-                uploaded.push(UploadedTexture {
-                    slot,
-                    ..(*up).clone()
-                });
+                uploaded.push(UploadedTexture { slot, ..up.clone() });
             } else {
                 let encoded = catchlight_core::EncodedTexture::from(texture);
                 encoded.charge(&mut budget)?;
@@ -547,20 +546,17 @@ impl RenderCache {
         renderer.install_textures(fresh);
 
         self.uploaded = uploaded;
-        let texture_of_id: HashMap<_, _> = self
-            .uploaded
-            .iter()
-            .map(|texture| (&texture.id, texture))
-            .collect();
+        let places = place_of_id(self.uploaded.iter().map(|up| up.id.as_str()));
+        let texture_of_id = |id: &TexId| Some(&self.uploaded[*places.get(id.as_str())?]);
         self.texture_slots = model
             .texture_ids()
             .iter()
-            .map(|id| texture_of_id.get(id).map(|t| t.slot))
+            .map(|id| texture_of_id(id).map(|t| t.slot))
             .collect();
         self.resident = resident;
         self.node_ids = nodes;
         self.mesh_of_node = vec![None; self.node_ids.len()];
-        let previous: HashMap<_, _> = self.meshes.iter().map(|up| (&up.id, up)).collect();
+        let previous = place_of_id(self.meshes.iter().map(|up| up.id.as_str()));
         let mut meshes = Vec::new();
         let mut moved_or_new = Vec::new();
         let mut next_slot = 0;
@@ -575,14 +571,13 @@ impl RenderCache {
             let slot = next_slot;
             next_slot += 1;
             let node = NodeIdx(index as u32);
-            if !self.resident.contains(&node) {
+            if !self.resident.contains(node.0) {
                 continue;
             }
-            let uv_crop = part
-                .albedo()
-                .and_then(|tex| texture_of_id.get(tex)?.uv_crop);
+            let uv_crop = part.albedo().and_then(|tex| texture_of_id(tex)?.uv_crop);
             // Serialized structure pushes have fresh storage for unchanged meshes.
-            let kept = previous.get(id).filter(|up| {
+            let kept = previous.get(id.as_str()).map(|at| &self.meshes[*at]);
+            let kept = kept.filter(|up| {
                 up.uv_crop == uv_crop
                     && (std::ptr::eq::<ClmMesh>(&*up.mesh, authored) || *up.mesh == *authored)
             });
@@ -634,6 +629,10 @@ impl RenderCache {
 
         self.generation = model.generation();
     }
+}
+
+fn place_of_id<'a>(ids: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
+    ids.zip(0..).collect()
 }
 
 /// Allocates; a caller drawing every frame wants [`RenderCache::collect_into`].

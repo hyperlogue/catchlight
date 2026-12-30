@@ -238,10 +238,10 @@ impl Body {
     /// it is not marked.
     #[must_use]
     pub fn zones_of(model: &Model, parts: &[NodeId]) -> Vec<Vec<String>> {
-        let mut zones: Vec<(&str, Option<HashSet<NodeId>>)> = humanoid(model)
+        let mut zones: Vec<_> = humanoid(model)
             .into_iter()
             .flat_map(Humanoid::zones)
-            .map(|(key, nodes)| (key, Some(parts_under(model, &nodes).into_iter().collect())))
+            .map(|(key, nodes)| (key, Some(parts_under(model, &nodes))))
             .collect();
         let full_body = Zone::FullBody.name();
         if let Err(at) = zones.binary_search_by_key(&full_body, |(key, _)| key) {
@@ -301,17 +301,17 @@ fn all_parts(model: &Model) -> Vec<NodeId> {
 fn parts_under(model: &Model, nodes: &[NodeId]) -> Vec<NodeId> {
     let mut seen = HashSet::new();
     let mut parts = Vec::new();
-    let mut stack: Vec<NodeId> = nodes.to_vec();
+    let mut stack: Vec<_> = nodes.iter().collect();
     while let Some(id) = stack.pop() {
-        if !seen.insert(id.clone()) {
+        if !seen.insert(id.as_str()) {
             continue;
         }
-        let Some(node) = model.node(&id) else {
+        let Some(node) = model.node(id) else {
             continue;
         };
-        stack.extend(node.children().iter().cloned());
-        if is_part(model, &id) {
-            parts.push(id);
+        stack.extend(node.children());
+        if is_part(model, id) {
+            parts.push(id.clone());
         }
     }
     parts

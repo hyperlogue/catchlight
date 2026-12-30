@@ -70,17 +70,16 @@ impl ModelWeld {
         let (Some(a), Some(b)) = (model.slots(&self.a), model.slots(&self.b)) else {
             return Vec::new();
         };
-        fn table(slots: &[Slot]) -> HashMap<&SlotId, Option<u32>> {
-            slots.iter().map(|s| (&s.id, s.vertex)).collect()
+        fn places(slots: &[Slot]) -> HashMap<&str, usize> {
+            slots.iter().map(|s| s.id.as_str()).zip(0..).collect()
         }
-        let (a, b) = (table(a), table(b));
-        let find = |slots: &HashMap<&SlotId, Option<u32>>, id: &SlotId| *slots.get(id)?;
+        let (place_a, place_b) = (places(a), places(b));
         self.pairs
             .iter()
             .filter_map(|pair| {
                 Some(ModelWeldPair {
-                    a_vert: find(&a, &pair.a)?,
-                    b_vert: find(&b, &pair.b)?,
+                    a_vert: a[*place_a.get(pair.a.as_str())?].vertex?,
+                    b_vert: b[*place_b.get(pair.b.as_str())?].vertex?,
                     weight: pair.weight,
                 })
             })

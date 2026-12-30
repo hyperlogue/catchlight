@@ -322,13 +322,13 @@ pub fn charge_clm_structure(
     doc: &crate::formats::clm::ClmStructure,
     budget: &mut LoadBudget,
 ) -> Result<(), LoadLimitError> {
-    use crate::formats::clm::{ClmBindingValues, ClmExtension, ClmMesh, ClmNodeKind};
+    use crate::formats::clm::{ClmBindingValues, ClmExtension, ClmNodeKind};
     use std::collections::HashMap;
 
     budget.charge(LoadResource::Nodes, doc.nodes.len() as u64)?;
     budget.charge(LoadResource::Params, doc.params.len() as u64)?;
 
-    let mut meshes: HashMap<&crate::id::NodeId, &ClmMesh> = HashMap::new();
+    let mut vertices_of = HashMap::with_capacity(doc.nodes.len());
     for node in &doc.nodes {
         let mesh = match &node.kind {
             ClmNodeKind::MotionResponse(r) => {
@@ -343,7 +343,7 @@ pub fn charge_clm_structure(
             _ => None,
         };
         let Some(mesh) = mesh else { continue };
-        meshes.insert(&node.id, mesh);
+        vertices_of.insert(node.id.as_str(), mesh.vertex_count());
         budget.charge(LoadResource::Vertices, mesh.vertex_count() as u64)?;
         budget.charge(LoadResource::Indices, index_count(mesh) as u64)?;
     }
@@ -365,11 +365,11 @@ pub fn charge_clm_structure(
                 .map(|cell| cell.value.len() / 2)
                 .max()
                 .unwrap_or(0);
-            let mesh_vertices = meshes.get(&binding.node).map_or(0, |m| m.vertex_count());
+            let of_mesh = vertices_of.get(binding.node.as_str());
             budget.charge_product(
                 LoadResource::DeformOffsets,
                 cells,
-                authored_vertices.max(mesh_vertices) as u64,
+                authored_vertices.max(of_mesh.copied().unwrap_or(0)) as u64,
             )?;
         }
     }

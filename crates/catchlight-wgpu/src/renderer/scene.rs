@@ -171,7 +171,7 @@ impl Table {
 
 pub struct SceneRenderer {
     base: WgpuRenderer,
-    tables: HashMap<u64, Table>,
+    tables: SortedMap<u64, Table>,
     output: Scratch,
     padded: SortedMap<Pool, Scratch>,
     exact_borders: bool,
@@ -273,7 +273,7 @@ impl SceneRenderer {
                 base.queue.clone(),
                 base.shared.clone(),
             ),
-            tables: HashMap::new(),
+            tables: SortedMap::new(),
             output: Scratch::default(),
             padded: SortedMap::new(),
             // WebGL2 can change edge samples when a textured mesh is drawn
@@ -297,9 +297,9 @@ impl SceneRenderer {
 
     /// Prepare every changed model before publishing any of its table changes.
     pub fn prepare(&mut self, instances: &[SceneInstance<'_>]) -> RendererResult<()> {
-        let mut groups: HashMap<u64, Vec<&SceneInstance<'_>>> = HashMap::new();
+        let mut groups: SortedMap<u64, Vec<&SceneInstance<'_>>> = SortedMap::new();
         for p in instances {
-            let group = groups.entry(p.model.identity()).or_default();
+            let group = groups.get_or_insert_with(p.model.identity(), Vec::new);
             if p.model.identity() != p.puppet.model_identity()
                 || p.model.generation() != p.puppet.baked_generation()
                 || group
@@ -312,7 +312,8 @@ impl SceneRenderer {
         }
         let mut new_tables = Vec::new();
         let mut changes = Vec::new();
-        for (&id, actors) in &groups {
+        for (id, actors) in &groups {
+            let id = *id;
             let Some(table) = self.tables.get(&id) else {
                 new_tables.push((id, Table::new(&self.base, actors, self.options)?));
                 continue;
@@ -330,7 +331,7 @@ impl SceneRenderer {
             }
             let resident = actors
                 .iter()
-                .flat_map(|a| a.puppet.render_nodes().iter().copied())
+                .flat_map(|a| a.puppet.render_nodes().iter().map(|node| node.0))
                 .collect();
             let staged = table.cache.stage(&table.renderer, model, resident)?;
             changes.push((id, actors, staged));
@@ -374,14 +375,14 @@ impl SceneRenderer {
         pieces: &mut [Piece],
     ) -> RendererResult<()> {
         self.prepare(instances)?;
-        let mut next = HashMap::<u64, usize>::new();
+        let mut next = SortedMap::<u64, usize>::new();
         for p in instances {
             let id = p.model.identity();
             let table = self
                 .tables
                 .get_mut(&id)
                 .ok_or_else(|| RendererError::Scene("missing model table".into()))?;
-            let count = next.entry(id).or_default();
+            let count = next.get_or_insert_with(id, || 0);
             let (set, _) = &table.users[*count];
             *count += 1;
             let mut list = RenderList::default();

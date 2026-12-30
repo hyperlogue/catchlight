@@ -428,13 +428,13 @@ impl Layout {
         })
     }
 
-    fn dependencies(
+    fn dependencies<'a>(
         &self,
         model: &Model,
-        routes: &HashMap<NodeId, Route>,
+        routes: &'a HashMap<NodeId, Route>,
         strict: bool,
         warnings: &mut Vec<String>,
-    ) -> Result<HashSet<String>> {
+    ) -> Result<HashSet<&'a str>> {
         let mut conflicts = HashSet::new();
         let mut same = |a: &NodeId, b: &NodeId, what: &str| -> Result<()> {
             if let (Some(x), Some(y)) = (routes.get(a), routes.get(b))
@@ -445,7 +445,7 @@ impl Layout {
                     warnings,
                     format!("{what} crosses planes between {a} and {b}"),
                 )?;
-                conflicts.extend([x.owner.clone(), y.owner.clone()]);
+                conflicts.extend([x.owner.as_str(), y.owner.as_str()]);
             }
             Ok(())
         };

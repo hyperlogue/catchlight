@@ -12,7 +12,7 @@ use crate::components::{
 use crate::deform::Deform;
 use crate::formats::clm::{ClmIndices, ClmMesh};
 use crate::id::{NodeId, ParamId};
-use crate::model::{BindingKey, Model, ModelNodeKind};
+use crate::model::{Model, ModelNodeKind};
 
 use super::bindings::{Bindings, Bound};
 use super::frame::Frame;
@@ -144,13 +144,6 @@ fn bake(model: &Model) -> Baked {
 
     frame.settle();
 
-    let reserved: std::collections::HashSet<_> = id_of_node
-        .iter()
-        .filter_map(|id| match &model.node(id)?.kind {
-            ModelNodeKind::MotionResponse(response) => response.output_param.as_ref(),
-            _ => None,
-        })
-        .collect();
     let mut params = Vec::with_capacity(model.param_ids().len());
     let mut slot_of_param = HashMap::with_capacity(model.param_ids().len());
     for id in model.param_ids() {
@@ -163,12 +156,20 @@ fn bake(model: &Model) -> Baked {
                 max: p.max,
                 default: p.default,
             },
-            reserved: reserved.contains(id),
+            reserved: false,
         });
+    }
+    for id in &id_of_node {
+        if let Some(ModelNodeKind::MotionResponse(response)) = model.node(id).map(|n| &n.kind)
+            && let Some(output) = &response.output_param
+            && let Some(&slot) = slot_of_param.get(output)
+        {
+            params[slot as usize].reserved = true;
+        }
     }
 
     let mut bindings = BindingPlan::default();
-    for b in model.bindings() {
+    for (at, b) in model.bindings().enumerate() {
         let key = b.key();
         let (Some(&node), Some(&x)) =
             (node_of_id.get(&key.node), slot_of_param.get(key.params.x()))
@@ -187,7 +188,8 @@ fn bake(model: &Model) -> Baked {
             node,
             x,
             y,
-            key: key.clone(),
+            at,
+            moves_geometry: key.target.moves_geometry(),
         });
     }
 
@@ -221,7 +223,9 @@ pub(super) struct BindingInput {
     pub(super) node: NodeIdx,
     pub(super) x: u32,
     pub(super) y: Option<u32>,
-    key: BindingKey,
+    /// Its place among the bindings of the model.
+    at: usize,
+    moves_geometry: bool,
 }
 
 impl BindingInput {
@@ -231,7 +235,7 @@ impl BindingInput {
     }
 
     pub(super) const fn moves_geometry(&self) -> bool {
-        self.key.target.moves_geometry()
+        self.moves_geometry
     }
 }
 
@@ -244,7 +248,7 @@ impl BindingPlan {
         nodes: usize,
         used: impl Fn(NodeIdx) -> bool,
     ) -> Arc<Bindings> {
-        let compile = || Arc::new(self.compile(model, nodes, used, &HashMap::new()));
+        let compile = || Arc::new(self.compile(model, nodes, used, &[]));
         Arc::clone(self.authored.get_or_init(compile))
     }
 
@@ -254,17 +258,19 @@ impl BindingPlan {
         model: &Model,
         nodes: usize,
         used: impl Fn(NodeIdx) -> bool,
-        kept: &HashMap<NodeIdx, Vec<u32>>,
+        kept: &[Option<Vec<u32>>],
     ) -> Bindings {
+        let bindings = model.bindings().as_slice();
         let bound = self.inputs.iter().filter(|input| used(input.node));
-        let bound = bound.filter_map(|input| {
-            Some(Bound {
+        let bound = bound.map(|input| {
+            let binding = &bindings[input.at];
+            Bound {
                 node: input.node,
                 x: input.x,
                 y: input.y,
-                binding: model.binding(&input.key)?,
-                grid: model.binding_dense(&input.key)?,
-            })
+                binding,
+                grid: model.grid_of(binding),
+            }
         });
         Bindings::new(nodes, bound, kept)
     }

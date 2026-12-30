@@ -2,8 +2,6 @@
 
 use super::*;
 
-type SlotTable = HashSet<SlotId>;
-
 /// What a `.clm` holds. The two are disjoint on the wire: a fragment never
 /// has a parentless node.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -176,15 +174,13 @@ impl Model {
             texture_order.push(id);
         }
 
-        let blobs: HashMap<&ExtensionKey, &[u8]> = blobs
-            .blobs()
-            .iter()
-            .map(|blob| (&blob.key, blob.data.as_slice()))
-            .collect();
+        let blobs = blobs.blobs();
+        let keys = blobs.iter().map(|blob| blob.key.as_str());
+        let blob_of_key: HashMap<_, usize> = keys.zip(0..).collect();
         let held = |key: &ExtensionKey, _: &ClmExtensionMarker| {
-            blobs
-                .get(key)
-                .map(|data| Arc::from(*data))
+            blob_of_key
+                .get(key.as_str())
+                .map(|at| Arc::from(&*blobs[*at].data))
                 .ok_or_else(|| bytes_missing(key))
         };
         let extensions = extensions_of(doc, held, None)?;
@@ -234,35 +230,35 @@ impl Model {
 
         // Pre-scan so a parent written too late reads differently from one
         // that names nothing, and so a mask may name a later node.
-        let mut declared: HashSet<&NodeId> = HashSet::with_capacity(doc.nodes.len());
-        for n in &doc.nodes {
-            if !declared.insert(&n.id) {
+        let mut places: HashMap<&str, usize> = HashMap::with_capacity(doc.nodes.len());
+        for (at, n) in doc.nodes.iter().enumerate() {
+            if places.insert(n.id.as_str(), at).is_some() {
                 return Err(duplicate(n.id.clone()));
             }
         }
 
         let mut nodes: HashMap<NodeId, ModelNode> = HashMap::with_capacity(doc.nodes.len());
-        let mut slots: HashMap<&NodeId, SlotTable> = HashMap::new();
         let mut roots: Vec<NodeId> = Vec::new();
-        // A fragment counts from its own roots; `Model::install` counts the rest.
-        let mut depths: HashMap<&NodeId, usize> = HashMap::with_capacity(doc.nodes.len());
-        for cn in &doc.nodes {
-            let depth = cn
-                .parent
-                .as_ref()
-                .and_then(|parent| depths.get(parent))
+        // Both in the order of the nodes. A fragment counts from its own roots;
+        // `Model::install` counts the rest.
+        let mut depths = Vec::with_capacity(doc.nodes.len());
+        let mut slots = Vec::with_capacity(doc.nodes.len());
+        for (at, cn) in doc.nodes.iter().enumerate() {
+            let parent = cn.parent.as_ref();
+            let above = parent.and_then(|parent| places.get(parent.as_str()).copied());
+            let depth = above
+                .and_then(|above| depths.get(above))
                 .map_or(1, |above| above + 1);
             crate::load_budget::tree_depth(depth)?;
-            depths.insert(&cn.id, depth);
-            match &cn.parent {
-                Some(parent) if declared.contains(parent) => {
-                    if !nodes.contains_key(parent) {
-                        return Err(ClmLoadError::NotTopological {
-                            node: cn.id.clone(),
-                            parent: parent.clone(),
-                        }
-                        .into());
+            depths.push(depth);
+            match parent {
+                Some(_) if above.is_some_and(|above| above < at) => {}
+                Some(parent) if above.is_some() => {
+                    return Err(ClmLoadError::NotTopological {
+                        node: cn.id.clone(),
+                        parent: parent.clone(),
                     }
+                    .into());
                 }
                 Some(parent) => {
                     if !shape.allows_dangling() {
@@ -292,14 +288,11 @@ impl Model {
                 }
             }
 
-            let node_slots = match &cn.kind {
-                ClmNodeKind::Part(part) => {
-                    let (read, table) = read_slots(&cn.id, part)?;
-                    slots.insert(&cn.id, table);
-                    read
-                }
-                _ => Vec::new(),
+            let (node_slots, table) = match &cn.kind {
+                ClmNodeKind::Part(part) => read_slots(&cn.id, part)?,
+                _ => Default::default(),
             };
+            slots.push(table);
 
             validate::node_placement(cn.z_order, &cn.transform).map_err(|fault| {
                 ClmLoadError::NodeNotFinite {
@@ -313,7 +306,7 @@ impl Model {
             node.properties.z_order = cn.z_order;
             node.properties.transform = cn.transform;
             node.properties.lock_to_root = cn.lock_to_root;
-            node.kind = model_kind(&cn.id, &cn.kind, node_slots, &declared, &textures, shape)?;
+            node.kind = model_kind(&cn.id, &cn.kind, node_slots, &places, &textures, shape)?;
             validate::appearance(&node.kind).map_err(|fault| ClmLoadError::NodeNotFinite {
                 node: cn.id.clone(),
                 field: fault.field(),
@@ -350,15 +343,16 @@ impl Model {
 
         // Spare textures are refused in both shapes. Walked in file order so
         // the first spare is named.
-        let drawn: HashSet<&TexId> = doc
+        let drawn: HashSet<&str> = doc
             .nodes
             .iter()
             .filter_map(|n| match &n.kind {
-                ClmNodeKind::Part(p) => p.albedo.as_ref(),
+                ClmNodeKind::Part(p) => Some(p.albedo.as_ref()?.as_str()),
                 _ => None,
             })
             .collect();
-        if let Some(spare) = texture_order.iter().find(|id| !drawn.contains(id)) {
+        let is_spare = |id: &&TexId| !drawn.contains(id.as_str());
+        if let Some(spare) = texture_order.iter().find(is_spare) {
             return Err(ClmLoadError::UnusedTexture { id: spare.clone() }.into());
         }
 
@@ -371,7 +365,8 @@ impl Model {
         }
 
         let mut bindings = Vec::with_capacity(doc.bindings.len());
-        let mut bound_keys: HashSet<BindingKey> = HashSet::with_capacity(doc.bindings.len());
+        let mut bound_keys = HashSet::with_capacity(doc.bindings.len());
+        let mut occupied = DenseSet::default();
         for b in &doc.bindings {
             let Some(bound) = nodes.get(&b.node) else {
                 return Err(ClmLoadError::DanglingBindingNode { id: b.node.clone() }.into());
@@ -435,11 +430,11 @@ impl Model {
             }
             let width = b.key_positions[0].len();
             let height = b.key_positions.get(1).map_or(1, Vec::len);
-            let mut occupied = HashSet::new();
+            occupied.clear();
             let mut check = |x: u32, y: u32, finite: bool| -> Result<(), LoadError> {
                 let reason = if x as usize >= width || y as usize >= height {
                     Some("outside the binding grid")
-                } else if !occupied.insert((x, y)) {
+                } else if !occupied.insert(y * width as u32 + x) {
                     Some("duplicate coordinates")
                 } else if !finite {
                     Some("non-finite value")
@@ -475,7 +470,7 @@ impl Model {
             };
             // Two under one key would both act, but lookups and edits would
             // reach only one.
-            if !bound_keys.insert(key.clone()) {
+            if !bound_keys.insert((&*b.params, &b.node, target)) {
                 return Err(ClmLoadError::DuplicateBinding {
                     node: b.node.clone(),
                     target: target.name(),
@@ -494,7 +489,11 @@ impl Model {
         let mut welds = Vec::with_capacity(doc.welds.len());
         let mut welded = validate::Welded::with_capacity(doc.welds.len());
         for w in &doc.welds {
-            welds.push(read_weld(w, &slots, &nodes, &mut welded, shape)?);
+            let carries = |part: &NodeId, slot: &SlotId| {
+                let part = places.get(part.as_str());
+                part.is_some_and(|part| slots[*part].contains(slot.as_str()))
+            };
+            welds.push(read_weld(w, carries, &nodes, &mut welded, shape)?);
         }
 
         let model = Self {
@@ -552,7 +551,7 @@ fn model_kind(
     id: &NodeId,
     kind: &ClmNodeKind,
     slots: Vec<Slot>,
-    declared: &HashSet<&NodeId>,
+    declared: &HashMap<&str, usize>,
     textures: &HashMap<TexId, ModelTexture>,
     shape: Shape,
 ) -> Result<ModelNodeKind, LoadError> {
@@ -604,13 +603,13 @@ fn model_kind(
 fn model_masks(
     id: &NodeId,
     masks: &[ClmMask],
-    declared: &HashSet<&NodeId>,
+    declared: &HashMap<&str, usize>,
     shape: Shape,
 ) -> Result<Vec<ModelMask>, LoadError> {
     masks
         .iter()
         .map(|m| {
-            if !declared.contains(&m.source) && !shape.allows_dangling() {
+            if !declared.contains_key(m.source.as_str()) && !shape.allows_dangling() {
                 return Err(ClmLoadError::DanglingNode {
                     node: id.clone(),
                     field: "mask source",
@@ -626,10 +625,14 @@ fn model_masks(
         .collect()
 }
 
-fn read_slots(id: &NodeId, part: &ClmPart) -> Result<(Vec<Slot>, SlotTable), LoadError> {
+/// The slots of a part, and their Ids.
+fn read_slots<'a>(
+    id: &NodeId,
+    part: &'a ClmPart,
+) -> Result<(Vec<Slot>, HashSet<&'a str>), LoadError> {
     let vertices = part.mesh.vertex_count();
     let mut out: Vec<Slot> = Vec::with_capacity(part.slots.len());
-    let mut seen = SlotTable::with_capacity(part.slots.len());
+    let mut seen = HashSet::with_capacity(part.slots.len());
     for slot in &part.slots {
         if slot.vertex.is_some_and(|v| v as usize >= vertices) {
             return Err(ClmLoadError::SlotOutOfRange {
@@ -640,7 +643,7 @@ fn read_slots(id: &NodeId, part: &ClmPart) -> Result<(Vec<Slot>, SlotTable), Loa
             }
             .into());
         }
-        if !seen.insert(slot.id.clone()) {
+        if !seen.insert(slot.id.as_str()) {
             return Err(ClmLoadError::DuplicateSlot {
                 node: id.clone(),
                 slot: slot.id.clone(),
@@ -660,7 +663,7 @@ fn read_slots(id: &NodeId, part: &ClmPart) -> Result<(Vec<Slot>, SlotTable), Loa
 /// [`Model::install`].
 fn read_weld<'a>(
     weld: &'a ClmWeld,
-    slots: &HashMap<&NodeId, SlotTable>,
+    carries: impl Fn(&NodeId, &SlotId) -> bool,
     nodes: &HashMap<NodeId, ModelNode>,
     welded: &mut validate::Welded<'a>,
     shape: Shape,
@@ -673,7 +676,7 @@ fn read_weld<'a>(
             .map(|pair| (&pair.a, &pair.b, pair.weight)),
         welded,
         |end| validate::WeldEnd::of(nodes.get(end).map(|n| &n.kind), shape.allows_dangling()),
-        |part, slot| slots.get(part).is_some_and(|known| known.contains(slot)),
+        carries,
     )
     .map_err(|fault| {
         let (a, b) = (weld.a.clone(), weld.b.clone());

@@ -5,6 +5,7 @@
 
 use std::sync::OnceLock;
 
+use crate::DenseSet;
 use crate::fill::derive_dense;
 use crate::formats::clm::{ClmBindingValues, ClmCell, ClmCells};
 use crate::interpolate::InterpolateMode;
@@ -483,10 +484,12 @@ impl Model {
         }
         let w = b.key_positions[0].len();
         let h = b.key_positions.get(1).map_or(1, Vec::len);
-        let mut missing: HashSet<_> = neutral_cells(zero, w, h).collect();
+        let mut found = DenseSet::default();
         let is_rest = |x: u32, y: u32| {
             zero[0].is_none_or(|i| x as usize == i) && zero[1].is_none_or(|i| y as usize == i)
         };
+        let mut is_new =
+            |x: u32, y: u32| (x as usize) < w && (y as usize) < h && found.insert(y * w as u32 + x);
         let invalid = match b.key.target {
             BindingTarget::Deform => b
                 .values()
@@ -494,16 +497,16 @@ impl Model {
                 .unwrap_or_default()
                 .iter()
                 .filter(|c| is_rest(c.x, c.y))
-                .any(|c| !missing.remove(&[c.x, c.y]) || c.value.iter().any(|v| *v != 0.)),
+                .any(|c| !is_new(c.x, c.y) || c.value.iter().any(|v| *v != 0.)),
             BindingTarget::Scalar(t) => b
                 .values()
                 .scalar_cells()
                 .unwrap_or_default()
                 .iter()
                 .filter(|c| is_rest(c.x, c.y))
-                .any(|c| !missing.remove(&[c.x, c.y]) || c.value != t.identity()),
+                .any(|c| !is_new(c.x, c.y) || c.value != t.identity()),
         };
-        if invalid || !missing.is_empty() {
+        if invalid || found.len() != neutral_cells(zero, w, h).count() {
             return Err(ResponseFault::Binding {
                 node: b.key.node.clone(),
                 target: b.key.target.name(),
@@ -555,7 +558,7 @@ impl Model {
         }
     }
 
-    pub fn bindings(&self) -> impl Iterator<Item = &ModelBinding> {
+    pub fn bindings(&self) -> std::slice::Iter<'_, ModelBinding> {
         self.bindings.iter()
     }
 
@@ -809,23 +812,28 @@ impl Model {
         )
     }
 
-    /// Built on first read and shared until the cells, positions or mesh change.
     pub fn binding_dense(&self, key: &BindingKey) -> Option<&DenseGrid> {
-        let binding = self.binding(key)?;
-        Some(binding.dense.get_or_init(|| self.derive_grid(key)))
+        self.binding(key).map(|binding| self.grid_of(binding))
     }
 
-    fn derive_grid(&self, key: &BindingKey) -> DenseGrid {
-        let (axis_x, axis_y) = self.binding_axes(key).unwrap_or_else(|_| {
-            (
-                SINGLE_POSITION.as_slice().into(),
-                SINGLE_POSITION.as_slice().into(),
-            )
-        });
+    /// Every cell of a `binding` of this model. Built on first read and shared
+    /// until the cells, positions or mesh change.
+    pub fn grid_of<'a>(&self, binding: &'a ModelBinding) -> &'a DenseGrid {
+        binding.dense.get_or_init(|| self.derive_grid(binding))
+    }
+
+    fn derive_grid(&self, binding: &ModelBinding) -> DenseGrid {
+        let key = &binding.key;
+        let axis = |at: usize| match binding.key_positions.get(at) {
+            Some(positions) if key.params.iter().all(|p| self.params.contains_key(p)) => {
+                positions.as_slice()
+            }
+            _ => SINGLE_POSITION.as_slice(),
+        };
+        let (axis_x, axis_y) = (axis(0), axis(1));
         let (w, h) = (axis_x.len(), axis_y.len());
-        let values = self.binding(key).map(|b| &b.values);
-        match values.map(|v| &**v) {
-            Some(ClmBindingValues::Deform(c)) => {
+        match &*binding.values {
+            ClmBindingValues::Deform(c) => {
                 let length = self.deform_len(&key.node);
                 let authored = c.cells.iter().map(|c| ((c.x, c.y), c.value.as_slice()));
                 // Most grids are authored in full, and then need no copy of
@@ -840,7 +848,7 @@ impl Model {
                     Some(cells) => DeformCells::new(length / 2, cells.iter()),
                     None => {
                         let identity = vec![0.0f32; length];
-                        let cells = derive_dense(w, h, &axis_x, &axis_y, authored, &identity);
+                        let cells = derive_dense(w, h, axis_x, axis_y, authored, &identity);
                         DeformCells::new(length / 2, cells.iter())
                     }
                 })
@@ -851,11 +859,11 @@ impl Model {
                     BindingTarget::Deform => 0.0,
                 };
                 let authored = other
-                    .and_then(ClmBindingValues::scalar_cells)
+                    .scalar_cells()
                     .unwrap_or(&[])
                     .iter()
                     .map(|c| ((c.x, c.y), &c.value));
-                DenseGrid::Scalar(derive_dense(w, h, &axis_x, &axis_y, authored, &identity).into())
+                DenseGrid::Scalar(derive_dense(w, h, axis_x, axis_y, authored, &identity).into())
             }
         }
     }

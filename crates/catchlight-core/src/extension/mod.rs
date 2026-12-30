@@ -12,7 +12,6 @@ mod store;
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -319,11 +318,11 @@ impl RefTable {
     /// entry of this table.
     pub fn compact<'a>(&mut self, indices: impl IntoIterator<Item = &'a mut u32>) {
         let old = std::mem::take(&mut self.0);
-        let mut at: HashMap<&IdRef, u32> = HashMap::new();
+        let mut moved = vec![None; old.len()];
         for index in indices {
-            let r = &old[*index as usize];
-            *index = *at.entry(r).or_insert_with(|| {
-                self.0.push(r.clone());
+            let old_index = *index as usize;
+            *index = *moved[old_index].get_or_insert_with(|| {
+                self.0.push(old[old_index].clone());
                 (self.0.len() - 1) as u32
             });
         }

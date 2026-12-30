@@ -9,7 +9,7 @@ use std::ops::Range;
 /// One puppet's copy of the cache's mesh layout in the deform atlas, so
 /// puppets sharing a [`crate::RenderCache`] do not overwrite each other's
 /// deforms within one submit. Only the renderer that issued it accepts it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeformSet {
     renderer: u64,
     index: u32,

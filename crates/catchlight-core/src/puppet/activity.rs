@@ -1,7 +1,7 @@
 //! Compile reachability at activation time. All lists use the model's dense slots.
-use super::{HashSet, Model, NodeId, NodeIdx, NodeKind, Puppet, bake::BindingInput};
-use crate::{ModelNodeKind, ResponseSource, SortedMap, TextureIdx, sort_by_rank};
-use std::{collections::HashMap, sync::Arc};
+use super::{Model, NodeId, NodeIdx, NodeKind, Puppet, bake::BindingInput};
+use crate::{DenseSet, ModelNodeKind, ResponseSource, SortedMap, TextureIdx, sort_by_rank};
+use std::sync::Arc;
 
 #[derive(Clone, Default)]
 pub(super) struct Activity {
@@ -11,7 +11,7 @@ pub(super) struct Activity {
     draw: Vec<NodeIdx>,
     resources: Arc<[NodeIdx]>,
     textures: Arc<[TextureIdx]>,
-    pub responses: HashSet<NodeIdx>,
+    pub responses: DenseSet,
 }
 
 impl Puppet {
@@ -91,8 +91,8 @@ impl Puppet {
         state.draw.clear();
         state.visible.clear();
         state.responses.clear();
-        let mut required = HashSet::new();
-        let mut gpu = HashSet::new();
+        let mut required = DenseSet::default();
+        let mut gpu = DenseSet::default();
         let mut drivers = Vec::new();
         for (idx, node) in frame.iter() {
             let visible = node.enabled
@@ -115,74 +115,74 @@ impl Puppet {
                 continue;
             }
             state.draw.push(idx);
-            required.insert(idx);
+            required.insert(idx.0);
             let masks = match &node.kind {
                 NodeKind::Part(p) => {
-                    gpu.insert(idx);
+                    gpu.insert(idx.0);
                     &p.masks
                 }
                 NodeKind::Composite(c) => &c.masks,
                 _ => continue,
             };
             for mask in masks {
-                required.insert(mask.source);
+                required.insert(mask.source.0);
                 if matches!(
                     frame.nodes[mask.source.0 as usize].kind,
                     NodeKind::Composite(_)
                 ) {
                     for child in frame.tree.descendants(mask.source) {
                         if matches!(frame.nodes[child.0 as usize].kind, NodeKind::Part(_)) {
-                            gpu.insert(child);
-                            required.insert(child);
+                            gpu.insert(child.0);
+                            required.insert(child.0);
                         }
                     }
                 } else {
-                    gpu.insert(mask.source);
+                    gpu.insert(mask.source.0);
                 }
             }
         }
-        let bound: HashSet<_> = plan.inputs.iter().flat_map(BindingInput::slots).collect();
-        let mut slots = HashSet::new();
+        let bound: DenseSet = plan.inputs.iter().flat_map(BindingInput::slots).collect();
+        let mut slots = DenseSet::default();
         loop {
             let before = (required.len(), slots.len(), state.responses.len());
-            for idx in required.iter().copied().collect::<Vec<_>>() {
-                let mut parent = frame.tree.get_parent(idx);
+            for idx in required.iter().collect::<Vec<_>>() {
+                let mut parent = frame.tree.get_parent(NodeIdx(idx));
                 while let Some(p) = parent {
-                    if !required.insert(p) {
+                    if !required.insert(p.0) {
                         break;
                     }
                     parent = frame.tree.get_parent(p);
                 }
             }
             for w in frame.welds.iter() {
-                if (required.contains(&w.a) || required.contains(&w.b))
+                if (required.contains(w.a.0) || required.contains(w.b.0))
                     && frame.nodes[w.a.0 as usize].enabled
                     && frame.nodes[w.b.0 as usize].enabled
                 {
-                    required.extend([w.a, w.b]);
+                    required.extend([w.a.0, w.b.0]);
                 }
             }
-            for binding in plan.inputs.iter().filter(|b| required.contains(&b.node)) {
+            for binding in plan.inputs.iter().filter(|b| required.contains(b.node.0)) {
                 slots.extend(binding.slots());
             }
             for &(idx, config, output) in drivers.iter().rev() {
                 // Standalone responses expose a public trace even without bindings.
-                if !state.responses.contains(&idx)
-                    && !output.is_some_and(|s| slots.contains(&s))
-                    && !(state.visible[idx.0 as usize]
-                        && output.is_none_or(|s| !bound.contains(&s)))
+                if !state.responses.contains(idx.0)
+                    && !output.is_some_and(|s| slots.contains(s))
+                    && !(state.visible[idx.0 as usize] && output.is_none_or(|s| !bound.contains(s)))
                 {
                     continue;
                 }
-                state.responses.insert(idx);
-                required.insert(idx);
+                state.responses.insert(idx.0);
+                required.insert(idx.0);
                 for input in &config.inputs {
                     match &input.source {
                         ResponseSource::Parent => {
-                            state.responses.extend(frame.tree.get_parent(idx));
+                            let parent = frame.tree.get_parent(idx);
+                            state.responses.extend(parent.map(|parent| parent.0));
                         }
                         ResponseSource::PartSlot { part, .. } => {
-                            required.extend(self.node_of_id.get(part).copied());
+                            required.extend(self.node_of_id.get(part).map(|part| part.0));
                         }
                         ResponseSource::PoseParam { param } => {
                             slots.extend(self.params.slot(param));
@@ -197,13 +197,13 @@ impl Puppet {
         state.evaluated = frame
             .active
             .iter()
-            .map(|idx| required.contains(idx))
+            .map(|idx| required.contains(idx.0))
             .collect();
         state.resources = frame
             .active
             .iter()
             .copied()
-            .filter(|idx| gpu.contains(idx))
+            .filter(|idx| gpu.contains(idx.0))
             .collect();
         let mut textures: Vec<_> = state
             .resources
@@ -216,11 +216,11 @@ impl Puppet {
         sort_by_rank(&mut textures, |texture| texture.0.into());
         textures.dedup();
         state.textures = textures.into();
-        let (nodes, used) = (frame.nodes.len(), |id: NodeIdx| required.contains(&id));
+        let (nodes, used) = (frame.nodes.len(), |id: NodeIdx| required.contains(id.0));
         frame.bindings = if state.overrides.is_empty() {
             plan.authored(model, nodes, used)
         } else {
-            Arc::new(plan.compile(model, nodes, used, &HashMap::new()))
+            Arc::new(plan.compile(model, nodes, used, &[]))
         };
         if required.len() < nodes {
             frame.retain(used);

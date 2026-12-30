@@ -1,6 +1,5 @@
 //! The evaluated frame, and the one pass over the nodes that evaluates it.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec4, Vec4Swizzles as _};
@@ -9,8 +8,10 @@ use crate::components::{
     Mesh, MeshGroupData, MeshIndices, Node, NodeIdx, NodeKind, checked_affine_inverse,
 };
 use crate::deform::Deform;
+use crate::dense_set::DenseSet;
 use crate::meshgroup::{Hold, Lattice, Pins, affine2_from_mat4, groups_over};
 use crate::node::NodeTree;
+use crate::sorted_map::SortedMap;
 use crate::weld::{Seam, Weld, close_seams, seams_of};
 
 use super::ScratchTransform;
@@ -86,7 +87,7 @@ pub struct Frame {
     /// Those of them with a mesh.
     pub(super) meshed: Vec<NodeIdx>,
     /// Sparse: a drag holds one or two entries.
-    pub(super) edits: HashMap<NodeIdx, ScratchTransform>,
+    pub(super) edits: SortedMap<NodeIdx, ScratchTransform>,
     /// The mesh group that reaches each node.
     groups: Arc<Vec<Option<NodeIdx>>>,
     located: Vec<Located>,
@@ -107,7 +108,7 @@ impl Frame {
             bindings: Arc::new(Bindings::none(1)),
             active: vec![NodeIdx(0)],
             meshed: Vec::new(),
-            edits: HashMap::new(),
+            edits: SortedMap::new(),
             groups: Arc::new(vec![None]),
             located: Vec::new(),
             places: vec![Place::default()],
@@ -194,20 +195,15 @@ impl Frame {
     }
 
     /// Goes on with only `nodes`, which hold all above them too, and of the
-    /// mesh of each part among them only `vertices`, which are ascending.
-    pub(super) fn cut_down(
-        &mut self,
-        nodes: &HashSet<NodeIdx>,
-        vertices: &HashMap<NodeIdx, Vec<u32>>,
-    ) {
-        for index in 0..self.nodes.len() {
-            let id = NodeIdx(index as u32);
+    /// mesh of each part among them only the `vertices` listed for that node,
+    /// which are ascending.
+    pub(super) fn cut_down(&mut self, nodes: &DenseSet, vertices: &[Option<Vec<u32>>]) {
+        for (index, vertices) in vertices.iter().enumerate() {
             let (above, node) = self.nodes.split_at_mut(index);
-            if !nodes.contains(&id) {
+            if !nodes.contains(index as u32) {
                 node[0].kind = NodeKind::Group;
             }
-            let (NodeKind::Part(part), Some(vertices)) = (&mut node[0].kind, vertices.get(&id))
-            else {
+            let (NodeKind::Part(part), Some(vertices)) = (&mut node[0].kind, vertices) else {
                 continue;
             };
             let pick = |from: &[Vec2]| vertices.iter().map(|v| from[*v as usize]).collect();
@@ -228,8 +224,9 @@ impl Frame {
             part.deform.set_scratch(scratch.as_deref());
             part.mesh = Arc::new(mesh);
         }
+        let of_node = |node: NodeIdx| vertices[node.0 as usize].as_ref();
         let welds = self.welds.iter().filter_map(|weld| {
-            let (a, b) = (vertices.get(&weld.a)?, vertices.get(&weld.b)?);
+            let (a, b) = (of_node(weld.a)?, of_node(weld.b)?);
             let mut weld = weld.clone();
             weld.pairs.retain_mut(|pair| {
                 let found = (a.binary_search(&pair.a_vert), b.binary_search(&pair.b_vert));
@@ -241,7 +238,7 @@ impl Frame {
             Some(weld)
         });
         self.welds = Arc::new(welds.collect());
-        self.retain(|id| nodes.contains(&id));
+        self.retain(|id| nodes.contains(id.0));
     }
 
     /// Evaluates every node in use after all that it depends on: those above

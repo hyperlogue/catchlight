@@ -18,6 +18,7 @@ pub use read::{ReadOptions, Shape};
 
 use std::collections::{HashMap, HashSet};
 
+use crate::DenseSet;
 use crate::extension::{Payload, Stored, decode_registered};
 use crate::formats::clm::ClmPayload;
 use crate::formats::clm::{

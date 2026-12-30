@@ -65,11 +65,10 @@ impl Crop {
 impl Piece {
     // Deformed vertices live in a separate atlas, outside RenderList. A moving
     // mesh elsewhere in this puppet must not disqualify the static scenery.
-    fn rigid(&self, tables: &HashMap<u64, Table>) -> bool {
-        let Some(set) = self.list.deform_set else {
+    fn rigid(&self, tables: &SortedMap<u64, Table>) -> bool {
+        let (Some(set), Some(table)) = (self.list.deform_set, tables.get(&self.model)) else {
             return false;
         };
-        let renderer = &tables[&self.model].renderer;
         let drawn = self.list.drawables().flat_map(|draw| {
             let own = match draw.content {
                 DrawableContent::Part { mesh_id, .. } => Some(mesh_id),
@@ -87,7 +86,7 @@ impl Piece {
             .flat_map(|(_, source)| source.parts.iter().map(|part| part.mesh_id));
         !drawn
             .chain(covering)
-            .any(|mesh| renderer.is_deformed(set, mesh))
+            .any(|mesh| table.renderer.is_deformed(set, mesh))
     }
 }
 

@@ -20,7 +20,7 @@ pub(crate) use frame::Place;
 #[cfg(test)]
 pub(crate) use frame::{Frame, testing};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3};

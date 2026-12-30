@@ -457,7 +457,7 @@ impl Moved {
 /// On a two-param binding that is measured along `param`'s axis alone, so
 /// what the other param does is not counted.
 fn reach(model: &Model, binding: &ModelBinding, param: &ParamId) -> Option<Vec<f32>> {
-    let DenseGrid::Deform(cells) = model.binding_dense(binding.key())? else {
+    let DenseGrid::Deform(cells) = model.grid_of(binding) else {
         return None;
     };
     let axis = usize::from(binding.params().axis_of(param)?);

@@ -560,12 +560,12 @@ pub fn character_bounds(
         .and_then(|h| h.zone(zone.unwrap_or("full_body")))
         .unwrap_or_default();
     let mut within = HashSet::new();
-    let mut todo = marked;
+    let mut todo: Vec<_> = marked.iter().collect();
     while let Some(id) = todo.pop() {
-        if let Some(node) = model.node(&id)
-            && within.insert(id)
+        if let Some(node) = model.node(id)
+            && within.insert(id.as_str())
         {
-            todo.extend(node.children().iter().cloned());
+            todo.extend(node.children());
         }
     }
     let mut all = None;
@@ -586,7 +586,7 @@ pub fn character_bounds(
             .map_err(|e| Error(e.to_string()))?
         {
             all = Some(all.map_or(b, |a| Bounds2::union(a, b)));
-            if within.contains(id) {
+            if within.contains(id.as_str()) {
                 inside = Some(inside.map_or(b, |a| Bounds2::union(a, b)));
             }
         }
@@ -622,7 +622,7 @@ impl Cast {
             .layers()
             .flat_map(|l| l.items.iter().map(Item::id))
             .collect();
-        let mut occupied = HashSet::new();
+        let mut occupied: HashSet<&str> = HashSet::new();
         for slot in self.cleared.iter().chain(
             self.placements
                 .iter()

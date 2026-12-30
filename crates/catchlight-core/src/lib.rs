@@ -1,6 +1,7 @@
 pub mod camera;
 pub mod components;
 pub mod deform;
+mod dense_set;
 pub mod extension;
 pub mod fill;
 pub mod formats;
@@ -27,6 +28,7 @@ pub use components::{
     TextureIdx, Transform,
 };
 pub use deform::Deform;
+pub use dense_set::DenseSet;
 pub use id::{
     AnyId, EXTENSION_RESERVED_PREFIX, ExtensionKey, HexSource, IdError, MAX_ID_BYTES,
     MAX_NAME_BYTES, Name, NodeId, NodeIdKind, ParamId, SeededHex, SlotId, TexId,

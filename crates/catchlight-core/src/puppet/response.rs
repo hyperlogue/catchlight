@@ -1,7 +1,6 @@
 //! Motion responses. The parent input is the only edge between springs, so
 //! cuts propagate in tree order; long intervals subdivide the whole cascade
 //! together so a child sees both parent endpoints on the same substep.
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::Puppet;
@@ -122,20 +121,16 @@ impl Responses {
             remainder: previous.remainder,
             ..Self::default()
         };
-        let mut indices = HashMap::new();
-        let mut point_indices = HashMap::new();
-        let mut retained = Vec::new();
-        let mut old: HashMap<_, _> = previous
-            .rows
-            .into_iter()
-            .map(|r| (r.id.clone(), r))
-            .collect();
+        let mut row_of_node = vec![None; puppet.len()];
+        let mut retained: Vec<bool> = Vec::new();
+        let mut old: Vec<_> = previous.rows.into_iter().map(Some).collect();
         for (slot, id) in puppet.id_of_node.iter().enumerate() {
             let Some(node) = model.node(id) else { continue };
             let ModelNodeKind::MotionResponse(config) = &node.kind else {
                 continue;
             };
-            if !puppet.activity.responses.contains(&NodeIdx(slot as u32)) {
+            let index = NodeIdx(slot as u32);
+            if !puppet.activity.responses.contains(index.0) {
                 continue;
             }
             let output = config.output_param.as_ref().and_then(|p| {
@@ -153,7 +148,8 @@ impl Responses {
                         .slot(param)
                         .map_or(Source::Unavailable, Source::Pose),
                     ResponseSource::Parent => {
-                        if let Some(i) = node.parent().and_then(|p| indices.get(p)).copied() {
+                        let parent = puppet.frame.tree.get_parent(index);
+                        if let Some(i) = parent.and_then(|p| row_of_node[p.0 as usize]) {
                             keep &= retained[i];
                             Source::Parent(i)
                         } else {
@@ -171,7 +167,8 @@ impl Responses {
                             .and_then(super::super::model::Slot::vertex);
                         vertices.push(vertex);
                         if let Some(&part_node) = puppet.node_of_id.get(part) {
-                            let point = *point_indices.entry((part, slot)).or_insert_with(|| {
+                            let known = |p: &Point| p.part == part_node && p.vertex == vertex;
+                            let point = out.points.iter().position(known).unwrap_or_else(|| {
                                 out.points.push(Point {
                                     part: part_node,
                                     vertex,
@@ -202,7 +199,7 @@ impl Responses {
             }
             let mut row = Row {
                 id: id.clone(),
-                node: NodeIdx(slot as u32),
+                node: index,
                 parent: node.parent().cloned(),
                 config: config.clone(),
                 enabled: puppet.frame.nodes[slot].enabled,
@@ -217,7 +214,10 @@ impl Responses {
                 sampled: false,
                 moving: false,
             };
-            let saved = old.remove(id).filter(|r| {
+            let before = old
+                .iter_mut()
+                .find(|r| r.as_ref().is_some_and(|r| r.id == *id));
+            let saved = before.and_then(Option::take).filter(|r| {
                 keep && r.config.inputs == config.inputs
                     && r.config.period_s == config.period_s
                     && r.config.damping_ratio == config.damping_ratio
@@ -237,7 +237,7 @@ impl Responses {
                     term.boundary = old.boundary;
                 }
             }
-            indices.insert(id.clone(), out.rows.len());
+            row_of_node[slot] = Some(out.rows.len());
             out.rows.push(row);
         }
         out.watched = Arc::new(watch(puppet, &mut out.points));

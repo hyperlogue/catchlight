@@ -10,8 +10,8 @@ use catchlight_core::{
     geometry::Bounds2,
 };
 use catchlight_extension_scene::{
-    Binding, Camera, CameraMove, Cast, CastMember, Effects, Error, Item, Layout, Placement, Plan,
-    Recipe, Routes, Scene, character_bounds,
+    Binding, Camera, CameraMove, Cast, CastMember, CastSlot, Effects, Error, Item, Layout,
+    Placement, Plan, Recipe, Routes, Scene, character_bounds,
 };
 use serde::Serialize;
 use std::{
@@ -54,7 +54,7 @@ struct Instance {
     routes: Routes,
     parts: HashMap<NodeId, usize>,
     hit: Option<HitTester>,
-    heads: HashMap<String, Option<Head>>,
+    heads: SortedMap<String, Option<Head>>,
 }
 
 fn check_enabled(model: &Model, enabled: &SortedMap<NodeId, bool>) -> Result<()> {
@@ -82,7 +82,7 @@ impl Instance {
             routes,
             parts: HashMap::new(),
             hit: None,
-            heads: HashMap::new(),
+            heads: SortedMap::new(),
         }
     }
 }
@@ -93,7 +93,7 @@ pub struct Composition {
     cast: Cast,
     instances: Vec<Instance>,
     contributions: Vec<Contribution>,
-    occupants: HashMap<String, Option<usize>>,
+    occupants: SortedMap<String, Option<usize>>,
     pub view: View,
 }
 
@@ -160,19 +160,15 @@ impl Composition {
         check_enabled(&set, &cast.enabled)?;
         cast.shot.camera.validate()?;
         let mut enabled = cast.enabled.clone();
-        let mut occupants = HashMap::new();
-        let mut ids = HashSet::new();
-        let mut taken = HashSet::new();
+        let mut occupants = SortedMap::new();
+        let mut ids: HashSet<&str> = HashSet::new();
+        let mut taken: HashSet<&str> = HashSet::new();
         let mut members = Vec::new();
-        let mut roots = HashMap::new();
         for item in plan.layout.layers().flat_map(|l| &l.items) {
             ids.insert(item.id());
             if let Item::Slot { id, cast_slot } = item {
-                let root = cast_slot.default_occupant.as_ref().map(|o| o.node.clone());
-                if let Some(node) = root {
-                    roots.insert(id.clone(), node);
-                }
-                occupants.insert(id.clone(), roots.contains_key(id).then_some(0));
+                let own = cast_slot.default_occupant.as_ref().map(|_| 0);
+                occupants.insert(id.clone(), own);
             }
         }
         for id in &cast.cleared {
@@ -227,8 +223,15 @@ impl Composition {
             ));
         }
         for slot in taken {
-            if let Some(root) = roots.get(slot) {
-                enabled.insert(root.clone(), false);
+            if let (
+                _,
+                CastSlot {
+                    default_occupant: Some(own),
+                    ..
+                },
+            ) = plan.layout.slot(slot)?
+            {
+                enabled.insert(own.node.clone(), false);
             }
         }
         let mut instances = vec![Instance::new(
@@ -274,7 +277,8 @@ impl Composition {
 
     fn order(&mut self) -> Result<()> {
         let mut owners = Vec::new();
-        let mut routes: HashMap<(usize, String, String), Vec<NodeId>> = HashMap::new();
+        let mut routes: SortedMap<(usize, &str, &str), Vec<NodeId>> = SortedMap::new();
+        let mut parts = vec![HashMap::new(); self.instances.len()];
         // Keep the complete authored plan for subsequent overrides. Only
         // visible drawables need a contribution, camera effects or hit tests.
         for (idx, actor) in self.instances.iter().enumerate() {
@@ -301,8 +305,7 @@ impl Composition {
                     (&actor.id, layer)
                 };
                 routes
-                    .entry((idx, owner.clone(), layer.clone()))
-                    .or_default()
+                    .get_or_insert_with((idx, owner, layer), Vec::new)
                     .push(node.clone());
             }
         }
@@ -342,14 +345,11 @@ impl Composition {
                     .filter(|o| o.2 == l.id)
                     .chain(owners.iter().filter(|o| o.2 != l.id))
                 {
-                    let Some(nodes) = routes.remove(&(*idx, owner.clone(), l.id.clone())) else {
+                    let Some(nodes) = routes.remove(&(*idx, owner.as_str(), l.id.as_str())) else {
                         continue;
                     };
-                    for node in nodes {
-                        self.instances[*idx]
-                            .parts
-                            .insert(node, self.contributions.len());
-                    }
+                    let piece = self.contributions.len();
+                    parts[*idx].extend(nodes.into_iter().map(|node| (node, piece)));
                     self.contributions.push(Contribution {
                         instance: *idx,
                         owner: owner.clone(),
@@ -366,9 +366,12 @@ impl Composition {
         }
         if let Some(((_, id, layer), _)) = routes
             .iter()
-            .find(|((idx, id, _), _)| *idx != 0 || !self.occupants.contains_key(id))
+            .find(|((idx, id, _), _)| *idx != 0 || !self.occupants.contains_key(*id))
         {
             return Err(Error(format!("unassigned item {id} on {layer}")));
+        }
+        for (instance, parts) in self.instances.iter_mut().zip(parts) {
+            instance.parts = parts;
         }
         Ok(())
     }

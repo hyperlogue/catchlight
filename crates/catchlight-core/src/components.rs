@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::deform::Deform;
 use crate::meshgroup::Lattice;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeIdx(pub u32);
 
 impl NodeIdx {

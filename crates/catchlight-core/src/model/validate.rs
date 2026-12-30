@@ -105,13 +105,13 @@ pub(super) fn weld<'a>(
                 return Err(WeldFault::UnknownSlot { end: id, slot });
             }
         }
-        if !seen_a.insert(slot_a) {
+        if !seen_a.insert(slot_a.as_str()) {
             return Err(WeldFault::SlotPairedTwice {
                 end: a,
                 slot: slot_a,
             });
         }
-        if !seen_b.insert(slot_b) {
+        if !seen_b.insert(slot_b.as_str()) {
             return Err(WeldFault::SlotPairedTwice {
                 end: b,
                 slot: slot_b,

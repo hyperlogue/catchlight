@@ -1,6 +1,5 @@
 //! A model's bindings, compiled so that a tick reads each node's in turn.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Vec2;
@@ -109,13 +108,13 @@ impl Bindings {
         }
     }
 
-    /// `kept` names the parts of which only some vertices are wanted. A binding
-    /// whose cells fit neither its target nor its node's mesh is left out, so
-    /// that the rest of the frame is drawn.
+    /// `kept` lists by node the vertices that are wanted where not all are. A
+    /// binding whose cells fit neither its target nor its node's mesh is left
+    /// out, so that the rest of the frame is drawn.
     pub(super) fn new<'a>(
         nodes: usize,
         bound: impl Iterator<Item = Bound<'a>>,
-        kept: &HashMap<NodeIdx, Vec<u32>>,
+        kept: &[Option<Vec<u32>>],
     ) -> Self {
         let mut axes = Axes::default();
         let (mut scalars, mut deforms) = (Vec::new(), Vec::new());
@@ -156,7 +155,7 @@ impl Bindings {
                 (DenseGrid::Deform(cells), BindingTarget::Deform)
                     if cells.len() >= width * height && names_every_vertex(binding, cells) =>
                 {
-                    let kept = kept.get(&node);
+                    let kept = kept.get(node.0 as usize).and_then(Option::as_ref);
                     let cells = kept.map_or_else(|| cells.clone(), |v| cells.of_vertices(v));
                     deforms.push((node, DeformBinding { reading, cells }));
                 }
@@ -276,19 +275,29 @@ impl Bindings {
 #[derive(Default)]
 struct Axes {
     axes: Vec<Axis>,
-    known: HashMap<(u32, Box<[u32]>, InterpolateMode), u32>,
+    /// Those of each param.
+    of_slot: Vec<Vec<u32>>,
 }
 
 impl Axes {
     fn index(&mut self, slot: u32, positions: &[f32], mode: InterpolateMode) -> u32 {
-        let bits = positions.iter().map(|key| key.to_bits()).collect();
-        *self.known.entry((slot, bits, mode)).or_insert_with(|| {
+        let at = slot as usize;
+        if self.of_slot.len() <= at {
+            self.of_slot.resize(at + 1, Vec::new());
+        }
+        let known = self.of_slot[at].iter().copied().find(|&axis| {
+            let axis = &self.axes[axis as usize];
+            axis.mode == mode && *axis.positions == *positions
+        });
+        known.unwrap_or_else(|| {
+            let new = self.axes.len() as u32;
+            self.of_slot[at].push(new);
             self.axes.push(Axis {
                 slot,
                 positions: positions.into(),
                 mode,
             });
-            self.axes.len() as u32 - 1
+            new
         })
     }
 }

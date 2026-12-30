@@ -3,8 +3,6 @@
 //! removed and its children take its place under its parent, carrying what
 //! they inherited from it.
 
-use std::collections::{HashMap, HashSet};
-
 use ciborium::Value;
 use glam::EulerRot;
 use serde::{Deserialize, Serialize};
@@ -74,14 +72,14 @@ struct Removed {
 
 /// What the spines held in the tree as the file had it.
 struct Held {
-    art: HashSet<String>,
-    disabled: HashSet<String>,
+    art: Vec<String>,
+    disabled: Vec<String>,
     /// Nodes other than spines whose parent was a spine.
     moved: usize,
 }
 
 fn held(nodes: &[Value]) -> Held {
-    let spines: HashMap<&str, (Option<&str>, bool)> = nodes
+    let spines: Vec<_> = nodes
         .iter()
         .filter(|n| spine_payload(n).is_some())
         .filter_map(|n| {
@@ -90,28 +88,30 @@ fn held(nodes: &[Value]) -> Held {
                 .and_then(|m| entry(m, "enabled"))
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            Some((text(n, "id")?, (parent_of(n), enabled)))
+            Some((text(n, "id")?, parent_of(n), enabled))
         })
         .collect();
-    let mut art = HashSet::new();
+    let spine = |id: &str| spines.iter().find(|(spine, ..)| *spine == id);
+    let mut art = Vec::new();
     let mut moved = 0;
     for node in nodes.iter().filter(|n| spine_payload(n).is_none()) {
         let mut up = parent_of(node);
-        moved += usize::from(up.is_some_and(|p| spines.contains_key(p)));
+        moved += usize::from(up.and_then(spine).is_some());
         // Spines above the first node that is not a spine are marked from that
         // node, and those above a marked spine were marked with it, so each
         // spine is walked once and a cycle ends.
-        while let Some((&id, &(parent, _))) = up.and_then(|p| spines.get_key_value(p)) {
-            if !art.insert(id.to_owned()) {
+        while let Some((id, parent, _)) = up.and_then(spine) {
+            if art.iter().any(|marked| marked == id) {
                 break;
             }
-            up = parent;
+            art.push((*id).to_owned());
+            up = *parent;
         }
     }
     let disabled = spines
         .iter()
-        .filter(|(_, (_, enabled))| !enabled)
-        .map(|(&id, _)| id.to_owned())
+        .filter(|(.., enabled)| !enabled)
+        .map(|(id, ..)| (*id).to_owned())
         .collect();
     Held {
         art,
@@ -171,8 +171,8 @@ fn remove_spines(doc: &mut Value) -> Result<Vec<MigrationWarning>, ClmError> {
                 nodes.insert(at + n, child);
             }
             removed.push(Removed {
-                disabled: held.disabled.contains(spine.id.as_str()),
-                art: held.art.contains(spine.id.as_str()),
+                disabled: held.disabled.iter().any(|id| id == spine.id.as_str()),
+                art: held.art.iter().any(|id| id == spine.id.as_str()),
                 spine,
                 dropped: 0,
             });
