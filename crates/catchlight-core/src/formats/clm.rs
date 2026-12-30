@@ -962,6 +962,7 @@ pub fn decode_with_budget(
     })
 }
 
+#[cfg_attr(target_family = "wasm", inline)]
 pub(crate) fn decode_borrowed<'a>(
     bytes: &'a [u8],
     budget: &mut crate::load_budget::LoadBudget,
@@ -1009,6 +1010,7 @@ pub(crate) fn decode_borrowed<'a>(
 /// Finds payloads in place via [`texture_spans`], avoiding ciborium's double
 /// copy. A table the walk does not understand goes to the full decoder, whose
 /// verdict stands.
+#[cfg_attr(target_family = "wasm", inline)]
 fn decode_textures(section: &[u8]) -> Result<Vec<ClmTextureSpan<'_>>, ClmError> {
     if let Some(spans) = texture_spans(section) {
         return Ok(spans);
@@ -1061,6 +1063,7 @@ fn cbor_string(data: &[u8], major: u8) -> Option<(&[u8], &[u8])> {
 
 /// `None`, which is not a verdict, unless the table is laid out exactly as
 /// [`encode`] writes it.
+#[cfg_attr(target_family = "wasm", inline)]
 fn texture_spans(section: &[u8]) -> Option<Vec<ClmTextureSpan<'_>>> {
     let (count, mut rest) = cbor_head(section, CBOR_ARRAY)?;
     // Not sized from `count`: it is the file's claim, and every entry below
@@ -1105,6 +1108,7 @@ fn texture_spans(section: &[u8]) -> Option<Vec<ClmTextureSpan<'_>>> {
 
 /// Charges the CBOR's length first: it is the only bound available before
 /// decoding allocates.
+#[cfg_attr(target_family = "wasm", inline)]
 fn decode_structure_section(
     file: &container::Container<'_>,
     budget: &mut crate::load_budget::LoadBudget,

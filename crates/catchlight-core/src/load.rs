@@ -26,7 +26,11 @@ impl ModelFormat {
     }
 }
 
+// In a browser, what lies on the way from here to the reader of a structure is
+// `inline`, which leaves compiling the reader to the crate that loads models. A
+// player wants it small, while this crate is optimized for speed.
 /// Textures stay source-encoded; a render cache decodes and downsamples them.
+#[cfg_attr(target_family = "wasm", inline)]
 pub fn load_model(bytes: &[u8], format: ModelFormat) -> Result<Model, LoadError> {
     match format {
         ModelFormat::Clm => Model::from_clm_bytes(bytes),

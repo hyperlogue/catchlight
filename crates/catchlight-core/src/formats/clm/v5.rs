@@ -121,6 +121,7 @@ fn held(nodes: &[Value]) -> Held {
 }
 
 /// The caller charges the section before this allocates.
+#[cfg_attr(target_family = "wasm", inline)]
 pub(super) fn structure(section: &[u8]) -> Result<(ClmStructure, Vec<MigrationWarning>), ClmError> {
     let mut doc: Value = super::cbor_from_slice(section)?;
     let warnings = remove_spines(&mut doc)?;
@@ -131,6 +132,7 @@ pub(super) fn structure(section: &[u8]) -> Result<(ClmStructure, Vec<MigrationWa
     Ok((super::cbor_from_slice(&current)?, warnings))
 }
 
+#[cfg_attr(target_family = "wasm", inline)]
 fn remove_spines(doc: &mut Value) -> Result<Vec<MigrationWarning>, ClmError> {
     let Value::Map(entries) = doc else {
         return Ok(Vec::new());
@@ -426,6 +428,7 @@ fn spine_payload(node: &Value) -> Option<&Value> {
     }
 }
 
+#[cfg_attr(target_family = "wasm", inline)]
 fn head(node: &Value) -> Result<Head, ClmError> {
     let fields = node.as_map().map_or_default(|map| {
         map.iter()
@@ -436,6 +439,7 @@ fn head(node: &Value) -> Result<Head, ClmError> {
     Value::Map(fields).deserialized().map_err(semantic)
 }
 
+#[cfg_attr(target_family = "wasm", inline)]
 fn write_head(node: &mut Value, head: &Head) -> Result<(), ClmError> {
     let Value::Map(fields) = Value::serialized(head).map_err(semantic)? else {
         return Ok(());

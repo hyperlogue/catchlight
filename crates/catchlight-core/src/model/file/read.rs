@@ -111,10 +111,12 @@ impl Model {
     }
 
     /// A complete model under the default limits.
+    #[cfg_attr(target_family = "wasm", inline)]
     pub fn from_clm_bytes(bytes: &[u8]) -> Result<Self, LoadError> {
         Self::from_clm_bytes_with(bytes, ReadOptions::default())
     }
 
+    #[cfg_attr(target_family = "wasm", inline)]
     pub fn from_clm_bytes_with(bytes: &[u8], options: ReadOptions<'_>) -> Result<Self, LoadError> {
         options.run(|budget, shape| Self::read_bytes(bytes, budget, shape))
     }
@@ -141,6 +143,7 @@ impl Model {
 
     /// Decoding already charged the payloads, so only the texture count and
     /// the structure are charged here; charging again counts every byte twice.
+    #[cfg_attr(target_family = "wasm", inline)]
     fn read_bytes(bytes: &[u8], budget: &mut LoadBudget, shape: Shape) -> Result<Self, LoadError> {
         let file = clm::decode_borrowed(bytes, budget)?;
         charge_decoded_clm(&file.doc, file.textures.len(), budget)?;
@@ -189,6 +192,7 @@ impl Model {
 
     /// The one path both a `.clm` and a structure push come through, so
     /// neither can accept what the other refuses. Charges nothing.
+    #[cfg_attr(target_family = "wasm", inline)]
     pub(super) fn build(
         doc: &ClmStructure,
         textures: HashMap<TexId, ModelTexture>,
