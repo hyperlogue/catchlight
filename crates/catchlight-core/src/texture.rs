@@ -92,7 +92,7 @@ pub enum TextureError {
     #[error("cannot read the {format:?} image: {reason}")]
     Decode {
         format: TextureFormat,
-        reason: String,
+        reason: &'static str,
     },
     #[error(transparent)]
     Limit(#[from] LoadLimitError),
@@ -142,10 +142,10 @@ impl std::fmt::Debug for EncodedTexture {
 }
 
 impl EncodedTexture {
-    fn unread(&self, reason: impl Into<String>) -> TextureError {
+    const fn unread(&self, reason: &'static str) -> TextureError {
         TextureError::Decode {
             format: self.format,
-            reason: reason.into(),
+            reason,
         }
     }
 

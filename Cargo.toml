@@ -222,10 +222,10 @@ lto = "thin"
 codegen-units = 1
 
 # Size optimization slows model loading and saving and texture decoding. Keep
-# the animation core, the CBOR codec, the inflater and deflater of models and
-# PNGs, and the WebP decoder optimized for throughput. `image`, which only the
-# editor has, is among them because the decoders are generic over their reader,
-# so they compile inside it.
+# the animation core, the CBOR codec, and the inflater and deflater of models
+# and PNGs optimized for throughput. So are `image` and its WebP decoder, which
+# only the editor has: decoders are generic over their reader, so they compile
+# inside `image`.
 #
 # Core has 2 rather than 3, with which a frame takes as long and the player is
 # 8 kB larger to download.

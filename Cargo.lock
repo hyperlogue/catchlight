@@ -2020,7 +2020,6 @@ dependencies = [
  "fdeflate",
  "glam",
  "image",
- "image-webp",
  "miniz_oxide 0.9.1",
  "schemars",
  "serde",
