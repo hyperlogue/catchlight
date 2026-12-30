@@ -150,7 +150,9 @@ impl Header {
     }
 
     const fn row_bytes(&self, pixels: usize) -> usize {
-        (pixels * self.channels() * self.depth).div_ceil(8)
+        let bits = self.channels() * self.depth;
+        // By eight, as the bits of all are more than 32 can count.
+        pixels / 8 * bits + (pixels % 8 * bits).div_ceil(8)
     }
 
     /// In the order they are stored.
@@ -180,8 +182,14 @@ impl Header {
 pub fn decode(data: &[u8]) -> Result<Pixels, &'static str> {
     /// How far back a repetition in the compressed data reaches.
     const WINDOW: usize = 1 << 15;
+    /// The most bytes in a row, which a few bytes can claim to be any number.
+    const MOST: usize = 64 << 20;
 
     let (header, chunks) = open(data)?;
+    let longest = 1 + header.row_bytes(header.width as usize);
+    if longest > MOST {
+        return Err("it is too large");
+    }
     let mut rows = header.rows();
     let mut next = rows.next();
     let mut picture = Picture {
@@ -197,14 +205,19 @@ pub fn decode(data: &[u8]) -> Result<Pixels, &'static str> {
     inflater.ignore_adler32();
     // A little is inflated at a time, so that a row is still in the processor's
     // cache when it is read.
-    let longest = 1 + header.row_bytes(header.width as usize);
     let mut inflated = vec![0; WINDOW + longest.max(WINDOW)];
     let (mut read, mut filled) = (0, 0);
     let end: (&[u8; 4], &[u8]) = (b"IEND", &[]);
     for (kind, mut data) in chunks.chain([end]) {
         match kind {
             b"PLTE" => picture.palette = data.as_chunks().0,
-            b"tRNS" => picture.transparent = Some(data),
+            // A second one is ignored, and one for more colors than there are.
+            b"tRNS"
+                if picture.transparent.is_none()
+                    && (header.color != Color::Indexed || data.len() <= picture.palette.len()) =>
+            {
+                picture.transparent = Some(data);
+            }
             b"IDAT" | b"IEND" => {
                 let at_end = kind == b"IEND";
                 while next.is_some() && !inflater.is_done() {
@@ -318,7 +331,7 @@ impl Picture<'_> {
         };
         let hidden = |channel: usize| {
             let hidden = self.transparent?.as_chunks().0.get(channel)?;
-            Some(u16::from_be_bytes(*hidden))
+            Some(u16::from_be_bytes(*hidden) & (u16::MAX >> (16 - depth)))
         };
         let unless_hidden = || {
             let shows = (0..channels).any(|channel| hidden(channel) != Some(stored(channel)));
@@ -515,6 +528,43 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn odd_transparency_reads_as_the_image_crate_reads_it() {
+        let cases: [(u8, &[u8], &[u8]); 4] = [
+            // Only the low byte of a sample counts.
+            (2, &[255; 6], &[0, 255, 255, 255, 255, 0, 0]),
+            (0, &[1, 0], &[0, 0, 1]),
+            // As many as there are colors, and one more.
+            (3, &[0, 128], &[0, 0, 1]),
+            (3, &[0, 128, 9], &[0, 0, 1]),
+        ];
+        for (color, transparent, row) in cases {
+            let header = header(2, 1, 8, color, false);
+            let row = miniz_oxide::deflate::compress_to_vec_zlib(row, 6);
+            let mut chunks: Vec<(&[u8; 4], &[u8])> = vec![(b"IHDR", &header)];
+            if color == 3 {
+                chunks.push((b"PLTE", &[255, 0, 0, 0, 255, 0]));
+            }
+            chunks.extend([(b"tRNS", transparent), (b"IDAT", &row), (b"IEND", &[])]);
+            let data = file(&chunks);
+            let ours = decode(&data).unwrap().image.rgba;
+            let theirs = image::load_from_memory_with_format(&data, image::ImageFormat::Png);
+            assert_eq!(
+                ours,
+                theirs.unwrap().into_rgba8().into_raw(),
+                "{transparent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_too_long_to_hold_is_refused() {
+        // Its bits are more than 32 can count.
+        let header = header(1 << 27, 1, 16, 6, false);
+        let data = file(&[(b"IHDR", &header), (b"IEND", &[])]);
+        assert_eq!(decode(&data).err(), Some("it is too large"));
     }
 
     #[test]
