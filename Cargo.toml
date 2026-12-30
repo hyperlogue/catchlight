@@ -226,8 +226,11 @@ codegen-units = 1
 # PNGs, and the WebP decoder optimized for throughput. `image`, which only the
 # editor has, is among them because the decoders are generic over their reader,
 # so they compile inside it.
+#
+# Core has 2 rather than 3, with which a model is posed 1 % faster for a player
+# that is 13 kB larger to download.
 [profile.wasm-release.package.catchlight-core]
-opt-level = 3
+opt-level = 2
 
 [profile.wasm-release.package.ciborium]
 opt-level = 3
