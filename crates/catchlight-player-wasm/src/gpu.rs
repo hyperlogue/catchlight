@@ -1,16 +1,12 @@
 //! The GPU a page draws on: [`Gpu`], one device shared by every canvas and
 //! player in the tab, since GPU resources do not cross devices.
 //!
-//! WebGL2 is tried from a *second* `Instance`: one built with `BROWSER_WEBGPU`
-//! while `navigator.gpu` exists reaches no other backend, so a browser whose
-//! `requestAdapter` answers null would never fall back. On GL the adapter *is*
-//! the first canvas's context, so that canvas is held for the tab's life, and
-//! a GL surface advertises only `COLOR_TARGET`, so nothing copies into or out
-//! of it.
+//! WebGL2 is tried from a *second* `Instance`, of a backend of our own. There
+//! the adapter *is* the first canvas's context, so that canvas is held for the
+//! tab's life.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use catchlight_wgpu::GpuContext;
 use wasm_bindgen::prelude::*;
@@ -75,7 +71,7 @@ impl Gpu {
 
 impl Gpu {
     async fn request_webgpu() -> Result<Self, String> {
-        let instance = instance_for(wgpu::Backends::BROWSER_WEBGPU);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = request_adapter(&instance, None).await?;
         let context = request_device(instance, adapter).await?;
         Ok(Self {
@@ -93,13 +89,12 @@ impl Gpu {
                 "{NEEDS_WEBGPU_OR_WEBGL2} (WebGPU: {webgpu}. WebGL2: {gl})"
             ))
         };
-        let instance = instance_for(wgpu::Backends::GL);
-        let surface = canvas_surface(&instance, canvas.clone()).map_err(unavailable)?;
-        // Let wgpu choose the context attributes first. A disposed canvas still
-        // returns its lost context, which traps glow during adapter enumeration.
+        let instance = catchlight_webgl::instance(canvas.clone()).map_err(unavailable)?;
+        // A disposed canvas still returns its lost context.
         if GlStage::canvas_context(&canvas).is_some_and(|gl| gl.is_context_lost()) {
             return Err("WebGL2 context lost. Create the player with a fresh canvas".into());
         }
+        let surface = canvas_surface(&instance, canvas.clone()).map_err(unavailable)?;
         let adapter = request_adapter(&instance, Some(&surface))
             .await
             .map_err(unavailable)?;
@@ -143,19 +138,6 @@ impl Gpu {
     }
 }
 
-fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
-    wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends,
-        flags: Default::default(),
-        memory_budget_thresholds: Default::default(),
-        backend_options: Default::default(),
-        // Only the GL phase reaches `wgpu-core`, and only `wgpu-core` demands
-        // this. The WebGPU context ignores the whole descriptor field.
-        display: Some(Box::new(WebDisplay)),
-    })
-}
-
-/// The only place a canvas becomes a surface, so each gets the display handle.
 fn canvas_surface(
     instance: &wgpu::Instance,
     canvas: web_sys::HtmlCanvasElement,
@@ -163,18 +145,6 @@ fn canvas_surface(
     instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
         .map_err(|e| format!("no surface for the canvas ({e})"))
-}
-
-/// An empty web display handle: `wgpu_core::Instance::create_surface` refuses
-/// a canvas surface (`MissingDisplayHandle`) when the instance has none. Owned
-/// because the descriptor wants `Send + Sync + 'static`.
-#[derive(Debug)]
-struct WebDisplay;
-
-impl wgpu::rwh::HasDisplayHandle for WebDisplay {
-    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
-        Ok(wgpu::rwh::DisplayHandle::web())
-    }
 }
 
 async fn request_adapter(
@@ -199,19 +169,11 @@ async fn request_device(
     let context = GpuContext::from_adapter(instance, adapter)
         .await
         .map_err(|e| format!("adapter gave no device ({e})"))?;
-    match context.device.as_webgpu() {
-        // wgpu sets `onuncapturederror`, which iOS Safari never calls; only
-        // listeners hear the event there. wgpu's handler also panics on a
-        // `GPUInternalError`.
-        Some(device) => log_uncaptured_errors(device),
-        // Without a handler wgpu-core (the WebGL2 tier) panics on any
-        // validation error, and a panic in wasm leaves every `RefCell`
-        // borrowed until reload.
-        None => context
-            .device
-            .on_uncaptured_error(Arc::new(|error: wgpu::Error| {
-                web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
-            })),
+    // wgpu sets `onuncapturederror`, which iOS Safari never calls; only
+    // listeners hear the event there. wgpu's handler also panics on a
+    // `GPUInternalError`.
+    if let Some(device) = context.device.as_webgpu() {
+        log_uncaptured_errors(device);
     }
     // A lost device raises no error: every call after it silently does nothing.
     context.device.set_device_lost_callback(|reason, message| {

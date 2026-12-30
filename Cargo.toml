@@ -26,6 +26,7 @@ members = [
     "crates/catchlight-editor-view",
     "crates/catchlight-editor-workbench",
     "crates/catchlight-editor-frame",
+    "crates/catchlight-webgl",
     "crates/catchlight-wgpu",
     "crates/visual-tests",
     "crates/xtask",
@@ -65,6 +66,7 @@ catchlight-editor-core = { path = "crates/catchlight-editor-core", version = "0.
 catchlight-editor-view = { path = "crates/catchlight-editor-view", version = "0.16.0" }
 catchlight-editor-protocol = { path = "crates/catchlight-editor-protocol", version = "0.16.0" }
 catchlight-editor-server = { path = "crates/catchlight-editor-server", version = "0.16.0" }
+catchlight-webgl = { path = "crates/catchlight-webgl", version = "0.16.0" }
 catchlight-wgpu = { path = "crates/catchlight-wgpu", version = "0.16.0", default-features = false }
 catchlight-bevy = { path = "crates/catchlight-bevy", version = "0.16.0" }
 
@@ -149,7 +151,8 @@ pollster = "1"
 # There is no unsafe outside the standalone crates that exist to hold it:
 # `catchlight-frame-share`, whose Vulkan interop shares GPU textures between
 # processes, and `catchlight-obs`, the OBS plugin behind libobs's C ABI. Each
-# copies these tables, keeping them in step, with
+# copies these tables, as do `catchlight-ui` and `catchlight-webgl`, keeping
+# them in step, with
 # `unsafe_code` swapped for lints that make every unsafe block say why it is
 # sound. Everywhere else the discipline is derived `bytemuck::Pod` for every
 # GPU-uploaded struct and no hand-written `Send`/`Sync`; code that wants

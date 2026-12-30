@@ -25,9 +25,10 @@ wasm-bindgen.workspace = true
 console_error_panic_hook = "0.1"
 # Browser-only: a wgpu surface comes from a canvas.
 catchlight-wgpu.workspace = true
-# `webgl` so a browser with no WebGPU still draws. Under resolver 2 this
-# reaches wgpu only on wasm32, so native tests get no forced GL backend.
-wgpu = { workspace = true, features = ["webgl"] }
+# Draws where a browser has no WebGPU. wgpu's own `webgl` feature would nearly
+# double the player.
+catchlight-webgl.workspace = true
+wgpu.workspace = true
 glam.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true

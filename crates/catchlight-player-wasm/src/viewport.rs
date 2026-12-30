@@ -273,8 +273,8 @@ pub struct SurfaceBlit {
 impl SurfaceBlit {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("catchlight surface blit"),
-            source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+            label: Some("blit.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("blit.wgsl").into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("catchlight surface blit"),
@@ -362,9 +362,10 @@ impl SurfaceBlit {
         })
     }
 
-    /// An extra passes `Load`, not a clear: outside the rectangle is the main
-    /// view's last frame, about to be redrawn. `for_page` converts a transparent
-    /// frame to what the page composites.
+    /// Fills `width` by `height` of the surface, whose texture is new each
+    /// frame, and clears the rest: scaling an extra's picture blends its edge
+    /// with that. `for_page` converts a transparent frame to what the page
+    /// composites.
     fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -372,7 +373,6 @@ impl SurfaceBlit {
         bind: &wgpu::BindGroup,
         (width, height): (u32, u32),
         for_page: bool,
-        load: wgpu::LoadOp<wgpu::Color>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("catchlight surface blit"),
@@ -381,7 +381,7 @@ impl SurfaceBlit {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load,
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -396,56 +396,6 @@ impl SurfaceBlit {
         pass.draw(0..3, 0..1);
     }
 }
-
-const BLIT_WGSL: &str = r#"
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
-
-@vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
-    let x = f32((vertex_index & 1u) << 1u);
-    let y = f32(vertex_index & 2u);
-    var out: VertexOutput;
-    out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    out.uv = vec2<f32>(x, y);
-    return out;
-}
-
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var source_sampler: sampler;
-
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(source, source_sampler, in.uv);
-}
-
-fn srgb_encode(linear: vec3<f32>) -> vec3<f32> {
-    let low = linear * 12.92;
-    let high = 1.055 * pow(linear, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(high, low, linear <= vec3<f32>(0.0031308));
-}
-
-fn srgb_decode(encoded: vec3<f32>) -> vec3<f32> {
-    let low = encoded / 12.92;
-    let high = pow((encoded + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(high, low, encoded <= vec3<f32>(0.04045));
-}
-
-// The frame is premultiplied in linear light; a page wants sRGB bytes
-// premultiplied as bytes. The target's sRGB view encodes what is returned, so
-// the product is decoded once to land as `srgb_encode(straight) * alpha`.
-@fragment
-fn fs_page(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSample(source, source_sampler, in.uv);
-    if texel.a <= 0.0 {
-        return vec4<f32>(0.0);
-    }
-    let straight = clamp(texel.rgb / texel.a, vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(srgb_decode(srgb_encode(straight) * texel.a), texel.a);
-}
-"#;
 
 /// Behind one `RefCell`: the animation callback and JS-facing methods share it
 /// on one thread with no overlap.
@@ -731,31 +681,13 @@ impl Inner {
         };
         // The surface, written in the same submission as the frame that fills
         // it, so what is presented is this frame and not the last.
-        match (&self.target, &self.offscreen) {
-            (Target::Extra(extra), _) => {
-                self.blit.draw(
-                    done.encoder(),
-                    &view,
-                    &extra.bind,
-                    rendered,
-                    transparent,
-                    wgpu::LoadOp::Load,
-                );
-            }
-            (_, Some(offscreen)) => {
-                // The surface texture is new this frame. Loading it makes wgpu
-                // zero it in a pass of its own first; clearing here is the same
-                // picture in one pass.
-                self.blit.draw(
-                    done.encoder(),
-                    &view,
-                    &offscreen.bind,
-                    rendered,
-                    transparent,
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                );
-            }
-            _ => {}
+        let rendered_apart = match (&self.target, &self.offscreen) {
+            (Target::Extra(extra), _) => Some(&extra.bind),
+            (_, offscreen) => offscreen.as_ref().map(|offscreen| &offscreen.bind),
+        };
+        if let Some(bind) = rendered_apart {
+            self.blit
+                .draw(done.encoder(), &view, bind, rendered, transparent);
         }
         // Recorded into the same encoder as the pass above, so what is read
         // back is this frame and not the one before it. A transparent frame is

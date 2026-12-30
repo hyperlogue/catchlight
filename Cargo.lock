@@ -2356,6 +2356,7 @@ dependencies = [
  "catchlight-extension-expressions",
  "catchlight-extension-scene",
  "catchlight-player",
+ "catchlight-webgl",
  "catchlight-wgpu",
  "console_error_panic_hook",
  "glam",
@@ -2461,6 +2462,16 @@ dependencies = [
  "wgpu",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "catchlight-webgl"
+version = "0.16.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+ "wgpu",
 ]
 
 [[package]]
@@ -11884,6 +11895,7 @@ dependencies = [
  "catchlight-editor-protocol",
  "ciborium",
  "image",
+ "naga",
  "serde_json",
  "syn 3.0.10",
  "ts-rs",
