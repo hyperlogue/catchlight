@@ -253,27 +253,45 @@ mod stored {
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[serde(untagged)]
+    #[serde(untagged, try_from = "Written")]
     pub enum Setting {
         Control(ControlSetting),
         Param(ParamSetting),
     }
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
+    #[derive(Debug, Clone, PartialEq, Serialize)]
     pub struct ControlSetting {
         pub(crate) control: String,
-        #[serde(deserialize_with = "value")]
         pub(crate) value: f32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
+    #[derive(Debug, Clone, PartialEq, Serialize)]
     pub struct ParamSetting {
         /// An index into the reference table.
         pub(crate) param: u32,
-        #[serde(deserialize_with = "value")]
         pub(crate) value: f32,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Written {
+        control: Option<String>,
+        param: Option<u32>,
+        #[serde(deserialize_with = "value")]
+        value: f32,
+    }
+
+    impl TryFrom<Written> for Setting {
+        type Error = &'static str;
+
+        fn try_from(written: Written) -> Result<Self, Self::Error> {
+            let value = written.value;
+            match (written.control, written.param) {
+                (Some(control), None) => Ok(Self::Control(ControlSetting { control, value })),
+                (None, Some(param)) => Ok(Self::Param(ParamSetting { param, value })),
+                _ => Err("a setting is of a control or of a param"),
+            }
+        }
     }
 
     impl Setting {
@@ -805,11 +823,7 @@ impl Extension for Expressions {
     const VERSION: u32 = 1;
 
     fn decode(raw: RawExtension) -> Result<Self, DecodeError> {
-        let Payload::Json(value) = raw.payload else {
-            return Err(DecodeError::new("the payload is bytes, not JSON"));
-        };
-        let stored: stored::Expressions =
-            serde_json::from_value(value).map_err(DecodeError::new)?;
+        let stored: stored::Expressions = raw.payload.read()?;
         let mut groups = [stored.expressions, stored.visemes];
         let refs = RefTable::from(raw.refs);
         for (group, members) in Group::ALL.into_iter().zip(&groups) {

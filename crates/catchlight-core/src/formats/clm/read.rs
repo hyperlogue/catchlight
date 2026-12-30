@@ -5,12 +5,18 @@
 //! not read a packed structure, whose floats are apart from the rest. The two
 //! accept the same, but this refuses tags and names stored as bytes, as nothing
 //! here has a use for them, and the longer form of null and its like, which
-//! CBOR does not allow.
+//! CBOR does not allow. It takes an integer for a float, which JSON makes of
+//! some.
 //!
 //! Whatever is generic here is compiled for every type there is to read, so it
 //! does no more than hand a visitor what others read: each method of the
 //! deserializer calls the one or two methods of a visitor that fit, never
 //! [`Reader::visit`], which knows all of them.
+//!
+//! To tell the variants of an enum apart by a tag or by their fields, serde
+//! holds the item back in a type of its own, and reads the variant from that
+//! with as much code again. What a model or a scene consists of is read as a
+//! struct of all that any variant has, and turned into the variant after.
 
 use std::borrow::Cow;
 
@@ -324,10 +330,12 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'de> {
         if let Some(value) = self.float()? {
             return visitor.visit_f32(value);
         }
-        match self.head()? {
-            Head::Double(value) => visitor.visit_f64(value),
-            _ => Err(expected("float")),
-        }
+        visitor.visit_f64(match self.head()? {
+            Head::Double(value) => value,
+            Head::Unsigned(value) => value as f64,
+            Head::Negative(value) => -1.0 - value as f64,
+            _ => return Err(expected("number")),
+        })
     }
 
     fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -601,6 +609,8 @@ pub(super) mod tests {
                     );
                 }
                 (Err(_), Err(_)) => {}
+                // JSON writes 1.0 as 1.
+                (Ok(_), Err(theirs)) if theirs.to_string().contains("expected float") => {}
                 _ => panic!("{what} {cbor:x?}: {ours:?} for {theirs:?}"),
             }
         }
@@ -625,6 +635,13 @@ pub(super) mod tests {
                 check::<(u8, u8)>(&cbor);
                 check::<std::collections::BTreeMap<u8, Value>>(&cbor);
             }
+        }
+    }
+
+    #[test]
+    fn an_integer_is_read_where_a_float_is_wanted() {
+        for (cbor, value) in [(&[0x07][..], 7.0), (&[0x20], -1.0), (&[0x38, 0x63], -100.0)] {
+            assert_eq!(read::<f32>(cbor).unwrap(), value);
         }
     }
 

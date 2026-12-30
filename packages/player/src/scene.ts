@@ -176,7 +176,7 @@ export class ScenePlayer {
   get tier(): string { return this.gpu.tier(); }
   #command: Command = <T>(op: string, args: object = {}): T => {
     if (this.#disposed) throw new Error("Scene player closed");
-    const request = JSON.stringify({ op, ...args }, (_, v: unknown) => {
+    const request = JSON.stringify({ [op]: args }, (_, v: unknown) => {
       if (typeof v === "number" && !Number.isFinite(v)) throw new Error("Nonfinite scene input");
       return v;
     });

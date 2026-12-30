@@ -175,6 +175,8 @@ pub fn serde_attrs(attrs: &[Attribute], item: &dyn std::fmt::Display) -> Result<
             } else if meta.path.is_ident("deny_unknown_fields") {
             } else if meta.path.is_ident("skip_serializing_if")
                 || meta.path.is_ident("deserialize_with")
+                // What it is read through takes what the type itself writes.
+                || meta.path.is_ident("try_from")
             {
                 let _: syn::LitStr = meta.value()?.parse()?;
             } else {

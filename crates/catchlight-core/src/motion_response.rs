@@ -34,7 +34,7 @@ pub struct ResponseInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", try_from = "WrittenSource")]
 pub enum ResponseSource {
     PoseParam {
         param: ParamId,
@@ -46,6 +46,44 @@ pub enum ResponseSource {
         reference_length: f32,
     },
     Parent,
+}
+
+#[derive(Deserialize)]
+struct WrittenSource {
+    kind: SourceKind,
+    param: Option<ParamId>,
+    part: Option<NodeId>,
+    slot: Option<SlotId>,
+    angle_deg: Option<f32>,
+    reference_length: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SourceKind {
+    PoseParam,
+    PartSlot,
+    Parent,
+}
+
+impl TryFrom<WrittenSource> for ResponseSource {
+    type Error = &'static str;
+
+    fn try_from(written: WrittenSource) -> Result<Self, Self::Error> {
+        const MISSING: &str = "the source of a response misses a field";
+        Ok(match written.kind {
+            SourceKind::PoseParam => Self::PoseParam {
+                param: written.param.ok_or(MISSING)?,
+            },
+            SourceKind::PartSlot => Self::PartSlot {
+                part: written.part.ok_or(MISSING)?,
+                slot: written.slot.ok_or(MISSING)?,
+                angle_deg: written.angle_deg.ok_or(MISSING)?,
+                reference_length: written.reference_length.ok_or(MISSING)?,
+            },
+            SourceKind::Parent => Self::Parent,
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]

@@ -486,10 +486,7 @@ impl Extension for Humanoid {
     }
 
     fn decode(raw: RawExtension) -> Result<Self, DecodeError> {
-        let Payload::Json(value) = raw.payload else {
-            return Err(DecodeError::new("the payload is bytes, not JSON"));
-        };
-        let stored: stored::Humanoid = serde_json::from_value(value).map_err(DecodeError::new)?;
+        let stored: stored::Humanoid = raw.payload.read()?;
         let refs = RefTable::from(raw.refs);
         for (name, m) in &stored.controls {
             if !refs.names_param(m.param) {

@@ -35,10 +35,7 @@ impl Extension for Scene {
     const KEY: &'static str = "catchlight.scene";
     const VERSION: u32 = 1;
     fn decode(raw: RawExtension) -> std::result::Result<Self, DecodeError> {
-        let Payload::Json(payload) = raw.payload else {
-            return Err(DecodeError::new("expected scene JSON"));
-        };
-        let data: Layout<u32> = serde_json::from_value(payload).map_err(DecodeError::new)?;
+        let data: Layout<u32> = raw.payload.read()?;
         let refs = RefTable::from(raw.refs);
         let mut bad = None;
         map(data.clone(), |i| {

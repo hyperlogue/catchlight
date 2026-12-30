@@ -1,6 +1,8 @@
 use super::{Drawn, Player, SharedScene};
 use crate::Playback;
-use catchlight_core::{Model, NodeId, ParamId, SortedMap, Vec2, camera::Framing};
+use catchlight_core::{
+    Model, NodeId, ParamId, SortedMap, Vec2, camera::Framing, extension::Payload,
+};
 use catchlight_extension_scene::{Binding, Camera, Cast, Error, Placement};
 use catchlight_player::composition::{Composition, transition};
 use catchlight_wgpu::{BlurMode, PrepareOptions, SceneRenderer};
@@ -29,7 +31,7 @@ impl std::fmt::Debug for CastPlayer {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 enum Command {
     Install {
         cast: Cast,
@@ -58,11 +60,11 @@ enum Command {
         node: NodeId,
         enabled: Option<bool>,
     },
-    Info,
+    Info {},
     BlurMode {
         disk: bool,
     },
-    GetCamera,
+    GetCamera {},
     Occupancy {
         id: String,
     },
@@ -246,8 +248,8 @@ impl CastPlayer {
                 edited = Some(c);
                 Value::Null
             }
-            Command::GetCamera => json!(live.view.camera()),
-            Command::Info => {
+            Command::GetCamera {} => json!(live.view.camera()),
+            Command::Info {} => {
                 json!({"layout":live.plan().layout,"warnings":live.plan().warnings,"cast":live.cast(),"camera":live.view.camera(),"order":live.contributions()})
             }
             Command::Occupancy { id } => json!(live.occupancy(&id)?),
@@ -369,7 +371,8 @@ impl CastPlayer {
         self.models.remove(key);
     }
     pub fn command(&self, request: &str, width: f32, height: f32) -> Result<String, String> {
-        let cmd: Command = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let request = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let cmd: Command = Payload::Json(request).read().map_err(|e| e.to_string())?;
         self.execute(cmd, Vec2::new(width, height))
             .map(|v| v.to_string())
             .map_err(|e| e.to_string())

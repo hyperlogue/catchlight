@@ -5,15 +5,66 @@ use catchlight_core::{
 };
 use catchlight_extension_humanoid::{Body, Humanoid};
 use glam::{Mat4, Vec2};
+use serde::{
+    Deserializer,
+    de::{
+        self,
+        value::{MapAccessDeserializer, SeqAccessDeserializer},
+    },
+};
 use std::collections::HashSet;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum Anchor {
     Named(String),
     Point(Vec2),
     Landmark { landmark: String, fallback: Vec2 },
 }
+
+impl<'de> Deserialize<'de> for Anchor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Landmark {
+            landmark: String,
+            fallback: Vec2,
+        }
+
+        struct Visitor;
+
+        impl<'de> de::Visitor<'de> for Visitor {
+            type Value = Anchor;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("the name of an anchor, a point or a landmark")
+            }
+
+            fn visit_str<E>(self, name: &str) -> std::result::Result<Anchor, E> {
+                Ok(Anchor::Named(name.to_owned()))
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> std::result::Result<Anchor, A::Error> {
+                Vec2::deserialize(SeqAccessDeserializer::new(seq)).map(Anchor::Point)
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<Anchor, A::Error> {
+                let Landmark { landmark, fallback } =
+                    Landmark::deserialize(MapAccessDeserializer::new(map))?;
+                Ok(Anchor::Landmark { landmark, fallback })
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 impl Default for Anchor {
     fn default() -> Self {
         Self::Point(Vec2::new(0.5, 0.))
@@ -106,11 +157,56 @@ pub struct Placement {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "WrittenMember")]
 pub struct CastMember {
     pub id: String,
     pub model: String,
     #[serde(flatten)]
     pub placement: Placement,
+}
+
+/// `flatten` would hold every value back to read it, at the cost that
+/// `catchlight_core::formats::clm::read` tells of.
+#[derive(Deserialize)]
+struct WrittenMember {
+    id: String,
+    model: String,
+    cast_slot: Option<String>,
+    layer: Option<String>,
+    before: Option<String>,
+    character: Option<NodeId>,
+    position: Option<Vec2>,
+    height: Option<f32>,
+    anchor: Option<Anchor>,
+    flip_x: Option<bool>,
+    #[serde(default)]
+    default_bindings: Vec<ZoneBinding>,
+    #[serde(default)]
+    bindings: Vec<Binding>,
+    #[serde(default)]
+    enabled: SortedMap<NodeId, bool>,
+}
+
+impl From<WrittenMember> for CastMember {
+    fn from(written: WrittenMember) -> Self {
+        Self {
+            id: written.id,
+            model: written.model,
+            placement: Placement {
+                cast_slot: written.cast_slot,
+                layer: written.layer,
+                before: written.before,
+                character: written.character,
+                position: written.position,
+                height: written.height,
+                anchor: written.anchor,
+                flip_x: written.flip_x,
+                default_bindings: written.default_bindings,
+                bindings: written.bindings,
+                enabled: written.enabled,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,13 +244,48 @@ fn easing() -> String {
     "ease_in_out".into()
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "WrittenShot")]
 pub struct Shot {
     pub frame_all: bool,
     pub frame: Vec<String>,
     pub moves: Vec<CameraMove>,
     #[serde(flatten)]
     pub camera: Camera,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct WrittenShot {
+    frame_all: bool,
+    frame: Vec<String>,
+    moves: Vec<CameraMove>,
+    center: Option<Vec2>,
+    height: Option<f32>,
+    dolly: Option<f32>,
+    focus_depth: Option<f32>,
+    defocus_strength: Option<f32>,
+    parallax: Option<f32>,
+    observer: Option<Vec2>,
+}
+
+impl From<WrittenShot> for Shot {
+    fn from(written: WrittenShot) -> Self {
+        let camera = Camera::default();
+        Self {
+            frame_all: written.frame_all,
+            frame: written.frame,
+            moves: written.moves,
+            camera: Camera {
+                center: written.center.unwrap_or(camera.center),
+                height: written.height.unwrap_or(camera.height),
+                dolly: written.dolly.unwrap_or(camera.dolly),
+                focus_depth: written.focus_depth.unwrap_or(camera.focus_depth),
+                defocus_strength: written.defocus_strength.unwrap_or(camera.defocus_strength),
+                parallax: written.parallax.unwrap_or(camera.parallax),
+                observer: written.observer.unwrap_or(camera.observer),
+            },
+        }
+    }
 }
 
 impl Shot {

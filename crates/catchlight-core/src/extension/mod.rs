@@ -17,7 +17,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::id::{NodeId, ParamId, SlotId, TexId};
 use crate::model::Model;
@@ -108,15 +108,20 @@ impl Payload {
         }
     }
 
-    /// Reads bytes that are CBOR, many times faster than `ciborium` where most
-    /// of them are floats.
-    pub fn read_cbor<'a, T: Deserialize<'a>>(&'a self) -> Result<T, DecodeError> {
-        match self {
-            Self::Bytes(bytes) => {
-                crate::formats::clm::cbor_from_slice(bytes).map_err(DecodeError::new)
+    /// Reads JSON, or bytes that are CBOR. That is many times faster than
+    /// `ciborium` where most of them are floats.
+    pub fn read<T: DeserializeOwned>(&self) -> Result<T, DecodeError> {
+        // Much of what reads a type is compiled for each deserializer, so JSON
+        // takes the way of the rest.
+        let mut cbor = Vec::new();
+        let bytes = match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Json(value) => {
+                ciborium::into_writer(value, &mut cbor).map_err(DecodeError::new)?;
+                &cbor[..]
             }
-            Self::Json(_) => Err(DecodeError::new("the payload is JSON, not CBOR bytes")),
-        }
+        };
+        crate::formats::clm::cbor_from_slice(bytes).map_err(DecodeError::new)
     }
 
     pub fn json_mut(&mut self) -> Result<&mut serde_json::Value, MigrationError> {

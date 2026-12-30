@@ -31,24 +31,63 @@ pub struct Layer<N = NodeId> {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(
+    untagged,
+    try_from = "WrittenItem<N>",
+    bound(deserialize = "N: Deserialize<'de>")
+)]
 pub enum Item<N = NodeId> {
     Local {
         id: String,
         nodes: Vec<N>,
-        #[serde(default, skip_serializing_if = "normal")]
+        #[serde(skip_serializing_if = "normal")]
         blend_mode: BlendMode,
     },
     Remainder {
         id: String,
         remainder: bool,
-        #[serde(default, skip_serializing_if = "normal")]
+        #[serde(skip_serializing_if = "normal")]
         blend_mode: BlendMode,
     },
     Slot {
         id: String,
         cast_slot: Box<CastSlot<N>>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "N: Deserialize<'de>"))]
+struct WrittenItem<N> {
+    id: String,
+    nodes: Option<Vec<N>>,
+    remainder: Option<bool>,
+    cast_slot: Option<Box<CastSlot<N>>>,
+    blend_mode: Option<BlendMode>,
+}
+
+impl<N> TryFrom<WrittenItem<N>> for Item<N> {
+    type Error = &'static str;
+
+    fn try_from(written: WrittenItem<N>) -> std::result::Result<Self, Self::Error> {
+        let id = written.id;
+        let blend_mode = written.blend_mode.unwrap_or_default();
+        match (written.nodes, written.remainder, written.cast_slot) {
+            (Some(nodes), None, None) => Ok(Self::Local {
+                id,
+                nodes,
+                blend_mode,
+            }),
+            (None, Some(remainder), None) => Ok(Self::Remainder {
+                id,
+                remainder,
+                blend_mode,
+            }),
+            (None, None, Some(cast_slot)) if written.blend_mode.is_none() => {
+                Ok(Self::Slot { id, cast_slot })
+            }
+            _ => Err("an item has nodes, the remainder or a cast slot"),
+        }
+    }
 }
 
 impl<N> Item<N> {

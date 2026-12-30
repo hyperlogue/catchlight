@@ -503,7 +503,7 @@ impl Extension for Animations {
     const VERSION: u32 = 1;
 
     fn decode(raw: RawExtension) -> Result<Self, DecodeError> {
-        let clips: Vec<stored::Clip> = raw.payload.read_cbor()?;
+        let clips: Vec<stored::Clip> = raw.payload.read()?;
         let refs = RefTable::from(raw.refs);
         for (i, clip) in clips.iter().enumerate() {
             if clips[..i].iter().any(|c| c.name == clip.name) {

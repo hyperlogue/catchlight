@@ -4,11 +4,37 @@ use catchlight_extension_humanoid::{Humanoid, is_well_formed_key};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(
+    untagged,
+    try_from = "WrittenBinding<N>",
+    bound(deserialize = "N: Deserialize<'de>")
+)]
 pub enum Binding<N = NodeId> {
     Node { node: N, layer: String },
     Zone { zone: String, layer: String },
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenBinding<N> {
+    node: Option<N>,
+    zone: Option<String>,
+    layer: String,
+}
+
+impl<N> TryFrom<WrittenBinding<N>> for Binding<N> {
+    type Error = &'static str;
+
+    fn try_from(written: WrittenBinding<N>) -> std::result::Result<Self, Self::Error> {
+        let layer = written.layer;
+        match (written.node, written.zone) {
+            (Some(node), None) => Ok(Self::Node { node, layer }),
+            (None, Some(zone)) => Ok(Self::Zone { zone, layer }),
+            _ => Err("a binding is of a node or of a zone"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneBinding {
