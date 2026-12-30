@@ -1,7 +1,7 @@
 use super::*;
-use catchlight_core::{Model, ModelNodeKind};
+use catchlight_core::{Model, ModelNodeKind, SortedMap};
 use catchlight_extension_humanoid::{Humanoid, is_well_formed_key};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -73,7 +73,7 @@ impl Layout {
             explicit,
         } = request;
         let base = self.plane_of(layer)?;
-        let mut zone_keys = BTreeMap::new();
+        let mut zone_keys = SortedMap::new();
         let mut nodes = HashMap::new();
         for b in defaults {
             zone_keys.insert(&b.zone, (false, &b.layer));

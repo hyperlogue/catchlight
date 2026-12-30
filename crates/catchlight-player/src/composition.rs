@@ -4,7 +4,7 @@ mod render;
 
 use crate::{HitTester, Playback, playback::Head};
 use catchlight_core::{
-    BlendMode, Mat4, Model, NodeId, NodeKind, Puppet, Vec2,
+    BlendMode, Mat4, Model, NodeId, NodeKind, Puppet, SortedMap, Vec2,
     camera::{CameraEasing, CameraMotion, CameraTransition, Framing},
     extension::ExtensionError,
     geometry::Bounds2,
@@ -15,7 +15,7 @@ use catchlight_extension_scene::{
 };
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     time::Duration,
 };
 
@@ -50,14 +50,14 @@ struct Instance {
     id: String,
     playback: Playback,
     root: Mat4,
-    enabled: BTreeMap<NodeId, bool>,
+    enabled: SortedMap<NodeId, bool>,
     routes: Routes,
     parts: HashMap<NodeId, usize>,
     hit: Option<HitTester>,
     heads: HashMap<String, Option<Head>>,
 }
 
-fn check_enabled(model: &Model, enabled: &BTreeMap<NodeId, bool>) -> Result<()> {
+fn check_enabled(model: &Model, enabled: &SortedMap<NodeId, bool>) -> Result<()> {
     if let Some(id) = enabled.keys().find(|id| model.node(id).is_none()) {
         return Err(Error(format!("unknown enabled override {id}")));
     }
@@ -68,7 +68,7 @@ impl Instance {
     fn new(
         id: String,
         model: Model,
-        enabled: BTreeMap<NodeId, bool>,
+        enabled: SortedMap<NodeId, bool>,
         routes: Routes,
         root: Mat4,
     ) -> Self {
@@ -100,7 +100,7 @@ pub struct Composition {
 impl Composition {
     pub fn from_recipe(
         recipe: &Recipe,
-        models: &BTreeMap<String, Model>,
+        models: &SortedMap<String, Model>,
         aspect: f32,
     ) -> Result<Self> {
         if recipe.version != 1 {
@@ -440,7 +440,7 @@ impl Composition {
     pub fn candidate(
         &self,
         cast: Cast,
-        models: &BTreeMap<String, Model>,
+        models: &SortedMap<String, Model>,
         aspect: f32,
     ) -> Result<Self> {
         let mut cast = cast;

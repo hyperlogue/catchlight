@@ -1,5 +1,6 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+
+use catchlight_core::SortedMap;
 
 /// One of the standard humanoid controls. Left and right are the character's
 /// own; positive x is toward the character's left, positive y up. A yaw or a
@@ -182,7 +183,7 @@ pub fn clamp_control(name: &str, value: f32) -> f32 {
 /// its mapped param alone.
 #[derive(Debug, Default, PartialEq)]
 pub struct ControlValues {
-    values: BTreeMap<Cow<'static, str>, f32>,
+    values: SortedMap<Cow<'static, str>, f32>,
 }
 
 impl Clone for ControlValues {
@@ -192,19 +193,8 @@ impl Clone for ControlValues {
         }
     }
 
-    /// Keeps the entries both hold, so copying the same names every frame
-    /// does not allocate.
     fn clone_from(&mut self, source: &Self) {
-        self.values
-            .retain(|name, _| source.values.contains_key(name));
-        for (name, &value) in &source.values {
-            match self.values.get_mut(name) {
-                Some(slot) => *slot = value,
-                None => {
-                    self.values.insert(name.clone(), value);
-                }
-            }
-        }
+        self.values.clone_from(&source.values);
     }
 }
 
@@ -246,12 +236,12 @@ impl ControlValues {
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.values.len()
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 

@@ -1,6 +1,6 @@
 //! Expressions eased in and out rather than switched: [`Fades`].
 
-use std::collections::BTreeMap;
+use catchlight_core::SortedMap;
 
 use crate::Weights;
 
@@ -9,7 +9,7 @@ use crate::Weights;
 /// frame's weights; never written to the model.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Fades {
-    fades: BTreeMap<String, Fade>,
+    fades: SortedMap<String, Fade>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -120,7 +120,7 @@ impl Fades {
 
     /// Whether nothing is shown or still easing out.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.fades.is_empty()
     }
 

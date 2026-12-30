@@ -1,7 +1,7 @@
 //! Shared authoring controls. Both editors submit one revision-checked form
 //! at a time. Only `SceneSet` and `CastUpdate` publish changes.
 use crate::{EditorError, editor::lock, session::Session};
-use catchlight_core::{BlendMode, Model, NodeId, extension::ExtensionError};
+use catchlight_core::{BlendMode, Model, NodeId, SortedMap, extension::ExtensionError};
 use catchlight_editor_protocol::{Command, SessionId};
 use catchlight_extension_humanoid::Humanoid;
 use catchlight_extension_scene::{Item, Layout, Scene};
@@ -217,7 +217,7 @@ pub(crate) fn panel(s: &Session, selection: Option<&NodeId>) -> Result<Panel> {
         }
         at = ancestor.parent();
     }
-    let mut mismatches = BTreeMap::new();
+    let mut mismatches = SortedMap::new();
     match layout.resolve(&s.model) {
         Ok(plan) => {
             mismatches = plan.mismatched_slots(&s.model);

@@ -11,12 +11,9 @@ use super::{
     DeformSet, FrameTargets, RenderStats, RenderTarget, RendererError, RendererResult, WgpuRenderer,
 };
 use crate::{DrawableContent, MaskSourceData, PrepareOptions, RenderCache, RenderList};
-use catchlight_core::{BlendMode, Model, NodeId, NodeIdx, Puppet};
+use catchlight_core::{BlendMode, Model, NodeId, NodeIdx, Puppet, SortedMap};
 use glam::{Mat4, Vec2};
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Debug)]
 pub struct SceneInstance<'a> {
@@ -176,7 +173,7 @@ pub struct SceneRenderer {
     base: WgpuRenderer,
     tables: HashMap<u64, Table>,
     output: Scratch,
-    padded: BTreeMap<Pool, Scratch>,
+    padded: SortedMap<Pool, Scratch>,
     exact_borders: bool,
     filters: filter::Filters,
     blurred: Vec<Option<cache::Entry>>,
@@ -278,7 +275,7 @@ impl SceneRenderer {
             ),
             tables: HashMap::new(),
             output: Scratch::default(),
-            padded: BTreeMap::new(),
+            padded: SortedMap::new(),
             // WebGL2 can change edge samples when a textured mesh is drawn
             // into an oversized viewport, even for a subpixel kernel.
             exact_borders: cfg!(target_arch = "wasm32")
@@ -448,7 +445,7 @@ impl SceneRenderer {
             blits += usize::from(run[0].crop.is_some());
             kernels += filter::passes(self.blur_mode, tier);
             let pool = self.pool(tier);
-            let scratch = self.padded.entry(pool).or_default();
+            let scratch = self.padded.get_or_insert_with(pool, Scratch::default);
             let extent = match pool {
                 Pool::Exact(extent) => extent,
                 Pool::Reduction(_) => tier.pooled_size(size, limit, self.scratch_budget),
@@ -585,7 +582,7 @@ impl SceneRenderer {
             }
             let (scratch, filtered) = if item.sigma > 0. {
                 let pool = self.pool(tier);
-                let padded = self.padded.entry(pool).or_default();
+                let padded = self.padded.get_or_insert_with(pool, Scratch::default);
                 tier.size = padded.size;
                 (padded, Some(&mut self.output.plane))
             } else {

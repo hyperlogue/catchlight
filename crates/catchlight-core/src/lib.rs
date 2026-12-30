@@ -15,6 +15,7 @@ pub mod motion_response;
 pub mod node;
 mod points;
 pub mod puppet;
+mod sorted_map;
 mod srgb;
 pub mod texture;
 pub(crate) mod weld;
@@ -49,6 +50,7 @@ pub use puppet::{
     GlobalTransforms, Motion, ParamLimits, Puppet, ResponseClock, ResponseInputSample,
     ResponseTrace, ScratchTransform,
 };
+pub use sorted_map::SortedMap;
 pub use texture::{
     DecodedTexture, EncodedTexture, PreppedTexture, TextureError, TextureFormat, UvCrop,
 };

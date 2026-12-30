@@ -320,7 +320,7 @@ fn a_voice_opens_the_mouth_through_its_viseme_until_cleared() {
     let mut replica = replica_of(&rig());
     assert_eq!(replica.voice(), None);
     hear(&mut replica, 0, 30);
-    let round = replica.voice().unwrap().visemes["uw"];
+    let round = *replica.voice().unwrap().visemes.get("uw").unwrap();
     assert!(round > 0.9, "{:?}", replica.voice());
     assert!(
         close(value(&replica, "jaw"), 0.6 * round),
@@ -354,7 +354,7 @@ fn a_voice_at_a_new_rate_or_reader_starts_afresh_and_a_bad_rate_is_ignored() {
     hear(&mut replica, 0, 30);
     replica.push_voice(&hum(30), f32::NAN, ShapeReader::Fitted);
     replica.push_voice(&hum(30), 0.0, ShapeReader::Fitted);
-    assert!(replica.voice().unwrap().visemes["uw"] > 0.9);
+    assert!(replica.voice().unwrap().visemes.get("uw") > Some(&0.9));
     replica.push_voice(&hum(30), 24_000.0, ShapeReader::Fitted);
     assert!(fresh(&replica));
 
@@ -364,7 +364,7 @@ fn a_voice_at_a_new_rate_or_reader_starts_afresh_and_a_bad_rate_is_ignored() {
     for frame in 31..60 {
         replica.push_voice(&hum(frame), 48_000.0, ShapeReader::Formants);
     }
-    assert!(replica.voice().unwrap().visemes["uw"] > 0.9);
+    assert!(replica.voice().unwrap().visemes.get("uw") > Some(&0.9));
 }
 
 #[test]

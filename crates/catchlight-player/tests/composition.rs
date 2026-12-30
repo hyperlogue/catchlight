@@ -1,13 +1,12 @@
 #![expect(clippy::unwrap_used, reason = "broken fixture")]
 use catchlight_core::{
-    Model, ModelNode, ModelNodeKind, ModelPart, ModelTexture, NodeId, TexId, Vec2,
+    Model, ModelNode, ModelNodeKind, ModelPart, ModelTexture, NodeId, SortedMap, TexId, Vec2,
     formats::clm::{ClmIndices, ClmMesh, TextureAlpha, TextureEncoding},
 };
 use catchlight_extension_humanoid::Humanoid;
 use catchlight_extension_scene::{Binding, Cast, Layout, Placement, Scene};
 use catchlight_player::composition::{Composition, Occupancy};
 use serde_json::json;
-use std::collections::BTreeMap;
 
 fn node(s: &str) -> NodeId {
     NodeId::new(s).unwrap()
@@ -41,7 +40,7 @@ fn quad(m: &mut Model, s: &str) {
     )
     .unwrap();
 }
-fn models() -> BTreeMap<String, Model> {
+fn models() -> SortedMap<String, Model> {
     let mut m = Model::new();
     for name in ["table", "embedded"] {
         quad(&mut m, name);
@@ -52,7 +51,7 @@ fn models() -> BTreeMap<String, Model> {
     ]})).unwrap();
     let scene = Scene::new(&m, layout).unwrap();
     *m.extension_or_default::<Scene>().unwrap() = scene;
-    let mut all = BTreeMap::from([("set".into(), m)]);
+    let mut all = SortedMap::from([("set".into(), m)]);
     for key in ["bob", "mei", "plain"] {
         let mut m = Model::new();
         quad(&mut m, "body");
@@ -178,7 +177,7 @@ fn focus_and_observer_motion_pick_the_sharp_silhouette_on_each_plane() {
     .unwrap();
     let scene = Scene::new(&model, layout).unwrap();
     *model.extension_or_default::<Scene>().unwrap() = scene;
-    let models = BTreeMap::from([("room".into(), model)]);
+    let models = SortedMap::from([("room".into(), model)]);
     let recipe =
         serde_json::from_value(json!({"version":1,"scene":"room","assets":{"room":"studio.clm"}}))
             .unwrap();

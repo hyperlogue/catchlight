@@ -1,10 +1,10 @@
 //! How a model holds its extensions.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use super::{DynExtension, Extension, IdRef, RawExtension, Unread};
+use crate::SortedMap;
 use crate::id::ExtensionKey;
 use crate::model::ExtensionValue;
 
@@ -153,17 +153,17 @@ impl PartialEq for Stored {
 /// Every extension a model carries, in key order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extensions {
-    pub(crate) map: BTreeMap<ExtensionKey, Stored>,
+    pub(crate) map: SortedMap<ExtensionKey, Stored>,
 }
 
 impl Extensions {
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.map.len()
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
 
@@ -194,7 +194,7 @@ impl Extensions {
     /// Returns the keys of the typed slots that changed.
     pub(crate) fn rewrite(&mut self, f: impl Fn(&IdRef) -> Option<IdRef>) -> Vec<ExtensionKey> {
         let mut touched = Vec::new();
-        for (key, stored) in &mut self.map {
+        for (key, stored) in self.map.iter_mut() {
             if stored.rewrite(&f) {
                 touched.push(key.clone());
             }
@@ -205,7 +205,7 @@ impl Extensions {
 
 /// The values of an [`Extensions`] in key order.
 #[derive(Debug, Clone)]
-pub struct Iter<'a>(std::collections::btree_map::Iter<'a, ExtensionKey, Stored>);
+pub struct Iter<'a>(crate::sorted_map::Iter<'a, ExtensionKey, Stored>);
 
 impl<'a> Iterator for Iter<'a> {
     type Item = (&'a ExtensionKey, &'a ExtensionValue);

@@ -1,9 +1,9 @@
 //! One model posed by live inputs, a clip and a voice.
 
-use std::collections::BTreeMap;
-
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
-use catchlight_core::{LoadError, Model, ModelFormat, ParamId, Puppet, Vec2, load_model};
+use catchlight_core::{
+    LoadError, Model, ModelFormat, ParamId, Puppet, SortedMap, Vec2, load_model,
+};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
 use catchlight_extension_expressions::{Expressions, Fades, Group, LipSync, ShapeReader};
 use catchlight_extension_humanoid::{Blink, Body, Gaze, Humanoid};
@@ -27,15 +27,15 @@ pub struct HeardVoice {
     /// How loud the voice is, 0..1, against the room and the speaker.
     pub level: f32,
     /// The weight lip sync gives each viseme it plays.
-    pub visemes: BTreeMap<String, f32>,
+    pub visemes: SortedMap<String, f32>,
 }
 
 /// The live inputs a puppet is posed with, by name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveInputValues {
-    pub controls: BTreeMap<String, f32>,
-    pub expressions: BTreeMap<String, f32>,
-    pub visemes: BTreeMap<String, f32>,
+    pub controls: SortedMap<String, f32>,
+    pub expressions: SortedMap<String, f32>,
+    pub visemes: SortedMap<String, f32>,
 }
 
 /// A param a page can set, and the values it takes.
@@ -159,7 +159,7 @@ impl Playback {
     pub(crate) fn configure(
         &mut self,
         root: catchlight_core::Mat4,
-        enabled: BTreeMap<catchlight_core::NodeId, bool>,
+        enabled: SortedMap<catchlight_core::NodeId, bool>,
     ) {
         self.root = root;
         self.puppet.set_enabled_overrides(&self.model, enabled);

@@ -40,13 +40,11 @@ pub use fade::Fades;
 pub use lipsync::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 pub use standard::{EMOTIONS, VISEME_CONTROLS, VISEMES, standard_emotions, standard_visemes};
 
-use std::collections::BTreeMap;
-
 use catchlight_core::extension::{
     DecodeError, Extension, ExtensionError, IdRef, MergeRefused, Payload, RawExtension, Receipt,
     RefTable, Warning,
 };
-use catchlight_core::{Model, ParamId, Puppet};
+use catchlight_core::{Model, ParamId, Puppet, SortedMap};
 use catchlight_extension_humanoid::{ControlValues, Humanoid, control};
 
 /// The warning codes [`Expressions`] raises from its check, for either group.
@@ -137,7 +135,7 @@ impl Expression {
 /// 0..1.
 #[derive(Debug, Default, PartialEq)]
 pub struct Weights {
-    weights: BTreeMap<String, f32>,
+    weights: SortedMap<String, f32>,
 }
 
 impl Clone for Weights {
@@ -147,19 +145,8 @@ impl Clone for Weights {
         }
     }
 
-    /// Keeps the entries both hold, so copying the same names every frame
-    /// does not allocate.
     fn clone_from(&mut self, source: &Self) {
-        self.weights
-            .retain(|name, _| source.weights.contains_key(name));
-        for (name, &weight) in &source.weights {
-            match self.weights.get_mut(name) {
-                Some(slot) => *slot = weight,
-                None => {
-                    self.weights.insert(name.clone(), weight);
-                }
-            }
-        }
+        self.weights.clone_from(&source.weights);
     }
 }
 
@@ -197,12 +184,12 @@ impl Weights {
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.weights.len()
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.weights.is_empty()
     }
 

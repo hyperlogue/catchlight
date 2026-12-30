@@ -2,7 +2,7 @@
 //! by frame.
 
 use catchlight_core::geometry::{EvaluatedGeometry, GeometryError};
-use catchlight_core::{Model, Puppet};
+use catchlight_core::{Model, Puppet, SortedMap};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
 use catchlight_extension_humanoid::{ControlValues, Humanoid};
 use catchlight_wgpu::{
@@ -15,7 +15,6 @@ use catchlight_player::composition::Composition;
 pub use catchlight_wgpu::BlurMode;
 use catchlight_wgpu::{RenderTarget, SceneRenderer};
 use glam::Vec2;
-use std::collections::BTreeMap;
 
 use crate::shot::{Shot, Subjects, approach, centre};
 
@@ -64,7 +63,7 @@ impl Performance {
 
     pub fn from_recipe(
         recipe: &Recipe,
-        models: &BTreeMap<String, Model>,
+        models: &SortedMap<String, Model>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         width: u32,

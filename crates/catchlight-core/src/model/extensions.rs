@@ -57,6 +57,10 @@ impl ExtensionValue {
     }
 }
 
+fn extension_key<T: Extension>() -> Result<ExtensionKey, ExtensionError> {
+    ExtensionKey::new(T::KEY).map_err(|_| ExtensionError::InvalidKey(T::KEY))
+}
+
 impl Model {
     pub const fn extensions(&self) -> &Extensions {
         &self.extensions
@@ -153,7 +157,7 @@ impl Model {
             Stored::Value { .. } => return Err(ExtensionError::NotMaintained),
         };
         if let Some(mut typed) = promoted {
-            let key = self.extension_key::<T>()?;
+            let key = extension_key::<T>()?;
             // A raw slot keeps its removed references until its first write.
             // Out of the map while it reconciles, as in `remove_in_extensions`.
             self.extensions.map.remove(&key);
@@ -174,7 +178,7 @@ impl Model {
     /// Creates the extension when absent; needs no registry.
     pub fn extension_or_default<T: Extension>(&mut self) -> Result<&mut T, ExtensionError> {
         if !self.extensions.map.contains_key(T::KEY) {
-            let key = self.extension_key::<T>()?;
+            let key = extension_key::<T>()?;
             self.extensions
                 .map
                 .insert(key, Stored::typed(Box::new(T::default())));
@@ -191,13 +195,6 @@ impl Model {
             self.bump();
         }
         removed
-    }
-
-    fn extension_key<T: Extension>(&self) -> Result<ExtensionKey, ExtensionError> {
-        if let Some((key, _)) = self.extensions.map.get_key_value(T::KEY) {
-            return Ok(key.clone());
-        }
-        ExtensionKey::new(T::KEY).map_err(|_| ExtensionError::InvalidKey(T::KEY))
     }
 
     /// Marks every reference `gone` matches as removed, then lets each typed

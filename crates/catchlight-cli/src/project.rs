@@ -263,7 +263,7 @@ pub fn export_cast(
             .unwrap_or_else(|| Path::new(".")),
     )
     .map_err(|e| Error::io(out, e))?;
-    let mut assets = std::collections::BTreeMap::new();
+    let mut assets = catchlight_core::SortedMap::new();
     for (key, held) in &contents.models {
         if key.as_str() == cast.scene || cast.placements.iter().any(|p| p.model == key.as_str()) {
             let filename = format!("{key}.clm");

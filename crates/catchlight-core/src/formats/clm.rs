@@ -8,12 +8,11 @@
 //! on save→save being a no-op. Never add `deny_unknown_fields`; see
 //! [`crate::formats`] for how the format may change.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::container::{self, ContainerError};
+use crate::SortedMap;
 use crate::components::{BlendMode, MaskMode};
 use crate::extension::IdRef;
 use crate::id::{ExtensionKey, NodeId, ParamId, SlotId, TexId};
@@ -290,8 +289,8 @@ pub struct ClmStructure {
     #[serde(default)]
     pub welds: Vec<ClmWeld>,
     /// Skipped when empty, so files without extensions keep their bytes.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub extensions: BTreeMap<ExtensionKey, ClmExtension>,
+    #[serde(default, skip_serializing_if = "SortedMap::is_empty")]
+    pub extensions: SortedMap<ExtensionKey, ClmExtension>,
 }
 
 /// Externally tagged: a marker is itself a JSON object, so an untagged value
@@ -707,7 +706,7 @@ pub(crate) fn cbor_from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Res
 /// Checked on read and on write, so a writer never leaves a marker without
 /// its bytes.
 pub fn check_extensions(doc: &ClmStructure, blobs: &[ClmExtensionBlob]) -> Result<(), ClmError> {
-    let mut carried: BTreeMap<&ExtensionKey, &ClmExtensionBlob> = BTreeMap::new();
+    let mut carried: SortedMap<&ExtensionKey, &ClmExtensionBlob> = SortedMap::new();
     for blob in blobs {
         if carried.insert(&blob.key, blob).is_some() {
             return Err(ClmError::ExtensionBytesDuplicate {

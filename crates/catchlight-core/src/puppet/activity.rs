@@ -1,14 +1,11 @@
 //! Compile reachability at activation time. All lists use the model's dense slots.
 use super::{HashSet, Model, NodeId, NodeIdx, NodeKind, Puppet, bake::BindingInput};
-use crate::{ModelNodeKind, ResponseSource, TextureIdx};
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use crate::{ModelNodeKind, ResponseSource, SortedMap, TextureIdx};
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Default)]
 pub(super) struct Activity {
-    pub overrides: BTreeMap<NodeId, bool>,
+    pub overrides: SortedMap<NodeId, bool>,
     visible: Vec<bool>,
     evaluated: Vec<bool>,
     draw: Vec<NodeIdx>,
@@ -19,7 +16,7 @@ pub(super) struct Activity {
 
 impl Puppet {
     /// Replace this instance's overrides. Tick before querying the new pose.
-    pub fn set_enabled_overrides(&mut self, model: &Model, overrides: BTreeMap<NodeId, bool>) {
+    pub fn set_enabled_overrides(&mut self, model: &Model, overrides: SortedMap<NodeId, bool>) {
         assert_eq!(self.model_identity(), model.identity());
         if self.activity.overrides == overrides {
             self.sync(model);

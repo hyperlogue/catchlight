@@ -1,12 +1,12 @@
 use super::{Drawn, Player, SharedScene};
 use crate::Playback;
-use catchlight_core::{Model, NodeId, ParamId, Vec2, camera::Framing};
+use catchlight_core::{Model, NodeId, ParamId, SortedMap, Vec2, camera::Framing};
 use catchlight_extension_scene::{Binding, Camera, Cast, Error, Placement};
 use catchlight_player::composition::{Composition, transition};
 use catchlight_wgpu::{BlurMode, PrepareOptions, SceneRenderer};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::prelude::*;
 
 pub(super) struct Active {
@@ -18,7 +18,7 @@ pub(super) struct Active {
 #[wasm_bindgen]
 pub struct CastPlayer {
     scene: SharedScene,
-    models: BTreeMap<String, Model>,
+    models: SortedMap<String, Model>,
 }
 impl std::fmt::Debug for CastPlayer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -350,7 +350,7 @@ impl CastPlayer {
     pub fn new() -> Self {
         Self {
             scene: Rc::new(RefCell::new(Drawn::new(Playback::new()))),
-            models: BTreeMap::new(),
+            models: SortedMap::new(),
         }
     }
     #[must_use]

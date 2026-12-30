@@ -7,11 +7,10 @@
 use crate::render_cache::RenderCache;
 use crate::renderer::DeformSet;
 use catchlight_core::{
-    BlendMode, CompositeData, Mask, MaskMode, NodeIdx, NodeKind, PartData, Puppet,
+    BlendMode, CompositeData, Mask, MaskMode, NodeIdx, NodeKind, PartData, Puppet, SortedMap,
 };
 use glam::{Mat4, Vec3};
 use smallvec::SmallVec;
-use std::collections::BTreeMap;
 
 /// Names no mesh or texture: the renderer skips what has it, and counts it.
 const NO_SLOT: u32 = u32::MAX;
@@ -92,9 +91,9 @@ pub struct CompositeMaskSourceData {
 pub struct RenderList {
     pub(crate) root_drawables: Vec<DrawableInfo>,
     /// Indexed by the composite's own `node_id` slot; empty for any other node.
-    pub(crate) composite_children: BTreeMap<u32, Vec<DrawableInfo>>,
+    pub(crate) composite_children: SortedMap<u32, Vec<DrawableInfo>>,
     /// Indexed by the mask-source composite's `node_id` slot.
-    pub(crate) composite_mask_sources: BTreeMap<u32, CompositeMaskSourceData>,
+    pub(crate) composite_mask_sources: SortedMap<u32, CompositeMaskSourceData>,
     /// `None` for the renderer's first set.
     pub(crate) deform_set: Option<DeformSet>,
 }
@@ -242,8 +241,7 @@ impl Collector {
             match found.composite {
                 Some(composite) => list
                     .composite_children
-                    .entry(composite.0)
-                    .or_default()
+                    .get_or_insert_with(composite.0, Vec::new)
                     .push(drawable),
                 None => list.root_drawables.push(drawable),
             }
@@ -330,7 +328,7 @@ impl Source<'_> {
     fn drawable(
         self,
         found: &Found,
-        composites: &mut BTreeMap<u32, CompositeMaskSourceData>,
+        composites: &mut SortedMap<u32, CompositeMaskSourceData>,
     ) -> Option<DrawableInfo> {
         let (id, z_order) = (found.node, found.z_order);
         match &self.puppet.get(id)?.kind {
@@ -365,7 +363,7 @@ impl Source<'_> {
     fn mask_sources(
         self,
         masks: &[Mask],
-        composites: &mut BTreeMap<u32, CompositeMaskSourceData>,
+        composites: &mut SortedMap<u32, CompositeMaskSourceData>,
     ) -> MaskSources {
         let sources = masks.iter().filter_map(|mask| {
             let (id, mode) = (mask.source, mask.mode);
@@ -379,8 +377,7 @@ impl Source<'_> {
                 }),
                 NodeKind::Composite(composite) => {
                     composites
-                        .entry(id.0)
-                        .or_insert_with(|| self.composite_mask_source(id, composite));
+                        .get_or_insert_with(id.0, || self.composite_mask_source(id, composite));
                     Some(MaskSourceData::Composite {
                         node_id: id.0,
                         mode,

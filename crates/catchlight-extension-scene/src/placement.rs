@@ -1,11 +1,11 @@
 use super::*;
 use catchlight_core::{
-    Model, ModelNodeKind, Puppet,
+    Model, ModelNodeKind, Puppet, SortedMap,
     geometry::{Bounds2, EvaluatedGeometry},
 };
 use catchlight_extension_humanoid::{Body, Humanoid};
 use glam::{Mat4, Vec2};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -102,7 +102,7 @@ pub struct Placement {
     pub flip_x: Option<bool>,
     pub default_bindings: Vec<ZoneBinding>,
     pub bindings: Vec<Binding>,
-    pub enabled: BTreeMap<NodeId, bool>,
+    pub enabled: SortedMap<NodeId, bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,7 +172,7 @@ pub struct Cast {
     #[serde(default)]
     pub placements: Vec<CastMember>,
     #[serde(default)]
-    pub enabled: BTreeMap<NodeId, bool>,
+    pub enabled: SortedMap<NodeId, bool>,
     #[serde(default)]
     pub cleared: Vec<String>,
     #[serde(default = "Shot::frame_all")]
@@ -182,7 +182,7 @@ pub struct Cast {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
     pub version: u32,
-    pub assets: BTreeMap<String, String>,
+    pub assets: SortedMap<String, String>,
     #[serde(flatten)]
     pub cast: Cast,
 }
@@ -356,9 +356,9 @@ impl ResolvedPlacement {
 impl Plan {
     /// Rest measurements for the editor and model checker. Embedded artwork
     /// keeps its authored transform even when it disagrees with the preset.
-    pub fn mismatched_slots(&self, model: &Model) -> BTreeMap<String, Transform> {
+    pub fn mismatched_slots(&self, model: &Model) -> SortedMap<String, Transform> {
         let mut rest = None;
-        let mut mismatches = BTreeMap::new();
+        let mut mismatches = SortedMap::new();
         let height = self.layout.reference_height;
         for layer in self.layout.layers() {
             for item in &layer.items {
@@ -478,7 +478,7 @@ impl Cast {
             Err(e) => return Err(Error(e.to_string())),
         };
         layout.validate(scene)?;
-        let enabled = |m: &Model, map: &BTreeMap<NodeId, bool>| -> Result<()> {
+        let enabled = |m: &Model, map: &SortedMap<NodeId, bool>| -> Result<()> {
             for id in map.keys() {
                 if m.node(id).is_none() {
                     return Err(Error(format!("unknown node {id}")));

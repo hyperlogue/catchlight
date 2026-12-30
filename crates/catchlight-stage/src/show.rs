@@ -355,7 +355,7 @@ impl Stage {
                         serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                     let root = path.canonicalize().map_err(|e| e.to_string())?;
                     let root = root.parent().ok_or("missing recipe directory")?;
-                    let mut models = std::collections::BTreeMap::new();
+                    let mut models = catchlight_core::SortedMap::new();
                     for (key, file) in &recipe.assets {
                         let local = Path::new(file);
                         if !local

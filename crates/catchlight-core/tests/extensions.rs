@@ -191,7 +191,7 @@ fn root_structure() -> ClmStructure {
 
 fn with_extensions(entries: Vec<(ExtensionKey, ClmExtension)>) -> ClmStructure {
     ClmStructure {
-        extensions: entries.into_iter().collect::<BTreeMap<_, _>>(),
+        extensions: entries.into_iter().collect(),
         ..root_structure()
     }
 }

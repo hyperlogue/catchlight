@@ -2,11 +2,11 @@
 //! that meet extensions nobody names (installing addons, checking models).
 
 use std::any::TypeId;
-use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use super::store::{Typed, decode_as};
 use super::{Extension, RawExtension, Unread};
+use crate::SortedMap;
 use crate::id::{EXTENSION_RESERVED_PREFIX, ExtensionKey, IdError};
 
 #[doc(hidden)]
@@ -25,7 +25,7 @@ struct Entry {
     decode: fn(RawExtension) -> Result<Arc<Typed>, Unread>,
 }
 
-static REGISTRY: RwLock<BTreeMap<&'static str, Entry>> = RwLock::new(BTreeMap::new());
+static REGISTRY: RwLock<SortedMap<&'static str, Entry>> = RwLock::new(SortedMap::new());
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RegisterError {

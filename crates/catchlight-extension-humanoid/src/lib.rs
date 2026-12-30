@@ -38,12 +38,10 @@ pub use controls::{
 pub use gaze::{Gaze, HeadGaze};
 pub use keys::{is_custom_key, is_well_formed_key};
 
-use std::collections::BTreeMap;
-
 use catchlight_core::extension::{
     DecodeError, Extension, IdRef, MigrationError, Payload, RawExtension, RefTable, Warning,
 };
-use catchlight_core::{Model, NodeId, ParamId, Puppet, SlotId};
+use catchlight_core::{Model, NodeId, ParamId, Puppet, SlotId, SortedMap};
 
 /// The warning codes [`Humanoid`] raises from its check.
 pub mod codes {
@@ -145,27 +143,27 @@ fn value_at([low, mid, high]: [f32; 3], control: f32) -> f32 {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Humanoid {
     refs: RefTable,
-    controls: BTreeMap<String, stored::Mapping>,
-    zones: BTreeMap<String, Vec<u32>>,
-    landmarks: BTreeMap<String, u32>,
+    controls: SortedMap<String, stored::Mapping>,
+    zones: SortedMap<String, Vec<u32>>,
+    landmarks: SortedMap<String, u32>,
     head_gaze: Option<HeadGaze>,
 }
 
 mod stored {
-    use std::collections::BTreeMap;
+    use catchlight_core::SortedMap;
 
     use serde::{Deserialize, Deserializer, Serialize};
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct Humanoid {
-        pub(crate) controls: BTreeMap<String, Mapping>,
+        pub(crate) controls: SortedMap<String, Mapping>,
         /// Zone name to indices into the reference table, each a node.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        pub(crate) zones: BTreeMap<String, Vec<u32>>,
+        #[serde(default, skip_serializing_if = "SortedMap::is_empty")]
+        pub(crate) zones: SortedMap<String, Vec<u32>>,
         /// Landmark name to an index into the reference table, a slot.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        pub(crate) landmarks: BTreeMap<String, u32>,
+        #[serde(default, skip_serializing_if = "SortedMap::is_empty")]
+        pub(crate) landmarks: SortedMap<String, u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub(crate) head_gaze: Option<crate::HeadGaze>,
     }
@@ -192,13 +190,13 @@ mod stored {
 impl Humanoid {
     /// How many controls are mapped.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.controls.len()
     }
 
     /// Whether nothing is mapped or marked.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.controls.is_empty()
             && self.zones.is_empty()
             && self.landmarks.is_empty()
