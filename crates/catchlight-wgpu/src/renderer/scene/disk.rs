@@ -1,6 +1,4 @@
-pub(super) const MAX_SIGMA: usize = 6;
-// Radius 2σ gives at most (radius + 1)² tiles, each needing at most two taps.
-pub(super) const MAX_TAPS: usize = 2 * (2 * MAX_SIGMA + 1).pow(2);
+use crate::shaders::MAX_TAPS;
 
 // WGSL uniform layout: a crop and count header, then (du, dv, weight, padding).
 pub(super) type Uniform = [[f32; 4]; 1 + MAX_TAPS];
@@ -58,7 +56,7 @@ fn bilinear_taps_reconstruct_the_disk_including_the_fractional_rim() {
         1.32,
         2.645,
         4.408,
-        MAX_SIGMA as f32,
+        crate::shaders::MAX_SIGMA as f32,
     ] {
         let data = kernel(sigma, (511, 337), [1., 1.]);
         let taps = &data[1..=data[0][2] as usize];

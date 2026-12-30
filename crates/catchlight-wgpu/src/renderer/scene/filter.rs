@@ -1,5 +1,7 @@
 //! Lazy plane filters. Each pipeline compiles only on its first defocused frame.
+use super::super::pipelines;
 use super::{BlurMode, BlurTier, CompositeTexture, PAGE_BYTES, WgpuRenderer, disk};
+use crate::shaders;
 
 /// Each pass reads its kernel from a page of its own.
 pub(super) const fn passes(mode: BlurMode, tier: BlurTier) -> usize {
@@ -83,70 +85,14 @@ impl Filter {
     }
 }
 
-const PRELUDE: &str = r"
-struct Vertex { @builtin(position) position:vec4f, @location(0) uv:vec2f }
-@vertex fn vs(@builtin(vertex_index) id:u32)->Vertex{
-    let uv=vec2f(f32((id<<1u)&2u),f32(id&2u));
-    return Vertex(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.,1.),uv);
-}
-@group(0) @binding(0) var source:texture_2d<f32>;
-@group(0) @binding(1) var linear_sampler:sampler;
-";
-
-const GAUSSIAN: &str = r"
-struct Kernel { axis:vec2f, sigma:f32, taps:f32, crop:vec2f, pad:vec2f }
-@group(0) @binding(2) var<uniform> kernel:Kernel;
-@fragment fn fs(in:Vertex)->@location(0) vec4f{
-    let uv=(in.uv-vec2f(0.5))*kernel.crop+vec2f(0.5);
-    let unit=kernel.axis/vec2f(textureDimensions(source));
-    var total=textureSampleLevel(source,linear_sampler,uv,0.);
-    var weight=1.;
-    let radius=i32(ceil(3.*kernel.sigma));
-    let taps=i32(kernel.taps);
-    for(var i=1;i<=radius;i+=taps){
-        let a=f32(i)/kernel.sigma;
-        let b=f32(i+1)/kernel.sigma;
-        let w0=exp(-0.5*a*a);
-        let w1=select(0.,exp(-0.5*b*b),taps==2 && i<radius);
-        let w=w0+w1;
-        let shift=(f32(i)+w1/max(w,1e-20))*unit;
-        total+=w*(textureSampleLevel(source,linear_sampler,uv-shift,0.)+
-                  textureSampleLevel(source,linear_sampler,uv+shift,0.));
-        weight+=2.*w;
-    }
-    return total/weight;
-}
-";
-
-const DISK: &str = r"
-struct Kernel { crop:vec2f, count:f32, pad:f32, taps:array<vec4f, MAX_TAPS> }
-@group(0) @binding(2) var<uniform> kernel:Kernel;
-
-@fragment fn fs(in: Vertex) -> @location(0) vec4f {
-    let uv = (in.uv - vec2f(0.5)) * kernel.crop + vec2f(0.5);
-    var total = vec4f(0.);
-    for (var i = 0u; i < u32(kernel.count); i++) {
-        let tap = kernel.taps[i];
-        total += tap.z * textureSampleLevel(source, linear_sampler, uv + tap.xy, 0.);
-    }
-    return total;
-}
-";
-
 impl Filter {
     fn new(base: &WgpuRenderer, mode: BlurMode) -> Self {
-        let (label, shader) = match mode {
-            BlurMode::Gaussian => ("Gaussian", format!("{PRELUDE}{GAUSSIAN}")),
-            BlurMode::Disk => (
-                "Circular aperture",
-                format!("{PRELUDE}const MAX_TAPS = {};\n{DISK}", disk::MAX_TAPS),
-            ),
+        let (label, source) = match mode {
+            BlurMode::Gaussian => ("Gaussian", shaders::gaussian()),
+            BlurMode::Disk => ("Circular aperture", shaders::disk()),
         };
         let device = &base.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(shader.into()),
-        });
+        let shader = pipelines::shader(device, source);
         Self {
             mode,
             pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

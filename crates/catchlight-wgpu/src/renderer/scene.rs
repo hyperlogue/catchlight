@@ -89,7 +89,7 @@ impl BlurTier {
             let size = (padded(w), padded(h));
             // Bound quadratic disk sampling on large focus pulls. The existing
             // projection and crop preserve the radius in output pixels.
-            if (mode == BlurMode::Gaussian || s <= disk::MAX_SIGMA as f32)
+            if (mode == BlurMode::Gaussian || s <= crate::shaders::MAX_SIGMA as f32)
                 && Self::fits(size, limit, budget)
             {
                 return Ok(Self {

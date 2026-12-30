@@ -31,6 +31,7 @@ mod gpu;
 mod headless;
 mod render_cache;
 mod renderer;
+mod shaders;
 
 pub use camera::{CameraEasing, CameraMotion, CameraTransition, Framing};
 pub use collect::{

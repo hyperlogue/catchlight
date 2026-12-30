@@ -2,8 +2,9 @@
 
 use super::blend::{blend_state, reads_behind};
 use super::geometry::VERTEX_LAYOUTS;
-use super::table::{PAGE, PAGE_BYTES};
+use super::table::PAGE_BYTES;
 use super::textures::PUPPET_TEXTURE_FORMAT;
+use crate::shaders;
 use catchlight_core::{BlendMode, MaskMode, ModelMask, ModelNodeKind};
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt as _;
@@ -248,7 +249,7 @@ impl Pipelines {
         Self {
             surface_format,
             masking,
-            part_shader: part_shader(device, border),
+            part_shader: shader(device, shaders::part(border)),
             blit_shader: OnceLock::new(),
             border,
             built: std::array::from_fn(|_| std::array::from_fn(|_| OnceLock::new())),
@@ -476,7 +477,7 @@ impl Pipelines {
     fn blit_shader(&self) -> &wgpu::ShaderModule {
         if self.border {
             self.blit_shader
-                .get_or_init(|| part_shader(&self.device, false))
+                .get_or_init(|| shader(&self.device, shaders::part(false)))
         } else {
             &self.part_shader
         }
@@ -560,22 +561,15 @@ impl MaskLayouts {
     }
 }
 
-fn part_shader(device: &wgpu::Device, border: bool) -> wgpu::ShaderModule {
-    let source = format!(
-        "const PAGE: u32 = {PAGE}u;\nconst BORDER: bool = {border};\n{}",
-        include_str!("../shaders/part.wgsl"),
-    );
+pub(super) fn shader(device: &wgpu::Device, (label, code): shaders::Source) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("part.wgsl"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(code.into()),
     })
 }
 
 fn mip_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("mip_downsample.wgsl"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/mip_downsample.wgsl").into()),
-    });
+    let module = shader(device, shaders::mip_downsample());
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Mip downsample"),
         bind_group_layouts: &[Some(layout)],

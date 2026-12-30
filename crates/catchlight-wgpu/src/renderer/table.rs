@@ -2,11 +2,11 @@
 
 use super::Pipelines;
 use crate::DrawableInfo;
+pub(super) use crate::shaders::PAGE;
 use glam::{Vec2, Vec3, Vec4};
 
-/// Parts in one uniform binding. A page fits the 16 KiB every device binds,
-/// and is a whole number of offset alignments.
-pub(super) const PAGE: usize = 128;
+/// A page fits the 16 KiB every device binds, and is a whole number of offset
+/// alignments.
 pub(super) const PAGE_BYTES: u64 = (PAGE * size_of::<PartRecord>()) as u64;
 const _: () = assert!(PAGE_BYTES <= 16 << 10 && PAGE_BYTES.is_multiple_of(256));
 
