@@ -124,7 +124,11 @@ fn held(nodes: &[Value]) -> Held {
 pub(super) fn structure(section: &[u8]) -> Result<(ClmStructure, Vec<MigrationWarning>), ClmError> {
     let mut doc: Value = super::cbor_from_slice(section)?;
     let warnings = remove_spines(&mut doc)?;
-    Ok((doc.deserialized().map_err(semantic)?, warnings))
+    // Written out again, to be read the one way every structure is: reading it
+    // from the `Value` would compile all of that a second time.
+    let mut current = Vec::with_capacity(section.len());
+    super::cbor_into(&doc, &mut current)?;
+    Ok((super::cbor_from_slice(&current)?, warnings))
 }
 
 fn remove_spines(doc: &mut Value) -> Result<Vec<MigrationWarning>, ClmError> {
