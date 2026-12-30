@@ -40,6 +40,8 @@ pub fn extension_value_info(value: &ExtensionValue) -> ExtensionValueInfo {
 
 /// Any other command is [`ErrorCode::BadRequest`] naming the tag, never a panic.
 pub fn replica_query(model: &Model, command: &Command) -> Result<ResponseBody, EditorError> {
+    // No editor has done so where a replica is all there is.
+    crate::lifecycle::register_official_extensions()?;
     let body = answer(model, command, true)?;
     check_reply_size(&body)?;
     Ok(body)
