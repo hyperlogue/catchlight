@@ -343,6 +343,20 @@ impl Mix {
     }
 }
 
+/// The controls of the lids: 0 as drawn, -1 shut and 1 as wide as they go.
+const LIDS: [&str; 2] = ["eye_left_open", "eye_right_open"];
+
+/// Where a lid that rests at `open` goes for `lid`. A blink always shuts it,
+/// but what is shut at rest never opens.
+fn blinked(open: f32, lid: f32) -> f32 {
+    let room = if lid < 0.0 {
+        1.0 + open
+    } else {
+        1.0 - open.abs()
+    };
+    open + lid * room
+}
+
 /// Working space that blending reuses, so blending every frame allocates
 /// nothing once it has grown to fit the model.
 #[derive(Debug, Clone, Default)]
@@ -458,6 +472,9 @@ impl Expressions {
     /// Blends the weighted control settings into `controls`: the expressions
     /// onto what was there, then the visemes onto that. A control with no
     /// value yet counts as 0.
+    ///
+    /// How far they open an eye is only where its lid rests: a blink that was
+    /// there still shuts it, and shows under every expression.
     pub fn blend_controls(
         &self,
         expressions: &Weights,
@@ -479,7 +496,12 @@ impl Expressions {
                     continue;
                 };
                 let current = controls.get(name).unwrap_or(0.0);
-                controls.set(name, mix.onto(current));
+                let value = if LIDS.contains(&name) {
+                    blinked(mix.onto(0.0), current)
+                } else {
+                    mix.onto(current)
+                };
+                controls.set(name, value);
             }
         }
     }
@@ -767,8 +789,8 @@ impl Expressions {
     }
 
     /// A control that maps `param` and could take every setting on it, across
-    /// both groups, with no blend changing: it reaches each value
-    /// ([`Humanoid::reach`]) and no member sets both it and `param`.
+    /// both groups, with no blend changing but that a blink shows: it reaches
+    /// each value ([`Humanoid::reach`]) and no member sets both it and `param`.
     #[must_use]
     pub fn movable_to(&self, humanoid: &Humanoid, param: &ParamId) -> Option<String> {
         humanoid

@@ -109,6 +109,30 @@ fn the_blended_control_value_clamps_to_the_controls_range() {
     assert_eq!(c.get("mouth_open"), Some(0.0));
 }
 
+#[test]
+fn a_blink_shows_under_an_expression_that_sets_how_far_the_eyes_open() {
+    let faces = Expressions::from_expressions([
+        Expression::new("sad", vec![Setting::control("eye_left_open", -0.2)]),
+        Expression::new("surprised", vec![Setting::control("eye_left_open", 0.8)]),
+        Expression::new("asleep", vec![Setting::control("eye_left_open", -1.0)]),
+    ]);
+    for (face, weight, lid, shown) in [
+        ("sad", 1.0, 0.0, -0.2),
+        ("sad", 0.5, 0.0, -0.1),
+        ("sad", 1.0, -1.0, -1.0),
+        ("sad", 1.0, -0.5, -0.6),
+        ("surprised", 1.0, -1.0, -1.0),
+        ("surprised", 1.0, -0.5, -0.1),
+        ("surprised", 1.0, 0.5, 0.9),
+        ("sad", 1.0, 0.5, 0.2),
+        ("asleep", 1.0, 0.5, -1.0),
+        ("asleep", 1.0, -0.5, -1.0),
+    ] {
+        let c = controls(&faces, &[(face, weight)], &[("eye_left_open", lid)]);
+        assert_close(c.get("eye_left_open"), shown);
+    }
+}
+
 /// Params `tears` (0..1, default 0.25) and `sway`, which a motion response
 /// driven by `tears` writes.
 fn rig() -> Model {
