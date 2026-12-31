@@ -424,6 +424,28 @@ fn ring(bit: &Mask) -> Mask {
     grown(bit, 1).and_not(bit)
 }
 
+/// Gives each bit of the `still` hair smaller than `least`, and so never in
+/// view by that measure, to the lock it touches most, which would leave it
+/// behind as it swings. Says which cells these are. One that touches the cap
+/// most rests with it.
+fn join_scraps(names: &mut Grid<i32>, still: &Mask, hair: &Mask, least: f64) -> Mask {
+    let mut joined = still.like(|_| false);
+    for (window, bit) in bits(still) {
+        if bit.count() as f64 >= least {
+            continue;
+        }
+        let beside = ring(&bit).and(&hair.crop(window));
+        let (most, _) = commonest(&names.crop(window).select(&beside));
+        if most > 0 {
+            for at in bit.points() {
+                names[window.at(at)] = most;
+                joined[window.at(at)] = true;
+            }
+        }
+    }
+    joined
+}
+
 /// A lock and the levels found so far for its cells.
 struct Levels {
     window: Window,
@@ -874,6 +896,9 @@ impl Draft {
         let still = self
             .locks
             .map(|&name| name > 0 && !hangs.contains_key(&(name as u32)));
+        let hair = self.alpha.map(|&a| a > HAZE);
+        let joined = join_scraps(&mut self.locks, &still.and(&hair), &hair, least);
+        let still = still.and_not(&joined);
         self.locks.fill_where(&still, CAP);
         let clear = opened(&shown, (0.006 * self.face).round() as usize);
         let away = far_from(&clear);
@@ -1074,6 +1099,25 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_scrap_goes_with_the_lock_it_hangs_from() {
+        // The cap over a lock that hangs down the left. Two hidden bits touch
+        // the lock and a third the cap.
+        let mut names = Grid::from_fn(60, 40, |y, x| match (y, x) {
+            (0..10, _) => CAP,
+            (10..40, 0..10) => 1,
+            (40..46, 0..10) => 2,
+            (15..35, 10..30) => 3,
+            (10..14, 30..36) => 4,
+            _ => 0,
+        });
+        let hair = names.map(|&name| name != 0);
+        let still = names.map(|&name| name > 1);
+        let joined = join_scraps(&mut names, &still, &hair, 100.0);
+        let now = [(43, 5), (25, 20), (12, 33)].map(|at| (names[at], joined[at]));
+        assert_eq!(now, [(1, true), (3, false), (4, false)]);
+    }
 
     #[test]
     fn a_frayed_border_between_locks_is_drawn_straight_along_the_hair() {
