@@ -28,11 +28,17 @@ impl Seam {
 pub fn seam(image: &Rgba8) -> Option<Seam> {
     const STEEPEST: usize = 2;
     const BEND: f64 = 0.15;
+    /// The palest line that lips can be drawn as without any paint beside it.
+    const INK: f64 = 165.0;
     let solid = image.map(|p| p[3] > 100);
     let light = image.map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)).min(f32::from(g)));
-    let [dark, pale] = percentiles_f32(&light.select(&solid), [5.0, 95.0]);
+    let [dark, mut pale] = percentiles_f32(&light.select(&solid), [5.0, 95.0]);
     if pale - dark < 24.0 {
-        return None;
+        if dark > INK {
+            return None;
+        }
+        // Nothing but the line is there.
+        pale = dark + 90.0;
     }
     let shade = solid.zip(&light, |&on, &light| {
         let share = (f64::from(light) - dark) / (pale - dark);
@@ -209,6 +215,24 @@ mod tests {
             assert!((0.5..2.0).contains(below), "{p} {below}");
         }
         assert!(super::seam(&Rgba8::new(20, 64, [0; 4])).is_none());
+    }
+
+    #[test]
+    fn lips_can_be_nothing_but_their_line() {
+        let line = |x: f64| 10.0 - 0.01 * (x - 32.0).powi(2);
+        let drawn = |colour: [u8; 3]| {
+            Rgba8::from_fn(20, 64, |y, x| {
+                let (off, x) = (y as f64 - line(x as f64), x as f64);
+                let inked = (4.0..60.0).contains(&x) && off.abs() < 1.6;
+                let [r, g, b] = colour;
+                [r, g, b, if inked { 255 } else { 0 }]
+            })
+        };
+        let seam = seam(&drawn([90, 40, 30])).unwrap();
+        assert_eq!(seam.line.len(), 56);
+        assert!(seam.line.iter().all(|p| (p.y - line(p.x)).abs() < 0.8));
+        // Pale paint is lips without a line.
+        assert!(super::seam(&drawn([240, 170, 160])).is_none());
     }
 
     #[test]

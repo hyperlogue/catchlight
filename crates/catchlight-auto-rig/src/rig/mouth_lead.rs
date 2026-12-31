@@ -1,6 +1,7 @@
 //! How far the mouth leads the eyes in a turn of the head. The rig puts it
 //! where the head takes it, and a person can tune that.
 
+use catchlight_core::formats::clm::ClmMesh;
 use catchlight_core::{BindingKey, BindingTarget, Model, ModelError, NodeId, ParamId};
 use glam::DVec2;
 
@@ -19,7 +20,7 @@ const FIT: f64 = 0.005;
 
 struct Landmarks {
     eyes: Vec<NodeId>,
-    lips: [NodeId; 2],
+    lips: Vec<NodeId>,
     nose: NodeId,
     face: NodeId,
     yaw: ParamId,
@@ -30,9 +31,13 @@ impl Landmarks {
         let node = |id: &str| NodeId::new(id).map_err(ModelError::from);
         let mut eyes = vec![node("irides-l")?, node("irides-r")?];
         eyes.retain(|id| model.node(id).is_some());
+        // Lips drawn as nothing but their line leave the lower one bare.
+        let mut lips = vec![node("mouth-upper")?, node("mouth-lower")?];
+        let drawn = |id: &NodeId| model.node_mesh(id).map_or(0, ClmMesh::vertex_count) > 0;
+        lips.retain(drawn);
         Ok(Self {
             eyes,
-            lips: [node("mouth-upper")?, node("mouth-lower")?],
+            lips,
             nose: node("nose")?,
             face: node("face")?,
             yaw: ParamId::new("head_yaw").map_err(ModelError::from)?,
@@ -100,17 +105,18 @@ fn measure_travel(
             [(pose, yaw), (&mirrored, -yaw)].map(|(pose, yaw)| moved(pose, &eyes[0], yaw))
         }
     };
-    let [upper, lower] = marks.lips.each_ref().map(|id| moved(pose, id, yaw));
+    let lips = marks.lips.iter().map(|id| moved(pose, id, yaw));
     Ok(Travel {
         eyes,
-        mouth: f64::midpoint(upper, lower),
+        mouth: lips.sum::<f64>() / marks.lips.len() as f64,
     })
 }
 
 /// How the features travel in a turn, if that can be told for sure.
 fn measure(model: &Model) -> Result<Option<Turn>> {
     let marks = Landmarks::new(model)?;
-    if marks.eyes.is_empty() || marks.nodes().any(|id| model.node(id).is_none()) {
+    let missing = marks.nodes().any(|id| model.node(id).is_none());
+    if marks.eyes.is_empty() || marks.lips.is_empty() || missing {
         return Ok(None);
     }
     let pitch = ParamId::new("head_pitch").map_err(ModelError::from)?;
@@ -293,7 +299,7 @@ pub fn with_lead(model: &Model, lead: f64) -> Result<Model> {
 
 #[cfg(test)]
 mod tests {
-    use catchlight_core::formats::clm::{ClmMesh, TextureAlpha, TextureEncoding};
+    use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
     use catchlight_core::{ModelMeshGroup, ModelNode, ModelNodeKind, ModelTexture, TexId};
     use glam::dvec2;
 
@@ -390,6 +396,18 @@ mod tests {
         .unwrap();
         let lead = |model| measure(model).unwrap().unwrap().lead();
         assert!((lead(&both) - lead(&lone)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_lone_lip_stands_in_for_the_one_without_paint() {
+        let lead = |model: &Model| measure(model).unwrap().unwrap().lead();
+        let both = face(9.0).unwrap();
+        let mut lone = both.clone();
+        let lower = node("mouth-lower").unwrap();
+        lone.delete_node(&lower).unwrap();
+        assert!((lead(&both) - lead(&lone)).abs() < 1e-5);
+        lone.delete_node(&node("mouth-upper").unwrap()).unwrap();
+        assert_eq!(lead_range(&lone).unwrap(), None);
     }
 
     #[test]
