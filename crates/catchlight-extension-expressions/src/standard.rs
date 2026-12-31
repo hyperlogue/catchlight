@@ -9,10 +9,8 @@ pub const EMOTIONS: [&str; 5] = ["happy", "angry", "sad", "relaxed", "surprised"
 const EMOTION_SETTINGS: [&[(&str, f32)]; 5] = [
     &[
         ("mouth_smile", 0.84),
-        ("cheek_left_raise", 0.49),
-        ("cheek_right_raise", 0.59),
-        ("eye_left_squint", 0.21),
-        ("eye_right_squint", 0.23),
+        ("cheek_left_raise", 0.2),
+        ("cheek_right_raise", 0.26),
         ("eye_left_smile", 1.0),
         ("eye_right_smile", 0.95),
         ("blush", 0.42),
