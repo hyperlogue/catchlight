@@ -155,7 +155,7 @@ fn a_blink_shuts_and_opens_within_a_moment_at_uneven_intervals() {
         was_open = open;
     }
     assert!(shut > 0.9, "the lids meet: {shut}");
-    assert!(longest < 0.25, "a blink is over in a moment: {longest}");
+    assert!(longest < 0.4, "a blink is over in a moment: {longest}");
     let waits: Vec<f32> = starts.windows(2).map(|w| w[1] - w[0]).collect();
     assert!(waits.len() > 15, "{} blinks in two minutes", starts.len());
     let (least, most) = waits
@@ -164,6 +164,31 @@ fn a_blink_shuts_and_opens_within_a_moment_at_uneven_intervals() {
     assert!(least > 1.5 && most < 6.5, "{least}..{most}");
     assert!(most - least > 1.0, "the intervals vary: {least}..{most}");
     assert_ne!(Blink::new(7), Blink::new(8));
+}
+
+#[test]
+fn the_lids_ease_shut_stay_there_and_open_more_slowly() {
+    let step = 0.001;
+    let shut: Vec<f32> = (0..400)
+        .map(|n| Blink::shut_after(n as f32 * step))
+        .collect();
+    let first = shut.iter().position(|c| *c == 1.0).unwrap();
+    let last = shut.iter().rposition(|c| *c == 1.0).unwrap();
+    let held = (last - first) as f32 * step;
+    assert!(held >= 0.03, "shut for {held} s");
+    let closing = first as f32 * step;
+    let opening = Blink::SECONDS - last as f32 * step;
+    assert!(opening > closing, "{closing} s to shut, {opening} to open");
+
+    let frame = 1.0 / 60.0;
+    for n in 0..first {
+        let to = n as f32 * step;
+        let moved = Blink::shut_after(to) - Blink::shut_after(to - frame);
+        assert!(moved <= 0.35, "{moved} in the frame before {to} s");
+    }
+    for outside in [-0.1, 0.0, Blink::SECONDS, 1.0, f32::NAN] {
+        assert_eq!(Blink::shut_after(outside), 0.0, "{outside}");
+    }
 }
 
 #[test]

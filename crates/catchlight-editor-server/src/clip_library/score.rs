@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use catchlight_editor_protocol::{ClipKeyframe, ClipLane, ClipMark, LaneInterpolation};
+use catchlight_extension_humanoid::Blink;
 
 use super::{Cast, RATE};
 
@@ -265,10 +266,15 @@ impl<'c> Score<'c> {
         true
     }
 
-    /// Both eyes shut and open again at `at` seconds, quick as a blink.
+    /// Both eyes shut and open again at `at` seconds, as in a [`Blink`].
     pub fn blink(&mut self, at: f32) -> bool {
-        let f = frames(at);
-        let shut = [(f, 0.0), (f + 4, -1.0), (f + 6, -1.0), (f + 13, 0.0)];
+        let start = frames(at);
+        let end = ((Blink::SECONDS * RATE).ceil() as u32).next_multiple_of(2);
+        let shut: Vec<(u32, f32)> = (0..=end)
+            .step_by(2)
+            // Taken from 0, so that an open eye is 0 and not -0.
+            .map(|n| (start + n, 0.0 - Blink::shut_after(n as f32 / RATE)))
+            .collect();
         let left = self.key(&Target::control("eye_left_open"), &shut);
         let right = self.key(&Target::control("eye_right_open"), &shut);
         left || right

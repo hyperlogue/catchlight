@@ -268,6 +268,14 @@ fn the_body_takes_each_arm_to_both_extremes_and_marks_them() {
 }
 
 #[test]
+fn a_blink_is_marked_where_the_eyes_are_shut() {
+    let eyes = standard(&Cast::of(&figure(true)), StandardClip::Eyes).unwrap();
+    let blinks = eyes.marks.iter().filter(|m| m.label == "blink");
+    let shut: Vec<f32> = blinks.map(|m| at(&eyes, "eye_left_open", m)).collect();
+    assert_eq!(shut, [-1.0, -1.0]);
+}
+
+#[test]
 fn smiling_and_sad_eyes_are_shown_open_and_then_shut() {
     let mut model = figure(true);
     let marked = |model: &Model| {
@@ -476,5 +484,12 @@ fn a_use_clip_runs_as_long_as_asked_or_as_its_sound() {
     let voice = vowels();
     let spoken = uses::made(&cast, Some(30.0), Some(&voice)).unwrap();
     assert!((spoken.length as f32 / 60.0 - voice.duration() - 0.5).abs() < 0.05);
+    // Its last blink is over by then, wherever it falls.
+    for n in 40..200 {
+        let seconds = n as f32 * 0.05;
+        let used = uses::made(&cast, Some(seconds), None).unwrap();
+        let frames = (seconds * RATE).round() as u32;
+        assert_eq!(used.length, frames + 1, "{seconds} s");
+    }
     assert!(uses::made(&cast, Some(f32::NAN), None).is_err());
 }

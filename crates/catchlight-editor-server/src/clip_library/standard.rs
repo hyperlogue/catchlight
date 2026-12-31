@@ -4,6 +4,7 @@
 
 use catchlight_editor_protocol::{Camera, CameraKey, ClipLane, ClipMark, StandardClip};
 use catchlight_extension_expressions::VISEMES;
+use catchlight_extension_humanoid::Blink;
 
 use super::score::{Score, Target, frames, time};
 use super::{Cast, Made, RATE, Shot};
@@ -385,7 +386,7 @@ fn eyes(s: &mut Score) -> bool {
     for _ in 0..2 {
         if s.blink(s.seconds()) {
             any = true;
-            s.mark_at(s.seconds() + 0.08, "blink");
+            s.mark_at(s.seconds() + 0.1, "blink");
             s.hold(0.6);
         }
     }
@@ -553,7 +554,7 @@ pub fn life(s: &mut Score, from: f32, to: f32) -> bool {
     }
     let mut blink = from + 1.4;
     for gap in BLINK_GAPS.into_iter().cycle() {
-        if blink + 0.3 >= to {
+        if blink + Blink::SECONDS + 0.1 >= to {
             break;
         }
         any |= s.blink(blink);

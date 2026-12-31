@@ -2,9 +2,11 @@
 
 use crate::ControlValues;
 
-/// Seconds for the lids to close, and to open again: opening is the slower.
-const CLOSING: f32 = 0.07;
-const OPENING: f32 = 0.13;
+/// Seconds for the lids to close, to stay shut, and to open again, which is the
+/// slowest.
+const CLOSING: f32 = 0.09;
+const SHUT: f32 = 0.04;
+const OPENING: f32 = 0.24;
 /// Seconds between one blink's end and the next one's start.
 const SHORTEST_WAIT: f32 = 1.5;
 const LONGEST_WAIT: f32 = 6.0;
@@ -23,6 +25,26 @@ pub struct Blink {
 }
 
 impl Blink {
+    /// How long one takes.
+    pub const SECONDS: f32 = CLOSING + SHUT + OPENING;
+
+    /// How far the lids are shut `into` seconds after it starts: 0 open, 1 shut.
+    #[must_use]
+    pub fn shut_after(into: f32) -> f32 {
+        if !(0.0..Self::SECONDS).contains(&into) {
+            0.0
+        } else if into < CLOSING {
+            let t = into / CLOSING;
+            t * t * (3.0 - 2.0 * t)
+        } else if into < CLOSING + SHUT {
+            1.0
+        } else {
+            let s = ((into - CLOSING - SHUT) / OPENING).clamp(0.0, 1.0);
+            // Starts at once and slows down toward the end.
+            1.0 - (s + s * s - s * s * s)
+        }
+    }
+
     /// `seed` picks the intervals, so that two characters on one page need
     /// not blink together.
     #[must_use]
@@ -49,7 +71,7 @@ impl Blink {
             return;
         }
         self.wait -= dt;
-        if self.wait <= -(CLOSING + OPENING) {
+        if self.wait <= -Self::SECONDS {
             self.wait = self.next_wait();
         }
     }
@@ -57,14 +79,7 @@ impl Blink {
     /// How far the lids are shut now: 0 open, 1 shut.
     #[must_use]
     pub fn closure(&self) -> f32 {
-        let into = -self.wait;
-        if into <= 0.0 {
-            0.0
-        } else if into < CLOSING {
-            into / CLOSING
-        } else {
-            (1.0 - (into - CLOSING) / OPENING).max(0.0)
-        }
+        Self::shut_after(-self.wait)
     }
 
     /// Shuts both eyes in `controls` as far as the blink has them, each only
