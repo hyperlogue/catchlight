@@ -34,6 +34,7 @@ pub mod lash_paint;
 pub mod layers;
 mod legs;
 pub mod lid_paint;
+pub mod lid_skin;
 pub mod limbs;
 pub mod material;
 mod meshing;

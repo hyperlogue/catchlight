@@ -75,6 +75,9 @@ impl Character {
         if crate::rig::eye_repair::repair(&mut stack, &picture, &anchors) {
             anchors = frame::measure(&stack)?;
         }
+        for side in frame::SIDES {
+            crate::rig::lid_skin::even(&mut stack.layers, side);
+        }
         Ok(Self {
             picture,
             labels: stack.layers.iter().map(label).collect(),

@@ -330,8 +330,8 @@ fn uncovered(layers: &mut [Layer], side: &str) {
 }
 
 /// The face can keep a sliver of the eye's white. Beside the opening it is lifted
-/// onto the eye, so that both together still show what was drawn. Behind it only
-/// shut lids would show it, and the skin there takes the tone of that around.
+/// onto the eye, so that both together still show what was drawn. What it leaves
+/// behind the eye, [`lid_skin`](crate::rig::lid_skin) clears.
 fn rim(layers: &mut Vec<Layer>, side: &str) {
     let find = |tag: String| layers.iter().position(|l| l.tag == tag);
     let (Some(opening), Some(white), Some(at)) = (
@@ -399,9 +399,7 @@ fn rim(layers: &mut Vec<Layer>, side: &str) {
         }
         let share = (dot(off, toward) / far).clamp(0.0, 1.0);
         let hidden = inside[i] > 1.5;
-        let taken = if hidden {
-            smoothstep((share - 0.06) / 0.1)
-        } else if away[i] > reach || (y < lid && !open[i]) {
+        let taken = if hidden || away[i] > reach || (y < lid && !open[i]) {
             0.0
         } else {
             smoothstep((share - 0.25) / 0.15) * smoothstep((reach - away[i]) / (0.3 * reach))
@@ -413,9 +411,6 @@ fn rim(layers: &mut Vec<Layer>, side: &str) {
         let byte = |v: f64| v.round().clamp(0.0, 255.0) as u8;
         let kept = [0, 1, 2].map(|c| byte(f64::from(skin[i][c]) + (1.0 - taken) * off[c]));
         left[i] = [kept[0], kept[1], kept[2], 255];
-        if hidden {
-            continue;
-        }
         let [r, g, b] = [0, 1, 2].map(|c| {
             let over = f64::from(rgb[i][c]) - (1.0 - cover / 255.0) * f64::from(kept[c]);
             byte(over * 255.0 / cover)
@@ -697,6 +692,7 @@ mod tests {
         let given = layers.clone();
         open(&mut layers, "l");
         rim(&mut layers, "l");
+        crate::rig::lid_skin::even(&mut layers, "l");
         for x in 27..45 {
             let skin = layers[0].image[(50, x)];
             let off = (0..3).map(|c| skin[c].abs_diff([240, 200, 180][c]));
