@@ -937,7 +937,7 @@ mod tests {
         let h = 12.0;
         let least = Smiling::RISE.iter().sum::<f64>();
         for (param, [least, most]) in [
-            (SMILE_AT, [least, least + 0.12]),
+            (SMILE_AT, [least - 0.03, least + 0.12]),
             ("cheek_right_raise", [CHEEK - 0.03, CHEEK + 0.03]),
         ] {
             let [up, low] = lids(&[(param, 1.0)], 124.0);

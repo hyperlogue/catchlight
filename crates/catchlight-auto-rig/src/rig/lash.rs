@@ -12,7 +12,7 @@ use super::layers::{Layer, Rect, Stack, opacity};
 use crate::grid::Grid;
 use crate::ops::filter::{Edge, gaussian_1d, grey_closing, grey_closing_1d};
 use crate::ops::label::{label, runs};
-use crate::ops::math::{Polynomial, argmax, gradient, interp, linspace, median};
+use crate::ops::math::{argmax, gradient, interp, linspace, median, percentile};
 use crate::ops::morph::{dilate, disk, open, square};
 use crate::ops::sample::nearest;
 
@@ -358,8 +358,8 @@ impl Closure {
 /// The lower lid of an eye that smiles while it is open.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Smiling {
-    /// As drawn, without its bend.
-    line: Polynomial,
+    /// How low it hangs as drawn, away from its corners.
+    low: f64,
     opening: Rect,
     /// How far it goes up where it does, by x.
     xs: Vec<f64>,
@@ -368,8 +368,9 @@ pub struct Smiling {
 
 impl Smiling {
     /// How far a smile takes it up all along, and how much farther in its middle,
-    /// in heights of the opening.
-    pub const RISE: [f64; 2] = [0.06, 0.1];
+    /// in heights of the opening. It arches level with the head, whichever way the
+    /// drawn lid slants.
+    pub const RISE: [f64; 2] = [0.085, 0.1];
     /// Below which part of that height it does not bend sharply.
     const SOFT: f64 = 0.045;
 
@@ -378,9 +379,9 @@ impl Smiling {
     pub fn of(lower: impl Fn(f64) -> f64, opening: &Rect) -> Self {
         let middle = 0.35 * opening.w();
         let xs = linspace(opening.cx() - middle, opening.cx() + middle, 25);
-        let lows: Vec<f64> = xs.iter().map(|&x| lower(x)).collect();
+        let lows: Vec<f64> = xs.into_iter().map(&lower).collect();
         let mut lid = Self {
-            line: Polynomial::fit(&xs, &lows, 1),
+            low: percentile(&lows, 70.0),
             opening: *opening,
             xs: linspace(opening.x0, opening.x1, 129),
             ups: Vec::new(),
@@ -399,7 +400,7 @@ impl Smiling {
     pub fn y(&self, x: f64) -> f64 {
         let n = 2.0 * (x - self.opening.cx()) / self.opening.w();
         let [all, middle] = Self::RISE;
-        self.line.at(x) - self.opening.h() * (all + middle * (1.0 - n * n))
+        self.low - self.opening.h() * (all + middle * (1.0 - n * n))
     }
 
     /// How far it goes up to there.
@@ -411,7 +412,7 @@ impl Smiling {
     /// From where to where it does.
     #[must_use]
     pub fn shown(&self) -> Option<[f64; 2]> {
-        let least = 2.0 * Self::SOFT * self.opening.h();
+        let least = Self::SOFT * self.opening.h();
         let mut shown = self.xs.iter().zip(&self.ups);
         let mut shown = shown.by_ref().filter(|(_, up)| **up > least);
         let first = shown.next()?;
@@ -925,7 +926,10 @@ pub mod tests {
             assert!(lower(x) < lid.y(x) && lid.up(x) < 0.15, "{}", lid.up(x));
         }
         let [from, to] = lid.shown().unwrap();
-        assert!(from > 108.0 && from < 116.0 && to > 134.0 && to < 142.0);
+        assert!(from > 110.0 && from < 115.0 && to > 135.0 && to < 140.0);
+        // One that hangs lower on one side arches as level.
+        let slanted = Smiling::of(|x| lower(x).max(107.0) + 0.1 * (x - 125.0), &eye.opening);
+        near(slanted.y(118.0), slanted.y(132.0), 1e-9);
         assert_eq!(
             Smiling::of(|_| 87.0, &eye.opening).shown().map(|_| ()),
             Some(())
