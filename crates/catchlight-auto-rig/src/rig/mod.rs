@@ -50,6 +50,7 @@ mod scalp;
 mod seam;
 pub mod side_face;
 pub mod skull;
+mod sleeve;
 pub mod speech;
 pub mod thin;
 pub mod tree;

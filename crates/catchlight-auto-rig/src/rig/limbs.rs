@@ -131,8 +131,8 @@ fn travel(segment: Segment, side: &str) -> f64 {
     segment.degrees.to_radians() * if side == "l" { 1. } else { -1. }
 }
 
-/// The shoulder group turns the whole arm. Turn the sewn part of the sleeve
-/// back, so it stays on the body and the cloth between stretches.
+/// The shoulder group turns the whole arm. Turn the sleeve back and lay it
+/// from its seam on the body to the arm.
 fn sewn<'a>(
     segment: Segment,
     side: &str,
@@ -140,16 +140,18 @@ fn sewn<'a>(
     seam: &'a Seam,
     fold: Option<Fold>,
 ) -> Deform<'a> {
-    let field = move |angle: f64| move |p: DVec2| turn(p, pivot, angle * (seam.free(p) - 1.0));
+    let field = move |points: &[DVec2], angle: f64| {
+        let swung = seam.sleeve.swung(points, angle).into_iter();
+        swung.map(|p| turn(p, pivot, -angle)).collect()
+    };
     if let Some(fold) = fold {
         return Deform::new(fold.axes(side), move |points, v| {
-            let [angle, _] = fold.angles(v);
-            points.iter().map(|&p| field(angle)(p)).collect()
+            field(points, fold.angles(v)[0])
         });
     }
     let angle = travel(segment, side);
-    Deform::each([axis(segment, side, KEYS)], move |p, v| {
-        field(angle * v[0])(p)
+    Deform::new([axis(segment, side, KEYS)], move |points, v| {
+        field(points, angle * v[0])
     })
 }
 
@@ -171,8 +173,9 @@ struct Fold {
 }
 
 impl Fold {
-    fn measure(stack: &Stack, side: &str, arm: &[Segment; 3]) -> Option<Self> {
+    fn measure(stack: &Stack, side: &str, arm: &[Segment; 3], seam: Option<&Seam>) -> Option<Self> {
         let [shoulder, elbow] = [0, 1].map(|i| pivot(stack, side, &ARM, i));
+        let shoulder = seam.map(|seam| seam.sleeve.hinge()).or(shoulder);
         let [l, r] = SIDES.map(|side| pivot(stack, side, &ARM, 0));
         let middle = f64::midpoint(l?.x, r?.x);
         let hand = ARM[1..].iter().rev().find_map(|segment| {
@@ -352,7 +355,7 @@ fn chain<'a>(
 ) -> Vec<Node<'a>> {
     let segments = bendable(stack, side, segments);
     let fold = (segments[0].joint == ARM[0].joint)
-        .then(|| Fold::measure(stack, side, &segments))
+        .then(|| Fold::measure(stack, side, &segments, seam))
         .flatten();
     let mut children = Vec::new();
     for (i, segment) in segments.iter().enumerate().rev() {
@@ -362,7 +365,8 @@ fn chain<'a>(
         };
         let mut part = rest.remove(at);
         let layer = part.layer;
-        let pivot = layer.pivot.or_else(|| pivot(stack, side, &segments, i));
+        let hinge = seam.filter(|_| i == 0).map(|seam| seam.sleeve.hinge());
+        let pivot = hinge.or_else(|| pivot(stack, side, &segments, i));
         if i == 0
             && let (Some(pivot), Some(seam)) = (pivot, seam)
         {
@@ -487,7 +491,7 @@ mod tests {
                 ]
             });
         let stack = Stack::new(dvec2(300.0, 300.0), layers.collect());
-        let [left, right] = SIDES.map(|side| Fold::measure(&stack, side, &ARM).unwrap());
+        let [left, right] = SIDES.map(|side| Fold::measure(&stack, side, &ARM, None).unwrap());
         let full = |v: [f64; 2]| [0, 1].map(|i| left.travel[i] * v[i]);
         // Either joint alone carries the hand past the middle, the
         // shoulder furthest.

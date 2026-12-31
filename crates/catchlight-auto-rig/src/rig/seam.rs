@@ -1,6 +1,7 @@
 use glam::{DVec2, dvec2};
 
 use super::layers::{Layer, SOLID, opacity, span};
+use super::sleeve::Sleeve;
 use crate::grid::Grid;
 use crate::ops::math::smoothstep;
 use crate::ops::sample;
@@ -28,6 +29,7 @@ pub struct Seam {
     distance: Grid<f64>,
     hold: f64,
     reach: f64,
+    pub sleeve: Sleeve,
     /// Points the sleeve and the body both paint, where the two are welded.
     pub stitches: Vec<DVec2>,
 }
@@ -55,13 +57,15 @@ impl Seam {
         let gap = sample::distance(&apart);
         let touch = (TOUCH * body.place[2]).max(1.5);
         let sleeve = solid(sleeve);
-        let sewn = sleeve.like(|(y, x)| {
-            let along = (at(y, x) - shoulder).dot(bone) / bone.length_squared();
-            sleeve[(y, x)] && (along <= 0.0 || along <= ARMPIT && gap[(y, x)] <= touch)
-        });
+        let along = |y, x| (at(y, x) - shoulder).dot(bone) / bone.length_squared();
+        let touching =
+            sleeve.like(|(y, x)| sleeve[(y, x)] && along(y, x) <= ARMPIT && gap[(y, x)] <= touch);
+        let sewn = sleeve.like(|(y, x)| touching[(y, x)] || sleeve[(y, x)] && along(y, x) <= 0.0);
         if !sewn.any() {
             return None;
         }
+        let held = if touching.any() { &touching } else { &sewn };
+        let cloth = Sleeve::new(shoulder, bone, corner, &sleeve, held);
         let mut stitches: Vec<DVec2> = Vec::new();
         for (y, x) in sewn.points() {
             let p = at(y, x);
@@ -75,6 +79,7 @@ impl Seam {
             distance: sample::distance(&sewn.not()),
             hold,
             reach,
+            sleeve: cloth,
             stitches,
         })
     }
