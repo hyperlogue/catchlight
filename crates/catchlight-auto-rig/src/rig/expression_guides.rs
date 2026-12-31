@@ -58,6 +58,14 @@ pub struct MouthShape {
     pub teeth_fraction: f64,
 }
 
+impl MouthShape {
+    /// How much wider and taller it is than the same shape as `drawn`.
+    pub(super) fn against(&self, drawn: &Self) -> DVec2 {
+        let gap = |shape: &Self| shape.lower[16] - shape.upper[16];
+        dvec2(self.width / drawn.width, gap(self) / gap(drawn))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MouthArtwork {
     pub open_image: Rgba8,

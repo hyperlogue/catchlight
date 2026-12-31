@@ -517,7 +517,13 @@ impl Mouth {
         us
     }
 
-    fn rim(&self, drawn: &MouthGuide, fitted: f64, columns: &[f64], under_tongue: bool) -> Ribbon {
+    fn rim(
+        &self,
+        drawn: &MouthGuide,
+        fitted: DVec2,
+        columns: &[f64],
+        under_tongue: bool,
+    ) -> Ribbon {
         let hole = &self.hole;
         let shape = &drawn[MouthName::Open];
         let curves = [&shape.upper, &shape.lower].map(|edge| Curve::new(edge));
@@ -543,7 +549,7 @@ impl Mouth {
             let u = lip_at(turn).1;
             let painted = [skirt, 0.0, -ink.min(size.y * gap(u) / 3.0)][row];
             let shown = if row == 2 { thin(u) } else { 1.0 };
-            [painted, shown * painted / fitted]
+            [painted, shown * painted / fitted.y]
         };
         let [from, to] = drawn.art.open_corners;
         let lap = (reach[0] + 1.5) / (to.x - from.x);
@@ -654,7 +660,7 @@ impl Mouth {
         let drawn = self.drawn.as_ref()?;
         match &*layer.tag {
             "mouth-rim" => {
-                let fitted = guide[MouthName::Open].width / drawn[MouthName::Open].width;
+                let fitted = guide[MouthName::Open].against(&drawn[MouthName::Open]);
                 Some(self.rim(drawn, fitted, columns, layer.name == RIM_LOWER))
             }
             "mouth-cavity" => Some(self.cavity(columns)),

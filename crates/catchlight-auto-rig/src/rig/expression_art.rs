@@ -465,23 +465,22 @@ struct Fit<'a> {
     /// The guides as wide as the hole lets them.
     within: MouthGuide,
     line: Line,
-    /// How much narrower that makes the wide open one, and its size then.
-    factor: f64,
+    /// How much wider and taller that makes the wide open one, and its size then.
+    factor: DVec2,
     size: DVec2,
 }
 
 impl<'a> Fit<'a> {
     fn new(guides: &'a MouthGuide, hole: &'a Hole) -> Self {
         let within = mouth_art::guides_within_reach(guides, hole);
-        let width = guides[MouthName::Open].width;
-        let factor = within[MouthName::Open].width / width;
+        let factor = within[MouthName::Open].against(&guides[MouthName::Open]);
         Self {
             hole,
             guides,
             within,
             line: Line::new(guides.art.open_corners, guides.art.reference_width),
             factor,
-            size: hole.span() * factor * dvec2(width, 1.0),
+            size: hole.span() * factor * dvec2(guides[MouthName::Open].width, 1.0),
         }
     }
 
@@ -730,7 +729,7 @@ pub fn mouth(
     ];
     let level = hole.chord_y(hole.centre());
     let shape = fit.shape();
-    let tongue = [shape.upper[16], shape.lower[16]].map(|edge| level + span * fit.factor * edge);
+    let tongue = [shape.upper[16], shape.lower[16]].map(|edge| level + span * fit.factor.y * edge);
     let stack = with_mouth(stack, pieces);
     mouth_art::tongue_front(stack, roll, hole, Some(tongue.into()))
 }

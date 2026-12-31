@@ -17,6 +17,9 @@ pub const CONTACT: &str = "mouth-contact-stroke";
 pub const TONGUE_FRONT: &str = "mouth-tongue-front";
 pub const DENSITY: f64 = 5.0;
 const OPEN_REACH: f64 = 0.33;
+/// The width of a closed mouth that opens as its shapes are drawn, in widths of
+/// the face. One drawn smaller opens as far as this.
+const OPEN_WIDTH: f64 = 0.19;
 const FAINT: f32 = 0.02;
 const MOST_TEXELS: f64 = 67_108_864.0;
 
@@ -220,6 +223,8 @@ fn within_reach(hole: Hole, reach: f64) -> Hole {
     Hole::new(hole.xs().to_vec(), top, bottom, hole.seam)
 }
 
+/// The guide with its open shapes as large as a small mouth has to open to show
+/// on the face, and no larger than there is room above the chin.
 #[must_use]
 pub fn guides_within_reach(guide: &MouthGuide, hole: &Hole) -> MouthGuide {
     let mut out = guide.clone();
@@ -229,11 +234,11 @@ pub fn guides_within_reach(guide: &MouthGuide, hole: &Hole) -> MouthGuide {
     for name in MouthName::ALL {
         let shape = &mut out[name];
         let gaps = shape.lower.iter().zip(&shape.upper).map(|(b, a)| b - a);
-        let k = reach / (hole.span() * gaps.fold(1e-9, f64::max));
-        if !name.is_closed() && k < 1.0 {
-            shape.width *= k;
+        if !name.is_closed() {
+            let k = hole.opens(reach / (hole.span() * gaps.fold(1e-9, f64::max)));
+            shape.width *= k.x;
             for value in shape.upper.iter_mut().chain(&mut shape.lower) {
-                *value *= k;
+                *value *= k.y;
             }
         }
     }
@@ -355,6 +360,7 @@ pub fn prepare(
         full
     };
     hole.reach = Some(reach);
+    hole.grown = (OPEN_WIDTH * anchors.face.w() / hole.span()).max(1.0);
     let sheet = Sheet::new(roll, &hole, &measured, scale, height)?;
 
     let paint = |layer: &Layer| {
@@ -603,5 +609,52 @@ mod tests {
         let (guide, mut hole) = (guides::guide(), guides::hole());
         hole.reach = None;
         assert_eq!(guides_within_reach(&guide, &hole), guide);
+    }
+
+    #[test]
+    fn a_small_mouth_opens_taller_and_rounder_as_far_as_there_is_room() {
+        let (guide, mut hole) = (guides::guide(), guides::hole());
+        hole.grown = 1.69;
+        let grown = |hole: &Hole| {
+            let fitted = guides_within_reach(&guide, hole);
+            let closed = |name: &MouthName| name.is_closed();
+            for name in MouthName::ALL.into_iter().filter(closed) {
+                assert_eq!(fitted[name], guide[name]);
+            }
+            let open = MouthName::ALL.into_iter().filter(|name| !closed(name));
+            open.map(|name| fitted[name].against(&guide[name]))
+                .collect::<Vec<_>>()
+        };
+        hole.reach = Some(100.0);
+        for k in grown(&hole) {
+            assert!(k.distance(dvec2(1.3, 1.69)) < 1e-9, "{k}");
+        }
+        // The wide open one is 0.7 of the closed one's width in height.
+        for (most, wanted) in [(1.21, dvec2(1.1, 1.21)), (0.5, dvec2(0.5, 0.5))] {
+            hole.reach = Some(most * 0.7 * hole.span());
+            let k = grown(&hole).pop().unwrap();
+            assert!(k.distance(wanted) < 1e-6, "{k}");
+        }
+    }
+
+    #[test]
+    fn only_a_mouth_small_for_its_face_opens_larger_than_it_is_drawn() {
+        let stack = portrait();
+        let anchors = measure(&stack).unwrap();
+        let open = &guides::guide()[MouthName::Open];
+        let grown = |anchors: &Anchors| {
+            let (_, hole) = prepare(&stack, anchors, Some(open), None).unwrap();
+            let hole = hole.unwrap();
+            (hole.grown, hole.span() / anchors.face.w())
+        };
+        let (own, share) = grown(&anchors);
+        assert!((own - (OPEN_WIDTH / share).max(1.0)).abs() < 1e-9);
+        let mut wide = anchors.clone();
+        (wide.face.x0, wide.face.x1) = (wide.face.x0 - 200.0, wide.face.x1 + 200.0);
+        let (more, share) = grown(&wide);
+        assert!(more > 1.5 && (more * share - OPEN_WIDTH).abs() < 1e-9);
+        let mut narrow = anchors;
+        (narrow.face.x0, narrow.face.x1) = (narrow.cx - 5.0, narrow.cx + 5.0);
+        assert_eq!(grown(&narrow).0, 1.0);
     }
 }

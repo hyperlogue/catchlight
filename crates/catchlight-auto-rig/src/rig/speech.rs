@@ -131,6 +131,10 @@ fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Setting
     let mut out = Vec::with_capacity(VISEMES.len() + 1);
     for viseme in &VISEMES {
         let (width, height) = legible(&guides, viseme);
+        let DVec2 {
+            x: width,
+            y: height,
+        } = hole.opens(f64::INFINITY) * dvec2(width, height);
         let funnel = viseme.funnel.min(widest);
         let posed = |opening: &Opening| {
             let gate = smoothstep(opening.jaw / 0.18);

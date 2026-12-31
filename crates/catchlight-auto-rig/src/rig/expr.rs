@@ -177,6 +177,8 @@ pub struct Hole {
     /// the way across.
     pub seam_ink: Option<Contour>,
     pub reach: Option<f64>,
+    /// How much taller than its closed line says a small mouth opens.
+    pub grown: f64,
 }
 
 impl Hole {
@@ -200,7 +202,16 @@ impl Hole {
             seam_curve: None,
             seam_ink: None,
             reach: None,
+            grown: 1.0,
         }
+    }
+
+    /// How much wider and taller a mouth opens than it is drawn, where it may not
+    /// get more than `most` times as tall. A small one opens rounder.
+    #[must_use]
+    pub fn opens(&self, most: f64) -> DVec2 {
+        let tall = self.grown.min(most);
+        dvec2(tall.min(tall.sqrt()), tall)
     }
 
     #[must_use]
