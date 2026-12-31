@@ -8,7 +8,8 @@ use crate::Rig;
 use crate::rig::body::Lean;
 use crate::rig::hair::{Cutting, Hair};
 use crate::rig::{
-    arm_front, blush as paint, cloth as garments, hair_shadow as shades, lash_paint, posture,
+    arm_front, blush as paint, cloth as garments, hair_shadow as shades, lash_paint, lid_paint,
+    posture,
 };
 use crate::step::{LeftOut, Step};
 
@@ -40,9 +41,14 @@ pub fn blush(rig: &mut Rig) {
 }
 
 /// Paints the lash of each eye once more as it lies when shut, with the colours
-/// and the hairs of the open one. It takes over as the lids meet.
+/// and the hairs of the open one. It takes over as the lids meet. So does a clean
+/// copy of the crease above it, and the lower lid gets an edge for when the eye
+/// smiles.
 pub fn shut_lash(rig: &mut Rig) {
-    rig.recut(|stack, rig| lash_paint::add(stack, &rig.anchors));
+    rig.recut(|stack, rig| {
+        lash_paint::add(stack, &rig.anchors);
+        lid_paint::add(stack, &rig.anchors);
+    });
 }
 
 /// Splits each arm that the body covers in part, so that it can pass in front.

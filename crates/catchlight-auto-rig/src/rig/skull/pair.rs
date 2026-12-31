@@ -265,7 +265,7 @@ impl Pair {
             (!places.is_empty()).then_some(places)
         };
         let [left, right] = [0, 1].map(|i| {
-            let (side, line) = (SIDES[i], closures[i].as_ref()?.line(4 * PLACES));
+            let (side, line) = (SIDES[i], closures[i].as_ref()?.places(4 * PLACES));
             let shut = line.iter().map(|&p| head.roll.to_canvas(p));
             let shut: Vec<_> = shut.map(|p| outwards(p, side.1, On::Feature)).collect();
             Eye::read(|kind| places(kind, side, On::Feature), &shut)
@@ -493,7 +493,7 @@ mod tests {
             // And so are the lines on which they shut, from the outer end inwards.
             let mut closures = closures(&head, &stack).into_iter();
             let [left, mut right] = SIDES.map(|(_, side)| {
-                let line = closures.next().flatten().unwrap().line(9).into_iter();
+                let line = closures.next().flatten().unwrap().places(9).into_iter();
                 let shown = line.map(|p| {
                     let p = head.lids(head.roll.to_canvas(p), side > 0.0, front.yaw, 0.0);
                     head.seen(head.turned(p, front, On::Feature)) * dvec2(side, 1.0)
@@ -521,7 +521,7 @@ mod tests {
         let stack = Stack::new(dvec2(300.0, 400.0), layers);
         head.pair = read(&head, &stack);
         let [_, closure] = closures(&head, &stack);
-        let line = closure.unwrap().line(80);
+        let line = closure.unwrap().places(80);
         let bends = |open: f64| {
             let line = line.iter().map(|&p| {
                 let p = head.lids(head.roll.to_canvas(p), true, 0.0, open);

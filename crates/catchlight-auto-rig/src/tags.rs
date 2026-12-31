@@ -50,7 +50,7 @@ pub const CANONICAL: [&str; 47] = [
     "footwear-r",
 ];
 
-const GENERATED: [&str; 31] = [
+const GENERATED: [&str; 39] = [
     "trouser-r",
     "trouser-l",
     "hair-shadow",
@@ -60,6 +60,10 @@ const GENERATED: [&str; 31] = [
     "eyelash-shadow-r",
     "eyelash-shut-l",
     "eyelash-shut-r",
+    "eyelash-shut-below-l",
+    "eyelash-shut-below-r",
+    "eyelash-shut-above-l",
+    "eyelash-shut-above-r",
     "eye-aperture-l",
     "eye-aperture-r",
     "mouth-cavity",
@@ -74,6 +78,10 @@ const GENERATED: [&str; 31] = [
     "eyelash-bottom-r",
     "eyelid-crease-l",
     "eyelid-crease-r",
+    "eyelid-crease-shut-l",
+    "eyelid-crease-shut-r",
+    "eyelid-smile-l",
+    "eyelid-smile-r",
     "blush-l",
     "blush-r",
     "blush-deep-l",
