@@ -7,14 +7,15 @@
 
 use glam::DVec2;
 
-use crate::grid::{Grid, Mask, Rgba8};
+use crate::grid::{Gray, Grid, Mask, Rgba8};
 use crate::mouthsheet::envelope;
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d, median_1d};
 use crate::ops::label::{label, largest};
-use crate::ops::math::{Polynomial, interp, lstsq, median, percentiles_f32};
+use crate::ops::math::{Polynomial, interp, linspace, lstsq, median, percentiles_f32};
 use crate::ops::morph;
 use crate::paint::column_span;
+use crate::rig::expression_guides::Contour;
 
 /// How much lighter than its bars paint has to be to count as shut in, of 255.
 const SHUT_IN: i32 = 12;
@@ -185,6 +186,56 @@ impl Opening {
             [None, Some((piece, 1.0 - from))]
         } else {
             [Some((piece, to)), None]
+        }
+    }
+}
+
+/// What a picture shows below a mouth.
+#[derive(Debug, Clone, Copy)]
+pub struct Below {
+    /// How deep the lower lip is painted all the way across the mouth.
+    pub lip: Contour,
+    /// How much darker than that lip the shadow is that ends it, of 255.
+    pub shadow: f64,
+}
+
+impl Below {
+    pub const NOTHING: Self = Self {
+        lip: [0.0; 33],
+        shadow: 0.0,
+    };
+
+    /// `painted` is paint and no bare skin, below the `edge` that the mouth has at
+    /// `xs`.
+    pub fn read(light: &Gray, painted: &Mask, xs: &[f64], edge: &[f64]) -> Self {
+        let spans = column_span(painted);
+        let end = |x: f64| spans[x as usize].map_or(0, |(_, last)| last + 1);
+        let depth = |(&x, edge): (&f64, &f64)| (end(x) as f64 - 0.5 - edge).max(0.0);
+        let depths: Vec<f64> = xs.iter().zip(edge).map(depth).collect();
+        let across = linspace(xs[0], xs[xs.len() - 1], 33);
+        let depths: Vec<f64> = across.iter().map(|&x| interp(x, xs, &depths)).collect();
+        let depths = gaussian_1d(&depths, 0.8, Edge::Nearest);
+
+        let third = xs.len() / 3;
+        let middle = xs.iter().zip(edge).skip(third).take(third);
+        let shadows = middle.map(|(&x, edge)| {
+            let rows = edge.ceil() as usize + 2..end(x);
+            let light: Vec<f64> = rows.map(|y| f64::from(light[(y, x as usize)])).collect();
+            let half = light.len() / 2;
+            if half < 2 {
+                return 0.0;
+            }
+            let darkest = light[half..].iter().copied().fold(f64::MAX, f64::min);
+            median(&light[..=half]) - darkest
+        });
+        let shadows: Vec<f64> = shadows.collect();
+        Self {
+            lip: std::array::from_fn(|i| depths[i]),
+            shadow: if shadows.is_empty() {
+                0.0
+            } else {
+                median(&shadows)
+            },
         }
     }
 }
@@ -554,6 +605,27 @@ pub mod tests {
                 _ => TEETH,
             }
         })
+    }
+
+    #[test]
+    fn a_picture_tells_how_deep_the_lower_lip_is_and_whether_a_shadow_ends_it() {
+        let plain = mouth(40.0, |_, _| CAVITY);
+        let shaded = plain.like(|at| match plain[at] {
+            LIP if at.0 > 52 => [150, 90, 80, 255],
+            own => own,
+        });
+        let below = [plain, shaded].map(|picture| {
+            let opening = Opening::read(&picture).unwrap();
+            let light = picture.map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)));
+            let solid = picture.map(|p| p[3] > 100);
+            Below::read(&light, &solid, &opening.xs, &opening.edges[1])
+        });
+        // The lip goes on for nine rows below the middle of the mouth.
+        for Below { lip, .. } in below {
+            assert!((lip[16] - 9.0).abs() < 1.0, "{}", lip[16]);
+        }
+        let [plain, shaded] = below.map(|below| below.shadow);
+        assert!(plain.abs() < 1.0 && shaded > 50.0, "{plain} {shaded}");
     }
 
     #[test]

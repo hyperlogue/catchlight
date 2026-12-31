@@ -5,7 +5,7 @@ use glam::{DVec2, dvec2};
 use super::expr::{Curve, Hole, Lip, mouth_expression_strength};
 use crate::error::{Result, RigError};
 use crate::grid::{Mask, Rgba8};
-use crate::ops::math::{Polynomial, linspace, smoothstep};
+use crate::ops::math::{Polynomial, linspace, median, quantile, smoothstep};
 
 pub type Contour = [f64; 33];
 
@@ -15,6 +15,10 @@ const PARTED: f64 = 0.3;
 pub const SEAM_FADE: f64 = 0.12;
 /// How far a full smile or frown goes past the drawn one.
 const EXPRESSED: f64 = 1.3;
+/// By this opening the lower lip is as thin as it is drawn.
+pub const THINNED: f64 = 0.2;
+/// How much of its depth a lower lip keeps where no picture tells.
+const LIP_KEPT: f64 = 0.5;
 
 /// The shapes of a mouth that art can be given for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
@@ -62,6 +66,11 @@ pub struct MouthShape {
     pub teeth: [f64; 2],
     /// The [`bow`] of the free edge of each row.
     pub bows: [f64; 2],
+    /// How deep the lower lip is below its edge, by its depth in the closed
+    /// mouth.
+    pub lip: f64,
+    /// How much darker than that lip its shadow on the chin is drawn, of 255.
+    pub shadow: f64,
 }
 
 /// How much lower the middle of an edge is than a quarter of the mouth to either
@@ -69,6 +78,13 @@ pub struct MouthShape {
 #[must_use]
 pub fn bow(edge: &Contour) -> f64 {
     edge[16] - f64::midpoint(edge[8], edge[24])
+}
+
+/// How deep a lower lip is in the middle that is as deep as `below` across the
+/// mouth.
+#[must_use]
+pub fn lip_depth(below: &Contour) -> f64 {
+    quantile(&below[11..22], 0.9)
 }
 
 impl MouthShape {
@@ -118,6 +134,9 @@ pub struct MouthArtwork {
     pub closed_image: Rgba8,
     /// Whether that is the drawing's own mouth and no picture for the rig.
     pub closed_own: bool,
+    /// How deep the closed lower lip is across the mouth, in widths of that, if an
+    /// open mouth keeps no more of what is drawn below the lips.
+    pub lip: Option<Contour>,
     /// The upper teeth and the lower ones.
     pub teeth: [Option<TeethArt>; 2],
     pub open_corners: [DVec2; 2],
@@ -232,6 +251,48 @@ fn blend(a: &Bounds, b: &Bounds, weights: [f64; 2]) -> Bounds {
 }
 
 impl MouthGuide {
+    /// Compares how deep each picture shows the lower lip, which the shapes have
+    /// in widths of the mouth, with the closed one. Pictures cut off at the line
+    /// round the mouth do not tell. Where those of open mouths have a shadow on the
+    /// chin, all that is drawn below the lips stays.
+    pub fn compare_lips(&mut self) {
+        /// The least depth that shows a lip, by the width of the mouth and by the
+        /// depth of the closed one.
+        const SHOWN: [f64; 2] = [0.03, 0.2];
+        /// How much darker than the lip a shadow is at least, of 255.
+        const SHADOW: f64 = 5.0;
+        use MouthName::{Closed, Half, Open, Round, Wide};
+        let closed = self[Closed].lip;
+        let drawn = [Half, Wide, Round, Open].map(|name| &self[name]);
+        let deepest = drawn.iter().map(|shape| shape.lip).fold(0.0, f64::max);
+        let shadows = drawn.map(|shape| shape.shadow);
+        let known = closed > SHOWN[0] && !self.art.closed_own;
+        let told = known && deepest > SHOWN[1] * closed;
+        if !known || median(&shadows) > SHADOW {
+            self.art.lip = None;
+        }
+        for shape in &mut self.shapes {
+            shape.lip = match told {
+                _ if shape.gap() == 0.0 => 1.0,
+                true => (shape.lip / closed).min(1.0),
+                false => LIP_KEPT,
+            };
+        }
+    }
+
+    /// How much of its depth when closed the lower lip keeps.
+    pub fn lip_kept(&self, opening: f64, width: f64) -> f64 {
+        let [half, open] = [MouthName::Half, MouthName::Open].map(|name| self[name].lip);
+        let neutral = half + (open - half) * (2.0 * opening - 1.0).max(0.0);
+        let target = if width < 0.0 {
+            MouthName::Round
+        } else {
+            MouthName::Wide
+        };
+        let opened = neutral + width.abs() * (self[target].lip - neutral);
+        1.0 + smoothstep(opening / THINNED) * (opened - 1.0)
+    }
+
     pub fn check(&self) -> Result<()> {
         require(
             [&self.art.open_corners, &self.art.closed_corners]
@@ -392,18 +453,25 @@ impl MouthGuide {
             let u = (x - hole.x0) / span;
             level(x) + span * lower.at(u).max(upper.at(u))
         };
+        let thinned = smoothstep(opening / THINNED);
+        let kept = self.lip_kept(opening, width);
+        let deep = |depth: f64| smoothstep(depth / (DEEP * span));
+        let around = |x: f64, deep: f64, line: &dyn Fn(f64) -> f64| {
+            let near = [-2.0, -1.0, 0.0, 1.0, 2.0];
+            let line = near.map(|step| line(x + step * 0.5 * DEEP * span * deep));
+            line.iter().sum::<f64>() / near.len() as f64
+        };
         let lower_lip = |p: &DVec2, edge: f64| {
-            let deep = smoothstep((p.y - edge) / (DEEP * span));
-            let reach = 0.5 * DEEP * span * deep;
-            let sinks = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|step| {
-                let x = p.x + step * reach;
-                bottom(x) - hole.seam_y(x)
-            });
-            let sinks = sinks.iter().sum::<f64>() / sinks.len() as f64;
+            let depth = p.y - edge;
+            let from = hole.seam_y(p.x) - around(p.x, deep(depth), &|x| hole.seam_y(x));
+            // The lip starts below the ink of the closed line, and on an open mouth
+            // right at the line round that.
+            let to = depth.min(0.0) + kept * (depth.max(0.0) + from - thinned * hole.ink(p.x));
+            let deep = deep(kept * depth);
             let across = 1.0 + (shape.width - 1.0) * (1.0 - 0.5 * deep);
             dvec2(
                 hole.centre() + (p.x - hole.centre()) * across,
-                p.y - edge + hole.seam_y(p.x) + sinks,
+                to + around(p.x, deep, &bottom),
             )
         };
         let pose = |p: &DVec2| {
@@ -463,6 +531,8 @@ pub mod tests {
                 upper,
                 lower,
                 teeth: [teeth, if name == MouthName::Wide { 0.6 } else { 0.0 }],
+                lip: if name.is_closed() { 1.0 } else { 0.5 },
+                shadow: 0.0,
             }
         };
         MouthGuide {
@@ -472,6 +542,7 @@ pub mod tests {
                 open_teeth: [None, None],
                 closed_image: Rgba8::new(1, 1, [0; 4]),
                 closed_own: false,
+                lip: None,
                 teeth: [None, None],
                 open_corners: [DVec2::ZERO, DVec2::X],
                 closed_corners: [DVec2::ZERO, DVec2::X],
@@ -534,6 +605,93 @@ pub mod tests {
         }
     }
 
+    /// The guide from pictures with a lower lip as deep as this when closed, and in
+    /// the half open, wide, round and open mouth, with a shadow so dark below it.
+    fn lipped(closed: f64, open: [f64; 4], shadow: f64) -> MouthGuide {
+        let mut guide = guide();
+        guide.art.lip = Some([closed; 33]);
+        guide[MouthName::Closed].lip = closed;
+        let names = [
+            MouthName::Half,
+            MouthName::Wide,
+            MouthName::Round,
+            MouthName::Open,
+        ];
+        for (name, lip) in names.into_iter().zip(open) {
+            (guide[name].lip, guide[name].shadow) = (lip, shadow);
+        }
+        guide.compare_lips();
+        guide
+    }
+
+    #[test]
+    fn an_open_mouth_keeps_as_much_of_the_lower_lip_as_its_picture_shows() {
+        let kept = |guide: &MouthGuide| {
+            [(0.5, 0.0), (0.2, 1.0), (0.3, -1.0), (1.0, 0.0)]
+                .map(|(opening, width)| guide.lip_kept(opening, width))
+        };
+        let told = lipped(0.2, [0.1, 0.16, 0.04, 0.12], 2.0);
+        for (kept, share) in kept(&told).into_iter().zip([0.5, 0.8, 0.2, 0.6]) {
+            close(kept, share);
+        }
+        assert_eq!(told.art.lip, Some([0.2; 33]));
+        assert_eq!(
+            [-1.0, 0.0, 1.0].map(|width| told.lip_kept(0.0, width)),
+            [1.0; 3]
+        );
+        // Pictures cut off at the line round the mouth do not tell.
+        let cut = lipped(0.2, [0.01; 4], 0.0);
+        assert_eq!(kept(&cut), [LIP_KEPT; 4]);
+        assert!(cut.art.lip.is_some());
+        // A shadow below the open mouths stays, and so does the drawing's own.
+        assert_eq!(lipped(0.2, [0.1; 4], 20.0).art.lip, None);
+        assert_eq!(lipped(0.01, [0.0; 4], 0.0).art.lip, None);
+    }
+
+    #[test]
+    fn a_lower_lip_gets_as_thin_as_drawn_and_starts_at_the_line_round_an_open_mouth() {
+        let (guide, mut hole) = (guide(), hole());
+        hole.seam_ink = Some([0.4; 33]);
+        let below = |opening: f64, depth: f64| {
+            let (_, bottom, seam) = hole.edges(10.0);
+            let edge = seam + (bottom - seam) * opening;
+            let p = dvec2(10.0, edge + depth);
+            let moved = guide.mouth_pose(&[p], &hole, opening, 0.0, 0.0, Some(Lip::Lower))[0];
+            let bounds = guide.mouth_bounds(opening, 0.0, 0.0);
+            moved.y - (50.0 + hole.span() * bounds.lower[16])
+        };
+        for depth in [0.4, 2.4, 6.0] {
+            close(below(0.0, depth), depth);
+        }
+        for (depth, to) in [(0.4, 0.0), (2.4, 1.0)] {
+            let found = below(1.0, depth);
+            assert!((found - to).abs() < 0.05, "{depth} {found}");
+        }
+    }
+
+    #[test]
+    fn a_line_below_the_lips_does_not_take_on_the_kinks_of_theirs() {
+        let (guide, mut hole) = (guide(), hole());
+        let mut chin = |dip: f64| {
+            let line: Contour =
+                std::array::from_fn(|i| dip * (1.0 - (i as f64 - 16.0).abs() / 3.0).max(0.0));
+            hole.seam_curve = Some(Curve::new(&line));
+            let at = |x: f64| {
+                let (_, bottom, seam) = hole.edges(x);
+                dvec2(x, 55.0 + 0.5 * (bottom - seam))
+            };
+            let line: Vec<DVec2> = (0..21).map(|i| at(6.0 + 0.4 * f64::from(i))).collect();
+            guide.mouth_pose(&line, &hole, 0.5, 0.0, 0.0, Some(Lip::Lower))
+        };
+        let (kinked, plain) = (chin(0.03), chin(0.0));
+        let off = kinked.iter().zip(&plain).map(|(a, b)| (a.y - b.y).abs());
+        assert!(
+            off.clone().fold(0.0, f64::max) < 0.2,
+            "{:?}",
+            off.collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn a_lower_lip_narrows_with_its_edge_and_less_far_below_it() {
         let (guide, hole) = (guide(), hole());
@@ -547,7 +705,7 @@ pub mod tests {
         };
         // The round mouth is half as wide as the hole.
         close(across(hole.seam_y(5.0)), 0.5);
-        close(across(60.0), 0.75);
+        close(across(64.0), 0.75);
     }
 
     #[test]

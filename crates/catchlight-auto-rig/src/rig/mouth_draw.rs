@@ -24,9 +24,14 @@ pub fn draw(
     let Some(hole) = &mut outline else {
         return Ok((drawn, outline));
     };
-    hole.seam_ink = own.as_ref().map(|line| line.below);
+    let half_line = 0.5 * guide.art.line_width / guide.art.reference_width * hole.span();
+    let ink = own.as_ref().map(|line| line.below);
+    hole.seam_ink = Some(ink.unwrap_or([half_line; 33]));
     let drawn_line = || Curve::new(&guide[MouthName::Closed].upper);
     hole.seam_curve = Some(own.map_or_else(drawn_line, |line| line.curve));
-    let drawn = expression_art::mouth(drawn, roll, hole, guide, closed)?;
+    let mut drawn = expression_art::mouth(drawn, roll, hole, guide, closed)?;
+    if guide.art.lip.is_some() {
+        hole.lip_gain = expression_art::condense_lip(&mut drawn);
+    }
     Ok((drawn, outline))
 }

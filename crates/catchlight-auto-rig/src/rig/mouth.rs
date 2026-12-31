@@ -4,8 +4,10 @@ use std::sync::Arc;
 use glam::{DVec2, dvec2};
 
 use super::expr::{self, Curve, Hole, Lip, mouth_expression_strength};
-use super::expression_art::{self, RIM_LOWER, RIM_UNDER_TONGUE, rim_reach};
-use super::expression_guides::{Bounds, MouthGuide, MouthName, MouthShape, SEAM_FADE, transfer_y};
+use super::expression_art::{self, LIP_SHADOW, RIM_LOWER, RIM_UNDER_TONGUE, rim_reach};
+use super::expression_guides::{
+    Bounds, MouthGuide, MouthName, MouthShape, SEAM_FADE, THINNED, transfer_y,
+};
 use super::frame::Roll;
 use super::layers::Layer;
 use super::meshing::curve_indices;
@@ -104,24 +106,6 @@ fn posed_lip(p: DVec2, hole: &Hole, form: f64, opening: f64, lip: Lip) -> DVec2 
     let x = p.x.clamp(hole.x0, hole.x1);
     let edge = dvec2(x, hole.edge(x, lip));
     p + pose(edge, hole, form, opening) - dvec2(x, hole.seam_y(x))
-}
-
-// Spread the paint along the lower edge before fitting the drawn
-// contour. Pin the corners and keep the lip full when it puckers.
-fn stretch_lip(p: DVec2, hole: &Hole, opening: f64, width: f64) -> DVec2 {
-    let depth = p.y - hole.seam_y(p.x);
-    let tension = smoothstep(opening / 0.4) * (1.0 + width.min(0.0));
-    if depth <= 0.0 || tension == 0.0 {
-        return p;
-    }
-    let u = across(p.x, hole);
-    let along = (1.0 - u * u).max(0.0).powi(2);
-    // The shadow below the lip lifts with it but keeps its own thickness.
-    let distance = depth / hole.span();
-    let lip = smoothstep(distance / 0.035) * smoothstep((0.20 - distance) / 0.11);
-    let x = p.x + (p.x - hole.centre()) * 0.85 * tension * along * lip;
-    let lift = 0.5 * tension * along * depth.min(0.11 * hole.span());
-    dvec2(x, hole.seam_y(x) + depth - lift)
 }
 
 fn shape(p: DVec2, hole: &Hole, width: f64, press: f64) -> DVec2 {
@@ -683,14 +667,7 @@ impl Mouth {
         let mut ribbon = None;
         if let Some(guide) = &self.guide {
             ribbon = self.ribbon(guide, layer, columns).map(Arc::new);
-            let closed = move |p: DVec2, opening: f64, width: f64| {
-                let p = if lip == Some(Lip::Lower) {
-                    stretch_lip(p, hole, opening, width)
-                } else {
-                    p
-                };
-                field(p, 0.0, opening)
-            };
+            let closed = move |p: DVec2, opening: f64| field(p, 0.0, opening);
             let [spoken, widened] = self.guided(guide, ribbon.clone(), lip, closed);
             part.deforms.extend(if layer.tag == "mouth-rim" {
                 [widened, spoken]
@@ -706,7 +683,7 @@ impl Mouth {
             Some(ribbon) => ribbon.mesh(layer, &self.roll),
             None => self.band(part, columns, lip),
         };
-        part.fades.extend(self.fade(&layer.tag));
+        part.fades.extend(self.fade(layer));
     }
 
     /// The mesh of a piece that lies along the lips.
@@ -749,13 +726,12 @@ impl Mouth {
         guide: &'a MouthGuide,
         ribbon: Option<Arc<Ribbon>>,
         lip: Option<Lip>,
-        closed: impl Fn(DVec2, f64, f64) -> DVec2 + Copy + Send + Sync + 'a,
+        closed: impl Fn(DVec2, f64) -> DVec2 + Copy + Send + Sync + 'a,
     ) -> [Deform<'a>; 2] {
         let hole = &self.hole;
         let drawn = move |points: &[DVec2], opening, width, form| {
             let posed = |points: &[DVec2]| {
-                let closed = points.iter().map(|&p| closed(p, opening, width));
-                let closed: Vec<DVec2> = closed.collect();
+                let closed: Vec<DVec2> = points.iter().map(|&p| closed(p, opening)).collect();
                 guide.mouth_pose(&closed, hole, opening, width, form, lip)
             };
             match &ribbon {
@@ -776,20 +752,30 @@ impl Mouth {
     }
 
     /// How a piece comes or goes as the mouth opens.
-    fn fade<'a>(&self, tag: &str) -> Option<Fade<'a>> {
+    fn fade<'a>(&'a self, layer: &Layer) -> Option<Fade<'a>> {
         let guided = self.guide.is_some();
-        match tag {
+        let closed = layer.tag == "mouth-upper" || layer.name == LIP_SHADOW;
+        match &*layer.tag {
             "mouth-cavity" => Some(appear(0.06)),
             "mouth-under-shadow" => {
                 let axis = Axis::new(&OPEN, [0.0, 0.25, 1.0]);
                 Some(Fade::new([axis], |v| 0.75 + 0.25 * (v[0] / 0.25).min(1.0)))
             }
-            // Fade the closed seam as the upper rim comes in, keeping the
-            // lower lip with its gloss and the shadow beneath it.
-            "mouth-upper" if guided => {
+            // Fade the closed seam and the shadow below its lip as the upper rim
+            // comes in, keeping the lower lip with its gloss.
+            _ if guided && closed => {
                 let axis = Axis::new(&OPEN, [0.0, 0.03, 0.06, 0.09, SEAM_FADE, 1.0]);
                 Some(Fade::new([axis], |v| 1.0 - smoothstep(v[0] / SEAM_FADE)))
             }
+            // Paint gets denser as it is pressed together, or a thin gloss would be
+            // lost.
+            "mouth-lower" if self.hole.lip_gain > 1.0 => self.guide.as_ref().map(|guide| {
+                let gain = self.hole.lip_gain;
+                let opening = Axis::new(&OPEN, [0.0, 0.05, 0.1, 0.15, THINNED, 0.5, 1.0]);
+                let width = Axis::new(&WIDTH, [-1.0, 0.0, 1.0]);
+                let dense = |v: &[f64]| guide.lip_kept(v[0], v[1]).powf(-0.5);
+                Fade::new([opening, width], move |v| (dense(v) / gain).min(1.0))
+            }),
             "mouth-rim" => Some(appear(if guided { RIM_FADE } else { 0.25 })),
             _ => None,
         }
@@ -1177,41 +1163,50 @@ mod tests {
     }
 
     #[test]
-    fn the_lower_lip_stretches_along_the_opening_but_stays_full_on_a_pucker() {
+    fn a_lower_lip_is_thinner_under_an_open_mouth() {
         let roll = measure(&portrait()).unwrap().roll;
         let mouth = Mouth::new(roll, hole(), Some(guide()));
-        let image = Rgba8::new(40, 80, [120, 40, 40, 255]);
-        let lip = Layer::new("mouth-lower", [-10., 40., 40., 20.], image);
-        let model = model(&mouth, lip);
-        let lower = NodeId::new("mouth-lower").unwrap();
-        let rest = geometry(&model, &[], [&lower]).unwrap();
-        let tris = crate::rigmeasure::mesh(&model, &lower).unwrap().tris;
-        let paint = [
-            DVec2::ZERO,
-            dvec2(0., -2.),
-            dvec2(-1., -2.),
-            dvec2(1., -2.),
-            dvec2(0., -5.),
-            dvec2(0., -7.),
-        ];
-        let track = bind(&rest[&lower], &tris, &paint);
-        let [opening, width] = ["mouth_open", "mouth_width"].map(|s| ParamId::new(s).unwrap());
-        for (gap, wide) in [(0., 0.), (0.5, 0.), (1., 0.), (0.5, 1.), (0.3, -1.)] {
-            let pose = geometry(&model, &[(&opening, gap), (&width, wide)], [&lower]).unwrap();
-            let p = track.evaluate(&pose[&lower]);
-            let depth = p[0].unwrap().y - p[1].unwrap().y;
-            let spread = p[3].unwrap().x - p[2].unwrap().x;
-            let shadow = p[4].unwrap().y - p[5].unwrap().y;
-            assert!((1.8..2.05).contains(&shadow), "{p:?}");
-            if gap == 0. || wide < 0. {
-                assert!((depth - 2.).abs() < 0.05, "{p:?}");
-                // The lip narrows with its edge, but less so below it.
-                let narrow = if gap == 0. { 1.95..2.05 } else { 1.0..1.3 };
-                assert!(narrow.contains(&spread), "{p:?}");
-            } else {
-                assert!((0.6..1.4).contains(&depth) && spread > 2.6, "{p:?}");
-            }
+        let model = model(&mouth, painted("mouth-lower"));
+        let paint = [51.0, 54.0].map(|y| dvec2(10.0, y));
+        for (opening, width, share) in [
+            (0.0, 0.0, 1.0),
+            (0.0, -1.0, 1.0),
+            (0.2, 1.0, 0.5),
+            (0.3, -1.0, 0.5),
+            (0.5, 0.0, 0.5),
+            (1.0, 0.0, 0.5),
+        ] {
+            let pose = [("mouth_open", opening), ("mouth_width", width)];
+            let [top, end] = posed(&model, "mouth-lower", &paint, &pose)
+                .try_into()
+                .unwrap();
+            let thick: f64 = (end.y - top.y) / 3.0;
+            assert!((thick - share).abs() < 0.07, "{pose:?} {thick}");
         }
+    }
+
+    #[test]
+    fn a_lower_lip_gets_denser_and_the_shadow_below_it_goes_as_the_mouth_opens() {
+        let roll = measure(&portrait()).unwrap().roll;
+        let mut mouth = Mouth::new(roll, hole(), Some(guide()));
+        let lip = painted("mouth-lower");
+        assert!(mouth.fade(&lip).is_none());
+        mouth.hole.lip_gain = 2.0;
+        let fade = mouth.fade(&lip).unwrap();
+        let shown = |opening: f64, width: f64| 2.0 * (fade.value)(&[opening, width]);
+        assert_eq!([shown(0.0, 0.0), shown(0.0, -1.0)], [1.0; 2]);
+        for (opening, width) in [(0.2, 1.0), (0.3, -1.0), (1.0, 0.0)] {
+            assert!((shown(opening, width) - 2.0_f64.sqrt()).abs() < 1e-9);
+        }
+        let shadow = Layer {
+            tag: "mouth-lower".to_owned(),
+            ..painted(LIP_SHADOW)
+        };
+        let fade = mouth.fade(&shadow).unwrap();
+        assert_eq!(
+            [0.0, SEAM_FADE].map(|opening| (fade.value)(&[opening])),
+            [1.0, 0.0]
+        );
     }
 
     #[test]

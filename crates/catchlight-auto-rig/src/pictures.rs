@@ -8,14 +8,16 @@ use crate::drawn_mouth;
 use crate::grid::{Mask, Rgba8};
 use crate::images;
 use crate::mouthsheet::teeth_share;
-use crate::opening::{Opening, Row};
+use crate::opening::{Below, Opening, Row};
+use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, linspace};
 use crate::paint::contact;
 use crate::rig::expr::{self, Curve};
 use crate::rig::expression_art::teeth_art;
 use crate::rig::expression_guides::{
-    Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape, bow, open_smile,
+    Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape, bow, lip_depth,
+    open_smile,
 };
 use crate::rig::frame::{Anchors, Roll};
 use crate::rig::layers::{Layer, Rect, SOLID, Stack};
@@ -44,15 +46,24 @@ struct Stroke {
     upper: Contour,
     lower: Contour,
     teeth: [Option<Row>; 2],
+    below: Below,
 }
 
 impl Stroke {
     fn mouth(Picture { image, teeth }: &Picture, name: MouthName) -> Result<Self> {
         let label = format!("{name:?} mouth");
         let solid = image.map(|p| p[3] > 100);
+        let light = image.map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)));
         let outline = Self::trace(&solid, &label)?;
         if name.is_closed() {
-            let seam = contact::seam(image).and_then(|seam| Self::line(&seam.line));
+            let seam = contact::seam(image).and_then(|seam| {
+                let points = seam.line.iter().zip(&seam.below);
+                let (xs, edge): (Vec<_>, Vec<_>) = points.map(|(p, ink)| (p.x, p.y + ink)).unzip();
+                Some(Self {
+                    below: Below::read(&light, &solid, &xs, &edge),
+                    ..Self::line(&seam.line)?
+                })
+            });
             return Ok(seam
                 .filter(|seam| seam.width() >= 0.85 * outline.width())
                 .unwrap_or(outline));
@@ -73,6 +84,7 @@ impl Stroke {
         let [top, bottom] = &opening.edges;
         Ok(Self {
             teeth: opening.teeth,
+            below: Below::read(&light, &solid, &opening.xs, bottom),
             ..Self::between(&opening.xs, top, bottom)
         })
     }
@@ -118,6 +130,7 @@ impl Stroke {
             upper: relative(&top),
             lower: relative(&bottom),
             teeth: [None, None],
+            below: Below::NOTHING,
         }
     }
 
@@ -139,6 +152,8 @@ impl Stroke {
                 lower: seam,
                 teeth: [0.0; 2],
                 bows: [bow(&seam); 2],
+                lip: lip_depth(&self.below.lip) / scale,
+                shadow: self.below.shadow,
             };
         }
         // The outline and both lips meet at a single corner. Sampling a
@@ -180,6 +195,8 @@ impl Stroke {
             lower,
             teeth: self.teeth.each_ref().map(share),
             bows,
+            lip: lip_depth(&self.below.lip) / scale,
+            shadow: self.below.shadow,
         }
     }
 }
@@ -227,6 +244,8 @@ fn between(closed: &MouthShape, open: &MouthShape, amount: f64, stretch: f64) ->
         lower: curve(&open.lower),
         teeth: open.teeth.map(|share| amount * share),
         bows: std::array::from_fn(|i| mix(closed.bows[i], open.bows[i])),
+        lip: open.lip,
+        shadow: open.shadow,
     }
 }
 
@@ -302,7 +321,7 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Picture>, stack: &Stack) -> Res
             let gain = 1.0 + inside * ((width / shape.width).clamp(1.0, 1.5) - 1.0);
             shape.width *= gain;
             let lips = shape.upper.iter_mut().chain(&mut shape.lower);
-            for y in lips.chain(&mut shape.bows) {
+            for y in lips.chain(&mut shape.bows).chain([&mut shape.lip]) {
                 *y *= gain;
             }
         };
@@ -320,6 +339,7 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Picture>, stack: &Stack) -> Res
             }),
             closed_image: closed_picture.image,
             closed_own,
+            lip: Some(seam.below.lip.map(|depth| depth / reference_width)),
             teeth: [None, None],
             open_corners: aperture.corners,
             closed_corners: seam.corners,
@@ -345,6 +365,7 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Picture>, stack: &Stack) -> Res
         &aperture.teeth,
     );
     guide.art.teeth = teeth_art(&guide, grin.into_iter().chain([open]));
+    guide.compare_lips();
     Ok(guide)
 }
 

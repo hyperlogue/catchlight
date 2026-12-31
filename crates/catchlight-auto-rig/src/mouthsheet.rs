@@ -4,8 +4,8 @@ use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Rgba8, Window};
-use crate::opening::{Opening, Row};
-use crate::ops::color::{cv_lab, delta_e};
+use crate::opening::{Below, Opening, Row};
+use crate::ops::color::{cv_lab, delta_e, luma};
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::label::{label, largest, runs};
 use crate::ops::math::{
@@ -15,10 +15,11 @@ use crate::ops::math::{
 use crate::ops::mesh::fill_convex;
 use crate::ops::resample::{self, gaussian};
 use crate::ops::{cv, morph, sample};
+use crate::paint::column_span;
 use crate::rig::expr::arch;
 use crate::rig::expression_art::teeth_art;
 use crate::rig::expression_guides::{
-    Contour, MouthArtwork, MouthGuide, MouthName, MouthShape, bow,
+    Contour, MouthArtwork, MouthGuide, MouthName, MouthShape, bow, lip_depth,
 };
 
 pub const SIZE: (usize, usize) = (1536, 1024);
@@ -90,6 +91,7 @@ struct Raw {
     lower: Contour,
     teeth: [f64; 2],
     bows: [f64; 2],
+    below: Below,
 }
 
 fn unreadable(message: &str) -> RigError {
@@ -143,6 +145,7 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
             lower,
             teeth,
             bows,
+            below: cell.below(&mouth),
         });
         seen.extend(mouth.seen.map(|share| (name, share)));
         if name == MouthName::Open {
@@ -158,6 +161,8 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
             lower: raw.lower.map(|y| round_to(y / span, 6)),
             teeth: raw.teeth.map(|share| round_to(share, 6)),
             bows: raw.bows.map(|bow| round_to(bow / span, 6)),
+            lip: round_to(lip_depth(&raw.below.lip) / span, 6),
+            shadow: raw.below.shadow,
         }
     };
     let [
@@ -175,6 +180,7 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
             }),
             closed_image,
             closed_own: false,
+            lip: Some(raw[MouthName::Closed as usize].below.lip.map(|y| y / span)),
             teeth: [None, None],
             open_corners,
             closed_corners,
@@ -191,6 +197,7 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
     );
     let wide = (MouthName::Wide, &wide_image, wide_corners, wide_rows);
     mouth.art.teeth = teeth_art(&mouth, [wide, open].into_iter());
+    mouth.compare_lips();
     mouth.check()?;
     let doubts = doubts(&mouth, &seen);
     Ok(Reading { mouth, doubts })
@@ -657,6 +664,19 @@ impl Cell {
             }
         }
         None
+    }
+
+    /// What is painted on the skin below a mouth.
+    fn below(&self, mouth: &Mouth) -> Below {
+        let span = mouth.hi - mouth.lo;
+        let ends = column_span(&mouth.keep).into_iter().enumerate();
+        let ends = ends.filter_map(|(x, span)| Some((x as f64, span?.1 as f64 + 0.5)));
+        let (xs, edge): (Vec<f64>, Vec<f64>) = ends.unzip();
+        let lowest = edge.iter().copied().fold(f64::MIN, f64::max) + 0.35 * span;
+        let painted = self
+            .away
+            .like(|at| self.away[at] > 4.0 && (at.0 as f64) < lowest);
+        Below::read(&self.rgb.map(|&rgb| luma(rgb)), &painted, &xs, &edge)
     }
 
     fn line_width(&self, mouth: &Mouth) -> f64 {

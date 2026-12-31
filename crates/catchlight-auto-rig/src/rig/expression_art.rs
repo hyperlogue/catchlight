@@ -28,8 +28,10 @@ pub const RIM_UNDER_TONGUE: f64 = 0.8;
 pub const RIM_LOWER: &str = "mouth-rim-lower";
 /// The upper row of teeth and the lower one.
 pub const TEETH: [&str; 2] = ["mouth-teeth", "mouth-teeth-lower"];
-const LIPS: [&str; 2] = ["mouth-upper", "mouth-lower"];
-const DRAWN: [&str; 8] = [
+/// What closed lips show below the lower one, which an open mouth has not.
+pub const LIP_SHADOW: &str = "mouth-lower-shadow";
+const LIPS: [&str; 3] = ["mouth-upper", "mouth-lower", LIP_SHADOW];
+const DRAWN: [&str; 9] = [
     "mouth-cavity",
     "mouth-tongue",
     TEETH[1],
@@ -38,6 +40,7 @@ const DRAWN: [&str; 8] = [
     RIM_LOWER,
     LIPS[0],
     LIPS[1],
+    LIPS[2],
 ];
 const ARC_STEPS: usize = 2049;
 const LAST: usize = 32;
@@ -669,9 +672,10 @@ impl<'a> Fit<'a> {
     }
 }
 
-/// The lips above and below the line they part along. The lower one is clean of
-/// that line and of the pale edge that drawings have round it. The upper one,
-/// which fades as the mouth opens, holds what the closed lips show over that.
+/// The lips above and below the line they part along, and what is drawn below the
+/// lower one. That lip is clean of the line and of the pale edge that drawings have
+/// round it, and ends where the closed picture's does. The upper one, which fades as
+/// the mouth opens, holds what the closed lips show over that.
 /// `read` paints the closed lips at some points, and `under` the face there.
 fn parted(
     read: impl Fn(&Grid<DVec2>) -> Paint,
@@ -680,14 +684,15 @@ fn parted(
     art: &MouthArtwork,
     points: &Grid<DVec2>,
     texel: f64,
-) -> [Paint; 2] {
-    let (span, across) = (hole.span(), linspace(0.0, 1.0, LAST + 1));
-    let line = |x: f64| {
-        let ink = match &hole.seam_ink {
-            Some(below) => interp((x - hole.x0) / span, &across, below),
-            None => 0.5 * art.line_width / art.reference_width * span,
-        };
-        hole.seam_y(x) + ink
+) -> [Paint; 3] {
+    /// Over how much of the mouth's width the lower lip ends.
+    const SOFT: f64 = 0.03;
+    let span = hole.span();
+    let line = |x: f64| hole.seam_y(x) + hole.ink(x);
+    let lip = art.lip.as_ref().map(|below| Curve::new(below));
+    let ends = |x: f64| {
+        let lip = lip.as_ref();
+        lip.map_or(f64::INFINITY, |lip| lip.at((x - hole.x0) / span))
     };
     let edge = pale_edge(&read, &under, hole, line);
     let below = points.map(|p| dvec2(p.x, p.y.max(line(p.x) + edge(p.x) * span)));
@@ -705,14 +710,36 @@ fn parted(
         // What is drawn beside the mouth does not move with the lip.
         let beside = (2.0 * (p.x - hole.centre()) / span).abs() - 1.0;
         let starts = (depth * span / texel).clamp(0.0, 1.0);
-        starts * (1.0 - smoothstep(beside / 0.2))
+        let inside = 1.0 - smoothstep((depth - ends(p.x)) / SOFT + 0.5);
+        starts * (1.0 - smoothstep(beside / 0.2)) * inside
     });
-    let upper = face.under(&read(points), Some(&lower));
-    [upper, lower]
+    let mut upper = face.under(&read(points), Some(&lower));
+    let mut shadow = upper.clone();
+    let below = points.map(|p| {
+        let depth = (p.y - line(p.x)) / span;
+        depth > edge(p.x).max(ends(p.x) - SOFT / 2.0)
+    });
+    fade(&mut upper, |y, x| f64::from(!below[(y, x)]));
+    fade(&mut shadow, |y, x| f64::from(below[(y, x)]));
+    [upper, lower, shadow]
 }
 
 fn light([r, g, b]: [f32; 3]) -> f32 {
     (r + g + b) / 3.0
+}
+
+/// Makes the paint of the lower lip as dense as it gets where the opening mouth
+/// presses it together, and gives how much denser that is than it was drawn.
+pub fn condense_lip(stack: &mut Stack) -> f64 {
+    const DENSEST: f64 = 2.0;
+    let Some(lip) = stack.layers.iter_mut().find(|layer| layer.name == LIPS[1]) else {
+        return 1.0;
+    };
+    let most = lip.image.data().iter().map(|p| p[3]).max().unwrap_or(0);
+    let gain = DENSEST.min(255.0 / f64::from(most.max(1)));
+    let denser = |alpha: u8| (f64::from(alpha) * gain).round() as u8;
+    lip.image = lip.image.map(|&[r, g, b, alpha]| [r, g, b, denser(alpha)]);
+    gain
 }
 
 /// How far below their line the closed lips are drawn paler than the face at
@@ -780,6 +807,8 @@ fn with_mouth(stack: Stack, pieces: Vec<Layer>) -> Stack {
         .map(|layer| layer.name.clone())
         .collect();
     let mut out = Vec::with_capacity(stack.layers.len() + pieces.len());
+    let mut lips = LIPS.map(str::to_owned).to_vec();
+    lips.retain(|lip| pieces.iter().any(|piece| piece.name == *lip));
     let mut pieces = Some(pieces);
     for mut layer in stack.layers {
         if replaced(&layer.tag) {
@@ -790,7 +819,7 @@ fn with_mouth(stack: Stack, pieces: Vec<Layer>) -> Stack {
             let mut masks: Vec<String> = Vec::new();
             for mask in std::mem::take(&mut layer.masks) {
                 let onto = if removed.contains(&mask) {
-                    LIPS.map(str::to_owned).to_vec()
+                    lips.clone()
                 } else {
                     vec![mask]
                 };
@@ -876,19 +905,27 @@ pub fn mouth(
             lips
         }
     };
-    let [upper, lower] = parted(lips, under, hole, &guides.art, &points, texel);
+    let [upper, lower, shadow] = parted(lips, under, hole, &guides.art, &points, texel);
     let piece = |paint: &Paint, name: &str, masks: &[&str]| {
         layer(template, paint, place(&canvas), name, masks)
     };
+    // The inside of the mouth covers where the lower lip starts.
+    let mut pieces = vec![piece(&lower, LIPS[1], &[])];
+    if shadow.data().iter().any(|paint| paint[3] > 0.0) {
+        pieces.push(Layer {
+            tag: LIPS[1].to_owned(),
+            ..piece(&shadow, LIP_SHADOW, &[])
+        });
+    }
     let inside = ["mouth-cavity"];
-    let mut pieces = vec![
+    pieces.extend([
         piece(
             &fit.cavity(&open.cavity, &points, texel),
             "mouth-cavity",
             &[],
         ),
         piece(&sample(&open.tongue, &inner), "mouth-tongue", &inside),
-    ];
+    ]);
     for (row, name) in guides.art.teeth.iter().zip(TEETH).rev() {
         let Some(row) = row else { continue };
         let fit = fitted(row.shape, row.corners);
@@ -899,11 +936,9 @@ pub fn mouth(
         });
     }
     pieces.extend([
-        // The lips' line lies on the lower one, whose edge is not as fine.
-        piece(&lower, "mouth-lower", &[]),
         rim(&open.rim, "mouth-rim"),
         rim(&open.rim_lower, RIM_LOWER),
-        piece(&upper, "mouth-upper", &[]),
+        piece(&upper, LIPS[0], &[]),
     ]);
     let level = hole.chord_y(hole.centre());
     let shape = fit.shape;
@@ -1039,6 +1074,7 @@ mod tests {
         let mut hole = hole();
         hole.reach = Some(8.0);
         hole.seam_curve = Some(Curve::new(&guides[MouthName::Closed].upper));
+        hole.seam_ink = Some([0.4796; 33]);
         let roll = Roll {
             angle: 0.1,
             pivot: dvec2(10.0, 40.0),
@@ -1053,13 +1089,13 @@ mod tests {
             let stack = Stack::new(dvec2(40.0, 80.0), vec![lip.clone()]);
             let drawn = mouth(stack, &roll, &hole, &guides, rest).unwrap();
             let wanted: [(&str, [f64; 4]); 8] = [
+                ("mouth-lower", lower),
                 ("mouth-cavity", [227_484.1, 97493.2, 97493.2, 828_692.0]),
                 ("mouth-tongue", [533_955.2, 274_462.9, 274_462.9, 636_255.0]),
                 (
                     "mouth-teeth",
                     [1_178_388.5, 1_136_630.5, 1_136_630.5, 1_383_455.0],
                 ),
-                ("mouth-lower", lower),
                 ("mouth-rim", [15243.1, 6316.3, 6185.7, 52314.0]),
                 ("mouth-rim-lower", [6017.3, 2624.5, 2496.1, 20604.0]),
                 (
@@ -1109,12 +1145,14 @@ mod tests {
     const SKIN: [f32; 3] = [0.96, 0.84, 0.77];
 
     /// Closed lips on the seam at 50 between 0 and 20: a line, thin gloss as
-    /// `pale` as the skin and more just below it, and thin pink on both sides.
+    /// `pale` as the skin and more just below it, thin pink on both sides and a
+    /// shadow under that.
     fn closed(p: &DVec2, pale: bool) -> [f32; 4] {
         let across = (p.x - 10.0) / 10.0;
         let off = p.y - 50.0;
         match off {
             _ if across.abs() > 1.0 => [0.0; 4],
+            7.0..=9.0 if across.abs() < 0.4 => [0.78, 0.55, 0.48, 0.5],
             -1.0..=1.0 => [0.35, 0.15, 0.12, 1.0],
             1.0..=2.4 if pale => [1.0, 0.95, 0.92, 0.6],
             -3.0..=7.0 => [
@@ -1127,8 +1165,12 @@ mod tests {
         }
     }
 
-    fn lips(pale: bool) -> (Grid<DVec2>, [Paint; 2]) {
-        let guides = crate::rig::expression_guides::tests::guide();
+    /// Those lips parted, where an open mouth keeps the lower one to `ends`.
+    fn lips(pale: bool, ends: Option<f64>) -> (Grid<DVec2>, [Paint; 3]) {
+        let mut guides = crate::rig::expression_guides::tests::guide();
+        guides.art.lip = ends.map(|depth| [depth; 33]);
+        let mut hole = hole();
+        hole.seam_ink = Some([1.0; 33]);
         let points = Grid::from_fn(160, 240, |y, x| {
             dvec2(x as f64 * 0.1 - 1.95, 42.05 + y as f64 * 0.1)
         });
@@ -1137,7 +1179,7 @@ mod tests {
             paint: points.map(|_| SKIN),
             skin: SKIN,
         };
-        let parts = parted(read, under, &hole(), &guides.art, &points, 0.1);
+        let parts = parted(read, under, &hole, &guides.art, &points, 0.1);
         (points, parts)
     }
 
@@ -1149,12 +1191,18 @@ mod tests {
 
     #[test]
     fn parted_lips_laid_back_on_the_face_look_as_they_were_drawn() {
-        for pale in [false, true] {
-            let (points, [upper, lower]) = lips(pale);
+        for (pale, ends) in [
+            (false, None),
+            (true, None),
+            (false, Some(0.3)),
+            (true, Some(0.3)),
+        ] {
+            let (points, [upper, lower, shadow]) = lips(pale, ends);
             for (y, x, p) in points.cells() {
                 let [r, g, b, a] = closed(p, pale);
                 let drawn = [0, 1, 2].map(|c| [r, g, b][c] * a + SKIN[c] * (1.0 - a));
-                let seen = laid(laid(SKIN.map(linear), lower[(y, x)]), upper[(y, x)]);
+                let parts = [&lower, &shadow, &upper].map(|part| part[(y, x)]);
+                let seen = parts.into_iter().fold(SKIN.map(linear), laid);
                 let off = [0, 1, 2].map(|c| (srgb(seen[c]) - drawn[c]).abs());
                 assert!(off.iter().all(|&off| off < 0.01), "{pale} {p} {off:?}");
             }
@@ -1163,7 +1211,7 @@ mod tests {
 
     #[test]
     fn a_lower_lip_has_neither_the_line_nor_the_pale_strip_below_it() {
-        let (points, [_, lower]) = lips(true);
+        let (points, [_, lower, _]) = lips(true, None);
         let mut shown = 0.0_f32;
         for (y, x, p) in points.cells() {
             let [r, g, b, alpha] = lower[(y, x)];
@@ -1180,6 +1228,42 @@ mod tests {
         }
         // The lip goes on up to the line instead.
         assert!(shown > 0.2, "{shown}");
+    }
+
+    #[test]
+    fn what_is_drawn_below_the_lower_lip_is_a_part_of_its_own() {
+        // The lip ends at 57 and the shadow under it at 59.
+        let most = |paint: &Paint, points: &Grid<DVec2>, from: f64, to: f64| {
+            let inside = |p: &DVec2| (from..to).contains(&p.y) && (p.x - 10.0).abs() < 3.0;
+            let cells = points.cells().filter(|(.., p)| inside(p));
+            cells.fold(0.0_f32, |most, (y, x, _)| most.max(paint[(y, x)][3]))
+        };
+        let (points, [upper, lower, shadow]) = lips(false, Some(0.3));
+        assert!(
+            most(&lower, &points, 52.0, 56.5) > 0.3 && most(&shadow, &points, 57.5, 58.9) > 0.3
+        );
+        assert_eq!(most(&lower, &points, 57.5, 60.0), 0.0);
+        assert_eq!(most(&shadow, &points, 42.0, 56.5), 0.0);
+        assert_eq!(most(&upper, &points, 57.0, 60.0), 0.0);
+        // Where an open mouth keeps that too, it stays on the lip.
+        let (points, [_, lower, shadow]) = lips(false, None);
+        assert!(most(&lower, &points, 57.5, 58.9) > 0.3);
+        assert_eq!(most(&shadow, &points, 42.0, 60.0), 0.0);
+    }
+
+    #[test]
+    fn a_lower_lip_is_painted_denser_as_far_as_its_paint_allows() {
+        let condensed = |alphas: [u8; 2]| {
+            let image = Grid::from_fn(1, 2, |_, x| [200, 80, 70, alphas[x]]);
+            let lip = Layer::new(LIPS[1], [0.0, 50.0, 20.0, 5.0], image);
+            let mut stack = Stack::new(dvec2(40.0, 80.0), vec![lip]);
+            let gain = condense_lip(&mut stack);
+            let image = &stack.get(LIPS[1]).unwrap().image;
+            (gain, [0, 1].map(|x| image[(0, x)][3]))
+        };
+        assert_eq!(condensed([30, 60]), (2.0, [60, 120]));
+        assert_eq!(condensed([51, 204]), (1.25, [64, 255]));
+        assert_eq!(condensed([90, 255]), (1.0, [90, 255]));
     }
 
     #[test]
@@ -1315,7 +1399,7 @@ mod tests {
 
     #[test]
     fn a_layer_masked_by_the_old_mouth_follows_the_drawn_lips() {
-        let guides = crate::mouthsheet::read(&atlas()).unwrap().mouth;
+        let mut guides = crate::mouthsheet::read(&atlas()).unwrap().mouth;
         let mut hole = hole();
         hole.seam_curve = Some(Curve::new(&guides[MouthName::Closed].upper));
         let roll = Roll {
@@ -1331,11 +1415,26 @@ mod tests {
         };
         let mouth_layer = Layer::new("mouth", place, image.clone());
         let cavity = Layer::new("mouth-cavity", place, image);
-        let stack = Stack::new(dvec2(40.0, 80.0), vec![mouth_layer, cavity, shadow]);
-        let drawn = mouth(stack, &roll, &hole, &guides, None).unwrap();
+        let layers = vec![mouth_layer.clone(), cavity, shadow];
+        let stack = Stack::new(dvec2(40.0, 80.0), layers);
+        let mut masks = |lip: Option<[f64; 33]>| {
+            guides.art.lip = lip;
+            let drawn = mouth(stack.clone(), &roll, &hole, &guides, Some(&mouth_layer));
+            drawn.unwrap().get("shadow").unwrap().masks.clone()
+        };
         assert_eq!(
-            drawn.get("shadow").unwrap().masks,
+            masks(None),
             ["face", "mouth-upper", "mouth-lower", "mouth-cavity"]
+        );
+        assert_eq!(
+            masks(Some([0.0; 33])),
+            [
+                "face",
+                "mouth-upper",
+                "mouth-lower",
+                LIP_SHADOW,
+                "mouth-cavity"
+            ]
         );
     }
 

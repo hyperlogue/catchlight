@@ -176,6 +176,8 @@ pub struct Hole {
     /// How far the closed line's ink reaches below the seam, by the share of
     /// the way across.
     pub seam_ink: Option<Contour>,
+    /// How much denser than it was drawn the lower lip is painted.
+    pub lip_gain: f64,
     pub reach: Option<f64>,
     /// How much taller than its closed line says a small mouth opens.
     pub grown: f64,
@@ -201,6 +203,7 @@ impl Hole {
             inset: 0.0,
             seam_curve: None,
             seam_ink: None,
+            lip_gain: 1.0,
             reach: None,
             grown: 1.0,
         }
@@ -250,6 +253,18 @@ impl Hole {
         let t = self.across(x);
         let bow = self.seam_curve.as_ref().map_or(0.0, |c| c.at(t));
         a.y + (b.y - a.y) * t + (b.x - a.x) * bow
+    }
+
+    /// How far the closed line's ink reaches below the seam.
+    #[must_use]
+    pub fn ink(&self, x: f64) -> f64 {
+        let Some(below) = &self.seam_ink else {
+            return 0.0;
+        };
+        let last = below.len() - 1;
+        let at = ((x - self.x0) / self.span()).clamp(0.0, 1.0) * last as f64;
+        let first = (at as usize).min(last - 1);
+        below[first] + (at - first as f64) * (below[first + 1] - below[first])
     }
 
     fn across(&self, x: f64) -> f64 {
