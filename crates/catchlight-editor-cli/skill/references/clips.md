@@ -23,7 +23,7 @@ its mapping reaches; what the model lacks is left out.
 |---|---|---|
 | `rest` | the defaults, full body then face | that it looks like the drawing |
 | `head` | turn, nod and tilt to each extreme, then two corners | the neck, the ears, the far side of the face |
-| `eyes` | gaze around, blinks, half blink, winks, wide, squint, brows | the lids, the whites, the lashes |
+| `eyes` | gaze around, blinks, half blink, winks, wide, squint, smiling and sad eyes open and shut, brows | the lids, the whites, the lashes |
 | `visemes` | a sentence, then each viseme held | the mouth's shape, the teeth, the face around it |
 | `expressions` | each expression in turn | that each reads at a glance and stays on model |
 | `body` | torso, a shrug, arms and legs to each extreme, arms raised, crossed, hands together | the shoulders, elbows, sleeves and hands |

@@ -95,6 +95,22 @@ pub fn controls_from_arkit(shape: impl Fn(&str) -> f32) -> ControlValues {
         "eye_right_gaze_y",
         shape("eyeLookUpRight") - shape("eyeLookDownRight"),
     );
+    let inner_up = shape("browInnerUp");
+    // Speech moves the smile shapes a little, which must not make the eyes
+    // smile.
+    let eye_smile = |smile: &str, frown: &str| {
+        let smile = ((shape(smile) - 0.3) / 0.5).clamp(0.0, 1.0);
+        let sad = (shape(frown) / 0.5).min(inner_up / 0.6).clamp(0.0, 1.0);
+        smile - sad
+    };
+    set(
+        "eye_left_smile",
+        eye_smile("mouthSmileLeft", "mouthFrownLeft"),
+    );
+    set(
+        "eye_right_smile",
+        eye_smile("mouthSmileRight", "mouthFrownRight"),
+    );
     set(
         "brow_left_height",
         shape("browOuterUpLeft") - shape("browDownLeft"),
@@ -103,7 +119,6 @@ pub fn controls_from_arkit(shape: impl Fn(&str) -> f32) -> ControlValues {
         "brow_right_height",
         shape("browOuterUpRight") - shape("browDownRight"),
     );
-    let inner_up = shape("browInnerUp");
     set("brow_left_inner_height", inner_up - shape("browDownLeft"));
     set("brow_right_inner_height", inner_up - shape("browDownRight"));
     set("cheek_left_raise", shape("cheekSquintLeft"));

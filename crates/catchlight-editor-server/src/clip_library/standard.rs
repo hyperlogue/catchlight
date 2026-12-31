@@ -220,8 +220,8 @@ pub fn standard(cast: &Cast, which: StandardClip) -> Result<Made, String> {
             if eyes(&mut s) {
                 Ok(made(
                     "Eyes and brows",
-                    "Looking around, blinks, a half blink, winks, wide and squinting eyes, then \
-                     the brows. Watch the lids, the whites and the lashes.",
+                    "Looking around, blinks, a half blink, winks, wide, squinting, smiling and \
+                     sad eyes, then the brows. Watch the lids, the whites and the lashes.",
                     Shot::Face,
                     s,
                     0.4,
@@ -401,6 +401,16 @@ fn eyes(s: &mut Score) -> bool {
     let squint = ["eye_left_squint", "eye_right_squint"];
     any |= s.pose(Some("squint"), &all(&squint, 1.0), 0.2, 0.6);
     s.go(&all(&squint, 0.0), 0.2);
+    let smile = ["eye_left_smile", "eye_right_smile"];
+    for (mark, value) in [("smiling eyes", 1.0), ("sad eyes", -1.0)] {
+        if s.pose(Some(mark), &all(&smile, value), 0.2, 0.4) {
+            any = true;
+            let shut = format!("{mark}, shut");
+            s.pose(Some(&shut), &all(&BOTH_OPEN, -1.0), 0.12, 0.5);
+            s.go(&all(&BOTH_OPEN, 0.0), 0.2);
+            s.go(&all(&smile, 0.0), 0.2);
+        }
+    }
     for brows in [
         ["brow_left_height", "brow_right_height"],
         ["brow_left_inner_height", "brow_right_inner_height"],

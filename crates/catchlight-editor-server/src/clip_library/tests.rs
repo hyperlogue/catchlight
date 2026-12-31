@@ -186,6 +186,16 @@ fn lane<'a>(made: &'a Made, control: &str) -> &'a ClipLane {
         .unwrap()
 }
 
+/// What `made` gives `control` at `mark`, straight between its keys.
+fn at(made: &Made, control: &str, mark: &ClipMark) -> f32 {
+    let frame = (mark.time * RATE).round() as u32;
+    let keys = &lane(made, control).keyframes;
+    let next = keys.iter().position(|k| k.frame >= frame).unwrap();
+    let (a, b) = (&keys[next.saturating_sub(1)], &keys[next]);
+    let share = (frame - a.frame) as f32 / (b.frame - a.frame).max(1) as f32;
+    a.value + (b.value - a.value) * share
+}
+
 #[test]
 fn each_standard_clip_plays_only_what_the_model_has() {
     let cast = Cast::of(&figure(true));
@@ -255,6 +265,52 @@ fn the_body_takes_each_arm_to_both_extremes_and_marks_them() {
     );
     let end = (body.length - 1) as f32 * body.timestep;
     assert!(body.marks.iter().all(|m| m.time > 0.0 && m.time < end));
+}
+
+#[test]
+fn smiling_and_sad_eyes_are_shown_open_and_then_shut() {
+    let mut model = figure(true);
+    let marked = |model: &Model| {
+        let eyes = standard(&Cast::of(model), StandardClip::Eyes).unwrap();
+        let marks = eyes.marks.iter();
+        let shown: Vec<(String, [f32; 4])> = marks
+            .filter(|m| m.label.starts_with("smiling") || m.label.starts_with("sad"))
+            .map(|m| {
+                let controls = [
+                    "eye_left_smile",
+                    "eye_right_smile",
+                    "eye_left_open",
+                    "eye_right_open",
+                ];
+                (m.label.clone(), controls.map(|c| at(&eyes, c, m)))
+            })
+            .collect();
+        shown
+    };
+    assert_eq!(marked(&model), [], "it maps no smile of an eye");
+
+    for eye in ["eye_left_smile", "eye_right_smile"] {
+        catchlight_extension_humanoid::authoring::map(
+            &mut model,
+            eye,
+            &pid("smile"),
+            None,
+            None,
+            ControlNames::StandardOnly,
+        )
+        .unwrap();
+    }
+    let open = |end: &str| format!("eyes (eye_left_smile {end}, eye_right_smile {end})");
+    let shut = "eyes, shut (eye_left_open -1, eye_right_open -1)";
+    assert_eq!(
+        marked(&model),
+        [
+            (format!("smiling {}", open("+1")), [1.0, 1.0, 0.0, 0.0]),
+            (format!("smiling {shut}"), [1.0, 1.0, -1.0, -1.0]),
+            (format!("sad {}", open("-1")), [-1.0, -1.0, 0.0, 0.0]),
+            (format!("sad {shut}"), [-1.0, -1.0, -1.0, -1.0]),
+        ]
+    );
 }
 
 #[test]

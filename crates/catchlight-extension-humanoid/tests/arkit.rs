@@ -64,7 +64,7 @@ fn it_fills_only_the_face_controls() {
         face
     };
     assert_eq!(names, face);
-    assert_eq!(names.len(), 24);
+    assert_eq!(names.len(), 26);
 }
 
 #[test]
@@ -91,6 +91,32 @@ fn eyes_follow_open_squint_and_gaze_toward_the_characters_left() {
     approx(&v, "eye_right_gaze_x", 0.4);
     approx(&v, "eye_left_gaze_y", -0.4);
     approx(&v, "eye_right_gaze_y", 0.9);
+}
+
+#[test]
+fn an_eye_smiles_with_a_clear_smile_and_saddens_with_a_frown_under_raised_brows() {
+    let eyes = |shapes: &[(&str, f32)], left: f32, right: f32| {
+        let v = from(shapes);
+        approx(&v, "eye_left_smile", left);
+        approx(&v, "eye_right_smile", right);
+    };
+    eyes(
+        &[("mouthSmileLeft", 0.3), ("mouthSmileRight", 0.8)],
+        0.0,
+        1.0,
+    );
+    eyes(
+        &[("mouthSmileLeft", 0.8), ("mouthSmileRight", 0.3)],
+        1.0,
+        0.0,
+    );
+    eyes(&[("mouthFrownLeft", 0.5), ("browInnerUp", 0.6)], -1.0, 0.0);
+    eyes(&[("mouthFrownRight", 0.5), ("browInnerUp", 0.6)], 0.0, -1.0);
+    eyes(
+        &[("mouthFrownLeft", 0.5), ("mouthFrownRight", 0.5)],
+        0.0,
+        0.0,
+    );
 }
 
 #[test]

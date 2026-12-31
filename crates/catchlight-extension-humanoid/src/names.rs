@@ -3,7 +3,7 @@
 //! the body` as "Right upper arm".
 
 /// Each standard control as a person names it.
-const CONTROL_LABELS: [(&str, &str); 47] = [
+const CONTROL_LABELS: [(&str, &str); 49] = [
     ("head_yaw", "Head turn"),
     ("head_pitch", "Head nod"),
     ("head_roll", "Head tilt"),
@@ -34,6 +34,8 @@ const CONTROL_LABELS: [(&str, &str); 47] = [
     ("eye_right_gaze_x", "Right eye look left–right"),
     ("eye_left_gaze_y", "Left eye look up–down"),
     ("eye_right_gaze_y", "Right eye look up–down"),
+    ("eye_left_smile", "Left eye smile"),
+    ("eye_right_smile", "Right eye smile"),
     ("brow_left_height", "Left brow height"),
     ("brow_right_height", "Right brow height"),
     ("brow_left_inner_height", "Left inner brow height"),

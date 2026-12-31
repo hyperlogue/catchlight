@@ -6352,7 +6352,8 @@ class StandardClip(StrEnum):
     REST = "rest"
     # Head turn, nod and tilt, each to both extremes.
     HEAD = "head"
-    # Looking around, blinks, winks, wide and squinting eyes, brow travel.
+    # Looking around, blinks, winks, wide, squinting, smiling and sad eyes,
+    # brow travel.
     EYES = "eyes"
     # A spoken sentence, then each viseme held.
     VISEMES = "visemes"

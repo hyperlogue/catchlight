@@ -13,6 +13,8 @@ const EMOTION_SETTINGS: [&[(&str, f32)]; 5] = [
         ("cheek_right_raise", 0.59),
         ("eye_left_squint", 0.21),
         ("eye_right_squint", 0.23),
+        ("eye_left_smile", 1.0),
+        ("eye_right_smile", 0.95),
         ("blush", 0.42),
     ],
     &[
@@ -29,10 +31,14 @@ const EMOTION_SETTINGS: [&[(&str, f32)]; 5] = [
         ("brow_right_inner_height", 0.73),
         ("eye_left_open", -0.2),
         ("eye_right_open", -0.23),
+        ("eye_left_smile", -0.8),
+        ("eye_right_smile", -0.75),
     ],
     &[
         ("eye_left_open", -0.26),
         ("eye_right_open", -0.23),
+        ("eye_left_smile", 0.4),
+        ("eye_right_smile", 0.35),
         ("mouth_smile", 0.3),
         ("brow_left_height", -0.14),
         ("brow_right_height", -0.19),

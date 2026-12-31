@@ -574,7 +574,8 @@ pub enum StandardClip {
     Rest,
     /// Head turn, nod and tilt, each to both extremes.
     Head,
-    /// Looking around, blinks, winks, wide and squinting eyes, brow travel.
+    /// Looking around, blinks, winks, wide, squinting, smiling and sad eyes,
+    /// brow travel.
     Eyes,
     /// A spoken sentence, then each viseme held.
     Visemes,

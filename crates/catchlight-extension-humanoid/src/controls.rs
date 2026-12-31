@@ -12,7 +12,10 @@ use catchlight_core::SortedMap;
 /// mirror instead: at +1 a shoulder swings its arm in across the body, and an
 /// elbow, a wrist, a knee or an ankle turns the piece below it toward the body's
 /// middle; at -1 each turns out, away from it. A shoulder's lift is positive
-/// raising it, and the arm with it.
+/// raising it, and the arm with it. An eye's smile bends its lids: at 1 the
+/// lower lid comes up a little and a shut eye becomes an upward arc; at -1 the
+/// outer corner hangs, open and shut. It is apart from the mouth's smile, which
+/// speech moves.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Control {
     pub name: &'static str,
@@ -107,7 +110,7 @@ const fn one(name: &'static str) -> Control {
 }
 
 /// The standard controls: the two-sided ones, then the one-sided ones.
-pub const CONTROLS: [Control; 47] = [
+pub const CONTROLS: [Control; 49] = [
     turns("head_yaw", [-22.0, 22.0]),
     turns("head_pitch", [-12.0, 12.0]),
     turns("head_roll", [-15.0, 15.0]),
@@ -136,6 +139,8 @@ pub const CONTROLS: [Control; 47] = [
     two("eye_right_gaze_x"),
     two("eye_left_gaze_y"),
     two("eye_right_gaze_y"),
+    two("eye_left_smile"),
+    two("eye_right_smile"),
     two("brow_left_height"),
     two("brow_right_height"),
     two("brow_left_inner_height"),

@@ -72,15 +72,18 @@ last runs, as values for `expression set <name> --control …` (both sides
 where a control has `*`):
 
 - happy changes the eyes, not only the mouth: `mouth_smile=1
-  cheek_*_raise=0.9 eye_*_squint=0.6 blush=0.6`. With an open mouth keep
-  `mouth_smile` under 0.5, or the corners hook.
+  eye_*_smile=1 cheek_*_raise=0.9 eye_*_squint=0.4 blush=0.6`.
+  `eye_*_smile` also shapes the eye when it shuts, so a happy face blinks
+  with upward arcs. With an open mouth keep `mouth_smile` under 0.5, or
+  the corners hook.
 - angry keeps the eyes open: `brow_*_inner_height=-1 brow_*_height=-0.7
   eye_*_squint=0.35 mouth_smile=-0.5 mouth_press=0.8`. Past 0.5 the squint
   reads as sleepy wherever a fringe hides the brows.
 - sad: `brow_*_inner_height=1 brow_*_height=-0.3 eye_*_open=-0.35
-  mouth_smile=-0.8 mouth_press=0.2`. Angry presses the mouth flat, sad
-  turns its corners down.
-- relaxed: `eye_*_open=-0.45 mouth_smile=0.5 cheek_*_raise=0.3`.
+  eye_*_smile=-0.8 mouth_smile=-0.8 mouth_press=0.2`. Angry presses the
+  mouth flat, sad turns its corners down.
+- relaxed: `eye_*_open=-0.45 eye_*_smile=0.4 mouth_smile=0.5
+  cheek_*_raise=0.3`.
 - surprised: `brow_*_height=1 eye_*_open=0.6 mouth_open=0.7
   mouth_funnel=0.6`. Open the eyes further only while the white stays
   inside the lash line.
