@@ -150,7 +150,7 @@ fn finding_at(
 }
 
 /// The longest spell of `track` shaking: a point whose acceleration turns
-/// round sharply frame after frame.
+/// round about as sharply frame after frame.
 fn shaking(subject: &Subject, track: &Track, run: usize, unit: f32) -> Option<Finding> {
     let frames = track.frames.len();
     let points = track
@@ -169,10 +169,10 @@ fn shaking(subject: &Subject, track: &Track, run: usize, unit: f32) -> Option<Fi
             let now = accel(t);
             let turned = match (before, now) {
                 (Some(b), Some(n)) => {
-                    let big = subject.tuning.shake * unit;
-                    b.length() > big
-                        && n.length() > big
-                        && b.dot(n) < -0.5 * b.length() * n.length()
+                    let (weak, sharp) = (b.length().min(n.length()), b.length().max(n.length()));
+                    weak > subject.tuning.shake * unit
+                        && weak >= subject.tuning.shake_even * sharp
+                        && b.dot(n) < -0.5 * weak * sharp
                 }
                 _ => false,
             };

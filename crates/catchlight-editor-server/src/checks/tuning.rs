@@ -71,9 +71,12 @@ tuning! {
     seam_moved: 1.0,
 
     /// A change of direction this sharp in a frame shakes, for this many
-    /// frames in a row; shaking this far fails.
+    /// frames in a row and each at least this share of the one before or
+    /// after it, whichever is sharper: a clip that throws a part over turns
+    /// it hard twice, with a ripple between. Shaking this far fails.
     shake: 0.4,
     shake_frames: 3.0,
+    shake_even: 0.25,
     shake_fail: 1.0,
     /// A part moving this far in one frame, and this many times as far as
     /// in the frames around it, jumps; this far fails.

@@ -415,6 +415,32 @@ fn motion_finds_a_shake_a_jump_and_a_sway_that_never_settles() {
 }
 
 #[test]
+fn a_part_thrown_over_with_a_ripple_does_not_shake() {
+    let editor = Editor::new();
+    let mut doll = Doll::new();
+    let body = doll.quad("body", [-200.0, -400.0, 200.0, 400.0], 0.0, None);
+    let lift = doll.param("lift");
+    doll.slide(&lift, &body, ScalarTarget::Ty, 100.0);
+    let session = doll.open(&editor);
+    let jitters = |ripple: f32| {
+        let keys: Vec<(u32, f32)> = (0..7)
+            .map(|f| {
+                let thrown = (f as f32 * 0.3).min(1.2) - 0.6;
+                let off = if (1..4).contains(&f) && f % 2 == 1 {
+                    ripple
+                } else {
+                    0.0
+                };
+                (10 + f, thrown + off)
+            })
+            .collect();
+        let thrown = clip(&editor, session, &lift, &keys, LaneInterpolation::Linear);
+        motion(&editor, session, thrown).jitters
+    };
+    assert_eq!([0.0, 0.01, 0.2].map(jitters), [0, 0, 1]);
+}
+
+#[test]
 fn check_all_keeps_what_it_found_beside_the_version() {
     let editor = Editor::new();
     let (doll, _, _) = halves(0.0, 2.0);
