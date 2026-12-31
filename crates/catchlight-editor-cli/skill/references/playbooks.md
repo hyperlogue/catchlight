@@ -73,10 +73,10 @@ where a control has `*`):
 
 - happy changes the eyes, not only the mouth: `mouth_smile=1
   eye_*_smile=1 cheek_*_raise=0.5 eye_*_squint=0.2 blush=0.6`.
-  `eye_*_smile` lifts the lower lid too, so a higher cheek or squint half
-  shuts the eyes. It also shapes the eye when it shuts: a happy face
-  blinks with upward arcs. With an open mouth keep `mouth_smile` under
-  0.5, or the corners hook.
+  `eye_*_smile` lifts the lower lid too, so a squint past 0.5 half shuts
+  the eyes. It also shapes the eye when it shuts: a happy face blinks
+  with upward arcs. With an open mouth keep `mouth_smile` under 0.5, or
+  the corners hook.
 - angry keeps the eyes open: `brow_*_inner_height=-1 brow_*_height=-0.7
   eye_*_squint=0.35 mouth_smile=-0.5 mouth_press=0.8`. Past 0.5 the squint
   reads as sleepy wherever a fringe hides the brows.

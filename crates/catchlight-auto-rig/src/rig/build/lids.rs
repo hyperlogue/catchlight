@@ -36,7 +36,7 @@ const SQUINT: f64 = 0.45;
 const SQUEEZE: f64 = 0.24;
 /// How far a raised cheek pushes the lower lid of an open eye up, as a share of
 /// the opening's height.
-const CHEEK: f64 = 0.26;
+const CHEEK: f64 = 0.13;
 /// How far a smile lets the outer corner of an open eye down, in the same.
 const SMILE: f64 = 0.05;
 /// How far sadness lets the outer corner of an open eye down, and the upper lid
@@ -935,7 +935,7 @@ mod tests {
         let lids = |pose: &[(&str, f64)], x: f64| opening(&posed, pose, x).map(|p| p.y);
         let [top, bottom] = lids(&[], 124.0);
         let h = 12.0;
-        let least = Smiling::RISE.iter().sum::<f64>();
+        let least = Smiling::RISE[0];
         for (param, [least, most]) in [
             (SMILE_AT, [least - 0.03, least + 0.12]),
             ("cheek_right_raise", [CHEEK - 0.03, CHEEK + 0.03]),
@@ -947,13 +947,13 @@ mod tests {
             let other = |pose: &[(&str, f64)]| posed.shape("eye-aperture-l", pose).1;
             assert_eq!(other(&[]), other(&[(param, 1.0)]));
         }
-        // A smile leaves a lower lid that arches up instead of hanging down.
+        // A smile leaves a lower lid that hangs down less.
         let hangs = |pose: &[(&str, f64)]| {
             let [a, b, c] = [118.0, 124.0, 130.0].map(|x| lids(pose, x)[1]);
             b - f64::midpoint(a, c)
         };
         let [drawn, smiling] = [0.0, 1.0].map(|smile| hangs(&[(SMILE_AT, smile)]));
-        assert!(drawn > 0.1 && smiling < 0.0, "{drawn} {smiling}");
+        assert!(smiling > 0.0 && smiling < 0.6 * drawn, "{drawn} {smiling}");
     }
 
     #[test]

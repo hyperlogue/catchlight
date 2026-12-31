@@ -362,10 +362,10 @@ pub struct Smiling {
 }
 
 impl Smiling {
-    /// How far a smile takes it up all along, and how much farther in its middle,
-    /// in heights of the opening. It arches level with the head, whichever way the
+    /// How far a smile takes it up in its middle, and how much farther at its ends,
+    /// in heights of the opening. It lies level with the head, whichever way the
     /// drawn lid slants.
-    pub const RISE: [f64; 2] = [0.085, 0.1];
+    pub const RISE: [f64; 2] = [0.085, 0.08];
     /// Below which part of that height it does not bend sharply.
     const SOFT: f64 = 0.045;
 
@@ -390,12 +390,12 @@ impl Smiling {
         lid
     }
 
-    /// Where it arches up to.
+    /// Where it goes up to.
     #[must_use]
     pub fn y(&self, x: f64) -> f64 {
         let n = 2.0 * (x - self.opening.cx()) / self.opening.w();
-        let [all, middle] = Self::RISE;
-        self.low - self.opening.h() * (all + middle * (1.0 - n * n))
+        let [middle, ends] = Self::RISE;
+        self.low - self.opening.h() * (middle + ends * n * n)
     }
 
     /// How far it goes up to there.
@@ -908,21 +908,24 @@ pub mod tests {
     }
 
     #[test]
-    fn a_smile_cuts_the_lower_lid_off_along_an_arch() {
+    fn a_smile_pushes_the_lower_lid_up_to_a_flatter_line() {
         let (_, eye) = eye();
         let lower = |x: f64| 107.0 - 8.0 * ((x - 125.0) / 18.0).powi(2);
         let lid = Smiling::of(lower, &eye.opening);
-        // It ends up on the arch where it hangs below that, and stays elsewhere.
-        for x in [118.0, 125.0, 132.0] {
+        // It ends up on the line where it hangs below that, and stays elsewhere.
+        for x in [121.0, 125.0, 129.0] {
             near(lower(x) - lid.up(x), lid.y(x), 0.15);
         }
-        assert!(lid.y(125.0) < lid.y(118.0) - 0.2 && lid.y(125.0) < lid.y(132.0) - 0.2);
+        let hangs = |y: &dyn Fn(f64) -> f64| [118.0, 132.0].map(|x| y(125.0) - y(x));
+        for (smiling, drawn) in hangs(&|x| lid.y(x)).into_iter().zip(hangs(&lower)) {
+            assert!(smiling > 0.0 && smiling < 0.3 * drawn, "{smiling} {drawn}");
+        }
         for x in [107.5, 142.5] {
             assert!(lower(x) < lid.y(x) && lid.up(x) < 0.15, "{}", lid.up(x));
         }
         let [from, to] = lid.shown().unwrap();
-        assert!(from > 110.0 && from < 115.0 && to > 135.0 && to < 140.0);
-        // One that hangs lower on one side arches as level.
+        assert!(from > 114.0 && from < 118.0 && to > 132.0 && to < 136.0);
+        // One that hangs lower on one side ends up as level.
         let slanted = Smiling::of(|x| lower(x).max(107.0) + 0.1 * (x - 125.0), &eye.opening);
         near(slanted.y(118.0), slanted.y(132.0), 1e-9);
         assert_eq!(
