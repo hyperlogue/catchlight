@@ -639,18 +639,16 @@ fn rigging_fills_the_jobs_own_tab_and_names_hand_edits_it_could_not_carry() {
     assert_eq!(rig.steps.len(), 3);
     assert!(rig.steps.iter().all(|step| step.on));
 
-    // Lan's pictures, as the rig reads real ones; an LFS fixture.
+    // Lan's mouth sheet, as the rig reads a real one; an LFS fixture.
     let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
-    for (key, file) in [
-        ("mouth_sheet", "mouth-sheet.png"),
-        ("closed_eyes", "closed-eyes.png"),
-    ] {
-        panel
-            .wb()
-            .give_job_files(Target::File(key.to_owned()), vec![lan.join(file)])
-            .unwrap();
-        panel.bench.settle();
-    }
+    panel
+        .wb()
+        .give_job_files(
+            Target::File("mouth_sheet".to_owned()),
+            vec![lan.join("mouth-sheet.png")],
+        )
+        .unwrap();
+    panel.bench.settle();
     assert!(panel.view().steps[1].enabled);
     panel.wb().next_job_step().unwrap();
     assert_eq!(panel.view().step, JobStep::Rig);
@@ -1061,7 +1059,7 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
     let view = panel.generate_view();
     assert!(view.rows.iter().all(|row| row.ticked && row.enabled));
     assert!(
-        view.total.starts_with("4 requests to Gemini"),
+        view.total.starts_with("3 requests to Gemini"),
         "{}",
         view.total
     );
@@ -1135,10 +1133,10 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
     panel.wb().tick_all_job_units();
     let view = panel.generate_view();
     assert!(view.rows.iter().all(|row| row.ticked));
-    assert!(view.total.starts_with("4 requests"), "{}", view.total);
+    assert!(view.total.starts_with("3 requests"), "{}", view.total);
     panel
         .wb()
-        .set_job_unit_service(Unit::ClosedEyes, ImageService::Gemini)
+        .set_job_unit_service(Unit::MouthSheet, ImageService::Gemini)
         .unwrap();
     assert!(
         panel
@@ -1217,10 +1215,10 @@ fn a_failed_face_keeps_the_paid_body_and_trying_again_pays_only_the_face() {
     panel.wb().dismiss_job_run();
     assert!(panel.view().assets.run.is_none());
 
-    // Pictures are drawn from the layers, with the service chosen.
+    // The picture is drawn from the layers, with the service chosen.
     panel
         .wb()
-        .select_job_file(Target::File("closed_eyes".to_owned()));
+        .select_job_file(Target::File("mouth_sheet".to_owned()));
     panel.bench.settle();
     let view = panel.generate_view();
     let ticked: Vec<Unit> = view
@@ -1229,12 +1227,7 @@ fn a_failed_face_keeps_the_paid_body_and_trying_again_pays_only_the_face() {
         .filter(|r| r.ticked)
         .map(|r| r.unit)
         .collect();
-    assert_eq!(
-        ticked,
-        [Unit::MouthSheet, Unit::ClosedEyes],
-        "every missing picture"
-    );
-    panel.only(&[Unit::ClosedEyes]);
+    assert_eq!(ticked, [Unit::MouthSheet], "the missing picture");
     panel.wb().generate().unwrap();
     panel.bench.settle();
     assert_eq!((panel.services.splits(), panel.services.drawings()), (3, 1));
@@ -1402,16 +1395,9 @@ fn a_run_an_agent_starts_shows_in_the_panel_and_its_stop_works_for_both() {
 fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
     let mut panel = Panel::new();
     let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
-    let sheet = panel.dir.path().join("akari").join("mouth-sheet.png");
-    std::fs::write(&sheet, drawing(90)).unwrap();
     panel.open_with(vec![folder]);
     let id = panel.selected();
     assert_eq!(panel.view().subtitle.as_deref(), Some("akari"));
-    assert_eq!(
-        panel.row("mouth_sheet").state,
-        FileState::Given,
-        "found beside"
-    );
     assert_eq!(
         panel.row("layers/").folder,
         Some(false),
@@ -1432,7 +1418,7 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
     );
     assert_eq!(
         panel.bench.workbench.job_panel().target(),
-        Some(&Target::File("closed_eyes".to_owned()))
+        Some(&Target::File("mouth_sheet".to_owned()))
     );
     panel.wb().toggle_job_folder();
     assert_eq!(
@@ -1518,6 +1504,8 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
 
     // Other layers make another set; the first is used again.
     let other = export(panel.dir.path(), "akari-red", [200, 30, 30]);
+    let sheet = panel.dir.path().join("akari-red").join("mouth-sheet.png");
+    std::fs::write(&sheet, drawing(90)).unwrap();
     panel.wb().select_job_file(Target::Layers);
     panel
         .wb()
@@ -1525,6 +1513,11 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
         .unwrap();
     panel.bench.settle();
     assert_eq!(panel.selected(), id, "the same job");
+    assert_eq!(
+        panel.row("mouth_sheet").state,
+        FileState::Given,
+        "found beside"
+    );
     let layers = panel.layers_view();
     assert_eq!(layers.sets.len(), 2);
     assert!(layers.sets[0].current && layers.sets[0].label.starts_with("From akari-red"));
@@ -1568,7 +1561,7 @@ fn pictures_are_drawn_by_gemini_unless_only_openai_has_a_key() {
     let mut panel = Panel::new();
     let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
     panel.open_with(vec![folder]);
-    let service = |panel: &Panel| match &unit_row(&panel.generate_view(), Unit::ClosedEyes).service
+    let service = |panel: &Panel| match &unit_row(&panel.generate_view(), Unit::MouthSheet).service
     {
         ServicePick::Choice { chosen, .. } => *chosen,
         other => panic!("{other:?}"),
@@ -1588,7 +1581,7 @@ fn pictures_are_drawn_by_gemini_unless_only_openai_has_a_key() {
     }
     panel
         .wb()
-        .set_job_unit_service(Unit::ClosedEyes, ImageService::OpenAi)
+        .set_job_unit_service(Unit::MouthSheet, ImageService::OpenAi)
         .unwrap();
     assert_eq!(
         service(&panel),
@@ -1604,9 +1597,9 @@ fn a_service_that_panics_ends_the_run_with_the_failure_shown() {
     panel.open_with(vec![folder]);
     panel
         .wb()
-        .select_job_file(Target::File("closed_eyes".to_owned()));
+        .select_job_file(Target::File("mouth_sheet".to_owned()));
     panel.bench.settle();
-    panel.only(&[Unit::ClosedEyes]);
+    panel.only(&[Unit::MouthSheet]);
     panel.services.drawer.panics.store(true, Ordering::SeqCst);
     panel.wb().generate().unwrap();
     panel.bench.settle();

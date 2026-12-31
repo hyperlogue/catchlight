@@ -104,7 +104,6 @@ const fn unit_name(unit: JobUnit) -> &'static str {
         JobUnit::Body => "body",
         JobUnit::Face => "face",
         JobUnit::MouthSheet => "mouth_sheet",
-        JobUnit::ClosedEyes => "closed_eyes",
     }
 }
 

@@ -310,7 +310,6 @@ pub fn print_body(body: &ResponseBody) {
         }
         ResponseBody::ExpressionArt { art } => match art {
             ExpressionArtKind::MouthSheet => println!("drew the mouth sheet"),
-            ExpressionArtKind::ClosedEyes => println!("drew the closed eyes"),
         },
         ResponseBody::ImageModel { model, key } => {
             let key = match key {

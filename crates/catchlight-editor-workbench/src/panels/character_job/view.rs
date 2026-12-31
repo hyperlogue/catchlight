@@ -8,8 +8,7 @@ use catchlight_editor_protocol::{ApiKeySource, ImageService};
 use catchlight_editor_server::Unit;
 pub use catchlight_editor_server::character_job::FileState;
 use catchlight_editor_server::character_job::{
-    CLOSED_EYES, DRAWING, HEAD, JobFile, LAYER_INFO, LAYERS, MOUTH_SHEET, Progress, seconds_left,
-    tuning_keys,
+    DRAWING, HEAD, JobFile, LAYER_INFO, LAYERS, MOUTH_SHEET, Progress, seconds_left, tuning_keys,
 };
 
 use super::words::{self, Problem, plural, service_name, unit_title};
@@ -628,7 +627,7 @@ const fn row_badge(state: FileState, optional: bool) -> Option<&'static str> {
 
 /// A new character's files, which wait for one.
 fn draft_files() -> Vec<JobFile> {
-    [DRAWING, LAYER_INFO, HEAD, MOUTH_SHEET, CLOSED_EYES]
+    [DRAWING, LAYER_INFO, HEAD, MOUTH_SHEET]
         .into_iter()
         .map(|key| JobFile {
             key: key.to_owned(),
@@ -1627,17 +1626,15 @@ impl JobPanel {
             given: layers > 0,
             picture: self.job_picture(|pictures| pictures.summary.clone()),
         }];
-        for key in [MOUTH_SHEET, CLOSED_EYES] {
-            let file = files.iter().find(|f| f.key == key);
-            let state = file.filter(|f| f.current.is_some()).map(|f| f.state);
-            inputs.push(RigInput {
-                target: Target::file(key),
-                label: words::file_title(key),
-                state: state.map_or("Not given yet", badge).to_owned(),
-                given: state.is_some(),
-                picture: None,
-            });
-        }
+        let mouths = files.iter().find(|f| f.key == MOUTH_SHEET);
+        let state = mouths.filter(|f| f.current.is_some()).map(|f| f.state);
+        inputs.push(RigInput {
+            target: Target::file(MOUTH_SHEET),
+            label: words::file_title(MOUTH_SHEET),
+            state: state.map_or("Not given yet", badge).to_owned(),
+            given: state.is_some(),
+            picture: None,
+        });
         inputs
     }
 
@@ -1861,7 +1858,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pictures_running_together_count_once_in_the_time_left() {
+    fn the_time_left_counts_the_units_still_to_come() {
         let now = Instant::now();
         let units = [
             (
@@ -1879,7 +1876,6 @@ mod tests {
                 },
             ),
             (Unit::MouthSheet, ImageService::OpenAi, UnitState::Waiting),
-            (Unit::ClosedEyes, ImageService::OpenAi, UnitState::Waiting),
         ];
         assert_eq!(time_left(&units, now), 50 + 45);
         // The face running late: never less than it usually takes.

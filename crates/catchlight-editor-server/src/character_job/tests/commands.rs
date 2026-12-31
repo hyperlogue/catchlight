@@ -288,26 +288,18 @@ fn a_job_starts_from_a_drawing_and_tells_its_files_units_plan_and_settings() {
     );
     assert_eq!(file(&job, LAYER_INFO).state, JobFileState::ReadyToGenerate);
     assert!(file(&job, HEAD).optional);
-    assert_eq!(job.units.len(), 4);
+    assert_eq!(job.units.len(), 3);
     assert!(job.units.iter().all(|u| u.unavailable.is_none()));
     assert!(job.units.iter().all(|u| u.state == JobUnitState::Idle));
     let body = unit(&job, JobUnit::Body);
     assert_eq!((body.service, body.usd), (ImageService::Gemini, Some(0.48)));
     assert!(!body.prompt.is_empty() && !body.prompt_edited);
 
-    // Without layers, the whole job is the split and every picture.
+    // Without layers, the whole job is the split and the picture.
     let planned: Vec<JobUnit> = job.whole.units.iter().map(|p| p.unit).collect();
-    assert_eq!(
-        planned,
-        [
-            JobUnit::Body,
-            JobUnit::Face,
-            JobUnit::MouthSheet,
-            JobUnit::ClosedEyes
-        ]
-    );
-    assert_eq!(job.whole.requests, 4);
-    assert!((job.whole.usd - (2.0 * 0.48 + 2.0 * 0.08)).abs() < 1e-9);
+    assert_eq!(planned, [JobUnit::Body, JobUnit::Face, JobUnit::MouthSheet]);
+    assert_eq!(job.whole.requests, 3);
+    assert!((job.whole.usd - (2.0 * 0.48 + 0.08)).abs() < 1e-9);
     assert_eq!(job.whole.seconds, 135 + 70 + 45);
     assert_eq!(
         job.rig.unavailable.as_deref(),
@@ -418,13 +410,10 @@ fn a_run_answers_at_once_and_its_progress_and_spending_are_read_back() {
     let (code, _) = agent.refused(Command::CharacterJobCancel { session });
     assert_eq!(code, ErrorCode::BadRequest, "nothing goes to stop");
 
-    // The whole job: the face on the kept body, then every picture.
+    // The whole job: the face on the kept body, then the picture.
     let job = agent.job(session);
     let planned: Vec<_> = job.whole.units.iter().map(|p| p.unit).collect();
-    assert_eq!(
-        planned,
-        [JobUnit::Face, JobUnit::MouthSheet, JobUnit::ClosedEyes]
-    );
+    assert_eq!(planned, [JobUnit::Face, JobUnit::MouthSheet]);
     agent.run(session, &[]);
     let ended = agent.ended(session);
     assert!(
@@ -434,11 +423,11 @@ fn a_run_answers_at_once_and_its_progress_and_spending_are_read_back() {
             .all(|(_, _, state)| matches!(state, UnitState::Done { .. }))
     );
     let job = agent.job(session);
-    for key in [LAYER_INFO, MOUTH_SHEET, CLOSED_EYES] {
+    for key in [LAYER_INFO, MOUTH_SHEET] {
         assert_eq!(file(&job, key).state, JobFileState::Generated, "{key}");
     }
-    assert_eq!(job.spent.requests, 4);
-    assert!((job.spent.usd - (2.0 * 0.48 + 2.0 * 0.08)).abs() < 1e-9);
+    assert_eq!(job.spent.requests, 3);
+    assert!((job.spent.usd - (2.0 * 0.48 + 0.08)).abs() < 1e-9);
     assert_eq!(
         job.whole.unavailable.as_deref(),
         Some(info::NOTHING_MISSING)
@@ -549,10 +538,10 @@ fn settings_are_checked_as_the_panel_checks_them_and_kept_all_or_none() {
                     service: Some(ImageService::OpenAi),
                 }],
                 prompts: vec![JobPromptChoice {
-                    unit: JobUnit::ClosedEyes,
-                    prompt: Some("Close both eyes gently.".to_owned()),
+                    unit: JobUnit::MouthSheet,
+                    prompt: Some("Nine small mouths.".to_owned()),
                 }],
-                units: Some(vec![JobUnit::Body, JobUnit::Face, JobUnit::MouthSheet]),
+                units: Some(vec![JobUnit::Face, JobUnit::MouthSheet]),
                 ..JobSettings::default()
             },
         )
@@ -561,18 +550,12 @@ fn settings_are_checked_as_the_panel_checks_them_and_kept_all_or_none() {
     assert!(!job.rig.options.hair_shadow && job.rig.options.blush);
     let tuned = job.rig.tuning.iter().find(|t| t.key == key.key).unwrap();
     assert_eq!(tuned.value, Some(changed));
-    assert_eq!(
-        unit(&job, JobUnit::MouthSheet).service,
-        ImageService::OpenAi
-    );
-    assert_eq!(
-        unit(&job, JobUnit::MouthSheet).usd,
-        None,
-        "OpenAI's price is not known"
-    );
-    let eyes = unit(&job, JobUnit::ClosedEyes);
-    assert!(eyes.prompt_edited && !eyes.included);
-    assert_eq!(eyes.prompt, "Close both eyes gently.");
+    let mouths = unit(&job, JobUnit::MouthSheet);
+    assert_eq!(mouths.service, ImageService::OpenAi);
+    assert_eq!(mouths.usd, None, "OpenAI's price is not known");
+    assert!(mouths.prompt_edited && mouths.included);
+    assert_eq!(mouths.prompt, "Nine small mouths.");
+    assert!(!unit(&job, JobUnit::Body).included);
     let planned: Vec<_> = job
         .whole
         .units
@@ -585,7 +568,8 @@ fn settings_are_checked_as_the_panel_checks_them_and_kept_all_or_none() {
             (JobUnit::Body, ImageService::Gemini),
             (JobUnit::Face, ImageService::Gemini),
             (JobUnit::MouthSheet, ImageService::OpenAi)
-        ]
+        ],
+        "the face brings the body"
     );
     assert_eq!(job.whole.unpriced, 1);
 
@@ -599,7 +583,7 @@ fn settings_are_checked_as_the_panel_checks_them_and_kept_all_or_none() {
                     value: Some(key.default),
                 }],
                 prompts: vec![JobPromptChoice {
-                    unit: JobUnit::ClosedEyes,
+                    unit: JobUnit::MouthSheet,
                     prompt: None,
                 }],
                 units: Some(Unit::ALL.map(JobUnit::from).to_vec()),
@@ -609,7 +593,7 @@ fn settings_are_checked_as_the_panel_checks_them_and_kept_all_or_none() {
         .unwrap();
     let job = agent.job(session);
     assert!(job.rig.tuning.iter().all(|t| t.value.is_none()));
-    assert!(!unit(&job, JobUnit::ClosedEyes).prompt_edited);
+    assert!(!unit(&job, JobUnit::MouthSheet).prompt_edited);
     assert!(job.units.iter().all(|u| u.included));
     assert!(
         agent.jobs_record(session).units.is_none(),
@@ -746,6 +730,37 @@ fn files_are_given_chosen_and_read_back_and_layers_come_as_a_folder() {
 }
 
 #[test]
+fn a_picture_of_closed_eyes_beside_see_throughs_layers_is_left_out() {
+    let agent = Agent::new();
+    let session = agent.session("akari");
+    let mut folder = face_folder();
+    folder.push(("folder:akari/closed-eyes.png".to_owned(), drawing(90)));
+    agent.ok_with(
+        Command::CharacterJobCreate {
+            session,
+            file_name: None,
+        },
+        folder,
+    );
+    let job = agent.job(session);
+    let keys: Vec<&str> = job.files.iter().map(|file| file.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "drawing",
+            "layers/info",
+            "layers/face",
+            "layers/eyewhite",
+            "layers/irides",
+            "layers/eyelash",
+            "layers/mouth",
+            "head",
+            "mouth_sheet"
+        ]
+    );
+}
+
+#[test]
 fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
     let agent = Agent::new();
     let folder = tempfile::tempdir().unwrap();
@@ -785,9 +800,7 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
         .collect();
     assert_eq!(layers, names, "each layer by its name, in paint order");
     assert_eq!(file(&job, DRAWING).state, JobFileState::Given);
-    for picture in [JobUnit::MouthSheet, JobUnit::ClosedEyes] {
-        assert_eq!(unit(&job, picture).unavailable, None, "{picture:?}");
-    }
+    assert_eq!(unit(&job, JobUnit::MouthSheet).unavailable, None);
     let set = agent.jobs_record(session).current_set().unwrap().id;
     let small = agent
         .editor
@@ -857,20 +870,14 @@ fn a_layer_folder_is_kept_as_its_layers_and_rigged_as_the_folder_is() {
     assert_eq!(rebuilt, expected);
     assert_eq!(textures["strands.png"], given("strands.png"));
 
-    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
-    for (key, name) in [
-        (MOUTH_SHEET, "mouth-sheet.png"),
-        (CLOSED_EYES, "closed-eyes.png"),
-    ] {
-        agent.ok_with(
-            Command::CharacterJobFileGive {
-                session,
-                key: key.to_owned(),
-                file_name: Some(name.to_owned()),
-            },
-            vec![("file".to_owned(), std::fs::read(lan.join(name)).unwrap())],
-        );
-    }
+    agent.ok_with(
+        Command::CharacterJobFileGive {
+            session,
+            key: MOUTH_SHEET.to_owned(),
+            file_name: Some("mouth-sheet.png".to_owned()),
+        },
+        vec![("file".to_owned(), lans_mouth_sheet())],
+    );
     let unshaded = JobSettings {
         hair_shadow: Some(false),
         ..JobSettings::default()
@@ -960,20 +967,14 @@ fn a_rig_by_command_is_one_undoable_edit_and_lists_hand_edits_it_cannot_carry() 
         },
         given_face().files,
     );
-    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
-    for (key, name) in [
-        (MOUTH_SHEET, "mouth-sheet.png"),
-        (CLOSED_EYES, "closed-eyes.png"),
-    ] {
-        agent.ok_with(
-            Command::CharacterJobFileGive {
-                session,
-                key: key.to_owned(),
-                file_name: Some(name.to_owned()),
-            },
-            vec![("file".to_owned(), std::fs::read(lan.join(name)).unwrap())],
-        );
-    }
+    agent.ok_with(
+        Command::CharacterJobFileGive {
+            session,
+            key: MOUTH_SHEET.to_owned(),
+            file_name: Some("mouth-sheet.png".to_owned()),
+        },
+        vec![("file".to_owned(), lans_mouth_sheet())],
+    );
     let empty = agent.editor.revision(session).unwrap();
     let (reply, _) = agent.send_with(
         Command::CharacterJobRig {

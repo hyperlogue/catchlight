@@ -117,13 +117,13 @@ survives a re-rig while the rig draws that part as before, and the copies
 the rig cuts from it (an arm's reach and front pieces) are rebuilt from
 yours.
 
-## Mouth shapes and closed eyes
+## Mouth shapes
 
 Layers are enough. Without a mouth sheet the rig parts the drawn mouth line
-into lips with a cavity, teeth and tongue; without closed eyes it closes
-the drawn lids. For drawn art, run the paid units `mouth_sheet` and
-`closed_eyes`, or give pictures the person has: `character-job give
-mouth_sheet=mouths.png`.
+into lips with a cavity, teeth and tongue. For drawn mouth shapes, run the
+paid unit `mouth_sheet`, or give a picture the person has: `character-job
+give mouth_sheet=mouths.png`. The eyes need no picture: they shut with
+their own lash.
 
 ## Rig settings
 

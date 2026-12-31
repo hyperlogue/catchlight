@@ -1853,9 +1853,7 @@ export type RigOptions = {
 /**
  * A picture that gives a rigged character expressions it was not drawn with.
  */
-export type ExpressionArtKind =
-  | "mouth_sheet"
-  | "closed_eyes";
+export type ExpressionArtKind = "mouth_sheet";
 
 export type ModelFormat = "clm";
 
@@ -4431,8 +4429,7 @@ export type ImageService =
 export type JobUnit =
   | "body"
   | "face"
-  | "mouth_sheet"
-  | "closed_eyes";
+  | "mouth_sheet";
 
 /**
  * A tuning value in place of the rig's own; `None` is the rig's own again.
@@ -4546,8 +4543,7 @@ export type JobFileState =
 
 export type JobFileInfo = {
   /**
-   * `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet` or
-   * `closed_eyes`.
+   * `drawing`, `layers/info`, `layers/<tag>`, `head` or `mouth_sheet`.
    */
   key: string,
   state: JobFileState,
@@ -5147,9 +5143,7 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "head" },
       { kind: "optional", name: "layers" },
       { kind: "family", name: "mouth" },
-      { kind: "family", name: "blink" },
       { kind: "optional", name: "mouth_sheet" },
-      { kind: "optional", name: "closed_eyes" },
       { kind: "family", name: "texture" },
       { kind: "family", name: "extension" },
     ],
@@ -5181,7 +5175,6 @@ export const COMMAND_BYTES: Record<
       { kind: "family", name: "texture" },
       { kind: "optional", name: "head" },
       { kind: "optional", name: "mouth_sheet" },
-      { kind: "optional", name: "closed_eyes" },
       { kind: "family", name: "folder" },
     ],
     payload: false,
@@ -5196,7 +5189,6 @@ export const COMMAND_BYTES: Record<
       { kind: "family", name: "texture" },
       { kind: "optional", name: "head" },
       { kind: "optional", name: "mouth_sheet" },
-      { kind: "optional", name: "closed_eyes" },
       { kind: "family", name: "folder" },
     ],
     payload: false,

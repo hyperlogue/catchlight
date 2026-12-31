@@ -103,9 +103,7 @@ pub enum Command {
             Optional("head"),
             Optional("layers"),
             Family("mouth"),
-            Family("blink"),
             Optional("mouth_sheet"),
-            Optional("closed_eyes"),
             Family("texture"),
             Family("extension"),
         )
@@ -189,9 +187,9 @@ pub enum Command {
     /// a `drawing`; or layers: `psd`, `info` with each layer as
     /// `texture:<layer>`, or a layer folder's `layers.json` as `layers` with
     /// each file it names as `texture:<file>`, with any of `drawing`,
-    /// `head`, `mouth_sheet` and `closed_eyes`; or each file of a folder of
-    /// layers as `folder:<folder>/<file>`, which the editor sorts. Nothing
-    /// attached starts an empty job. `file_name` is where they came from.
+    /// `head` and `mouth_sheet`; or each file of a folder of layers as
+    /// `folder:<folder>/<file>`, which the editor sorts. Nothing attached
+    /// starts an empty job. `file_name` is where they came from.
     #[serde(rename = "character_job_create")]
     #[command(
         ServerQuery,
@@ -203,7 +201,6 @@ pub enum Command {
             Family("texture"),
             Optional("head"),
             Optional("mouth_sheet"),
-            Optional("closed_eyes"),
             Family("folder"),
         )
     )]
@@ -271,7 +268,6 @@ pub enum Command {
             Family("texture"),
             Optional("head"),
             Optional("mouth_sheet"),
-            Optional("closed_eyes"),
             Family("folder"),
         )
     )]
@@ -2121,12 +2117,12 @@ mod tests {
             serde_json::from_str(r#"{"cmd":"image_model_set","remove_key":false}"#).unwrap();
         assert!(matches!(set, Command::ImageModelSet { service: None, .. }));
         let draw = Command::ExpressionArtDraw {
-            art: ExpressionArtKind::ClosedEyes,
+            art: ExpressionArtKind::MouthSheet,
             service: Some(ImageService::Gemini),
         };
         assert_eq!(
             serde_json::to_string(&draw).unwrap(),
-            r#"{"cmd":"expression_art_draw","art":"closed_eyes","service":"gemini"}"#
+            r#"{"cmd":"expression_art_draw","art":"mouth_sheet","service":"gemini"}"#
         );
         assert_eq!(
             serde_json::to_string(&ImageService::OpenAi).unwrap(),

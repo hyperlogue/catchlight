@@ -16,7 +16,7 @@ mod layers;
 mod view;
 pub(crate) mod words;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -64,8 +64,8 @@ const DRAFT_RIG: &str = "Rigging needs layers.";
 /// What is selected in the files tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Target {
-    /// A file by its key: `drawing`, `layers/info`, `layers/<tag>`, `head`,
-    /// `mouth_sheet` or `closed_eyes`.
+    /// A file by its key: `drawing`, `layers/info`, `layers/<tag>`, `head` or
+    /// `mouth_sheet`.
     File(String),
     /// The `layers` folder: the layer sets.
     Layers,
@@ -820,9 +820,9 @@ pub struct JobPanel {
     dropped: Option<Vec<PathBuf>>,
     /// Thumbnails and composites, read after the snapshot.
     pictures: Pictures,
-    /// The service the person chose for each picture, by [`Unit::ALL`]'s
-    /// order; unchosen, [`JobPanel::default_service`].
-    picture_services: [Option<ImageService>; 2],
+    /// The service the person chose for each picture; unchosen,
+    /// [`JobPanel::default_service`].
+    picture_services: BTreeMap<Unit, ImageService>,
     prompt: Option<PromptDraft>,
     run: Option<Run>,
     ran: Option<Ran>,
@@ -870,7 +870,7 @@ impl Default for JobPanel {
             ticks_touched: false,
             dropped: None,
             pictures: Pictures::default(),
-            picture_services: [None; 2],
+            picture_services: BTreeMap::new(),
             prompt: None,
             run: None,
             ran: None,
@@ -886,14 +886,6 @@ impl Default for JobPanel {
             stale: false,
             keys_read: false,
         }
-    }
-}
-
-const fn picture_slot(unit: Unit) -> Option<usize> {
-    match unit {
-        Unit::MouthSheet => Some(0),
-        Unit::ClosedEyes => Some(1),
-        Unit::Body | Unit::Face => None,
     }
 }
 
@@ -1063,7 +1055,6 @@ fn read_layers(paths: &[PathBuf]) -> Result<GivenLayers, String> {
     for (kind, bytes, _) in &found.beside {
         let name = match kind {
             ExpressionArtKind::MouthSheet => "mouth_sheet",
-            ExpressionArtKind::ClosedEyes => "closed_eyes",
         };
         files.push((name.to_owned(), bytes.to_vec()));
     }
@@ -1120,11 +1111,13 @@ impl JobPanel {
 
     /// The person's choice here, else the job's own, else the default.
     fn service_of(&self, unit: Unit) -> ImageService {
-        picture_slot(unit).map_or(ImageService::Gemini, |at| {
-            self.picture_services[at]
-                .or_else(|| self.loaded_job()?.job.chosen_service(unit))
-                .unwrap_or_else(|| self.default_service())
-        })
+        if unit.picture().is_none() {
+            return ImageService::Gemini;
+        }
+        let chosen = self.picture_services.get(&unit).copied();
+        chosen
+            .or_else(|| self.loaded_job()?.job.chosen_service(unit))
+            .unwrap_or_else(|| self.default_service())
     }
 
     /// Gemini, which splits anyway, so one key does everything, unless
@@ -2065,9 +2058,7 @@ impl Workbench {
         service: ImageService,
     ) -> Result<(), Refusal> {
         host_job::check_service(unit).map_err(|why| Refusal::new(ErrorCode::BadRequest, why))?;
-        if let Some(at) = picture_slot(unit) {
-            self.panel().picture_services[at] = Some(service);
-        }
+        self.panel().picture_services.insert(unit, service);
         Ok(())
     }
 

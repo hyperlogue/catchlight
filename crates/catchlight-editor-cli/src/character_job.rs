@@ -76,8 +76,8 @@ pub enum JobCmd {
         units: Option<String>,
     },
     /// Start a run of UNITs and those they need (`body`, `face`,
-    /// `mouth_sheet`, `closed_eyes`), or of the whole job; each request is
-    /// paid. Answers at once unless `--wait`.
+    /// `mouth_sheet`), or of the whole job; each request is paid. Answers at
+    /// once unless `--wait`.
     Run {
         #[arg(value_parser = parse_unit)]
         units: Vec<JobUnit>,
@@ -149,17 +149,16 @@ pub enum JobCmd {
         out: PathBuf,
     },
     /// Rig the model from the job's current files and settings, as one
-    /// undoable edit. Layers are enough: without mouth shapes or closed
-    /// eyes the rig opens the drawn mouth and closes the drawn lids. A
-    /// model with anything in it is first saved as an automatic version,
-    /// unless one holds it already. Every edit made by hand since the last
-    /// rig is set again on the new one where its target is there by Id; a
-    /// hand edit wins over the rig's own change to the same field. Deform
-    /// offsets and mesh edits are kept only where the rig made the same
-    /// mesh. The reply counts what was kept and what was not; `--json`
-    /// gives each with the `edit` batch that redoes it. Rigging again with
-    /// nothing changed leaves the model as it was. First says how long the
-    /// last rig took on this model, then each stage as it begins.
+    /// undoable edit. Layers are enough: without mouth shapes the rig opens
+    /// the drawn mouth. A model with anything in it is first saved as an
+    /// automatic version, unless one holds it already. Every edit made by
+    /// hand since the last rig is set again on the new one where its target
+    /// is there by Id; a hand edit wins over the rig's own change to the
+    /// same field. Deform offsets and mesh edits are kept only where the rig
+    /// made the same mesh. The reply counts what was kept and what was not;
+    /// `--json` gives each with the `edit` batch that redoes it. Rigging
+    /// again with nothing changed leaves the model as it was. First says how
+    /// long the last rig took on this model, then each stage as it begins.
     Rig {
         /// Carry nothing set by hand: start clean.
         #[arg(long = "replace-hand-edits")]
@@ -174,9 +173,9 @@ pub enum JobCmd {
         #[arg(long)]
         model: Option<String>,
     },
-    /// Draw one picture, `mouth_sheet` or `closed_eyes`, from See-through
-    /// artwork outside any job, to `--out`. A paid image edit; a job's `run`
-    /// draws the same pictures and keeps them.
+    /// Draw one picture, `mouth_sheet`, from See-through artwork outside any
+    /// job, to `--out`. A paid image edit; a job's `run` draws the same
+    /// picture and keeps it.
     Draw {
         #[arg(value_parser = parse_art)]
         art: ExpressionArtKind,
@@ -531,12 +530,7 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
             );
             let units = match units.as_deref() {
                 None => None,
-                Some("all") => Some(vec![
-                    JobUnit::Body,
-                    JobUnit::Face,
-                    JobUnit::MouthSheet,
-                    JobUnit::ClosedEyes,
-                ]),
+                Some("all") => Some(vec![JobUnit::Body, JobUnit::Face, JobUnit::MouthSheet]),
                 Some(list) => Some(
                     list.split(',')
                         .map(|unit| parse_unit(unit.trim()).map_err(|e| anyhow!(e)))
@@ -785,7 +779,6 @@ const fn unit_name(unit: JobUnit) -> &'static str {
         JobUnit::Body => "body",
         JobUnit::Face => "face",
         JobUnit::MouthSheet => "mouth_sheet",
-        JobUnit::ClosedEyes => "closed_eyes",
     }
 }
 

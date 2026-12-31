@@ -8,7 +8,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_server::Unit;
 use catchlight_editor_server::character_job::{
-    CLOSED_EYES, DRAWING, HEAD, LAYER_INFO, LAYERS, MOUTH_SHEET, VersionOrigin,
+    DRAWING, HEAD, LAYER_INFO, LAYERS, MOUTH_SHEET, VersionOrigin,
 };
 pub use catchlight_editor_server::character_job::{
     PICTURE_PRICE, PROMPT_WHILE_GENERATING, SPLIT_REQUEST_PRICE,
@@ -29,7 +29,6 @@ pub const fn service_name(service: ImageService) -> &'static str {
 pub const fn picture_title(kind: ExpressionArtKind) -> &'static str {
     match kind {
         ExpressionArtKind::MouthSheet => "Mouth shapes",
-        ExpressionArtKind::ClosedEyes => "Closed eyes",
     }
 }
 
@@ -38,7 +37,6 @@ pub const fn unit_title(unit: Unit) -> &'static str {
         Unit::Body => "Body layers",
         Unit::Face => "Face layers",
         Unit::MouthSheet => picture_title(ExpressionArtKind::MouthSheet),
-        Unit::ClosedEyes => picture_title(ExpressionArtKind::ClosedEyes),
     }
 }
 
@@ -50,7 +48,6 @@ pub const fn unit_makes(unit: Unit) -> &'static str {
             "Eyes, brows, nose and mouth as separate parts, then all the layers put together."
         }
         Unit::MouthSheet => "Nine mouths, so the character can talk and smile.",
-        Unit::ClosedEyes => "So the character can blink.",
     }
 }
 
@@ -81,7 +78,6 @@ pub fn file_title(key: &str) -> String {
         LAYER_INFO => "Info".to_owned(),
         HEAD => "Head cut-out".to_owned(),
         MOUTH_SHEET => picture_title(ExpressionArtKind::MouthSheet).to_owned(),
-        CLOSED_EYES => picture_title(ExpressionArtKind::ClosedEyes).to_owned(),
         key => key.strip_prefix(LAYERS).unwrap_or(key).to_owned(),
     }
 }
@@ -93,7 +89,6 @@ pub fn save_name(key: &str) -> String {
         LAYER_INFO => "info.json".to_owned(),
         HEAD => "head.png".to_owned(),
         MOUTH_SHEET => "mouth-shapes.png".to_owned(),
-        CLOSED_EYES => "closed-eyes.png".to_owned(),
         key => format!("{}.png", key.strip_prefix(LAYERS).unwrap_or(key)),
     }
 }
@@ -105,7 +100,7 @@ pub fn accepts(key: &str) -> &'static str {
         LAYERS => "A colour PSD, or a folder of PNGs with info.json or layers.json",
         LAYER_INFO => "See-through's info.json, on the layers' canvas",
         HEAD => "See-through's head.png",
-        MOUTH_SHEET | CLOSED_EYES => "PNG, JPG or WebP",
+        MOUTH_SHEET => "PNG, JPG or WebP",
         _ => "A PNG as large as the canvas, or as the layer's own box",
     }
 }
@@ -113,7 +108,7 @@ pub fn accepts(key: &str) -> &'static str {
 pub fn extensions(key: &str) -> &'static [&'static str] {
     match key {
         LAYER_INFO => JSON,
-        DRAWING | MOUTH_SHEET | CLOSED_EYES => IMAGES,
+        DRAWING | MOUTH_SHEET => IMAGES,
         _ => PNG,
     }
 }

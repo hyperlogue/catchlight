@@ -52,17 +52,25 @@ describe("drawing expression art in this tab", () => {
     expect(wasm.requests).toEqual([]);
   });
 
-  test("prepares both pictures once for the same artwork", async () => {
+  test("prepares the picture once for the same artwork", async () => {
     const { editor, sent, layers, wasm } = await drawing(pictured);
     await editor.setImageModel({ key: KEY });
     await editor.drawExpressionArt("mouth_sheet", layers);
-    await expect(editor.drawExpressionArt("closed_eyes", layers)).rejects.toThrow("no open eye");
+    await editor.drawExpressionArt("mouth_sheet", layers);
     expect(wasm.prepared).toHaveLength(1);
 
     const artwork: Attachment[] = [["psd", new Uint8Array([1, 2])]];
     await editor.drawExpressionArt("mouth_sheet", { title: "other", artwork });
     expect(wasm.prepared).toHaveLength(2);
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(3);
+  });
+
+  test("artwork with nothing to draw from is refused before anything is sent", async () => {
+    const { editor, sent, layers, wasm } = await drawing(pictured);
+    await editor.setImageModel({ key: KEY });
+    wasm.expressionArtRequests = () => ({ mouth_sheet: "no mouth to draw from" });
+    await expect(editor.drawExpressionArt("mouth_sheet", layers)).rejects.toThrow("no mouth");
+    expect(sent).toEqual([]);
   });
 
   test("a key is needed, can be removed, and must be one word", async () => {

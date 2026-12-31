@@ -50,7 +50,7 @@ export interface LayerImport {
   start(): Promise<Session | undefined>;
 }
 
-const ART: readonly ExpressionArtKind[] = ["mouth_sheet", "closed_eyes"];
+const ART: readonly ExpressionArtKind[] = ["mouth_sheet"];
 const DEFAULT_ART: ArtChoice = { source: "draw", drawing: false };
 
 export function useLayerImport(): LayerImport {
@@ -63,7 +63,6 @@ export function useLayerImport(): LayerImport {
   });
   const [art, setArt] = useState<Record<ExpressionArtKind, ArtChoice>>({
     mouth_sheet: DEFAULT_ART,
-    closed_eyes: DEFAULT_ART,
   });
   const [imageModel, setImageModel] = useState<ImageModel>();
   const [reads, setReads] = useState(0);
@@ -109,7 +108,7 @@ export function useLayerImport(): LayerImport {
     artwork.current += 1;
     setLayers(undefined);
     optedOut.current.clear();
-    setArt({ mouth_sheet: DEFAULT_ART, closed_eyes: DEFAULT_ART });
+    setArt({ mouth_sheet: DEFAULT_ART });
     setImageModel(undefined);
     setError(undefined);
   }, [editor]);
@@ -143,10 +142,10 @@ export function useLayerImport(): LayerImport {
     chooseLayers: async (files) => {
       const found = await read(() => editor.readLayers(files));
       if (!found) return;
-      const { mouthSheet, closedEyes, ...chosen } = found;
+      const { mouthSheet, ...chosen } = found;
       setLayers(chosen);
       forgetDrawn();
-      const beside = { mouth_sheet: mouthSheet, closed_eyes: closedEyes };
+      const beside = { mouth_sheet: mouthSheet };
       for (const kind of ART) {
         const picked = beside[kind];
         if (picked) change(kind, { source: "file", picked });
@@ -205,12 +204,8 @@ export function useLayerImport(): LayerImport {
           setError("An expression picture is missing, so nothing was imported.");
           return undefined;
         }
-        const [mouthSheet, closedEyes] = pictures;
-        const full: Layers = {
-          ...layers,
-          ...(mouthSheet && { mouthSheet }),
-          ...(closedEyes && { closedEyes }),
-        };
+        const [mouthSheet] = pictures;
+        const full: Layers = { ...layers, ...(mouthSheet && { mouthSheet }) };
         setRigging(true);
         return await attempt(() => editor.importLayers(full, options));
       } finally {

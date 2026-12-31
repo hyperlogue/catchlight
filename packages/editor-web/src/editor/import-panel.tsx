@@ -11,7 +11,6 @@ const STEPS: ReadonlyArray<[keyof RigOptions, string, string]> = [
 
 const ART: ReadonlyArray<[ExpressionArtKind, string, string, string]> = [
   ["mouth_sheet", "Mouth shapes", "A sheet of nine mouths, for talking and expressions.", "mouth-sheet"],
-  ["closed_eyes", "Closed eyes", "The same face with its eyes shut, for blinking.", "closed-eyes"],
 ];
 
 const SOURCES: ReadonlyArray<[ArtSource, string]> = [

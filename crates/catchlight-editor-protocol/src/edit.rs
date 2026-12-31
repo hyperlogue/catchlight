@@ -489,14 +489,14 @@ pub enum SessionSource {
     /// colours, and beside the layers a `hair_strands` file that shows each
     /// lock in a flat colour),
     /// `texture:<file>` and `drawing`.
-    /// Optional `mouth:<shape>`, `blink:l` and `blink:r` are transparent PNGs.
+    /// Each optional `mouth:<shape>` is a transparent PNG.
     /// Supply `mouth:open` to fit speech. `mouth:closed` defaults to the mouth
     /// layer. Optional shapes include `half`, `round`, `wide`, `closed_happy`,
     /// `closed_sad`, `half_happy` and `half_sad`.
     LayerStack {},
     /// Rigs the layers See-through split a drawing into: `psd`, or `info` with
     /// each layer as `texture:<name>`. The other pictures are optional. The
-    /// separate mouth and blink pictures work as for `LayerStack`.
+    /// separate mouth pictures work as for `LayerStack`.
     SeeThrough {
         /// Every step runs when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -524,7 +524,6 @@ pub struct RigOptions {
 pub enum ExpressionArtKind {
     /// Nine mouth shapes, which also give the model its visemes.
     MouthSheet,
-    ClosedEyes,
 }
 
 /// The param, or the pair of params, a binding is keyed by. With `param_y`

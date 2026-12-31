@@ -59,7 +59,6 @@ pub const DRAWING: &str = "drawing";
 /// See-through's head cut-out, which only the person gives.
 pub const HEAD: &str = "head";
 pub const MOUTH_SHEET: &str = "mouth_sheet";
-pub const CLOSED_EYES: &str = "closed_eyes";
 pub const LAYER_INFO: &str = "layers/info";
 /// The prefix of a layer's key, `layers/<tag>`.
 pub const LAYERS: &str = "layers/";
@@ -94,19 +93,17 @@ pub enum Unit {
     /// layer set assembled from both.
     Face,
     MouthSheet,
-    ClosedEyes,
 }
 
 impl Unit {
     /// In the order a run goes through them.
-    pub const ALL: [Self; 4] = [Self::Body, Self::Face, Self::MouthSheet, Self::ClosedEyes];
+    pub const ALL: [Self; 3] = [Self::Body, Self::Face, Self::MouthSheet];
 
     #[must_use]
     pub const fn picture(self) -> Option<ExpressionArtKind> {
         match self {
             Self::Body | Self::Face => None,
             Self::MouthSheet => Some(ExpressionArtKind::MouthSheet),
-            Self::ClosedEyes => Some(ExpressionArtKind::ClosedEyes),
         }
     }
 
@@ -114,7 +111,6 @@ impl Unit {
     pub const fn of_picture(kind: ExpressionArtKind) -> Self {
         match kind {
             ExpressionArtKind::MouthSheet => Self::MouthSheet,
-            ExpressionArtKind::ClosedEyes => Self::ClosedEyes,
         }
     }
 
@@ -124,7 +120,6 @@ impl Unit {
         match self {
             Self::Body | Self::Face => None,
             Self::MouthSheet => Some(MOUTH_SHEET),
-            Self::ClosedEyes => Some(CLOSED_EYES),
         }
     }
 
@@ -136,7 +131,6 @@ impl Unit {
             Self::Body => split::BODY_PROMPT,
             Self::Face => split::FACE_PROMPT,
             Self::MouthSheet => Drawing::MouthSheet.prompt(),
-            Self::ClosedEyes => Drawing::ClosedEyes.prompt(),
         }
     }
 
@@ -159,7 +153,6 @@ impl From<JobUnit> for Unit {
             JobUnit::Body => Self::Body,
             JobUnit::Face => Self::Face,
             JobUnit::MouthSheet => Self::MouthSheet,
-            JobUnit::ClosedEyes => Self::ClosedEyes,
         }
     }
 }
@@ -170,7 +163,6 @@ impl From<Unit> for JobUnit {
             Unit::Body => Self::Body,
             Unit::Face => Self::Face,
             Unit::MouthSheet => Self::MouthSheet,
-            Unit::ClosedEyes => Self::ClosedEyes,
         }
     }
 }
@@ -279,8 +271,7 @@ pub struct Rigged {
 /// Layers the person gives, named as
 /// [`crate::split::folder_attachments`] names them: `psd`, `info` and each
 /// `texture:<layer>`, or a layer folder's `layers` and each
-/// `texture:<file>`, then any of `drawing`, `head`, `mouth_sheet` and
-/// `closed_eyes`.
+/// `texture:<file>`, then any of `drawing`, `head` and `mouth_sheet`.
 #[derive(Debug, Clone, Default)]
 pub struct GivenLayers {
     /// The PSD's file name or the folder's, recorded as where the layers
@@ -320,7 +311,7 @@ fn parse_record(bytes: &[u8]) -> Result<Record, Unreadable> {
         Some(format) if format < u64::from(record::OLDEST) => {
             return Err(Unreadable::Older(format));
         }
-        _ => record::drop_head_graph(&mut kept),
+        _ => record::drop_gone_units(&mut kept),
     }
     let mut record: Record = serde_json::from_value(kept).map_err(damaged)?;
     record.format = record::FORMAT;
@@ -433,7 +424,7 @@ pub(crate) fn restore_record(files: &mut KeptFiles, bytes: &[u8]) -> Result<(), 
     }
 }
 
-const PLAIN: [&str; 4] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES];
+const PLAIN: [&str; 3] = [DRAWING, HEAD, MOUTH_SHEET];
 
 /// The job's drawing version or layer set `version` names under `key`,
 /// `drawing` or `layers/`, else its current one, with the name it was
@@ -627,15 +618,11 @@ impl CharacterJob {
             }
             None => files.push(self.file(LAYER_INFO, None, false, false)),
         }
-        let supplied = |unit| record.current_set().is_some_and(|set| set.supplies(unit));
-        for key in [HEAD, MOUTH_SHEET, CLOSED_EYES] {
-            let optional = match key {
-                MOUTH_SHEET => supplied(Unit::MouthSheet),
-                CLOSED_EYES => supplied(Unit::ClosedEyes),
-                _ => true,
-            };
-            files.push(self.file(key, record.track(key), optional, false));
-        }
+        files.push(self.file(HEAD, Some(&record.head), true, false));
+        let supplied = record
+            .current_set()
+            .is_some_and(|set| set.supplies(Unit::MouthSheet));
+        files.push(self.file(MOUTH_SHEET, Some(&record.mouth_sheet), supplied, false));
         files
     }
 
@@ -760,8 +747,7 @@ impl CharacterJob {
     }
 
     /// Whether the job can be rigged: it needs only a layer set. Without
-    /// mouth shapes the rig opens the drawn mouth, and without closed eyes
-    /// it closes the drawn lids.
+    /// mouth shapes the rig opens the drawn mouth.
     pub fn can_rig(&self) -> Result<(), String> {
         if self.record.current_set.is_none() {
             return Err("Rigging needs layers.".to_owned());
@@ -1518,15 +1504,14 @@ impl<'a> CharacterJobs<'a> {
         let set = record.current_set().and_then(record::Set::fingerprint);
         let set = set.ok_or_else(|| bad("the layers have no info"))?;
         let source = source::source(&files, record)?;
-        let read = |track: &Track| {
-            track
-                .current()
-                .map(|version| content(&files, &version.content))
-                .transpose()
-        };
+        let mouth_sheet = record
+            .mouth_sheet
+            .current()
+            .map(|version| content(&files, &version.content))
+            .transpose()?;
         let art = catchlight_auto_rig::ExpressionArt {
-            mouth_sheet: read(&record.mouth_sheet)?,
-            closed_eyes: read(&record.closed_eyes)?,
+            mouth_sheet,
+            ..Default::default()
         };
         let tuning = tuning_overrides(&record.rig.tuning).map_err(bad)?;
         let options = crate::see_through::rig_options(record.rig.options);
@@ -1695,9 +1680,9 @@ impl<'a> CharacterJobs<'a> {
     }
 
     /// [`CharacterJob::units`], with each picture checked against the
-    /// character the current layers make: whether it has the mouth or the
-    /// open eyes the picture is drawn from. The first check of a set of
-    /// layers builds the character, which takes a moment.
+    /// character the current layers make: whether it has the mouth the
+    /// picture is drawn from. The first check of a set of layers builds the
+    /// character, which takes a moment.
     pub fn units(&self, job: &CharacterJob) -> Availability {
         let mut units = job.units();
         let Some(fingerprint) = job.record.current_set().and_then(record::Set::fingerprint) else {

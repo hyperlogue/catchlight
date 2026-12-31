@@ -374,10 +374,10 @@ order, with a name, texture and placement per piece.
 _Avoid_: split (that's making one), export
 
 **Job unit**:
-One paid request a character job can run: the body, the face, the mouth
-shapes or the closed eyes. A unit brings the units it needs into the same
-run: a face without a usable body response brings the body, a body brings the
-face, and a picture without a layer set brings both.
+One paid request a character job can run: the body, the face or the mouth
+shapes. A unit brings the units it needs into the same run: a face without a
+usable body response brings the body, a body brings the face, and a picture
+without a layer set brings both.
 _Avoid_: step, task
 
 **Brief**:

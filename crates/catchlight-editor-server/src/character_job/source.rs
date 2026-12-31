@@ -10,7 +10,7 @@ use catchlight_auto_rig::{Character, Options};
 use serde::Deserialize;
 
 use super::record::{Record, Set, StackFiles};
-use super::{CLOSED_EYES, DRAWING, GivenLayers, HEAD, MOUTH_SHEET, Unit, bad, content, layer_key};
+use super::{DRAWING, GivenLayers, HEAD, MOUTH_SHEET, Unit, bad, content, layer_key};
 use crate::EditorError;
 use crate::kept::KeptFiles;
 use crate::see_through::refused;
@@ -43,8 +43,6 @@ struct Manifest {
     hair_strands: Option<String>,
     #[serde(default)]
     mouths: BTreeMap<String, String>,
-    #[serde(default)]
-    blinks: [Option<String>; 2],
 }
 
 #[derive(Deserialize)]
@@ -85,10 +83,21 @@ impl Manifest {
             })
             .filter_map(|key| key.as_deref());
         let mouths = self.mouths.values().map(String::as_str);
-        let blinks = self.blinks.iter().flatten().map(String::as_str);
         let strands = self.hair_strands.as_deref();
-        maps.chain(mouths).chain(blinks).chain(strands).collect()
+        maps.chain(mouths).chain(strands).collect()
     }
+}
+
+/// `manifest` without the pictures of shut eyes it may name. The job keeps
+/// none, and the rig would still ask for their files.
+fn without_blinks(manifest: Vec<u8>) -> Result<Vec<u8>, EditorError> {
+    let mut read: serde_json::Value =
+        serde_json::from_slice(&manifest).map_err(|e| bad(e.to_string()))?;
+    let named = read.as_object_mut().and_then(|read| read.remove("blinks"));
+    if named.is_none() {
+        return Ok(manifest);
+    }
+    serde_json::to_vec(&read).map_err(|e| bad(e.to_string()))
 }
 
 /// `bytes` as a PNG of the canvas's height and width.
@@ -217,7 +226,6 @@ impl GivenSet {
                 DRAWING => pictures.push((DRAWING, bytes)),
                 HEAD => pictures.push((HEAD, bytes)),
                 MOUTH_SHEET => pictures.push((MOUTH_SHEET, bytes)),
-                CLOSED_EYES => pictures.push((CLOSED_EYES, bytes)),
                 name => match name.strip_prefix("texture:") {
                     Some(layer) => drop(images.insert(layer.to_owned(), bytes)),
                     None => return Err(bad(format!("unexpected layer file {name:?}"))),
@@ -295,6 +303,7 @@ impl GivenSet {
         mut pictures: Vec<(&'static str, Vec<u8>)>,
     ) -> Result<Self, EditorError> {
         let read = Manifest::read(&manifest)?;
+        let manifest = without_blinks(manifest)?;
         let [w, h] = read.world;
         if !(1..=MAX_SIDE).contains(&w) || !(1..=MAX_SIDE).contains(&h) {
             return Err(bad("layers.json needs a usable world width and height"));
@@ -357,10 +366,6 @@ impl GivenSet {
         let info = serde_json::json!({ "frame_size": [h, w], "parts": parts });
         let info = serde_json::to_vec_pretty(&info).map_err(|e| bad(e.to_string()))?;
         read_info(&info)?;
-        let supplies = [
-            (Unit::MouthSheet, !read.mouths.is_empty()),
-            (Unit::ClosedEyes, read.blinks.iter().any(Option::is_some)),
-        ];
         Ok(Self {
             info,
             images,
@@ -370,9 +375,9 @@ impl GivenSet {
             stack: Some(GivenStack {
                 manifest,
                 files: extras,
-                supplies: supplies
+                supplies: (!read.mouths.is_empty())
+                    .then_some(Unit::MouthSheet)
                     .into_iter()
-                    .filter_map(|(unit, carried)| carried.then_some(unit))
                     .collect(),
             }),
         })

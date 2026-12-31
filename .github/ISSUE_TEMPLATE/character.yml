@@ -23,7 +23,7 @@ body:
       label: Which stage had the issue?
       options:
         - Layer splitting
-        - Generated mouth shapes or closed eyes
+        - Generated mouth shapes, or how the eyes shut
         - Rest pose doesn't match the original illustration
         - Head or body turns
         - Hair or clothing physics

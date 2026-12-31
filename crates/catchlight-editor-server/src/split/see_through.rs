@@ -15,11 +15,10 @@ const PAIRED: [&str; 6] = [
     "eyewhite", "eyebrow", "eyelash", "irides", "ears", "handwear",
 ];
 
-const EXTRAS: [(&str, &str); 4] = [
+const EXTRAS: [(&str, &str); 3] = [
     ("src_img.png", "drawing"),
     ("head.png", "head"),
     ("mouth-sheet.png", "mouth_sheet"),
-    ("closed-eyes.png", "closed_eyes"),
 ];
 
 /// Each layer's PNG, by its name in the info.
@@ -491,6 +490,7 @@ mod tests {
                 "girl/face.png",
                 "girl/head.png",
                 "girl/mouth-sheet.png",
+                "girl/closed-eyes.png",
                 "girl/optimized/info.json",
                 "girl/optimized/face.png",
                 "girl/optimized/face_depth.png",

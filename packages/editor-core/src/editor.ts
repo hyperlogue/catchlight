@@ -31,7 +31,6 @@ export interface Layers {
   title: string;
   artwork: Attachment[];
   mouthSheet?: Uint8Array;
-  closedEyes?: Uint8Array;
 }
 
 export type ImageModel = Omit<Extract<ResponseBody, { result: "image_model" }>, "result">;
@@ -157,7 +156,6 @@ export class Editor {
       const [attachment, name] = [found[i]!, found[i + 1]!];
       const bytes = await bytesOf(named.get(name)!);
       if (attachment === "mouth_sheet") layers.mouthSheet = bytes;
-      else if (attachment === "closed_eyes") layers.closedEyes = bytes;
       else layers.artwork.push([attachment, bytes]);
       if (attachment === "psd") layers.title = name.replace(/\.psd$/i, "");
       if (attachment === "info") {
@@ -172,7 +170,6 @@ export class Editor {
   async importLayers(layers: Layers, options: RigOptions): Promise<Session> {
     const attachments = [...layers.artwork];
     if (layers.mouthSheet) attachments.push(["mouth_sheet", layers.mouthSheet]);
-    if (layers.closedEyes) attachments.push(["closed_eyes", layers.closedEyes]);
     const name = fileKey(`${layers.title}.clm`);
     return this.#adopt(await this.#backend.sendWith(
       { cmd: "session_create", name, source: { format: "see_through", options } },

@@ -598,7 +598,7 @@ function painted(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 50));
 }
 
-/** Both pictures come from one slow pass over the same artwork. */
+/** Drawing again from the same artwork saves the slow pass that prepares the picture. */
 function sameBytes(a: readonly Attachment[], b: readonly Attachment[]): boolean {
   return (
     a.length === b.length &&

@@ -15,7 +15,6 @@ pub enum JobUnit {
     /// The face's layers, from Gemini, and the layer set made from both.
     Face,
     MouthSheet,
-    ClosedEyes,
 }
 
 /// The rig settings, prompts and unit choices a job keeps. Each absent
@@ -138,8 +137,7 @@ pub enum JobFileState {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct JobFileInfo {
-    /// `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet` or
-    /// `closed_eyes`.
+    /// `drawing`, `layers/info`, `layers/<tag>`, `head` or `mouth_sheet`.
     pub key: String,
     pub state: JobFileState,
     pub optional: bool,

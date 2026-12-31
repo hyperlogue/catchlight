@@ -10,13 +10,14 @@ use catchlight_editor_protocol::{ImageService, ReviewAuthor, RigOptions};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::{CLOSED_EYES, DRAWING, HEAD, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
+use super::{DRAWING, HEAD, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
 
 /// Raised whenever a record changes in a way an older editor would misread.
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 /// The oldest format this editor still reads. Format 3 knows no layer
-/// folders, which 4 adds as [`Set::stack`], and up to 5 a record may hold a
-/// head graph, see [`drop_head_graph`].
+/// folders, which 4 adds as [`Set::stack`]. Up to 5 a record may hold a
+/// head graph and up to 6 a picture of closed eyes, see
+/// [`drop_gone_units`].
 pub const OLDEST: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,7 +33,6 @@ pub struct Record {
     pub drawing: Track,
     pub head: Track,
     pub mouth_sheet: Track,
-    pub closed_eyes: Track,
     /// Every paid response, oldest first.
     pub responses: Vec<Response>,
     pub sets: Vec<Set>,
@@ -159,8 +159,7 @@ pub struct Set {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackFiles {
     pub manifest: String,
-    /// Drawn originals, mouth shapes and blinks, by their key in the
-    /// manifest.
+    /// Drawn originals and mouth shapes, by their key in the manifest.
     pub files: BTreeMap<String, String>,
     /// The pictures the folder carries itself, which no unit draws.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -237,20 +236,34 @@ fn kept_tuning<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, f64)>, D:
     Ok(tuning)
 }
 
-/// Takes the picture of the head's poses, which the rig once read, out of an
-/// earlier record, with all that was kept about it.
-pub fn drop_head_graph(record: &mut Value) {
-    const GONE: &str = "head_graph";
-    for of in ["/prompts", "/services", "/rigged/files"] {
+/// Units that drew what the rig once read, each named as its picture's file:
+/// the head's poses and closed eyes.
+const GONE: [&str; 2] = ["head_graph", "closed_eyes"];
+
+/// Takes the units that are [`GONE`] out of an earlier record, with their
+/// pictures and all that was kept about them.
+pub fn drop_gone_units(record: &mut Value) {
+    let gone = |unit: &Value| unit.as_str().is_some_and(|unit| GONE.contains(&unit));
+    // The record itself holds the pictures' files.
+    for of in ["", "/prompts", "/services", "/rigged/files"] {
         if let Some(Value::Object(kept)) = record.pointer_mut(of) {
-            kept.remove(GONE);
+            for unit in GONE {
+                kept.remove(unit);
+            }
         }
     }
     if let Some(Value::Array(units)) = record.get_mut("units") {
-        units.retain(|unit| unit != GONE);
+        units.retain(|unit| !gone(unit));
     }
     if let Some(Value::Array(responses)) = record.get_mut("responses") {
-        responses.retain(|response| response["unit"] != GONE);
+        responses.retain(|response| !gone(&response["unit"]));
+    }
+    if let Some(Value::Array(sets)) = record.get_mut("sets") {
+        for set in sets {
+            if let Some(Value::Array(supplies)) = set.pointer_mut("/stack/supplies") {
+                supplies.retain(|unit| !gone(unit));
+            }
+        }
     }
 }
 
@@ -358,7 +371,6 @@ impl Record {
             drawing: Track::default(),
             head: Track::default(),
             mouth_sheet: Track::default(),
-            closed_eyes: Track::default(),
             responses: Vec::new(),
             sets: Vec::new(),
             current_set: None,
@@ -373,12 +385,7 @@ impl Record {
 
     /// The hash of every content file the record names.
     pub fn contents(&self) -> Vec<&str> {
-        let plain = [
-            &self.drawing,
-            &self.head,
-            &self.mouth_sheet,
-            &self.closed_eyes,
-        ];
+        let plain = [&self.drawing, &self.head, &self.mouth_sheet];
         let sets = self.sets.iter().flat_map(|set| {
             std::iter::once(&set.info).chain(set.layers.iter().map(|layer| &layer.track))
         });
@@ -422,7 +429,6 @@ impl Record {
             DRAWING => &self.drawing,
             HEAD => &self.head,
             MOUTH_SHEET => &self.mouth_sheet,
-            CLOSED_EYES => &self.closed_eyes,
             _ => return self.current_set()?.track(key),
         })
     }
@@ -432,7 +438,6 @@ impl Record {
             DRAWING => &mut self.drawing,
             HEAD => &mut self.head,
             MOUTH_SHEET => &mut self.mouth_sheet,
-            CLOSED_EYES => &mut self.closed_eyes,
             _ => {
                 let current = self.current_set?;
                 let set = self.sets.iter_mut().find(|set| set.id == current)?;
@@ -511,14 +516,10 @@ impl Record {
     /// The current version of each plain file but the drawing, which the
     /// rig reads.
     pub fn rig_files(&self) -> BTreeMap<String, u32> {
-        [
-            (HEAD, &self.head),
-            (MOUTH_SHEET, &self.mouth_sheet),
-            (CLOSED_EYES, &self.closed_eyes),
-        ]
-        .into_iter()
-        .filter_map(|(key, track)| Some((key.to_owned(), track.current?)))
-        .collect()
+        [(HEAD, &self.head), (MOUTH_SHEET, &self.mouth_sheet)]
+            .into_iter()
+            .filter_map(|(key, track)| Some((key.to_owned(), track.current?)))
+            .collect()
     }
 
     /// The model was rigged from what is no longer current: other layers,
@@ -532,11 +533,10 @@ impl Record {
             || set.and_then(Set::fingerprint).as_ref() != Some(&rigged.set)
             || set.is_some_and(|set| self.set_outdated(set))
             || self.rig_files() != rigged.files
-            || [MOUTH_SHEET, CLOSED_EYES].into_iter().any(|key| {
-                self.track(key)
-                    .and_then(Track::current)
-                    .is_some_and(|version| self.picture_outdated(version))
-            })
+            || self
+                .mouth_sheet
+                .current()
+                .is_some_and(|version| self.picture_outdated(version))
     }
 
     /// Whether `unit` can run now, with the units it brings into a run;
@@ -551,9 +551,6 @@ impl Record {
             Unit::Face => self.availability(Unit::Body),
             Unit::MouthSheet if self.current_set().is_some_and(|set| set.supplies(unit)) => {
                 Err("The layers carry their own mouth shapes.".to_owned())
-            }
-            Unit::ClosedEyes if self.current_set().is_some_and(|set| set.supplies(unit)) => {
-                Err("The layers carry their own closed eyes.".to_owned())
             }
             _ if self.current_set.is_some() => Ok(()),
             _ => self.availability(Unit::Face),

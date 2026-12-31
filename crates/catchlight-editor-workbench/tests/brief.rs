@@ -303,10 +303,7 @@ fn how_it_was_made_reads_the_job_and_says_who_set_each_setting() {
     assert_eq!(how.subtitle.as_deref(), Some("girl"));
     assert!(how.change.is_none(), "outside manual mode it is read only");
     let titles: Vec<&str> = how.units.iter().map(|u| u.title).collect();
-    assert_eq!(
-        titles,
-        ["Body layers", "Face layers", "Mouth shapes", "Closed eyes"]
-    );
+    assert_eq!(titles, ["Body layers", "Face layers", "Mouth shapes"]);
     assert!(
         how.units
             .iter()

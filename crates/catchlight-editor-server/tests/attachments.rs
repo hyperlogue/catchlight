@@ -622,7 +622,10 @@ fn rig(attachments: Vec<(&str, Vec<u8>)>) -> (Editor, Reply) {
 
 #[test]
 fn a_see_through_export_becomes_a_rigged_model() {
-    let (ed, reply) = rig(see_through_export());
+    let mut export = see_through_export();
+    // As a folder is sorted that still holds a picture of closed eyes.
+    export.push(("texture:closed-eyes", b"unread".to_vec()));
+    let (ed, reply) = rig(export);
     let s = session_of(reply);
 
     ed.with_model(s, |model| {
@@ -688,17 +691,13 @@ fn the_steps_left_out_of_a_rig_change_its_model() {
 }
 
 #[test]
-fn each_drawing_asks_for_its_own_picture() {
+fn a_mouth_sheet_is_asked_for_with_a_picture_of_the_artwork() {
     let requests =
         |attachments| catchlight_editor_server::expression_art_requests(with(attachments));
     let found = requests(see_through_export()).unwrap();
-    let [(mouth_kind, mouth), (eyes_kind, eyes)] = <[_; 2]>::try_from(found).unwrap();
-    assert_eq!(mouth_kind, ExpressionArtKind::MouthSheet);
-    assert_eq!(eyes_kind, ExpressionArtKind::ClosedEyes);
-    let (mouth, eyes) = (mouth.unwrap(), eyes.unwrap());
-    assert_ne!(mouth.prompt, eyes.prompt);
-    assert_eq!(eyes.picture.shape(), (eyes.size.1, eyes.size.0));
-    assert!(mouth.png().unwrap().starts_with(b"\x89PNG"));
+    let [(kind, mouth)] = <[_; 1]>::try_from(found).unwrap();
+    assert_eq!(kind, ExpressionArtKind::MouthSheet);
+    assert!(mouth.unwrap().png().unwrap().starts_with(b"\x89PNG"));
     let mut art = see_through_export();
     art.push(("psd", Vec::new()));
     let error = requests(art).unwrap_err();

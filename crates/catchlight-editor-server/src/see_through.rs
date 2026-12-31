@@ -64,7 +64,7 @@ fn rig_attachments(
 ) -> Result<ProjectModel, EditorError> {
     let art = ExpressionArt {
         mouth_sheet: attachments.take("mouth_sheet"),
-        closed_eyes: attachments.take("closed_eyes"),
+        ..ExpressionArt::default()
     };
     let mut pictures = ExpressionPictures::default();
     for (name, bytes) in attachments.take_family("mouth") {
@@ -72,7 +72,6 @@ fn rig_attachments(
             .map_err(|_| EditorError::BadRequest(format!("unknown mouth shape {name}")))?;
         pictures.mouths.insert(shape, bytes);
     }
-    pictures.blinks = ["blink:l", "blink:r"].map(|name| attachments.take(name));
     rig_character(character, &art, &pictures)
 }
 
@@ -128,16 +127,10 @@ pub fn art_requests_of(character: &Character) -> ArtRequests {
             EditorError::BadRequest(format!("this character has no {missing} to draw from"))
         })
     };
-    vec![
-        (
-            ExpressionArtKind::MouthSheet,
-            request(Drawing::MouthSheet, "mouth"),
-        ),
-        (
-            ExpressionArtKind::ClosedEyes,
-            request(Drawing::ClosedEyes, "open eye"),
-        ),
-    ]
+    vec![(
+        ExpressionArtKind::MouthSheet,
+        request(Drawing::MouthSheet, "mouth"),
+    )]
 }
 
 /// Which request of a drawing's split runs.

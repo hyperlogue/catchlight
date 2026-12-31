@@ -411,9 +411,9 @@ class CharacterJobCreate:
     a `drawing`; or layers: `psd`, `info` with each layer as
     `texture:<layer>`, or a layer folder's `layers.json` as `layers` with
     each file it names as `texture:<file>`, with any of `drawing`,
-    `head`, `mouth_sheet` and `closed_eyes`; or each file of a folder of
-    layers as `folder:<folder>/<file>`, which the editor sorts. Nothing
-    attached starts an empty job. `file_name` is where they came from.
+    `head` and `mouth_sheet`; or each file of a folder of layers as
+    `folder:<folder>/<file>`, which the editor sorts. Nothing attached
+    starts an empty job. `file_name` is where they came from.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -3779,9 +3779,7 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "head"),
             Attachment(AttachmentKind.OPTIONAL, "layers"),
             Attachment(AttachmentKind.FAMILY, "mouth"),
-            Attachment(AttachmentKind.FAMILY, "blink"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
-            Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
             Attachment(AttachmentKind.FAMILY, "texture"),
             Attachment(AttachmentKind.FAMILY, "extension"),
         ),
@@ -3813,7 +3811,6 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.FAMILY, "texture"),
             Attachment(AttachmentKind.OPTIONAL, "head"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
-            Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
             Attachment(AttachmentKind.FAMILY, "folder"),
         ),
         False,
@@ -3828,7 +3825,6 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.FAMILY, "texture"),
             Attachment(AttachmentKind.OPTIONAL, "head"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
-            Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
             Attachment(AttachmentKind.FAMILY, "folder"),
         ),
         False,
@@ -5083,7 +5079,7 @@ class SessionSourceLayerStack:
     colours, and beside the layers a `hair_strands` file that shows each
     lock in a flat colour),
     `texture:<file>` and `drawing`.
-    Optional `mouth:<shape>`, `blink:l` and `blink:r` are transparent PNGs.
+    Each optional `mouth:<shape>` is a transparent PNG.
     Supply `mouth:open` to fit speech. `mouth:closed` defaults to the mouth
     layer. Optional shapes include `half`, `round`, `wide`, `closed_happy`,
     `closed_sad`, `half_happy` and `half_sad`.
@@ -5101,7 +5097,7 @@ class SessionSourceLayerStack:
 class SessionSourceSeeThrough:
     """Rigs the layers See-through split a drawing into: `psd`, or `info` with
     each layer as `texture:<name>`. The other pictures are optional. The
-    separate mouth and blink pictures work as for `LayerStack`.
+    separate mouth pictures work as for `LayerStack`.
     """
 
     TAG_FIELD: ClassVar[str] = "format"
@@ -5239,7 +5235,6 @@ class ExpressionArtKind(StrEnum):
 
     # Nine mouth shapes, which also give the model its visemes.
     MOUTH_SHEET = "mouth_sheet"
-    CLOSED_EYES = "closed_eyes"
 
 
 class ModelFormat(StrEnum):
@@ -9215,7 +9210,6 @@ class JobUnit(StrEnum):
     # The face's layers, from Gemini, and the layer set made from both.
     FACE = "face"
     MOUTH_SHEET = "mouth_sheet"
-    CLOSED_EYES = "closed_eyes"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -9311,8 +9305,7 @@ class JobFileState(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class JobFileInfo:
-    # `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet` or
-    # `closed_eyes`.
+    # `drawing`, `layers/info`, `layers/<tag>`, `head` or `mouth_sheet`.
     key: str
     state: JobFileState
     optional: bool

@@ -736,14 +736,12 @@ pub fn check_source_attachments(
         Some(SessionSource::Clm {}) => (Some("model"), &[], false),
         Some(SessionSource::Json { .. }) => (Some("structure"), &[], true),
         Some(SessionSource::Manifest {}) => (Some("manifest"), &[], true),
-        Some(SessionSource::LayerStack { .. }) => (
-            Some("layers"),
-            &["drawing", "mouth_sheet", "closed_eyes"],
-            true,
-        ),
+        Some(SessionSource::LayerStack { .. }) => {
+            (Some("layers"), &["drawing", "mouth_sheet"], true)
+        }
         Some(SessionSource::SeeThrough { .. }) => (
             Some(if layered { "info" } else { "psd" }),
-            &["drawing", "head", "mouth_sheet", "closed_eyes"],
+            &["drawing", "head", "mouth_sheet"],
             layered,
         ),
     };
@@ -763,9 +761,7 @@ pub fn check_source_attachments(
             && !optional.contains(&name)
             && !(textures && name.starts_with("texture:"))
             && !(json && name.starts_with("extension:"))
-            && !(rig
-                && (name.starts_with("mouth:") && name.len() > 6
-                    || matches!(name, "blink:l" | "blink:r")))
+            && !(rig && name.starts_with("mouth:") && name.len() > 6)
         {
             return Err(EditorError::BadRequest(format!(
                 "this session source does not use attachment {name}"

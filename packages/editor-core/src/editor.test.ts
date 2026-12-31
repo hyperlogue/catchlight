@@ -157,7 +157,7 @@ describe("opening models", () => {
     expect(layers.title).toBe("Akari");
     expect(wasm.requests).toEqual([]);
     const options = { blush: false, hair_shadow: true, clothing_shadows: false };
-    await editor.importLayers({ ...layers, closedEyes: encoded("shut") }, options);
+    await editor.importLayers({ ...layers, mouthSheet: encoded("mouths") }, options);
 
     expect(sent(wasm)).toMatchObject([
       { cmd: "session_create", name: "Akari.clm", source: { format: "see_through", options } },
@@ -165,7 +165,7 @@ describe("opening models", () => {
     expect(wasm.attached[0]).toEqual({
       psd: encoded("Akari.psd"),
       head: encoded("head.png"),
-      closed_eyes: encoded("shut"),
+      mouth_sheet: encoded("mouths"),
     });
   });
 

@@ -75,7 +75,6 @@ pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
         let file = || name.rsplit('/').next().unwrap_or(name).to_owned();
         match attachment.as_str() {
             "mouth_sheet" => beside.push((ExpressionArtKind::MouthSheet, bytes, file())),
-            "closed_eyes" => beside.push((ExpressionArtKind::ClosedEyes, bytes, file())),
             _ => layers.artwork.push((attachment, bytes)),
         }
     }

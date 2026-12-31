@@ -637,17 +637,15 @@ impl Jobs {
     }
 }
 
-/// Lan's mouth sheet and closed eyes, as the rig reads real ones; an LFS
-/// fixture.
-fn give_lans_pictures(jobs: &Jobs, id: &SessionId) {
+/// Lan's mouth sheet, as the rig reads a real one; an LFS fixture.
+fn lans_mouth_sheet() -> Vec<u8> {
     let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
-    for (key, file) in [
-        (MOUTH_SHEET, "mouth-sheet.png"),
-        (CLOSED_EYES, "closed-eyes.png"),
-    ] {
-        let bytes = std::fs::read(lan.join(file)).unwrap();
-        jobs.give(id, key, &bytes, file).unwrap();
-    }
+    std::fs::read(lan.join("mouth-sheet.png")).unwrap()
+}
+
+fn give_lans_mouths(jobs: &Jobs, id: &SessionId) {
+    jobs.give(id, MOUTH_SHEET, &lans_mouth_sheet(), "mouth-sheet.png")
+        .unwrap();
 }
 
 /// Lan's See-through export at a quarter of its size, written into `dir` as
@@ -741,6 +739,49 @@ fn given_face_with_drawing() -> GivenLayers {
     layers
 }
 
+/// The given face over a neck and a torso, as a layer folder whose
+/// `layers.json` also says `more`.
+fn given_face_folder(more: serde_json::Value) -> GivenLayers {
+    let mut images: BTreeMap<String, Vec<u8>> = given_face()
+        .files
+        .into_iter()
+        .map(|(name, bytes)| (name.replace("texture:", ""), bytes))
+        .collect();
+    let info = images.remove("info").unwrap();
+    let export = SeeThrough {
+        export: split::Export::Optimized { info, images },
+        drawing: None,
+        head: None,
+    };
+    let folder = tempfile::tempdir().unwrap();
+    export.write_stack(folder.path()).unwrap();
+    let mut files: BTreeMap<String, Vec<u8>> = std::fs::read_dir(folder.path())
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            (format!("texture:{name}"), std::fs::read(&path).unwrap())
+        })
+        .collect();
+    let manifest = files.remove("texture:layers.json").unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let layers = manifest["layers"].as_array_mut().unwrap();
+    let skin = layers[0]["file"].clone();
+    for (name, place) in [("torso", [60, 230, 180, 30]), ("neck", [120, 200, 60, 40])] {
+        layers.insert(
+            0,
+            serde_json::json!({ "name": name, "file": skin, "place": place }),
+        );
+    }
+    let more = more.as_object().unwrap().clone();
+    manifest.as_object_mut().unwrap().extend(more);
+    files.insert("layers".to_owned(), serde_json::to_vec(&manifest).unwrap());
+    GivenLayers {
+        file_name: "face".to_owned(),
+        files: files.into_iter().collect(),
+    }
+}
+
 fn head() -> Vec<u8> {
     png(&image::RgbaImage::from_pixel(
         8,
@@ -778,7 +819,7 @@ fn a_job_with_its_layers_and_model_outlasts_its_project_file() {
     let (outcome, _) = run(&jobs, &id, &[Unit::Face], &Services::default());
     assert!(outcome.units.iter().all(|(_, end)| *end == UnitEnd::Done));
     jobs.give_layers(&id, &given_face()).unwrap();
-    give_lans_pictures(&jobs, &id);
+    give_lans_mouths(&jobs, &id);
     jobs.rig(&id).unwrap();
 
     let record = jobs.file(&id, RECORD);
@@ -882,7 +923,7 @@ fn a_rig_setting_outdates_only_the_model_and_a_drawing_only_what_was_made_from_i
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face_with_drawing()).unwrap();
     jobs.give(&id, HEAD, &head(), "head.png").unwrap();
-    give_lans_pictures(&jobs, &id);
+    give_lans_mouths(&jobs, &id);
     jobs.rig(&id).unwrap();
     assert!(outdated(&jobs.open(&id).unwrap()).is_empty());
 
@@ -914,7 +955,7 @@ fn a_rig_setting_outdates_only_the_model_and_a_drawing_only_what_was_made_from_i
         .collect();
     expected.extend([MOUTH_SHEET.to_owned(), "model".to_owned()]);
     assert_eq!(outdated(&job), expected);
-    for kept in [HEAD, CLOSED_EYES, DRAWING] {
+    for kept in [HEAD, DRAWING] {
         assert!(!job.file_of(kept).unwrap().outdated(), "{kept}");
     }
     assert_eq!((services.splits(), services.drawings()), (0, 1));
@@ -977,7 +1018,7 @@ fn a_paid_run_on_a_model_kept_nowhere_is_refused_and_asks_for_nothing() {
 fn a_rig_over_hand_edits_saves_a_version_that_brings_back_model_and_job() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
-    give_lans_pictures(&jobs, &id);
+    give_lans_mouths(&jobs, &id);
     assert!(!jobs.jobs().hand_edited(id).unwrap(), "an empty model");
     let first = jobs.rig(&id).unwrap();
     assert!(first.saved.is_none());
@@ -1098,7 +1139,7 @@ fn a_saved_version_keeps_the_jobs_settings() {
 fn an_exported_model_holds_nothing_of_its_job_and_the_project_stays_whole() {
     let (dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
-    give_lans_pictures(&jobs, &id);
+    give_lans_mouths(&jobs, &id);
     jobs.rig(&id).unwrap();
     jobs.ok(Command::ExportClm {
         session: id,
@@ -1245,40 +1286,54 @@ fn saved_before(
 }
 
 #[test]
-fn a_job_saved_with_a_head_graph_opens_without_it() {
+fn a_job_saved_with_units_that_are_gone_opens_without_them() {
     let (dir, jobs) = store();
-    let id = jobs.create_from_layers(&given_face()).unwrap();
-    run(&jobs, &id, &[Unit::ClosedEyes], &Services::default());
-    give_lans_pictures(&jobs, &id);
+    let id = jobs
+        .create_from_layers(&given_face_folder(serde_json::json!({})))
+        .unwrap();
+    run(&jobs, &id, &[Unit::MouthSheet], &Services::default());
+    give_lans_mouths(&jobs, &id);
     jobs.rig(&id).unwrap();
     let before = jobs.open(&id).unwrap();
 
     let (jobs, id) = saved_before(dir.path(), jobs, &id, |record| {
-        let mut drawn = record["closed_eyes"]["versions"][0].clone();
-        drawn["id"] = 98.into();
-        drawn["origin"]["generated"]["responses"] = serde_json::json!([99]);
-        record["head_graph"] = serde_json::json!({ "versions": [drawn], "current": 98 });
-        let mut paid = record["responses"][0].clone();
-        paid["id"] = 99.into();
-        paid["unit"] = "head_graph".into();
-        record["responses"].as_array_mut().unwrap().push(paid);
-        record["rigged"]["files"]["head_graph"] = 98.into();
-        record["prompts"] = serde_json::json!({ "head_graph": "Turn her head." });
-        record["services"] = serde_json::json!({ "head_graph": "openai" });
-        record["units"] = serde_json::json!(["body", "face", "mouth_sheet", "head_graph"]);
         let person = serde_json::json!({ "role": "human" });
-        record["set_by"] = serde_json::json!({
-            "prompt:head_graph": person,
-            "service:head_graph": person,
-            "units": person,
-        });
+        for (unit, version) in [("head_graph", 90), ("closed_eyes", 92)] {
+            let response = version + 1;
+            let mut drawn = record["mouth_sheet"]["versions"][0].clone();
+            drawn["id"] = version.into();
+            drawn["origin"]["generated"]["responses"] = serde_json::json!([response]);
+            record[unit] = serde_json::json!({ "versions": [drawn], "current": version });
+            let mut paid = record["responses"][0].clone();
+            paid["id"] = response.into();
+            paid["unit"] = unit.into();
+            record["responses"].as_array_mut().unwrap().push(paid);
+            record["rigged"]["files"][unit] = version.into();
+            record["prompts"][unit] = "Draw her again.".into();
+            record["services"][unit] = "openai".into();
+            for setting in ["prompt", "service"] {
+                record["set_by"][format!("{setting}:{unit}")] = person.clone();
+            }
+        }
+        record["units"] = serde_json::json!(["body", "face", "head_graph", "closed_eyes"]);
+        record["set_by"]["units"] = person;
+        record["sets"][0]["stack"]["supplies"] = serde_json::json!(["closed_eyes"]);
     });
     let job = jobs.open(&id).unwrap();
     assert_eq!(job.files(), before.files());
     assert_eq!(job.responses(), before.responses());
     assert!(!job.model_outdated());
     assert_eq!(job.set_by().keys().collect::<Vec<_>>(), ["units"]);
-    assert!(job.included(Unit::MouthSheet) && !job.included(Unit::ClosedEyes));
+    assert!(job.included(Unit::Face) && !job.included(Unit::MouthSheet));
+    let set = job.record.current_set().unwrap();
+    assert!(set.stack.as_ref().unwrap().supplies.is_empty());
+    let mut record: serde_json::Value = serde_json::from_slice(&jobs.file(&id, RECORD)).unwrap();
+    record["units"] = serde_json::json!(["body", "face", "mouth_sheet", "closed_eyes"]);
+    let record = parse_record(&serde_json::to_vec(&record).unwrap());
+    assert!(
+        record.is_ok_and(|record| record.units.is_none()),
+        "they are all there are"
+    );
 
     let settings = RigSettings {
         tuning: vec![("gaze_x".to_owned(), 0.3)],
@@ -1287,7 +1342,25 @@ fn a_job_saved_with_a_head_graph_opens_without_it() {
     jobs.set_rig_settings(&id, settings).unwrap();
     jobs.rig(&id).unwrap();
     let text = String::from_utf8(jobs.file(&id, RECORD)).unwrap();
-    assert!(!text.contains("head_graph"), "{text}");
+    assert!(
+        !text.contains("head_graph") && !text.contains("closed_eyes"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_layer_folder_that_names_pictures_of_shut_eyes_is_taken_without_them() {
+    let (_dir, jobs) = store();
+    let blinks = serde_json::json!({ "blinks": ["shut-l.png", "shut-r.png"] });
+    let mut layers = given_face_folder(blinks);
+    // The other file is missing.
+    let shut = ("texture:shut-l.png".to_owned(), drawing(90));
+    layers.files.push(shut);
+    let id = jobs.create_from_layers(&layers).unwrap();
+    let record = jobs.read_record(&id).unwrap();
+    let stack = record.current_set().unwrap().stack.as_ref().unwrap();
+    assert!(stack.files.is_empty() && stack.supplies.is_empty());
+    jobs.rig(&id).unwrap();
 }
 
 #[test]
@@ -1448,12 +1521,12 @@ fn units_say_why_they_cannot_run_and_bring_what_they_need() {
     let job = jobs.open(&id).unwrap();
     assert!(job.units().iter().all(|(_, available)| available.is_ok()));
     assert_eq!(
-        job.closure(&[Unit::ClosedEyes]),
-        [Unit::Body, Unit::Face, Unit::ClosedEyes]
+        job.closure(&[Unit::MouthSheet]),
+        [Unit::Body, Unit::Face, Unit::MouthSheet]
     );
     assert_eq!(job.closure(&[Unit::Face]), [Unit::Body, Unit::Face]);
     assert_eq!(Unit::making("layers/front hair"), [Unit::Body, Unit::Face]);
-    assert_eq!(Unit::making(CLOSED_EYES), [Unit::ClosedEyes]);
+    assert_eq!(Unit::making(MOUTH_SHEET), [Unit::MouthSheet]);
     assert!(Unit::making(HEAD).is_empty());
     assert!(
         job.files_of(Unit::Face)
@@ -1473,23 +1546,22 @@ fn units_say_why_they_cannot_run_and_bring_what_they_need() {
 }
 
 #[test]
-fn a_split_and_its_pictures_run_together_and_the_pictures_go_with_their_layers() {
+fn a_split_and_its_picture_run_together_and_the_picture_goes_with_its_layers() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
     let services = Services::default();
-    let (outcome, heard) = run(&jobs, &id, &[Unit::MouthSheet, Unit::ClosedEyes], &services);
+    let (outcome, heard) = run(&jobs, &id, &[Unit::MouthSheet], &services);
     assert_eq!(
         outcome.units,
         [
             (Unit::Body, UnitEnd::Done),
             (Unit::Face, UnitEnd::Done),
-            (Unit::MouthSheet, UnitEnd::Done),
-            (Unit::ClosedEyes, UnitEnd::Done)
+            (Unit::MouthSheet, UnitEnd::Done)
         ],
         "{heard:?}"
     );
-    assert_eq!((services.splits(), services.drawings()), (2, 2));
-    assert_eq!(*services.asked.lock().unwrap(), [ImageService::OpenAi; 2]);
+    assert_eq!((services.splits(), services.drawings()), (2, 1));
+    assert_eq!(*services.asked.lock().unwrap(), [ImageService::OpenAi]);
     let job = jobs.open(&id).unwrap();
     let sheet = job.file_of(MOUTH_SHEET).unwrap();
     assert_eq!(sheet.state, FileState::Generated);
@@ -1649,8 +1721,8 @@ fn a_picture_refused_by_its_service_keeps_the_services_code() {
         }),
         ..Services::default()
     };
-    let (outcome, heard) = run(&jobs, &id, &[Unit::ClosedEyes], &services);
-    let Some(UnitEnd::Failed(failure)) = outcome.end(Unit::ClosedEyes) else {
+    let (outcome, heard) = run(&jobs, &id, &[Unit::MouthSheet], &services);
+    let Some(UnitEnd::Failed(failure)) = outcome.end(Unit::MouthSheet) else {
         panic!("{outcome:?}");
     };
     assert_eq!(failure.code, ErrorCode::ImageKey);
@@ -1667,15 +1739,7 @@ fn a_job_is_rigged_from_its_current_files_with_its_settings() {
     for (unit, available) in jobs.units(&job) {
         assert_eq!(available.is_ok(), unit.picture().is_some(), "{unit:?}");
     }
-    // Lan's pictures, as the rig reads real ones; an LFS fixture.
-    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
-    for (key, file) in [
-        (MOUTH_SHEET, "mouth-sheet.png"),
-        (CLOSED_EYES, "closed-eyes.png"),
-    ] {
-        let bytes = std::fs::read(lan.join(file)).unwrap();
-        jobs.give(&id, key, &bytes, file).unwrap();
-    }
+    give_lans_mouths(&jobs, &id);
     let job = jobs.open(&id).unwrap();
     job.can_rig().unwrap();
 
@@ -1938,7 +2002,7 @@ fn a_run_refuses_a_plan_its_job_no_longer_gives() {
     assert_eq!(shown.paid(), 1);
 
     // Another change that leaves the plan as it was does not refuse it.
-    jobs.set_prompt(&id, Unit::ClosedEyes, Some("Shut."))
+    jobs.set_prompt(&id, Unit::MouthSheet, Some("Six mouths."))
         .unwrap();
     assert!(jobs.open(&id).unwrap().revision() > shown.revision);
     let (outcome, _) = run(&jobs, &id, &[Unit::Face], &Services::default());
@@ -2185,39 +2249,38 @@ fn a_run_sends_the_jobs_own_prompts_and_each_reply_keeps_its_prompt() {
     let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
     jobs.set_prompt(&id, Unit::Face, Some("Only the face, please."))
         .unwrap();
-    jobs.set_prompt(&id, Unit::MouthSheet, Some("Six mouths."))
-        .unwrap();
     let services = Services::default();
-    let (outcome, _) = run(&jobs, &id, &[Unit::MouthSheet, Unit::ClosedEyes], &services);
-    assert!(
-        outcome.units.iter().all(|(_, end)| *end == UnitEnd::Done),
-        "{outcome:?}"
-    );
+    for prompt in [Some("Six mouths."), None] {
+        jobs.set_prompt(&id, Unit::MouthSheet, prompt).unwrap();
+        let (outcome, _) = run(&jobs, &id, &[Unit::MouthSheet], &services);
+        assert!(
+            outcome.units.iter().all(|(_, end)| *end == UnitEnd::Done),
+            "{outcome:?}"
+        );
+    }
     assert_eq!(
         *services.splitter.prompts.lock().unwrap(),
         [Unit::Body.default_prompt(), "Only the face, please."]
     );
-    let mut drawn = services.editor.prompts.lock().unwrap().clone();
-    drawn.sort();
-    let mut expected = vec![Unit::ClosedEyes.default_prompt(), "Six mouths."];
-    expected.sort_unstable();
-    assert_eq!(drawn, expected);
+    assert_eq!(
+        *services.editor.prompts.lock().unwrap(),
+        ["Six mouths.", Unit::MouthSheet.default_prompt()]
+    );
 
-    let mut kept: Vec<_> = jobs
+    let kept: Vec<_> = jobs
         .open(&id)
         .unwrap()
         .responses()
         .into_iter()
         .map(|r| (r.unit, r.prompt))
         .collect();
-    kept.sort();
     assert_eq!(
         kept,
         [
             (Unit::Body, None),
             (Unit::Face, Some("Only the face, please.".to_owned())),
             (Unit::MouthSheet, Some("Six mouths.".to_owned())),
-            (Unit::ClosedEyes, None),
+            (Unit::MouthSheet, None),
         ]
     );
 }
@@ -2226,16 +2289,16 @@ fn a_run_sends_the_jobs_own_prompts_and_each_reply_keeps_its_prompt() {
 fn a_record_written_before_prompts_loads_with_the_defaults() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
-    jobs.set_prompt(&id, Unit::ClosedEyes, Some("Shut her eyes."))
+    jobs.set_prompt(&id, Unit::MouthSheet, Some("Six mouths."))
         .unwrap();
     let mut record: serde_json::Value = serde_json::from_slice(&jobs.file(&id, RECORD)).unwrap();
     assert!(record.as_object_mut().unwrap().remove("prompts").is_some());
     jobs.write_file(&id, RECORD, &serde_json::to_vec(&record).unwrap());
     let job = jobs.open(&id).unwrap();
-    assert!(!job.prompt_edited(Unit::ClosedEyes));
+    assert!(!job.prompt_edited(Unit::MouthSheet));
     assert_eq!(
-        job.prompt(Unit::ClosedEyes),
-        Unit::ClosedEyes.default_prompt()
+        job.prompt(Unit::MouthSheet),
+        Unit::MouthSheet.default_prompt()
     );
 }
 
@@ -2263,7 +2326,7 @@ fn rig_settings_written_with_the_tune_hair_switch_load_with_the_others_kept() {
 fn a_rerig_keeps_only_what_nothing_else_keeps_as_whoever_asked_for_it() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
-    give_lans_pictures(&jobs, &id);
+    give_lans_mouths(&jobs, &id);
     let stamp = EditStamp {
         author: Some(ReviewAuthor::Agent {
             id: "claude:s1".into(),
@@ -2295,7 +2358,7 @@ fn a_job_rigs_from_its_layers_alone() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
     let job = jobs.open(&id).unwrap();
-    assert!(job.record.mouth_sheet.current.is_none() && job.record.closed_eyes.current.is_none());
+    assert!(job.record.mouth_sheet.current.is_none());
     let rigged = jobs.rig(&id).unwrap();
     assert!(rigged.saved.is_none());
     let model = jobs.editor.with_model(id, Clone::clone).unwrap();

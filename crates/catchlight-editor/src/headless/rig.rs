@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Override, Step};
+use catchlight_auto_rig::{Character, Drawing, ExpressionArt, Override, Step};
 use catchlight_editor_server::{FileStorage, ImageModel, ImageService, Storage};
 
 fn usage() -> String {
@@ -13,7 +13,7 @@ fn usage() -> String {
 usage: catchlight-editor rig <source> -o <project.clp> [options]
 
 Builds a rig from a directory containing layers.json, drawing.png and
-the named textures. The manifest can also supply joints and expression art.
+the named textures. The manifest can also supply joints and mouth shapes.
 Use `catchlight-editor split --help` to prepare an unlayered drawing.
   catchlight-editor rig portrait-layers -o portrait.clp
 
@@ -23,17 +23,15 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
   --tune <name=value>          replace one value of the rig's tuning, such as
                                gaze_x=0.2 or turn_degrees=18; repeat it to
                                replace more. An unknown name lists them
-  --gpt                        draw the mouth shapes and the closed eyes with
-                               an OpenAI image model and keep them beside the
-                               output: up to two paid edits, one for each. See
-                               `catchlight-editor config --help`
+  --gpt                        draw the mouth shapes with an OpenAI image model
+                               and keep them beside the output: one paid edit.
+                               See `catchlight-editor config --help`
   --gpt-model <model>          use this model instead of the saved one
   --gemini                     draw them with a Gemini image model (Nano
                                Banana) instead; its key is set with
                                `catchlight-editor config set-key --gemini`
   --gemini-model <model>       use this Gemini model instead of the saved one
   --mouth-sheet <file>         use this nine-mouth sheet; not drawn again
-  --closed-eyes <file>         use this closed-eye picture; not drawn again
 
 Set CATCHLIGHT_RIG_TIMINGS=1 to print stage times to stderr."
     )
@@ -66,7 +64,6 @@ struct Rig {
     output: PathBuf,
     draw: Option<Draw>,
     mouth_sheet: Option<PathBuf>,
-    closed_eyes: Option<PathBuf>,
     left_out: Vec<Step>,
     tuning: Vec<Override>,
 }
@@ -106,7 +103,6 @@ fn parse(args: &[OsString]) -> Result<Rig> {
                     .push(pair.parse().map_err(|e| anyhow!("--tune: {e}"))?);
             }
             "--mouth-sheet" => rig.mouth_sheet = Some(value()?.into()),
-            "--closed-eyes" => rig.closed_eyes = Some(value()?.into()),
             _ if flag.starts_with('-') => return Err(misuse(format!("unknown flag {flag}"))),
             _ if source.is_none() => source = Some(PathBuf::from(arg)),
             _ => {
@@ -140,10 +136,7 @@ impl Rig {
     }
 
     fn run(&self) -> Result<()> {
-        let mut art = ExpressionArt {
-            mouth_sheet: read(self.mouth_sheet.as_ref())?,
-            closed_eyes: read(self.closed_eyes.as_ref())?,
-        };
+        let mut mouth_sheet = read(self.mouth_sheet.as_ref())?;
         let character = Character::read_layer_stack(&self.source)
             .with_context(|| self.source.display().to_string())?
             .with_tuning(self.tuning.clone());
@@ -152,8 +145,7 @@ impl Rig {
         for note in character.notes() {
             eprintln!("{note}");
         }
-        let supplied = (art.mouth_sheet.is_some() || character.has_picture(Drawing::MouthSheet))
-            && (art.closed_eyes.is_some() || character.has_picture(Drawing::ClosedEyes));
+        let supplied = mouth_sheet.is_some() || character.has_picture(Drawing::MouthSheet);
         let editor = match &self.draw {
             Some(draw) if !supplied => {
                 let image_model = ImageModel::for_user()
@@ -166,49 +158,20 @@ impl Rig {
             std::fs::create_dir_all(parent)?;
         }
         if let Some(editor) = &editor {
-            let draw = |drawing, name: &str, ending| -> Result<Option<Vec<u8>>> {
-                let Some(request): Option<ArtRequest> = character.request(drawing)? else {
-                    eprintln!("no {name} drawn: there is nothing in this artwork to draw from");
-                    return Ok(None);
-                };
-                let page = request.draw(&**editor).with_context(|| name.to_owned())?;
-                let path = self.beside(ending);
+            if let Some(request) = character.request(Drawing::MouthSheet)? {
+                let page = request.draw(&**editor).context("mouth sheet")?;
+                let path = self.beside("-mouth-sheet.png");
                 std::fs::write(&path, &page).with_context(|| path.display().to_string())?;
-                eprintln!("{name}: {}", path.display());
-                Ok(Some(page))
-            };
-            let draw = &draw;
-            let wanted = [
-                (
-                    Drawing::MouthSheet,
-                    "mouth sheet",
-                    "-mouth-sheet.png",
-                    &mut art.mouth_sheet,
-                ),
-                (
-                    Drawing::ClosedEyes,
-                    "closed eyes",
-                    "-closed-eyes.png",
-                    &mut art.closed_eyes,
-                ),
-            ];
-            std::thread::scope(|scope| -> Result<()> {
-                let drawing: Vec<_> = wanted
-                    .into_iter()
-                    .filter(|(drawing, .., slot)| {
-                        slot.is_none() && !character.has_picture(*drawing)
-                    })
-                    .map(|(drawing, name, ending, slot)| {
-                        (name, slot, scope.spawn(move || draw(drawing, name, ending)))
-                    })
-                    .collect();
-                for (name, slot, drawn) in drawing {
-                    let drawn = drawn.join();
-                    *slot = drawn.unwrap_or_else(|_| Err(anyhow!("drawing the {name} failed")))?;
-                }
-                Ok(())
-            })?;
+                eprintln!("mouth sheet: {}", path.display());
+                mouth_sheet = Some(page);
+            } else {
+                eprintln!("no mouth sheet drawn: there is nothing in this artwork to draw from");
+            }
         }
+        let art = ExpressionArt {
+            mouth_sheet,
+            ..ExpressionArt::default()
+        };
         if self
             .output
             .extension()
@@ -271,8 +234,6 @@ mod tests {
             "image-model",
             "--mouth-sheet",
             "mouths.png",
-            "--closed-eyes",
-            "eyes.png",
             "--tune",
             "gaze-x=0.3",
         ]);
@@ -284,7 +245,6 @@ mod tests {
                 model: Some("image-model".to_owned()),
             }),
             mouth_sheet: Some("mouths.png".into()),
-            closed_eyes: Some("eyes.png".into()),
             left_out: Vec::new(),
             tuning: vec!["gaze_x=0.3".parse().unwrap()],
         };
