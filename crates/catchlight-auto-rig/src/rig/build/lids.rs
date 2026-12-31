@@ -31,19 +31,23 @@ pub(super) const WIDE: f64 = 1.2;
 const WIDE_PART: [f64; 2] = [0.22, 0.08];
 /// How much of the opening a full squint closes.
 const SQUINT: f64 = 0.45;
-/// How far a raised cheek pushes the lower lid of an open eye up and how far a
-/// smile does, as shares of the opening's height.
+/// How far a raised cheek pushes the lower lid of an open eye up, as a share of
+/// the opening's height.
 const CHEEK: f64 = 0.26;
-const SMILE: f64 = 0.15;
-/// How far the outer corner of a sad open eye hangs down, and how much farther
-/// the upper lid beside it.
-const SAD: [f64; 2] = [0.1, 0.14];
+/// What a smile does to an open eye, in the same: how far its outer corner goes
+/// down, how far above the lower lid the arc lies that cuts the eye off, and how
+/// much higher that is in its middle.
+const SMILE: [f64; 3] = [0.05, 0.06, 0.1];
+/// How far sadness lets the outer corner of an open eye down, and the upper lid
+/// beside it.
+const SAD: [f64; 2] = [0.12, 0.24];
 /// The share of its way to closing that the upper lid's inner end travels
 /// with a full inner brow raise or frown.
 const BROW: f64 = 0.3;
-/// The share of the way to the shut line that the crease of the lid goes, and the
-/// share it takes of how a smile bends that.
-const CREASE: [f64; 2] = [0.55, 0.5];
+/// How the crease goes along with the lid: the share it goes of the way to an arch
+/// over the shut line, the height of that arch in heights of the opening, and the
+/// shares it takes of how a mood bends the shut line and the open lid.
+const CREASE: [f64; 4] = [0.65, 0.1, 0.5, 0.8];
 /// How far the eye is open when the lash of the shut one starts to show.
 const HANDOVER: f64 = 0.34;
 /// How far a lid that shuts takes the brow down and the cheek up, in heights of
@@ -55,6 +59,12 @@ const IRIS_UP: f64 = 0.06;
 /// The period in seconds and the damping of what follows by and by. Half of it is
 /// there after a fifth of a second and all after one.
 const SLOW: [f64; 2] = [6.0, 1.4];
+
+/// `x` where it is above zero, rounded off around that by `soft`.
+fn positive(x: f64, soft: f64) -> f64 {
+    let x = x / soft;
+    soft * (x.max(0.0) + (-x.abs()).exp().ln_1p())
+}
 
 pub(super) fn smile(side: &str) -> Param {
     param(["eye", side, "smile"], [-1.0, 1.0], 0.0)
@@ -179,7 +189,7 @@ impl<'a> Lids<'a> {
         let closure = self.closure.clone();
         self.squinted(aligned(self.roll, self.axis(&UNIT), move |p, v| {
             let x = p.x.clamp(from, to);
-            let by = CREASE[0] * (closure.y(x) - drawn.at(x));
+            let by = CREASE[0] * (closure.over(x, CREASE[1]) - drawn.at(x));
             dvec2(p.x, p.y + by * (1.0 - v[0]))
         }))
     }
@@ -256,27 +266,34 @@ impl<'a> Lids<'a> {
         part.fades.push(Fade::new(axis, shows));
     }
 
-    /// How far something that pushes the lower lid up takes a point of the open
-    /// eye along: its middle in full, and nothing of the upper lid.
-    fn pushed(&self) -> impl Fn(DVec2) -> f64 + Clone + Send + Sync + use<> {
-        let (closure, opening) = (self.closure.clone(), self.opening);
-        move |p| {
-            let h = opening.h();
-            let n = 2.0 * (p.x - opening.cx()) / opening.w();
-            let below = smoothstep(((p.y - closure.y(p.x)) / h + 0.16) / 0.62);
-            h * below * (0.3 + 0.7 * (1.0 - n * n).max(0.0))
+    /// The edges of the upper and the lower lid of the open eye at `x`.
+    fn edges(&self) -> impl Fn(f64) -> [f64; 2] + Clone + Send + Sync + use<> {
+        let (stroke, opening) = (self.stroke.clone(), self.opening);
+        move |x| {
+            if let Some(stroke) = &stroke {
+                let [_, upper, lower] = stroke.at(x);
+                return [upper, lower];
+            }
+            let n = (2.0 * (x - opening.cx()) / opening.w()).clamp(-1.0, 1.0);
+            let round = 0.3 * opening.h() * n * n;
+            [opening.y0 + round, opening.y1 - round]
         }
     }
 
-    /// How a raised cheek narrows the open eye.
+    /// How a raised cheek pushes the lower lid of the open eye up: its middle in
+    /// full, and nothing of the upper lid.
     fn raised(&self) -> Deform<'a> {
-        let pushed = self.pushed();
+        let (closure, opening) = (self.closure.clone(), self.opening);
         let axes = [
             Axis::new(&cheek_raise(self.side), UNIT),
             Axis::new(&self.open, UNIT),
         ];
         aligned(self.roll, axes, move |p, v| {
-            dvec2(p.x, p.y - CHEEK * v[0] * v[1] * pushed(p))
+            let h = opening.h();
+            let n = 2.0 * (p.x - opening.cx()) / opening.w();
+            let below = smoothstep(((p.y - closure.y(p.x)) / h + 0.16) / 0.62);
+            let up = CHEEK * h * below * (0.3 + 0.7 * (1.0 - n * n).max(0.0));
+            dvec2(p.x, p.y - up * v[0] * v[1])
         })
     }
 
@@ -287,22 +304,31 @@ impl<'a> Lids<'a> {
         ]
     }
 
-    /// How the lids bend as the eye smiles or is sad. Both lids of a shut eye go
-    /// alike.
-    fn mood(&self) -> Deform<'a> {
-        let (closure, pushed) = (self.closure.clone(), self.pushed());
-        let h = self.opening.h();
+    /// How the lids bend as the eye smiles or is sad: `shares` of what the shut
+    /// line does and of what the open lids do.
+    fn mood(&self, shares: [f64; 2]) -> Deform<'a> {
+        let (closure, opening, edges) = (self.closure.clone(), self.opening, self.edges());
+        let h = opening.h();
+        let middle = 0.35 * opening.w();
+        let xs = linspace(opening.cx() - middle, opening.cx() + middle, 25);
+        let lows: Vec<f64> = xs.iter().map(|&x| edges(x)[1]).collect();
+        let line = Polynomial::fit(&xs, &lows, 1);
         aligned(self.roll, self.moods(), move |p, v| {
+            let [upper, lower] = edges(p.x);
+            let below = smoothstep((p.y - f64::midpoint(upper, lower)) / (0.5 * h) + 0.5);
+            let inward = closure.inward(p.x);
+            let corner = smoothstep((0.35 - inward) / 0.35);
             let open = if v[0] > 0.0 {
-                -v[0] * SMILE * pushed(p)
+                let n = 2.0 * (p.x - opening.cx()) / opening.w();
+                let arc = line.at(p.x) - h * (SMILE[1] + SMILE[2] * (1.0 - n * n));
+                let up = positive((lower - arc) / h, 0.02);
+                SMILE[0] * corner - up * below
             } else {
-                let inward = closure.inward(p.x);
-                let corner = smoothstep((0.4 - inward) / 0.4);
-                let lid = smoothstep(inward / 0.3) * smoothstep((0.8 - inward) / 0.5);
-                let upper = smoothstep((closure.y(p.x) - p.y) / (0.25 * h));
-                -v[0] * h * (SAD[0] * corner + SAD[1] * lid * upper)
+                let lid = smoothstep(inward / 0.3) * smoothstep((1.0 - inward) / 0.6);
+                SAD[0] * corner + SAD[1] * lid * (1.0 - below)
             };
-            let shut = closure.mood(p.x, v[0]);
+            let open = shares[1] * h * v[0].abs() * open;
+            let shut = shares[0] * closure.mood(p.x, v[0]);
             dvec2(p.x, p.y + shut + (open - shut) * v[1])
         })
     }
@@ -426,7 +452,7 @@ impl<'a> Builder<'a> {
     /// The parts of an eye that its lids take along, with their mask.
     pub(super) fn lids(&mut self, lids: &Lids<'a>) -> Vec<Part<'a>> {
         let side = lids.side;
-        let along = [lids.raised(), lids.mood(), lids.frown()];
+        let along = [lids.raised(), lids.mood([1.0; 2]), lids.frown()];
         let mut out = Vec::new();
         for (kind, height, fades) in ALONG {
             for mut part in self.take_side(Detail::Feature, &[kind], side) {
@@ -448,11 +474,7 @@ impl<'a> Builder<'a> {
             if let Some(line) = lids.profile(part.layer) {
                 part.deforms.push(lids.folding(&line));
             }
-            let closure = lids.closure.clone();
-            let bends = aligned(lids.roll, lids.moods(), move |p, v| {
-                let by = CREASE[1] * closure.mood(p.x, v[0]);
-                dvec2(p.x, p.y + by * (1.0 - v[1]))
-            });
+            let bends = lids.mood([CREASE[2], CREASE[3]]);
             part.deforms.extend([bends, lids.frown()]);
             out.push(part);
         }
@@ -569,12 +591,13 @@ mod tests {
             posed.place(&pose, shut, dvec2(x, 89.4)).y
         };
         let [outer, middle, inner] = [111.0, 124.0, 137.0];
-        assert!(line(middle, &[]) > line(outer, &[]) + 2.0);
         let smiling = [(SMILE_AT, 1.0)];
         assert!(line(middle, &smiling) < line(outer, &smiling) - 2.0);
+        assert!(line(middle, &smiling) < line(inner, &smiling) - 1.0);
         let sad = [(SMILE_AT, -1.0)];
-        assert!(line(outer, &sad) > line(outer, &[]) + 1.0);
-        assert!(line(inner, &sad) < line(inner, &[]));
+        let falls = line(outer, &sad) - line(outer, &[]);
+        assert!(falls > 0.5, "{falls}");
+        assert!(line(middle, &sad) > line(outer, &sad) + 1.0);
         for part in [shut, "eye-aperture-r"] {
             let rest = posed.shape(part, &[(OPEN, 0.0)]).1;
             for other in ["cheek_right_raise", "mouth_smile", "eye_left_smile"] {
@@ -598,25 +621,59 @@ mod tests {
     fn a_smile_and_a_raised_cheek_push_up_the_lower_lid_of_their_own_eye() {
         let rig = Rig::new(&character(), None).unwrap();
         let posed = Posed::of(&rig);
-        let lids = |pose: &[(&str, f64)]| opening(&posed, pose, 124.0).map(|p| p.y);
-        let [top, bottom] = lids(&[]);
+        let lids = |pose: &[(&str, f64)], x: f64| opening(&posed, pose, x).map(|p| p.y);
+        let [top, bottom] = lids(&[], 124.0);
         let h = 12.0;
-        for (param, by) in [(SMILE_AT, SMILE), ("cheek_right_raise", CHEEK)] {
-            let [up, low] = lids(&[(param, 1.0)]);
+        let least = SMILE[1] + SMILE[2];
+        for (param, [least, most]) in [
+            (SMILE_AT, [least, least + 0.12]),
+            ("cheek_right_raise", [CHEEK - 0.03, CHEEK + 0.03]),
+        ] {
+            let [up, low] = lids(&[(param, 1.0)], 124.0);
             assert!((up - top).abs() < 0.02 * h, "{param}: {}", up - top);
-            assert!(
-                (bottom - low - by * h).abs() < 0.03 * h,
-                "{param}: {}",
-                bottom - low
-            );
+            let by = (bottom - low) / h;
+            assert!(by > least && by < most, "{param}: {by}");
             let other = |pose: &[(&str, f64)]| posed.shape("eye-aperture-l", pose).1;
             assert_eq!(other(&[]), other(&[(param, 1.0)]));
         }
-        // The outer corner of a sad eye hangs, and its lower lid stays.
-        let sad = [(SMILE_AT, -1.0)];
-        let corner = |pose: &[(&str, f64)]| posed.place(pose, "eyelash-r", dvec2(111.0, 89.5)).y;
-        assert!(corner(&sad) > corner(&[]) + 0.08 * h);
-        assert!((lids(&sad)[1] - bottom).abs() < 0.02 * h);
+        // A smile leaves a lower lid that arches up instead of hanging down.
+        let hangs = |pose: &[(&str, f64)]| {
+            let [a, b, c] = [118.0, 124.0, 130.0].map(|x| lids(pose, x)[1]);
+            b - f64::midpoint(a, c)
+        };
+        let [drawn, smiling] = [0.0, 1.0].map(|smile| hangs(&[(SMILE_AT, smile)]));
+        assert!(drawn > 0.1 && smiling < 0.0, "{drawn} {smiling}");
+    }
+
+    #[test]
+    fn the_upper_lid_of_a_sad_eye_slopes_down_to_its_outer_corner() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let lids = lids(&rig);
+        let (h, bends) = (lids.opening.h(), lids.mood([1.0; 2]));
+        let stroke = lids.stroke.unwrap();
+        let [a, b] = stroke.ends.map(|end| end.x);
+        // How far it brings a point down, in heights of the opening.
+        let down = |x: f64, y: f64| {
+            let p = dvec2(x, y);
+            ((bends.field)(&[p], &[-1.0, 1.0])[0] - p).y / h
+        };
+        let [corner, beside, middle, inner] = [0.0, 0.3, 0.5, 0.95].map(|share| {
+            let x = a + (b - a) * share;
+            down(x, stroke.at(x)[0])
+        });
+        assert!((corner - SAD[0]).abs() < 0.02, "{corner}");
+        assert!((beside - SAD[1]).abs() < 0.03, "{beside}");
+        assert!(middle > 0.7 * SAD[1] && middle < beside, "{middle}");
+        assert!(inner.abs() < 0.02, "{inner}");
+        assert!(down(124.0, stroke.at(124.0)[2]).abs() < 0.02);
+        // Nothing folds over on the way to the lower lid, which stays.
+        for step in 0..=20 {
+            let x = a + (b - a) * f64::from(step) / 20.0;
+            let [crest, _, under] = stroke.at(x);
+            let rows = linspace(crest - 2.0, under + 2.0, 40);
+            let rows: Vec<f64> = rows.iter().map(|&y| y + h * down(x, y)).collect();
+            assert!(rows.is_sorted(), "{x}: {rows:?}");
+        }
     }
 
     const LAG: &str = "eye_right_open_lag";
@@ -721,7 +778,7 @@ mod tests {
             top
         };
         for x in [116.0, 124.0, 132.0] {
-            let whole = closure.y(x) - 84.0;
+            let whole = closure.over(x, CREASE[1]) - 84.0;
             assert!(
                 (down(x) - CREASE[0] * whole).abs() < 0.4,
                 "{} of {whole}",

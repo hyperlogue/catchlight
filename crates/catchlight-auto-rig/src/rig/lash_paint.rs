@@ -1,6 +1,6 @@
 //! The lash of a shut eye, painted with what the open one is drawn with.
 
-use glam::{DVec2, dvec2};
+use glam::{DVec2, Vec2, dvec2, vec2};
 
 use super::frame::{Anchors, Eye, Roll, SIDES};
 use super::lash::{Closure, Hair, Stroke};
@@ -16,6 +16,12 @@ pub const SHUT: &str = "eyelash-shut";
 
 /// How much of the open lash, by brightness and in percent, is paint of its own.
 const PALEST: f64 = 98.0;
+/// How far in from its edges it is free of what it borders on, in pixels of the
+/// drawing, and the most that is of its thickness.
+const RIM: [f64; 2] = [2.5, 0.25];
+/// How far to the other side of grey than most of it paint is that came from the
+/// iris behind it, in levels.
+const OPPOSITE: f32 = 4.0;
 
 /// How many times as fine as the drawing it is painted. A smile bends it a lot.
 const FINER: f64 = 2.0;
@@ -146,14 +152,24 @@ fn paint(
     let rgb = lash.image.rgb();
     let inked = rgb.data().iter().zip(ink.data());
     let inked = inked.filter(|(_, ink)| **ink > 0.0);
-    let bright: Vec<f32> = inked.map(|(colour, _)| luma(*colour)).collect();
-    let most = percentile_f32(&bright, PALEST) as f32;
-    let own = rgb.zip(
-        &ink,
-        |&colour, &ink| {
-            if luma(colour) > most { 0.0 } else { ink }
-        },
-    );
+    let inked: Vec<[f32; 3]> = inked.map(|(colour, _)| *colour).collect();
+    let bright: Vec<f32> = inked.iter().map(|&colour| luma(colour)).collect();
+    let most = percentile_f32(&bright, PALEST);
+    let tint = |colour: [f32; 3]| vec2(colour[0], colour[2]) - luma(colour);
+    let main = [0, 1].map(|channel| {
+        let tints: Vec<f32> = inked.iter().map(|&colour| tint(colour)[channel]).collect();
+        percentile_f32(&tints, 50.0)
+    });
+    let main = Vec2::from(main);
+    let main = if main.length() < OPPOSITE {
+        Vec2::ZERO
+    } else {
+        main.normalize()
+    };
+    let own = rgb.zip(&ink, |&colour, &ink| {
+        let strange = luma(colour) > most || tint(colour).dot(main) < -OPPOSITE;
+        if strange { 0.0 } else { ink }
+    });
     let tones = spread(&rgb, &own);
     let tone = |p: DVec2| {
         let at = lash.to_texel(roll.to_canvas(p)) - 0.5;
@@ -186,7 +202,8 @@ fn paint(
         let across = (p.y - top).min(bottom - p.y) / closure.slope(p.x).hypot(1.0);
         let band = cover(across.min(p.x - left.x).min(right.x - p.x));
         let [crest, lid, _] = stroke.at(p.x);
-        let t = ((p.y - top) / (bottom - top).max(1e-6)).clamp(0.08, 0.92);
+        let rim = (RIM[0] / (drawn * (lid - crest).max(1e-6))).min(RIM[1]);
+        let t = ((p.y - top) / (bottom - top).max(1e-6)).clamp(rim, 1.0 - rim);
         let mut colour = tone(dvec2(p.x, crest + t * (lid - crest)));
         let mut alpha = band;
         for hair in &hairs {
@@ -283,6 +300,32 @@ mod tests {
         let closure = Closure::of(&eye, Some(&stroke), true);
         let shut = paint(&lash, &stroke, &closure, &LEVEL, "eyelash-shut-r").unwrap();
         assert_eq!(pale(&shut), 0);
+    }
+
+    #[test]
+    fn what_a_lash_took_from_the_iris_does_not_show_when_the_eye_is_shut() {
+        let ([mut lash, opening], eye) = eye();
+        let stroke = Stroke::of(&lash, &opening, &LEVEL).unwrap();
+        // The lower half of its middle is as blue as the iris under it.
+        let place = lash.place;
+        lash.repaint(Rgba8::from_fn(200, 280, |y, x| {
+            let at = dvec2(place[0], place[1]) + 0.25 * dvec2(x as f64 + 0.5, y as f64 + 0.5);
+            let [r, g, b, a] = lash.image[(y, x)];
+            let [crest, lid, _] = stroke.at(at.x);
+            if (at.x - 125.0).abs() < 6.0 && at.y > 0.5 * (crest + lid) {
+                [40, 48, 60, a]
+            } else {
+                [r, g, b, a]
+            }
+        }));
+        let blue = |layer: &Layer| {
+            let pixels = layer.image.data().iter();
+            pixels.filter(|p| p[3] > 0 && p[2] > p[0]).count()
+        };
+        assert!(blue(&lash) > 40);
+        let closure = Closure::of(&eye, Some(&stroke), true);
+        let shut = paint(&lash, &stroke, &closure, &LEVEL, "eyelash-shut-r").unwrap();
+        assert_eq!(blue(&shut), 0);
     }
 
     #[test]
