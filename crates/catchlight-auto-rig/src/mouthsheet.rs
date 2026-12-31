@@ -4,6 +4,7 @@ use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Rgba8, Window};
+use crate::opening::{Opening, Row};
 use crate::ops::color::{cv_lab, delta_e};
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::label::{label, largest, runs};
@@ -15,7 +16,10 @@ use crate::ops::mesh::fill_convex;
 use crate::ops::resample::{self, gaussian};
 use crate::ops::{cv, morph, sample};
 use crate::rig::expr::arch;
-use crate::rig::expression_guides::{Contour, MouthArtwork, MouthGuide, MouthName, MouthShape};
+use crate::rig::expression_art::teeth_art;
+use crate::rig::expression_guides::{
+    Contour, MouthArtwork, MouthGuide, MouthName, MouthShape, bow,
+};
 
 pub const SIZE: (usize, usize) = (1536, 1024);
 pub const PROMPT: &str = "\
@@ -84,7 +88,8 @@ struct Raw {
     width: f64,
     upper: Contour,
     lower: Contour,
-    teeth: f64,
+    teeth: [f64; 2],
+    bows: [f64; 2],
 }
 
 fn unreadable(message: &str) -> RigError {
@@ -95,7 +100,8 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
     let (height, width) = sheet.shape();
     let mut raw = Vec::with_capacity(NAMES.len());
     let mut seen = Vec::new();
-    let mut art = <[(Rgba8, [DVec2; 2]); 2]>::default();
+    let mut art = <[(Rgba8, [DVec2; 2]); 3]>::default();
+    let mut rows: [[Option<Row>; 2]; 3] = Default::default();
     let mut line_width = 0.0;
     for (i, name) in MouthName::ALL.into_iter().enumerate() {
         let (row, column) = (i / 3, i % 3);
@@ -112,20 +118,35 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
         };
         let [left, right] = mouth.ends();
         let base = linspace(left.y, right.y, LAST + 1);
+        let mut teeth = [mouth.teeth, 0.0];
+        let upper = std::array::from_fn(|k| mouth.top[k] - base[k]);
+        let lower = std::array::from_fn(|k| mouth.bottom[k] - base[k]);
+        let mut bows = [bow(&upper), bow(&lower)];
+        let pictures = [MouthName::Closed, MouthName::Open, MouthName::Wide];
+        if let Some(at) = pictures.iter().position(|&picture| picture == name) {
+            let (image, origin) = cell.lift(&mouth);
+            let corners = mouth.ends().map(|end| end - origin);
+            if !name.is_closed()
+                && let Some(opening) = Opening::read(&image)
+            {
+                rows[at] = opening.teeth;
+                for (i, row) in rows[at].iter().enumerate() {
+                    let Some(row) = row else { continue };
+                    (teeth[i], bows[i]) = (row.share, row.bow(corners));
+                }
+            }
+            art[at] = (image, corners);
+        }
         raw.push(Raw {
             width: mouth.hi - mouth.lo,
-            upper: std::array::from_fn(|k| mouth.top[k] - base[k]),
-            lower: std::array::from_fn(|k| mouth.bottom[k] - base[k]),
-            teeth: mouth.teeth,
+            upper,
+            lower,
+            teeth,
+            bows,
         });
         seen.extend(mouth.seen.map(|share| (name, share)));
         if name == MouthName::Open {
             line_width = cell.line_width(&mouth);
-        }
-        if matches!(name, MouthName::Open | MouthName::Closed) {
-            let (image, origin) = cell.lift(&mouth);
-            art[usize::from(name == MouthName::Open)] =
-                (image, mouth.ends().map(|end| end - origin));
         }
     }
     let span = raw[MouthName::Closed as usize].width;
@@ -135,22 +156,41 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
             width: raw.width / span,
             upper: raw.upper.map(|y| round_to(y / span, 6)),
             lower: raw.lower.map(|y| round_to(y / span, 6)),
-            teeth_fraction: round_to(raw.teeth, 6),
+            teeth: raw.teeth.map(|share| round_to(share, 6)),
+            bows: raw.bows.map(|bow| round_to(bow / span, 6)),
         }
     };
-    let [(closed_image, closed_corners), (open_image, open_corners)] = art;
-    let mouth = MouthGuide {
+    let [
+        (closed_image, closed_corners),
+        (open_image, open_corners),
+        (wide_image, wide_corners),
+    ] = art;
+    let mut mouth = MouthGuide {
         shapes: MouthName::ALL.map(shape),
         art: MouthArtwork {
             open_image,
-            smile_image: None,
+            open_teeth: rows[1].each_ref().map(|row| {
+                let row = row.as_ref()?;
+                Some(row.paint.clone())
+            }),
             closed_image,
+            closed_own: false,
+            teeth: [None, None],
             open_corners,
             closed_corners,
             reference_width: span,
             line_width,
         },
     };
+    let [_, open_rows, wide_rows] = &rows;
+    let open = (
+        MouthName::Open,
+        &mouth.art.open_image,
+        open_corners,
+        open_rows,
+    );
+    let wide = (MouthName::Wide, &wide_image, wide_corners, wide_rows);
+    mouth.art.teeth = teeth_art(&mouth, [wide, open].into_iter());
     mouth.check()?;
     let doubts = doubts(&mouth, &seen);
     Ok(Reading { mouth, doubts })
@@ -238,7 +278,7 @@ fn bridged(at: &[f64], depth: &[f64], missed: &[bool]) -> Vec<f64> {
     bridged
 }
 
-fn envelope(x: &[f64], y: &[f64]) -> Vec<f64> {
+pub fn envelope(x: &[f64], y: &[f64]) -> Vec<f64> {
     let mut hull: Vec<usize> = Vec::new();
     for i in 0..x.len() {
         while let [.., a, b] = hull[..] {
@@ -790,9 +830,9 @@ pub mod tests {
         ];
         assert_near(&each(|shape| shape.lower[5]), &lower, 1e-9);
         let teeth = [
-            0.0, 0.0, 0.0, 0.25, 0.266667, 0.307692, 0.307692, 0.304348, 0.282051,
+            0.0, 0.0, 0.0, 0.25, 0.266667, 0.307692, 0.318055, 0.304348, 0.28481,
         ];
-        assert_near(&each(|shape| shape.teeth_fraction), &teeth, 1e-6);
+        assert_near(&each(|shape| shape.teeth[0]), &teeth, 1e-6);
 
         let art = &mouth.art;
         assert_near(&[art.reference_width, art.line_width], &[50.0, 2.398], 1e-9);

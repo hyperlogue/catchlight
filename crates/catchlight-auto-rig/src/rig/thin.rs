@@ -27,9 +27,11 @@ use crate::ops::{morph, par, pil};
 use crate::rigmeasure;
 
 /// How far paint may land from its place at a key, in face heights: on the
-/// face, and on the rest of the figure. The lids shut to thin dark lines, on
-/// which a kink shows long before that.
-const ON_LID: f64 = 0.000_4;
+/// face, and on the rest of the figure. The lids shut to thin dark lines and the
+/// teeth end in one, on which a kink shows long before that. The lips' line
+/// bends as it goes.
+const ON_LINE: f64 = 0.000_4;
+const ON_LIPS: f64 = 0.000_8;
 const ON_FACE: f64 = 0.0012;
 const ELSEWHERE: f64 = 0.0028;
 /// A spring passes the end of its swing in an instant.
@@ -602,10 +604,14 @@ impl Thinner<'_> {
 
     fn error(&self, i: usize) -> f64 {
         let mesh = &self.meshes[i];
-        let lid = ["eyelash", "eye-aperture", "eyelid-crease"];
+        let lines = ["eyelash", "eye-aperture", "eyelid-crease", "mouth-teeth"];
+        let lips = ["mouth-cavity", "mouth-rim"];
+        let one = |kinds: &[&str]| kinds.iter().any(|kind| mesh.id.as_str().starts_with(kind));
         self.face
-            * if lid.iter().any(|kind| mesh.id.as_str().starts_with(kind)) {
-                ON_LID
+            * if one(&lines) {
+                ON_LINE
+            } else if one(&lips) {
+                ON_LIPS
             } else if mesh.on_face {
                 ON_FACE
             } else {

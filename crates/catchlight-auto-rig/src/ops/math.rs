@@ -452,15 +452,6 @@ pub struct Polynomial {
 
 impl Polynomial {
     #[must_use]
-    pub const fn new(coefficients: Vec<f64>) -> Self {
-        Self {
-            coefficients,
-            offset: 0.0,
-            scale: 1.0,
-        }
-    }
-
-    #[must_use]
     pub fn fit(x: &[f64], y: &[f64], degree: usize) -> Self {
         let low = x.iter().copied().fold(f64::INFINITY, f64::min);
         let high = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);

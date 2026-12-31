@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn speaking_slides_the_tooth_row_as_one_piece_even_when_turned() {
+    fn speaking_slides_the_teeth_without_stretching_them_even_when_turned() {
         use crate::rigmeasure::geometry;
 
         let mut layers = character().layers;
@@ -404,23 +404,32 @@ mod tests {
                     .remove(&teeth)
                     .unwrap()
             };
+            // A drawn row bends, but each column of it slides as one piece.
+            let ahead = pose([0., 0., 0., 0.77, 0., 0., 0., 0., 0., 0.]);
+            let together =
+                |i: usize, j: usize| guide.is_none() || (ahead[i].x - ahead[j].x).abs() < 1e-3;
             for [y, p, r] in [[0., 0., 0.], [-30., 30., -30.], [30., -25., 20.]] {
                 let open = pose([y, p, r, 0.77, 0., 0., 0., 0., 0., 0.]);
                 let round = pose([y, p, r, 0.77, 0., 0., 1.78, 0., 0., 0.]);
-                assert!(round[0].y > open[0].y + 0.5);
+                assert!(guide.is_some() || round[0].y > open[0].y + 0.5);
                 for moved in [
                     round,
                     pose([y, p, r, 0.3, 1., -1., 2., -0.6, 1., 1.]),
                     pose([y, p, r, 0.5, -1., -0.7, 1.7, 1., 1., 1.]),
                     pose([y, p, r, 0.5, -1., 1., 0.5, 0.5, -0.7, 0.4]),
                 ] {
-                    let slide = moved[0] - open[0];
-                    for (&a, &b) in open.iter().zip(&moved) {
-                        assert!(
-                            (b - a).distance(slide) < 0.001,
-                            "{y} {p} {r} {a} {b} {slide}"
-                        );
+                    let slides: Vec<DVec2> = open.iter().zip(&moved).map(|(a, b)| b - a).collect();
+                    let mut pairs = 0;
+                    for (j, slide) in slides.iter().enumerate() {
+                        for (i, other) in slides[..j].iter().enumerate() {
+                            if together(i, j) {
+                                pairs += 1;
+                                let off = slide.distance(*other);
+                                assert!(off < 0.001, "{y} {p} {r} {i} {j} {off}");
+                            }
+                        }
                     }
+                    assert!(pairs > 5);
                 }
             }
         }

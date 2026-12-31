@@ -6,8 +6,9 @@
 
 use std::f64::consts::PI;
 
-use crate::grid::{Grid, Rgba8};
+use crate::grid::{Grid, Mask, Rgba8};
 use crate::ops::filter::{Edge, gaussian_1d};
+use crate::paint::contact;
 use crate::rig::expression_guides::MouthName;
 
 /// How tall the widest opening is, as a share of the line's length.
@@ -66,8 +67,14 @@ impl Line {
         });
         let mut centre = vec![f64::NAN; w];
         let mut thickest = 0usize;
+        // The shadow under the lips can be as dark as their line.
+        let seam = contact::seam(closed);
+        let on_line = |y: usize, x: usize| seam.as_ref().is_none_or(|seam| seam.covers(y, x));
         for (x, at) in centre.iter_mut().enumerate() {
-            let column = ink.column(x);
+            let mut column = ink.column(x);
+            for (y, ink) in column.iter_mut().enumerate() {
+                *ink *= f64::from(u8::from(on_line(y, x)));
+            }
             let most = column.iter().copied().fold(0.0, f64::max);
             if most < 0.6 {
                 continue;
@@ -175,19 +182,29 @@ fn over(top: [f64; 4], under: [f64; 4]) -> [f64; 4] {
     [mix(0), mix(1), mix(2), alpha]
 }
 
-fn interior(line: &Line, u: f64, v: f64, height: f64, round: bool) -> [f64; 3] {
+/// The colour inside a mouth and whether it is a tooth's.
+fn interior(line: &Line, u: f64, v: f64, height: f64, round: bool) -> ([f64; 3], bool) {
     let side = (2.0 * u - 1.0).abs();
     if !round && v < 0.22 && side < 0.75 && height > 4.0 {
-        return TEETH.map(|c| c * (0.92 + 0.08 * v / 0.22));
+        return (TEETH.map(|c| c * (0.92 + 0.08 * v / 0.22)), true);
     }
     let tongue = (v - 0.62) / 0.38;
     if tongue > 0.0 && (side / 0.62).powi(2) + (1.0 - tongue).powi(2) < 1.0 {
-        return TONGUE;
+        return (TONGUE, false);
     }
-    line.cavity()
+    (line.cavity(), false)
 }
 
-fn paint(closed: &Rgba8, line: &Line, opening: Opening) -> Rgba8 {
+/// A picture of a mouth in which everything painted is the opening.
+#[derive(Debug, Clone)]
+pub struct Drawn {
+    pub name: MouthName,
+    pub image: Rgba8,
+    /// Where its upper teeth are, the only ones it has.
+    pub teeth: Mask,
+}
+
+fn paint(name: MouthName, closed: &Rgba8, line: &Line, opening: Opening) -> Drawn {
     let (h, w) = closed.shape();
     let length = line.length();
     let (_, deepest) = opening.edges(0.5, length);
@@ -228,14 +245,14 @@ fn paint(closed: &Rgba8, line: &Line, opening: Opening) -> Rgba8 {
         pixel[3] = ink * crate::ops::math::smoothstep((ink - 0.2) / 0.5);
         Some(pixel)
     };
-    Grid::from_fn(out_h, w, |y, x| {
+    let painted = Grid::from_fn(out_h, w, |y, x| {
         let u = if opening.round {
             (x as f64 - middle) / (opening.width * length) + 0.5
         } else {
             (x as f64 - line.start as f64) / length
         };
         if !(0.0..=1.0).contains(&u) {
-            return [0; 4];
+            return ([0; 4], false);
         }
         let from = line.start as f64 + u * length;
         let centre = line.centre_at(from);
@@ -243,26 +260,36 @@ fn paint(closed: &Rgba8, line: &Line, opening: Opening) -> Rgba8 {
         let row = y as f64 - pad as f64;
         let (top, bottom) = (centre - rise, centre + drop);
         let mut pixel = [0.0; 4];
+        let mut tooth = false;
         if (top..=bottom).contains(&row) {
             let v = (row - top) / (bottom - top).max(1e-6);
-            let [r, g, b] = interior(line, u, v, bottom - top, opening.round);
+            let (colour, white) = interior(line, u, v, bottom - top, opening.round);
+            let [r, g, b] = colour;
             pixel = [r, g, b, 1.0];
+            tooth = white;
         }
         for moved in [row + rise, row - drop] {
             if (moved - centre).abs() <= line.half
                 && let Some(stroke) = sample(from, moved)
             {
+                tooth &= stroke[3] < 0.1;
                 pixel = over(stroke, pixel);
             }
         }
-        pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
-    })
+        let pixel = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        (pixel, tooth)
+    });
+    Drawn {
+        name,
+        image: painted.map(|&(pixel, _)| pixel),
+        teeth: painted.map(|&(_, tooth)| tooth),
+    }
 }
 
 /// The open and rounded mouths drawn from `closed`, the drawing's closed
 /// mouth, or `None` when it shows no line to part.
 #[must_use]
-pub fn pictures(closed: &Rgba8) -> Option<[(MouthName, Rgba8); 2]> {
+pub fn pictures(closed: &Rgba8) -> Option<[Drawn; 2]> {
     let line = Line::measure(closed)?;
     let open = Opening {
         width: 1.0,
@@ -277,8 +304,8 @@ pub fn pictures(closed: &Rgba8) -> Option<[(MouthName, Rgba8); 2]> {
         round: true,
     };
     Some([
-        (MouthName::Open, paint(closed, &line, open)),
-        (MouthName::Round, paint(closed, &line, round)),
+        paint(MouthName::Open, closed, &line, open),
+        paint(MouthName::Round, closed, &line, round),
     ])
 }
 
@@ -312,8 +339,13 @@ mod tests {
     #[test]
     fn the_line_parts_into_both_edges_of_an_opening_with_teeth_and_a_tongue() {
         let closed = closed();
-        let [(open_name, open), (round_name, round)] = pictures(&closed).unwrap();
-        assert_eq!((open_name, round_name), (MouthName::Open, MouthName::Round));
+        let drawn = pictures(&closed).unwrap();
+        assert_eq!(
+            drawn.each_ref().map(|mouth| mouth.name),
+            [MouthName::Open, MouthName::Round]
+        );
+        assert!(drawn[0].teeth.any() && !drawn[1].teeth.any());
+        let [open, round] = drawn.map(|mouth| mouth.image);
         let (top, bottom) = painted_rows(&open, 40);
         // About 0.62 of the 72-pixel line tall, most of it below the line.
         assert!((40..52).contains(&(bottom - top)), "{top}..{bottom}");
@@ -348,6 +380,24 @@ mod tests {
         let (top, bottom) = painted_rows(&round, 40);
         assert!((38..50).contains(&span), "{span}");
         assert!((bottom - top) as f64 > 0.8 * span as f64, "{top}..{bottom}");
+    }
+
+    #[test]
+    fn a_shadow_as_dark_as_the_lips_line_does_not_part_with_it() {
+        let shaded = Grid::from_fn(24, 80, |y, x| {
+            let shadow = (15..18).contains(&y) && (28..52).contains(&x);
+            if shadow {
+                [72, 22, 28, 255]
+            } else {
+                closed()[(y, x)]
+            }
+        });
+        let [plain, shaded] = [closed(), shaded].map(|mouth| Line::measure(&mouth).unwrap());
+        for x in 10..70 {
+            let off = (plain.centre[x] - shaded.centre[x]).abs();
+            assert!(off < 0.5, "{x}: {off}");
+        }
+        assert!((plain.half - shaded.half).abs() < 0.6);
     }
 
     #[test]

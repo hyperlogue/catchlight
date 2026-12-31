@@ -113,9 +113,10 @@ pub fn tongue_front(
         && position(&out, "mouth-lower").is_some()
     {
         let upper = out.remove(upper);
-        let lower = position(&out, "mouth-lower");
-        out.insert(lower.map_or(0, |lower| lower + 1), upper);
-        lower
+        let under = ["mouth-lower", "mouth-rim"];
+        let under = out.iter().rposition(|l| under.contains(&l.tag.as_str()));
+        out.insert(under.map_or(0, |under| under + 1), upper);
+        under
     } else {
         out.iter().rposition(|l| l.tag.starts_with("mouth"))
     };

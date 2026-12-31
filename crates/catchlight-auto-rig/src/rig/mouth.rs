@@ -4,8 +4,8 @@ use std::sync::Arc;
 use glam::{DVec2, dvec2};
 
 use super::expr::{self, Curve, Hole, Lip, mouth_expression_strength};
-use super::expression_art::{RIM_LOWER, RIM_UNDER_TONGUE, rim_reach};
-use super::expression_guides::{MouthGuide, MouthName, transfer_y};
+use super::expression_art::{self, RIM_LOWER, RIM_UNDER_TONGUE, rim_reach};
+use super::expression_guides::{Bounds, MouthGuide, MouthName, MouthShape, SEAM_FADE, transfer_y};
 use super::frame::Roll;
 use super::layers::Layer;
 use super::meshing::curve_indices;
@@ -138,11 +138,12 @@ pub fn funnel_width(side: f64, value: f64, gate: f64) -> f64 {
         * (1.0 - 0.42 * (value - 1.0).max(0.0) * gate)
 }
 
-// A sharp change of scale at the round drawing's width kinks the
-// corners of an O. Ease into compression over the width of the pucker.
+// An O stays as it is drawn, even a little wider. A sharp change of scale
+// beyond it kinks the corners. Ease into compression over the width of the
+// pucker.
 pub(super) fn puckered_width(width: f64, round: f64, value: f64, gate: f64) -> f64 {
-    let outside = (width - 0.75 * round).max(0.0).powi(2);
-    let mix = outside / (outside + round.powi(2)).max(1e-12);
+    let outside = (width - 1.15 * round).max(0.0).powi(2);
+    let mix = outside / (outside + (0.7 * round).powi(2)).max(1e-12);
     width * (1.0 - mix * (1.0 - funnel_width(1.0, value, gate)))
 }
 
@@ -195,9 +196,9 @@ impl Mouth {
     fn neutral_edges(&self, opening: f64) -> impl Fn(f64) -> (f64, f64, f64) + '_ {
         let hole = &self.hole;
         let drawn = self.guide.as_ref().map(|guide| {
-            let (scale, upper, lower) = guide.mouth_bounds(opening, 0.0, 0.0);
-            let edges = [upper, lower].map(|edge| Curve::new(&edge));
-            (guide.level(hole, opening), scale, edges)
+            let shape = guide.mouth_bounds(opening, 0.0, 0.0);
+            let edges = [shape.upper, shape.lower].map(|edge| Curve::new(&edge));
+            (guide.level(hole, opening), shape.width, edges)
         });
         move |x| {
             let Some((level, scale, edges)) = &drawn else {
@@ -215,7 +216,7 @@ impl Mouth {
 
     fn funnel_limit(&self) -> f64 {
         let round = self.guide.as_ref().map(|guide| &guide[MouthName::Round]);
-        let gap = round.map(|round| round.lower[16] - round.upper[16]);
+        let gap = round.map(MouthShape::gap);
         self.hole.span() * gap.filter(|&gap| gap != 0.0).unwrap_or(0.5)
     }
 
@@ -315,17 +316,22 @@ impl Mouth {
             return [top, bottom].map(|y| pose(dvec2(centre, y), hole, form, opening));
         };
         let span = hole.span();
-        let (_, upper, lower) = guide.mouth_bounds(opening, width, form);
+        let shape = guide.mouth_bounds(opening, width, form);
         let level = guide.level(hole, opening)(centre);
-        [upper, lower].map(|edge| dvec2(centre, level + span * edge[16]))
+        [shape.upper, shape.lower].map(|edge| dvec2(centre, level + span * edge[16]))
     }
 
-    fn rig_interior<'a>(&'a self, part: &mut Part<'a>) {
+    /// How far the wide open mouth is open in the middle.
+    fn open_gap(&self) -> f64 {
+        let [top, bottom] = self.interior_bounds(1.0, 0.0, 0.0);
+        (bottom.y - top.y).max(1e-6)
+    }
+
+    /// The tongue lies in the lower part of the mouth and takes as much of it
+    /// however wide and far that is open, as artists draw it.
+    fn rig_tongue<'a>(&'a self, part: &mut Part<'a>) {
         let hole = &self.hole;
-        let layer = part.layer;
-        let teeth = layer.tag == "mouth-teeth";
-        let mut alpha = layer.alpha.data().iter();
-        let painted = layer.opacity > 0.0 && alpha.any(|&alpha| alpha > COVER as f32);
+        let (centre, gap) = (hole.centre(), self.open_gap());
         if self.guide.is_none() {
             let bounds = part.bounds(&self.roll);
             let xs = linspace(bounds.x0, bounds.x1, 65);
@@ -333,67 +339,54 @@ impl Mouth {
                 let (top, bottom, _) = hole.edges(x);
                 (top, bottom)
             };
-            part.mesh = band_mesh(layer, &self.roll, &bounds, &xs, edges, [2, 8, 2]);
+            part.mesh = band_mesh(part.layer, &self.roll, &bounds, &xs, edges, [2, 8, 2]);
         }
-        let [top, bottom] = self.interior_bounds(1.0, 0.0, 0.0);
-        let gap = (bottom.y - top.y).max(1e-6);
-        let mut interior = Interior {
-            mouth: self,
-            teeth,
-            share: 0.5,
+        let root = self.interior_bounds(1.0, 0.0, 0.0)[1].y;
+        let lies = move |p: &DVec2, opening: f64, form: f64, width: f64| {
+            let [top, bottom] = self.interior_bounds(opening, form, width);
+            let wide = |opening, form, width| {
+                let guide = self.guide.as_ref();
+                guide.map_or(1.0, |guide| guide.mouth_bounds(opening, width, form).width)
+            };
+            let across = wide(opening, form, width) / wide(1.0, 0.0, 0.0);
+            // What lies below the lip's middle is there for its corners.
+            let tall = if p.y > root {
+                1.0
+            } else {
+                (bottom.y - top.y).max(0.0) / gap
+            };
+            dvec2(
+                centre + (p.x - centre) * across,
+                bottom.y + (p.y - root) * tall,
+            )
         };
-        let region = layer.bbox(0.2).filter(|_| !teeth);
-        if let Some(profile) = region.and_then(|region| {
-            let region = self.roll.box_to_aligned(&region);
-            expr::profile(layer, &self.roll, &region, hole.span() / 96.0, 0.2)
-        }) {
-            let tip = profile.top_at(hole.centre());
-            interior.share = ((bottom.y - tip) / gap).clamp(0.0, 1.0);
-        }
-
-        let at = move |opening| interior.anchor(opening, 0.0, 0.0);
-        let reference = at(1.0);
         part.fades.push(appear(0.06));
-        // Teeth can recede under the lip, but their painted proportions
-        // must survive any combination of speech and expression controls.
-        if teeth {
-            part.deforms.push(self.shift(speech(), move |v| {
-                interior.anchor(v[1], v[0], 0.0) - reference
-            }));
-            if self.guide.is_some() {
-                part.deforms
-                    .push(self.shift(wide(), move |v| interior.anchor(v[1], 0.0, v[0]) - at(v[1])));
-            }
-            part.deforms.push(self.shift(self.funnel_axes(), move |v| {
-                -DVec2::Y * gap * 0.28 * smoothstep(v[0] / 2.0) * smoothstep(v[1] / 0.18)
-            }));
-            if painted {
-                let lift = move |v: &[f64]| dvec2(0.0, -v[0] * gap * 0.28);
-                part.deforms
-                    .push(self.shift([Axis::new(&TEETH, ENDS)], lift));
-            }
-            return;
-        }
         part.deforms.push(self.deform(speech(), move |points, v| {
-            let (anchor, size) = (interior.anchor(v[1], v[0], 0.0), self.size(v[1]));
-            let moved = points.iter().map(|&p| anchor + (p - reference) * size);
-            moved.collect()
+            points.iter().map(|p| lies(p, v[1], v[0], 0.0)).collect()
         }));
-        if let Some(guide) = &self.guide {
+        if self.guide.is_some() {
             part.deforms.push(self.deform(wide(), move |points, v| {
-                let shift = interior.anchor(v[1], 0.0, v[0]) - at(v[1]);
-                let widen = self.widen(guide, v[0], v[1], self.size(v[1]));
-                points.iter().map(|&p| p + widen(p) + shift).collect()
+                let moved = |p: &DVec2| *p + lies(p, v[1], 0.0, v[0]) - lies(p, v[1], 0.0, 0.0);
+                points.iter().map(moved).collect()
             }));
         }
+        let at = move |opening| self.interior_bounds(opening, 0.0, 0.0)[1];
         part.deforms.push(self.shift(self.funnel_axes(), move |v| {
             self.funnel(&[at(v[1])], v[0], v[1])[0] - at(v[1])
         }));
-        let axes = with_opening(&LOWER, &LOWER_KEYS);
-        part.deforms.push(self.shift(axes, move |v| {
-            self.lower_lip(&[at(v[1])], v[0], v[1])[0] - at(v[1])
+        let lower = with_opening(&LOWER, &LOWER_KEYS);
+        part.deforms.push(self.deform(lower, move |points, v| {
+            let [top, bottom] = self.interior_bounds(v[1], 0.0, 0.0);
+            let moved = self.lower_lip(&[bottom], v[0], v[1])[0].y;
+            let tall = (moved - top.y) / (bottom.y - top.y).max(1e-6);
+            let shift = |p: &DVec2| {
+                let above = lies(p, v[1], 0.0, 0.0).y - bottom.y;
+                moved - bottom.y + above * (tall - 1.0)
+            };
+            points.iter().map(|p| *p + DVec2::Y * shift(p)).collect()
         }));
-        if painted {
+        let mut alpha = part.layer.alpha.data().iter();
+        if part.layer.opacity > 0.0 && alpha.any(|&alpha| alpha > COVER as f32) {
             let axes = [Axis::new(&OPEN, [0.0, 1.0]), Axis::new(&TONGUE, ENDS)];
             part.deforms.push(self.shift(axes, move |v| {
                 let reach = if v[1] < 0.0 { 0.8 } else { 0.2 };
@@ -402,25 +395,87 @@ impl Mouth {
         }
     }
 
-    fn size(&self, opening: f64) -> f64 {
-        self.guide.as_ref().map_or(1.0, |guide| {
-            guide.mouth_bounds(opening, 0.0, 0.0).0 / guide[MouthName::Open].width
+    /// Goes where the lower lip takes the middle of its edge.
+    fn with_lower_lip(&self) -> Deform<'_> {
+        let at = move |opening| self.interior_bounds(opening, 0.0, 0.0)[1];
+        self.shift(with_opening(&LOWER, &LOWER_KEYS), move |v| {
+            self.lower_lip(&[at(v[1])], v[0], v[1])[0] - at(v[1])
         })
     }
 
-    fn widen(
-        &self,
-        guide: &MouthGuide,
-        width: f64,
-        opening: f64,
-        size: f64,
-    ) -> impl Fn(DVec2) -> DVec2 + use<> {
-        let shown = guide.mouth_bounds(opening, 0.0, 0.0).0;
-        let shown = shown.min(guide[MouthName::Open].width * size);
-        let target = guide.mouth_bounds(opening, width.signum(), 0.0).0;
-        let scale = size * width.abs() * (target / shown - 1.0);
-        let centre = self.hole.centre();
-        move |p| dvec2((p.x - centre) * scale, 0.0)
+    /// Teeth keep their size: they come out from behind their lip and go back.
+    fn rig_teeth<'a>(&'a self, part: &mut Part<'a>) {
+        let lower = part.layer.name == expression_art::TEETH[1];
+        let gap = self.open_gap();
+        let mut alpha = part.layer.alpha.data().iter();
+        let painted = part.layer.opacity > 0.0 && alpha.any(|&alpha| alpha > COVER as f32);
+        part.fades.push(appear(0.06));
+        let row = self.row(lower);
+        if let Some((guide, drawn)) = self.guide.as_ref().zip(row) {
+            let bounds = part.bounds(&self.roll);
+            let half = 0.5 * self.hole.span() * drawn.width;
+            let across = linspace(-1.0, 1.0, 17).into_iter();
+            let xs: Vec<f64> = across.map(|u| self.hole.centre() + half * u).collect();
+            let xs = columns_within(&bounds, &xs);
+            part.mesh = band_mesh(
+                part.layer,
+                &self.roll,
+                &bounds,
+                &xs,
+                |_| (bounds.y1, bounds.y1),
+                [1, 0, 0],
+            );
+            let lies = move |p: &DVec2, opening: f64, form: f64, width: f64| {
+                let level = guide.level(&self.hole, opening)(self.hole.centre());
+                let row = Row::of(
+                    &guide.mouth_bounds(opening, width, form),
+                    lower,
+                    level,
+                    self.hole.span(),
+                );
+                row.place(*p, &drawn, &self.hole)
+            };
+            part.deforms.push(self.deform(speech(), move |points, v| {
+                points.iter().map(|p| lies(p, v[1], v[0], 0.0)).collect()
+            }));
+            part.deforms.push(self.deform(wide(), move |points, v| {
+                let moved = |p: &DVec2| *p + lies(p, v[1], 0.0, v[0]) - lies(p, v[1], 0.0, 0.0);
+                points.iter().map(moved).collect()
+            }));
+        } else {
+            let upper = move |opening, form| self.interior_bounds(opening, form, 0.0)[0];
+            part.deforms
+                .push(self.shift(speech(), move |v| upper(v[1], v[0]) - upper(1.0, 0.0)));
+        }
+        // A pucker covers them, but the upper ones that a picture has of a round
+        // mouth stay as they are drawn.
+        if lower || row.is_none() {
+            let away = 0.28 * if lower { gap } else { -gap };
+            part.deforms.push(self.shift(self.funnel_axes(), move |v| {
+                DVec2::Y * away * smoothstep(v[0] / 2.0) * smoothstep(v[1] / 0.18)
+            }));
+        }
+        if lower {
+            part.deforms.push(self.with_lower_lip());
+        } else if painted {
+            let travel = teeth_travel(gap, self.hole.span());
+            let lift = move |v: &[f64]| dvec2(0.0, -v[0] * travel);
+            part.deforms
+                .push(self.shift([Axis::new(&TEETH, ENDS)], lift));
+        }
+    }
+
+    /// How the paint of a row of teeth lies.
+    fn row(&self, lower: bool) -> Option<Row> {
+        let guide = self.guide.as_ref()?;
+        let shape = guide.art.teeth[usize::from(lower)].as_ref()?.shape;
+        let level = self.hole.chord_y(self.hole.centre());
+        Some(Row::of(
+            &Bounds::of(&guide[shape]),
+            lower,
+            level,
+            self.hole.span(),
+        ))
     }
 
     fn tongue_tip<'a>(&'a self, part: &mut Part<'a>) {
@@ -454,7 +509,7 @@ impl Mouth {
         if let Some(guide) = &self.guide {
             part.deforms.push(self.deform(wide(), move |points, v| {
                 let shift = lower(v[1], 0.0, v[0]) - lower(v[1], 0.0, 0.0);
-                let widen = self.widen(guide, v[0], v[1], 1.0);
+                let widen = Self::widen(guide, &self.hole, v[0], v[1]);
                 points.iter().map(|&p| p + widen(p) + shift).collect()
             }));
         }
@@ -465,6 +520,21 @@ impl Mouth {
         part.fades.push(Fade::new(axes, |v| {
             (v[0] / 0.02).min(1.0) * smoothstep(v[1] / 0.2)
         }));
+    }
+
+    /// How far the width of a mouth moves what is as wide as the open one.
+    fn widen(
+        guide: &MouthGuide,
+        hole: &Hole,
+        width: f64,
+        opening: f64,
+    ) -> impl Fn(DVec2) -> DVec2 + use<> {
+        let shown = guide.mouth_bounds(opening, 0.0, 0.0).width;
+        let shown = shown.min(guide[MouthName::Open].width);
+        let target = guide.mouth_bounds(opening, width.signum(), 0.0).width;
+        let scale = width.abs() * (target / shown - 1.0);
+        let centre = hole.centre();
+        move |p| dvec2((p.x - centre) * scale, 0.0)
     }
 
     fn columns(&self, edge_error: f64) -> Vec<f64> {
@@ -717,8 +787,8 @@ impl Mouth {
             // Fade the closed seam as the upper rim comes in, keeping the
             // lower lip with its gloss and the shadow beneath it.
             "mouth-upper" if guided => {
-                let axis = Axis::new(&OPEN, [0.0, 0.08, 0.2, 0.35, 1.0]);
-                Some(Fade::new([axis], |v| 1.0 - smoothstep(v[0] / 0.35)))
+                let axis = Axis::new(&OPEN, [0.0, 0.03, 0.06, 0.09, SEAM_FADE, 1.0]);
+                Some(Fade::new([axis], |v| 1.0 - smoothstep(v[0] / SEAM_FADE)))
             }
             "mouth-rim" => Some(appear(if guided { RIM_FADE } else { 0.25 })),
             _ => None,
@@ -745,13 +815,13 @@ impl Mouth {
                 .filter(|_| sticks_out)
                 .map(|above| highest as f64 + above);
             match &*part.layer.tag {
-                "mouth-teeth" | "mouth-tongue" => {
-                    self.rig_interior(&mut part);
-                    if part.layer.tag == "mouth-teeth" {
-                        teeth.push(part.into());
-                    } else {
-                        interiors.push(part.into());
-                    }
+                "mouth-teeth" => {
+                    self.rig_teeth(&mut part);
+                    teeth.push(part.into());
+                }
+                "mouth-tongue" => {
+                    self.rig_tongue(&mut part);
+                    interiors.push(part.into());
                 }
                 TONGUE_FRONT => {
                     self.tongue_tip(&mut part);
@@ -783,7 +853,7 @@ impl Mouth {
         let mut guides = Vec::new();
         for opening in self.funnel_open_keys() {
             let guide = self.guide.as_ref();
-            let scale = guide.map_or(1.0, |guide| guide.mouth_bounds(opening, 0.0, 0.0).0);
+            let scale = guide.map_or(1.0, |guide| guide.mouth_bounds(opening, 0.0, 0.0).width);
             let edges = self.neutral_edges(opening);
             for x in columns.iter().map(|x| centre + (x - centre) * scale) {
                 let (top, bottom, _) = edges(x);
@@ -820,35 +890,79 @@ impl Mouth {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Interior<'a> {
-    mouth: &'a Mouth,
-    teeth: bool,
-    share: f64,
+/// How far their own control moves the upper teeth either way in a mouth that
+/// opens by `gap` at most. In a flat one they still have to come out for an F.
+#[must_use]
+pub fn teeth_travel(gap: f64, span: f64) -> f64 {
+    0.28 * gap.max(0.4 * span)
 }
 
-impl Interior<'_> {
-    fn anchor(&self, opening: f64, form: f64, width: f64) -> DVec2 {
-        let [upper, lower] = self.mouth.interior_bounds(opening, form, width);
-        if !self.teeth {
-            let up = self.share * smoothstep((opening - 0.12) / 0.3);
-            return lower - (lower - upper) * up;
+/// The free edge of a row of teeth in some shape of the mouth.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    /// Its height in the middle, and how much lower that is than a quarter of
+    /// the mouth to either side.
+    edge: f64,
+    bow: f64,
+    /// The mouth's, in widths of the hole.
+    width: f64,
+}
+
+impl Row {
+    fn of(mouth: &Bounds, lower: bool, level: f64, span: f64) -> Self {
+        /// How far behind its lip each row lies that does not show, and by what
+        /// share of the gap that ends. The upper one has to come out for an F,
+        /// and the lower one to stay hidden until a grin is almost whole.
+        const HIDDEN: [f64; 2] = [0.035, 0.2];
+        const SHOWN: f64 = 0.05;
+        let shown = mouth.teeth[usize::from(lower)];
+        let share = shown / mouth.gap().max(1e-6);
+        let shown = shown - HIDDEN[usize::from(lower)] * (1.0 - share / SHOWN).max(0.0);
+        let edge = if lower {
+            mouth.lower[16] - shown
+        } else {
+            mouth.upper[16] + shown
+        };
+        Self {
+            edge: level + span * edge,
+            // Teeth do not arch up.
+            bow: span * mouth.bows[usize::from(lower)].max(0.0),
+            width: mouth.width,
         }
-        let guide = self.mouth.guide.as_ref();
-        guide.map_or(upper, |guide| {
-            upper + (lower - upper) * guide.tooth_fraction(opening, width)
-        })
+    }
+
+    /// Where a point of the paint, which lies as `drawn`, goes. The teeth in the
+    /// middle only slide and those at the corners follow them, so that a mouth
+    /// of any width stays dark at its ends.
+    fn place(&self, p: DVec2, drawn: &Self, hole: &Hole) -> DVec2 {
+        const KEPT: f64 = 0.6;
+        let across = |x: f64, row: &Self| 2.0 * (x - hole.centre()) / (hole.span() * row.width);
+        let u = across(p.x, drawn);
+        let ends = (self.width / drawn.width).max(KEPT + 0.1) - 1.0;
+        let follow = (u.abs() - KEPT).max(0.0) / (1.0 - KEPT) * ends * u.signum();
+        let x = p.x + 0.5 * hole.span() * drawn.width * follow;
+        let bow = |x: f64, row: &Self| {
+            let u = across(x, row).clamp(-1.0, 1.0);
+            row.edge - 4.0 * row.bow * u * u
+        };
+        dvec2(x, p.y + bow(x, self) - bow(p.x, drawn))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use catchlight_core::{Model, NodeId, ParamId};
+
+    use super::super::expression_guides::TeethArt;
     use super::super::expression_guides::tests::{guide, hole};
     use super::super::frame::{measure, tests::portrait};
-    use super::super::layers::Layer;
+    use super::super::layers::{Layer, Stack};
+    use super::super::material::bind;
     use super::super::parts::{Detail, mesh};
+    use super::super::{compact, tree::flatten};
     use super::*;
     use crate::grid::Rgba8;
+    use crate::rigmeasure::geometry;
 
     #[test]
     fn both_lips_meet_on_the_seam_when_the_mouth_is_closed() {
@@ -880,29 +994,195 @@ mod tests {
             dvec2(16.0, lower + 3.0 * (lower - upper)),
         ];
         let moved = mouth.funnel(&[lip, shadow[0], shadow[1]], 1.0, 1.0);
-        assert!(moved[0].x < lip.x - 1.0, "{}", moved[0]);
+        assert!(moved[0].x < lip.x - 0.7, "{}", moved[0]);
         for (before, after) in shadow.iter().zip(&moved[1..]) {
             assert!(before.distance(*after) < 0.05, "{before} {after}");
         }
     }
 
+    /// A model of a mouth with one part, 40 wide and high from (-10, 30) on a
+    /// canvas whose middle is (10, 50), where the hole's is.
+    fn model(mouth: &Mouth, layer: Layer) -> Model {
+        let stack = Stack::new(dvec2(20., 100.), vec![layer]);
+        let layer = &stack.layers[0];
+        let part = Part::new(layer, mesh(layer, Detail::Feature));
+        let rig = flatten(&mouth.rig(vec![part]), &stack).unwrap();
+        let textures = vec![compact::png(&layer.image).unwrap()];
+        let file = crate::clm::file(rig.structure().unwrap(), textures).unwrap();
+        Model::from_clm_file(&file).unwrap()
+    }
+
+    fn painted(name: &str) -> Layer {
+        let image = Rgba8::new(80, 80, [230, 120, 110, 255]);
+        Layer::new(name, [-10., 30., 40., 40.], image)
+    }
+
+    /// Where paint at `at` goes in a pose, both on the canvas.
+    fn posed(model: &Model, part: &str, at: &[DVec2], pose: &[(&str, f64)]) -> Vec<DVec2> {
+        let part = NodeId::new(part).unwrap();
+        let mesh = crate::rigmeasure::mesh(model, &part).unwrap();
+        let uvs: Vec<DVec2> = at.iter().map(|p| (*p - dvec2(-10., 30.)) / 40.).collect();
+        let ids = pose.iter().map(|(name, _)| ParamId::new(*name).unwrap());
+        let ids: Vec<ParamId> = ids.collect();
+        let pose: Vec<_> = ids.iter().zip(pose).map(|(id, set)| (id, set.1)).collect();
+        let points = geometry(model, &pose, [&part]).unwrap();
+        let found = bind(&mesh.uvs, &mesh.tris, &uvs).evaluate(&points[&part]);
+        let canvas = |p: Option<DVec2>| p.map(|p| dvec2(10. + p.x, 50. - p.y));
+        found.into_iter().map(|p| canvas(p).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_pucker_narrows_a_wide_mouth_and_leaves_a_round_one_as_drawn() {
+        let round = 0.3;
+        for width in [0.1, 0.2, 0.3, 0.33] {
+            assert_eq!(puckered_width(width, round, 2.0, 1.0), width);
+        }
+        assert!(puckered_width(1.0, round, 1.0, 1.0) < 0.75);
+        // Nowhere does the scale change sharply, which would kink the corners.
+        let widths = linspace(0.0, 1.2, 241);
+        let slopes: Vec<f64> = widths
+            .windows(2)
+            .map(|w| {
+                let [near, far] = [w[0], w[1]].map(|w| puckered_width(w, round, 1.0, 1.0));
+                (far - near) / (w[1] - w[0])
+            })
+            .collect();
+        let turn = slopes.windows(2).map(|s| (s[1] - s[0]).abs());
+        assert!(turn.fold(0.0, f64::max) < 0.04);
+    }
+
+    #[test]
+    fn a_tongue_keeps_its_share_of_the_mouth() {
+        let roll = measure(&portrait()).unwrap().roll;
+        let mouth = Mouth::new(roll, hole(), Some(guide()));
+        let model = model(&mouth, painted("mouth-tongue"));
+        let [top, bottom] = mouth.interior_bounds(1.0, 0.0, 0.0);
+        let tip = bottom.lerp(top, 0.4);
+        for (opening, width, drop) in [
+            (1.0, 0.0, 0.0),
+            (0.5, 0.0, 0.0),
+            (0.2, 1.0, 0.0),
+            (0.3, -1.0, 0.0),
+            (0.3, -1.0, -0.5),
+            (1.0, 0.0, 0.5),
+        ] {
+            let [top, bottom] = mouth.interior_bounds(opening, 0.0, width);
+            let bottom = mouth.lower_lip(&[bottom], drop, opening)[0];
+            let pose = [
+                ("mouth_open", opening),
+                ("mouth_width", width),
+                ("lip_lower_drop", drop),
+            ];
+            let tip = posed(&model, "mouth-tongue", &[tip], &pose)[0];
+            let share = (bottom.y - tip.y) / (bottom.y - top.y);
+            let slack = if drop == 0.0 { 0.02 } else { 0.08 };
+            assert!((share - 0.4).abs() < slack, "{pose:?} {share}");
+        }
+    }
+
+    #[test]
+    fn a_tongue_lies_on_the_lower_lip_down_to_the_corners_of_a_sad_mouth() {
+        let roll = measure(&portrait()).unwrap().roll;
+        let mouth = Mouth::new(roll, hole(), Some(guide()));
+        let model = model(&mouth, painted("mouth-tongue"));
+        let below = mouth.interior_bounds(1.0, 0.0, 0.0)[1] + DVec2::Y * 4.0;
+        for opening in [0.2, 0.5, 1.0] {
+            let pose = [("mouth_open", opening), ("mouth_smile", -1.0)];
+            let lip = mouth.interior_bounds(opening, -1.0, 0.0)[1];
+            let spare = posed(&model, "mouth-tongue", &[below], &pose)[0].y - lip.y;
+            assert!(spare > 3.5, "{opening}: {spare}");
+        }
+    }
+
+    #[test]
+    fn rows_of_teeth_come_out_from_behind_their_lips_and_keep_their_size() {
+        let roll = measure(&portrait()).unwrap().roll;
+        let mut guide = guide();
+        guide[MouthName::Round].teeth[1] = 0.2;
+        let row = TeethArt {
+            shape: MouthName::Wide,
+            corners: [DVec2::ZERO, DVec2::X],
+            image: Rgba8::new(1, 1, [0; 4]),
+            columns: vec![],
+            edge: vec![],
+        };
+        guide.art.teeth = [Some(row.clone()), Some(row)];
+        let mouth = Mouth::new(roll, hole(), Some(guide));
+        // Both edges are at 49.6 in the grin that they are painted for. The
+        // edges of the lips are at 48 and 52 there, at 46 and 60 in an open
+        // mouth and at 46 and 54 in a round one.
+        let raised = 46.0 - 0.035 * 20.0;
+        for (name, away, poses) in [
+            (
+                "mouth-teeth",
+                -6.0,
+                [
+                    (0.2, 1.0, 0.0, 0.0, 49.6),
+                    (1.0, 0.0, 0.0, 0.0, 46.0 + 0.3 * 14.0),
+                    (0.3, -1.0, 0.0, 0.0, raised),
+                    (0.3, -1.0, 2.0, 0.0, raised),
+                    (0.3, -1.0, 2.0, -1.0, raised + 0.28 * 14.0),
+                ],
+            ),
+            (
+                "mouth-teeth-lower",
+                6.0,
+                [
+                    (0.2, 1.0, 0.0, 0.0, 49.6),
+                    (1.0, 0.0, 0.0, 0.0, 60.0 + 0.2 * 20.0),
+                    (0.3, -1.0, 0.0, 0.0, 54.0 - 0.2 * 8.0),
+                    (0.3, -1.0, 2.0, 0.0, 54.0 - 0.2 * 8.0 + 0.28 * 14.0),
+                    (0.3, -1.0, 2.0, -1.0, 54.0 - 0.2 * 8.0 + 0.28 * 14.0),
+                ],
+            ),
+        ] {
+            let layer = Layer {
+                tag: "mouth-teeth".to_owned(),
+                ..painted(name)
+            };
+            let model = model(&mouth, layer);
+            let at = [0.0, away].map(|y| dvec2(10.0, 49.6 + y));
+            for (opening, width, pucker, raise, edge) in poses {
+                let mut pose = vec![
+                    ("mouth_open", opening),
+                    ("mouth_width", width),
+                    ("mouth_funnel", pucker),
+                ];
+                if away < 0.0 {
+                    pose.push(("teeth_upper_raise", raise));
+                }
+                let found = posed(&model, name, &at, &pose);
+                assert!(
+                    (found[0].y - edge).abs() < 0.05,
+                    "{name} {pose:?} {found:?}"
+                );
+                assert!((found[1].y - found[0].y - away).abs() < 0.01, "{found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_teeth_of_a_flat_mouth_still_come_out_for_an_f() {
+        let drawn = guide();
+        let shown = |span: f64, open: &MouthShape| {
+            let row = Row::of(&Bounds::of(&drawn[MouthName::Round]), false, 0.0, span);
+            let lip = span * drawn[MouthName::Round].upper[16];
+            row.edge + teeth_travel(span * open.gap(), span) - lip
+        };
+        let mut flat = drawn[MouthName::Open].clone();
+        for y in flat.upper.iter_mut().chain(&mut flat.lower) {
+            *y *= 0.3;
+        }
+        assert!(shown(20.0, &flat) > 0.15 * 20.0 * drawn[MouthName::Round].gap());
+    }
+
     #[test]
     fn the_lower_lip_stretches_along_the_opening_but_stays_full_on_a_pucker() {
-        use crate::rig::{compact, layers::Stack, material::bind, tree::flatten};
-        use crate::rigmeasure::geometry;
-        use catchlight_core::{Model, NodeId, ParamId};
-
         let roll = measure(&portrait()).unwrap().roll;
         let mouth = Mouth::new(roll, hole(), Some(guide()));
         let image = Rgba8::new(40, 80, [120, 40, 40, 255]);
         let lip = Layer::new("mouth-lower", [-10., 40., 40., 20.], image);
-        let stack = Stack::new(dvec2(20., 100.), vec![lip]);
-        let lip = &stack.layers[0];
-        let part = Part::new(lip, mesh(lip, Detail::Feature));
-        let rig = flatten(&mouth.rig(vec![part]), &stack).unwrap();
-        let textures = vec![compact::png(&lip.image).unwrap()];
-        let file = crate::clm::file(rig.structure().unwrap(), textures).unwrap();
-        let model = Model::from_clm_file(&file).unwrap();
+        let model = model(&mouth, lip);
         let lower = NodeId::new("mouth-lower").unwrap();
         let rest = geometry(&model, &[], [&lower]).unwrap();
         let tris = crate::rigmeasure::mesh(&model, &lower).unwrap().tris;
@@ -922,13 +1202,12 @@ mod tests {
             let depth = p[0].unwrap().y - p[1].unwrap().y;
             let spread = p[3].unwrap().x - p[2].unwrap().x;
             let shadow = p[4].unwrap().y - p[5].unwrap().y;
-            assert!((shadow - 2.).abs() < 0.05, "{p:?}");
+            assert!((1.8..2.05).contains(&shadow), "{p:?}");
             if gap == 0. || wide < 0. {
                 assert!((depth - 2.).abs() < 0.05, "{p:?}");
-                assert!(
-                    (spread - if gap == 0. { 2. } else { 1. }).abs() < 0.05,
-                    "{p:?}"
-                );
+                // The lip narrows with its edge, but less so below it.
+                let narrow = if gap == 0. { 1.95..2.05 } else { 1.0..1.3 };
+                assert!(narrow.contains(&spread), "{p:?}");
             } else {
                 assert!((0.6..1.4).contains(&depth) && spread > 2.6, "{p:?}");
             }

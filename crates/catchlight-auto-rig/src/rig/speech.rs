@@ -77,7 +77,7 @@ fn legible(guides: &MouthGuide, viseme: &Viseme) -> (f64, f64) {
     if viseme.funnel >= ROUND {
         width = width.max(ROUND_WIDTH);
         let shape = &guides[MouthName::Round];
-        let aspect = (shape.lower[16] - shape.upper[16]) / shape.width;
+        let aspect = shape.gap() / shape.width;
         height = height.max((ROUND_HEIGHT * aspect).max(ROUND_FLAT) * width);
     }
     (width, height.max(MIN_HEIGHT))
@@ -88,6 +88,8 @@ struct Opening {
     stretch: f64,
     scale: f64,
     gap: f64,
+    /// How far down the upper teeth reach.
+    teeth: f64,
 }
 
 fn openings(guides: &MouthGuide) -> Vec<Opening> {
@@ -95,12 +97,13 @@ fn openings(guides: &MouthGuide) -> Vec<Opening> {
     let mut out = Vec::with_capacity(40 * stretches.len());
     for jaw in arange(0.025, 1.001, 0.025) {
         for &stretch in &stretches {
-            let (scale, upper, lower) = guides.mouth_bounds(jaw, stretch, 0.0);
+            let shape = guides.mouth_bounds(jaw, stretch, 0.0);
             out.push(Opening {
                 jaw,
                 stretch,
-                scale,
-                gap: lower[16] - upper[16],
+                scale: shape.width,
+                gap: shape.gap(),
+                teeth: shape.teeth[0],
             });
         }
     }
@@ -110,12 +113,13 @@ fn openings(guides: &MouthGuide) -> Vec<Opening> {
 fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Settings>> {
     let guides = guides_within_reach(guides, hole);
     let open = &guides[MouthName::Open];
-    let full_gap = open.lower[16] - open.upper[16];
+    let full_gap = open.gap();
     if full_gap <= 0.0 {
         return Err(RigError::Expression(
             "the open mouth on the sheet needs a measurable gap".to_owned(),
         ));
     }
+    let travel = mouth::teeth_travel(full_gap, 1.0);
     let openings = openings(&guides);
     let lowest = find(model, "lip_lower_drop").map_or(0.0, |(_, param)| f64::from(param.min));
     let lip_floor = lowest.max(LIP);
@@ -151,8 +155,7 @@ fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Setting
                     puckered_width(opening.scale, guides[MouthName::Round].width, funnel, gate);
                 // A wide grin can expose more tooth than the upper jaw's
                 // full travel can hide. Fit that constraint with the vowel.
-                let tooth = guides.tooth_fraction(opening.jaw, opening.stretch) * opening.gap;
-                let excess = (tooth - viseme.teeth * gap - 0.24 * full_gap).max(0.0);
+                let excess = (opening.teeth - viseme.teeth * gap - 0.85 * travel).max(0.0);
                 (posed - width).powi(2)
                     + (2.0 * (gap - height)).powi(2)
                     + (4.0 * excess).powi(2)
@@ -163,8 +166,7 @@ fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Setting
         let best = &openings[argmin(&errors)];
         let (_, gap, lip) = posed(best);
         let tooth = if viseme.teeth > 0.0 {
-            let at_rest = guides.tooth_fraction(best.jaw, best.stretch) * best.gap;
-            ((at_rest - viseme.teeth * gap) / (0.28 * full_gap)).clamp(-1.0, 1.0)
+            ((best.teeth - viseme.teeth * gap) / travel).clamp(-1.0, 1.0)
         } else {
             1.0
         };

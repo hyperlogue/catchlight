@@ -21,6 +21,7 @@ mod lidcrease;
 pub mod motion;
 mod mouthsheet;
 mod notes;
+mod opening;
 mod ops;
 mod paint;
 mod parts;

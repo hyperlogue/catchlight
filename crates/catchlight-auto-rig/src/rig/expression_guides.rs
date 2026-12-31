@@ -4,13 +4,15 @@ use glam::{DVec2, dvec2};
 
 use super::expr::{Curve, Hole, Lip, mouth_expression_strength};
 use crate::error::{Result, RigError};
-use crate::grid::Rgba8;
-use crate::ops::math::{interp, smoothstep};
+use crate::grid::{Mask, Rgba8};
+use crate::ops::math::{Polynomial, linspace, smoothstep};
 
 pub type Contour = [f64; 33];
 
 /// By this opening the lips keep nothing of the closed line.
 const PARTED: f64 = 0.3;
+/// By this one its ink has faded out.
+pub const SEAM_FADE: f64 = 0.12;
 /// How far a full smile or frown goes past the drawn one.
 const EXPRESSED: f64 = 1.3;
 
@@ -55,22 +57,69 @@ pub struct MouthShape {
     pub width: f64,
     pub upper: Contour,
     pub lower: Contour,
-    pub teeth_fraction: f64,
+    /// How much of the gap in the middle the upper teeth take from above, and
+    /// the lower ones from below.
+    pub teeth: [f64; 2],
+    /// The [`bow`] of the free edge of each row.
+    pub bows: [f64; 2],
+}
+
+/// How much lower the middle of an edge is than a quarter of the mouth to either
+/// side.
+#[must_use]
+pub fn bow(edge: &Contour) -> f64 {
+    edge[16] - f64::midpoint(edge[8], edge[24])
 }
 
 impl MouthShape {
+    /// Its rows of teeth like those of `base`, but bent as much as its lips are
+    /// from theirs.
+    #[must_use]
+    pub(crate) fn with_teeth(mut self, base: &Self) -> Self {
+        let bent = [
+            bow(&self.upper) - bow(&base.upper),
+            bow(&self.lower) - bow(&base.lower),
+        ];
+        self.teeth = base.teeth;
+        self.bows = std::array::from_fn(|i| base.bows[i] + bent[i]);
+        self
+    }
+
+    /// How far the lips are apart in the middle.
+    #[must_use]
+    pub fn gap(&self) -> f64 {
+        self.lower[16] - self.upper[16]
+    }
+
     /// How much wider and taller it is than the same shape as `drawn`.
     pub(super) fn against(&self, drawn: &Self) -> DVec2 {
-        let gap = |shape: &Self| shape.lower[16] - shape.upper[16];
-        dvec2(self.width / drawn.width, gap(self) / gap(drawn))
+        dvec2(self.width / drawn.width, self.gap() / drawn.gap())
     }
+}
+
+/// A row of teeth from the picture that shows the most of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TeethArt {
+    /// The shape that the mouth has in that picture, and where its corners are.
+    pub shape: MouthName,
+    pub corners: [DVec2; 2],
+    /// The row's colours, carried on beyond it.
+    pub image: Rgba8,
+    /// Its columns, and where its free edge lies in each.
+    pub columns: Vec<f64>,
+    pub edge: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MouthArtwork {
     pub open_image: Rgba8,
-    pub smile_image: Option<Rgba8>,
+    /// Where `open_image` shows the upper teeth and the lower ones.
+    pub open_teeth: [Option<Mask>; 2],
     pub closed_image: Rgba8,
+    /// Whether that is the drawing's own mouth and no picture for the rig.
+    pub closed_own: bool,
+    /// The upper teeth and the lower ones.
+    pub teeth: [Option<TeethArt>; 2],
     pub open_corners: [DVec2; 2],
     pub closed_corners: [DVec2; 2],
     pub reference_width: f64,
@@ -135,25 +184,60 @@ pub fn open_smile(open: &MouthShape, closed: &MouthShape, happy: &MouthShape) ->
         width: open.width * widened(closed, happy),
         upper: std::array::from_fn(|i| open.upper[i] + shift(i)),
         lower: std::array::from_fn(|i| open.lower[i] + shift(i)),
-        teeth_fraction: open.teeth_fraction,
+        ..open.clone()
+    }
+    .with_teeth(open)
+}
+
+/// A mouth between the drawn shapes, in widths of the closed one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bounds {
+    pub width: f64,
+    pub upper: Contour,
+    pub lower: Contour,
+    /// How far down the upper teeth reach in the middle, and how far up the
+    /// lower ones.
+    pub teeth: [f64; 2],
+    pub bows: [f64; 2],
+}
+
+impl Bounds {
+    #[must_use]
+    pub fn of(shape: &MouthShape) -> Self {
+        Self {
+            width: shape.width,
+            upper: shape.upper,
+            lower: shape.lower,
+            teeth: shape.teeth.map(|share| share * shape.gap()),
+            bows: shape.bows,
+        }
+    }
+
+    /// How far the lips are apart in the middle.
+    #[must_use]
+    pub fn gap(&self) -> f64 {
+        self.lower[16] - self.upper[16]
     }
 }
 
-type Bounds = (f64, Contour, Contour);
-
 fn blend(a: &Bounds, b: &Bounds, weights: [f64; 2]) -> Bounds {
     let mix = |a: f64, b: f64| a * weights[0] + b * weights[1];
-    (
-        mix(a.0, b.0),
-        std::array::from_fn(|i| mix(a.1[i], b.1[i])),
-        std::array::from_fn(|i| mix(a.2[i], b.2[i])),
-    )
+    Bounds {
+        width: mix(a.width, b.width),
+        upper: std::array::from_fn(|i| mix(a.upper[i], b.upper[i])),
+        lower: std::array::from_fn(|i| mix(a.lower[i], b.lower[i])),
+        teeth: std::array::from_fn(|i| mix(a.teeth[i], b.teeth[i])),
+        bows: std::array::from_fn(|i| mix(a.bows[i], b.bows[i])),
+    }
 }
 
 impl MouthGuide {
     pub fn check(&self) -> Result<()> {
         require(
-            left_to_right(&self.art.open_corners) && left_to_right(&self.art.closed_corners),
+            [&self.art.open_corners, &self.art.closed_corners]
+                .into_iter()
+                .chain(self.art.teeth.iter().flatten().map(|row| &row.corners))
+                .all(left_to_right),
             "artwork corners must run left to right",
         )?;
         require(
@@ -174,7 +258,7 @@ impl MouthGuide {
                 "a mouth must be between zero and three closed mouths wide",
             )?;
             require(
-                (0.0..=1.0).contains(&shape.teeth_fraction),
+                shape.teeth.iter().all(|share| (0.0..=1.0).contains(share)),
                 "teeth must fill between none and all of a mouth",
             )?;
             require(
@@ -198,11 +282,8 @@ impl MouthGuide {
     }
 
     fn mix(&self, a: MouthName, b: MouthName, t: f64) -> Bounds {
-        let bounds = |name| {
-            let shape = &self[name];
-            (shape.width, shape.upper, shape.lower)
-        };
-        blend(&bounds(a), &bounds(b), [1.0 - t, t])
+        let [a, b] = [a, b].map(|name| Bounds::of(&self[name]));
+        blend(&a, &b, [1.0 - t, t])
     }
 
     #[must_use]
@@ -218,7 +299,10 @@ impl MouthGuide {
         let target = if width < 0.0 {
             self.mix(Closed, Round, (opening / 0.3).min(1.0))
         } else {
-            self.mix(Closed, Wide, (opening / 0.2).min(1.0))
+            let mut grin = self.mix(Closed, Wide, (opening / 0.2).min(1.0));
+            // As the jaw drops, the lower teeth go down behind their lip.
+            grin.teeth[1] *= 1.0 - smoothstep((opening - 0.25) / 0.35);
+            grin
         };
         let shaped = blend(&neutral, &target, [1.0 - width.abs(), width.abs()]);
         if form == 0.0 {
@@ -242,8 +326,8 @@ impl MouthGuide {
         }
         let weight = EXPRESSED * smoothstep(form.abs()) * (1.0 - width.abs());
         // The corners take half of the bend and the middle the rest.
-        let bend = f64::midpoint(change.1[16], change.2[16]);
-        for y in change.1.iter_mut().chain(&mut change.2) {
+        let bend = f64::midpoint(change.upper[16], change.lower[16]);
+        for y in change.upper.iter_mut().chain(&mut change.lower) {
             *y -= 0.5 * bend;
         }
         blend(&shaped, &change, [1.0, weight])
@@ -257,23 +341,32 @@ impl MouthGuide {
         let hung = open_smile(open, closed, happy);
         // The closed lips of a small mouth smile wider than its open ones do.
         let wider = widened(&self[MouthName::Half], &self[MouthName::HalfHappy]) - 1.0;
-        (
-            HUNG * open.width * wider,
-            std::array::from_fn(|i| HUNG * (hung.upper[i] - open.upper[i])),
-            std::array::from_fn(|i| 0.5 * HUNG * (hung.lower[i] - open.lower[i])),
-        )
+        let upper = std::array::from_fn(|i| HUNG * (hung.upper[i] - open.upper[i]));
+        let lower = std::array::from_fn(|i| 0.5 * HUNG * (hung.lower[i] - open.lower[i]));
+        Bounds {
+            width: HUNG * open.width * wider,
+            bows: [bow(&upper), bow(&lower)],
+            upper,
+            lower,
+            teeth: [0.0; 2],
+        }
     }
 
     /// Where the drawn contours' own level stands at each `x`. The seam is the
-    /// character's own closed line. What sets it apart from the drawn closed
-    /// one is gone once the lips have parted.
+    /// character's own closed line. How much more it bows than the drawn closed
+    /// one is gone once the lips have parted, and its kinks go with its ink.
     pub fn level<'a>(&self, hole: &'a Hole, opening: f64) -> impl Fn(f64) -> f64 + use<'a> {
         let closed = Curve::new(&self[MouthName::Closed].upper);
-        let apart = 1.0 - smoothstep(opening / PARTED);
+        let own = move |x: f64| {
+            let drawn = hole.span() * closed.at((x - hole.x0) / hole.span());
+            hole.seam_y(x) - hole.chord_y(x) - drawn
+        };
+        let xs = linspace(hole.x0, hole.x1, 33);
+        let bow = Polynomial::fit(&xs, &xs.iter().map(|&x| own(x)).collect::<Vec<_>>(), 2);
+        let [bowed, kinked] = [PARTED, SEAM_FADE].map(|by| 1.0 - smoothstep(opening / by));
         move |x| {
-            let chord = hole.chord_y(x);
-            let own = hole.seam_y(x) - hole.span() * closed.at((x - hole.x0) / hole.span());
-            chord + (own - chord) * apart
+            let bow = bow.at(x.clamp(hole.x0, hole.x1));
+            hole.chord_y(x) + bow * bowed + (own(x) - bow) * kinked
         }
     }
 
@@ -287,10 +380,32 @@ impl MouthGuide {
         form: f64,
         lip: Option<Lip>,
     ) -> Vec<DVec2> {
+        /// How deep below its edge the lower lip is taken along only by half as
+        /// much as the edge when that narrows, and only by how far all of it goes
+        /// down for this far to either side.
+        const DEEP: f64 = 0.25;
         let span = hole.span();
-        let (scale, upper, lower) = self.mouth_bounds(opening, width, form);
-        let (upper, lower) = (Curve::new(&upper), Curve::new(&lower));
+        let shape = self.mouth_bounds(opening, width, form);
+        let (upper, lower) = (Curve::new(&shape.upper), Curve::new(&shape.lower));
         let level = self.level(hole, opening);
+        let bottom = |x: f64| {
+            let u = (x - hole.x0) / span;
+            level(x) + span * lower.at(u).max(upper.at(u))
+        };
+        let lower_lip = |p: &DVec2, edge: f64| {
+            let deep = smoothstep((p.y - edge) / (DEEP * span));
+            let reach = 0.5 * DEEP * span * deep;
+            let sinks = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|step| {
+                let x = p.x + step * reach;
+                bottom(x) - hole.seam_y(x)
+            });
+            let sinks = sinks.iter().sum::<f64>() / sinks.len() as f64;
+            let across = 1.0 + (shape.width - 1.0) * (1.0 - 0.5 * deep);
+            dvec2(
+                hole.centre() + (p.x - hole.centre()) * across,
+                p.y - edge + hole.seam_y(p.x) + sinks,
+            )
+        };
         let pose = |p: &DVec2| {
             let u = (p.x - hole.x0) / span;
             let (top, bottom, seam) = hole.edges(p.x);
@@ -303,20 +418,11 @@ impl MouthGuide {
             let y = match lip {
                 None => transfer_y(p.y, source, target),
                 Some(Lip::Upper) => p.y + (target.0 - source.0),
-                Some(Lip::Lower) => p.y + (target.1 - source.1),
+                Some(Lip::Lower) => return lower_lip(p, source.1),
             };
-            dvec2(hole.centre() + (u - 0.5) * span * scale, y)
+            dvec2(hole.centre() + (u - 0.5) * span * shape.width, y)
         };
         points.iter().map(pose).collect()
-    }
-
-    #[must_use]
-    pub fn tooth_fraction(&self, opening: f64, width: f64) -> f64 {
-        use MouthName::{Closed, Half, Open, Round, Wide};
-        let teeth = |name| self[name].teeth_fraction;
-        let neutral = interp(opening, &[0.0, 0.5, 1.0], &[Closed, Half, Open].map(teeth));
-        let target = teeth(if width < 0.0 { Round } else { Wide });
-        neutral * (1.0 - width.abs()) + target * width.abs()
     }
 }
 
@@ -333,7 +439,7 @@ pub mod tests {
 
     pub fn guide() -> MouthGuide {
         let shape = |name: MouthName| {
-            let (width, rise, drop, bend, teeth_fraction) = match name {
+            let (width, rise, drop, bend, teeth) = match name {
                 MouthName::Closed => (1.0, 0.0, 0.0, 0.0, 0.0),
                 MouthName::ClosedHappy => (1.1, 0.0, 0.0, 0.1, 0.0),
                 MouthName::ClosedSad => (1.0, 0.0, 0.0, -0.1, 0.0),
@@ -350,19 +456,23 @@ pub mod tests {
                     depth * 2.0 * (u * (1.0 - u)).sqrt() + bend * 4.0 * u * (1.0 - u)
                 })
             };
+            let (upper, lower) = (curve(-rise), curve(drop));
             MouthShape {
                 width,
-                upper: curve(-rise),
-                lower: curve(drop),
-                teeth_fraction,
+                bows: [bow(&upper), bow(&lower)],
+                upper,
+                lower,
+                teeth: [teeth, if name == MouthName::Wide { 0.6 } else { 0.0 }],
             }
         };
         MouthGuide {
             shapes: MouthName::ALL.map(shape),
             art: MouthArtwork {
                 open_image: Rgba8::new(1, 1, [0; 4]),
-                smile_image: None,
+                open_teeth: [None, None],
                 closed_image: Rgba8::new(1, 1, [0; 4]),
+                closed_own: false,
+                teeth: [None, None],
                 open_corners: [DVec2::ZERO, DVec2::X],
                 closed_corners: [DVec2::ZERO, DVec2::X],
                 reference_width: 1.0,
@@ -394,18 +504,50 @@ pub mod tests {
             (0.5, 0.0, MouthName::Half),
             (1.0, 0.0, MouthName::Open),
             (0.4, -1.0, MouthName::Round),
-            (0.4, 1.0, MouthName::Wide),
+            (0.2, 1.0, MouthName::Wide),
         ] {
-            let (scale, upper, lower) = guide.mouth_bounds(opening, width, 0.0);
-            close(scale, guide[name].width);
-            close(upper[16], guide[name].upper[16]);
-            close(lower[16], guide[name].lower[16]);
+            assert_eq!(
+                guide.mouth_bounds(opening, width, 0.0),
+                Bounds::of(&guide[name])
+            );
         }
-        close(guide.mouth_bounds(0.0, 0.0, 1.0).0, 1.13);
-        close(guide.mouth_bounds(1.0, 0.0, 1.0).0, 1.0 + 0.91 / 9.0);
-        close(guide.mouth_bounds(1.0, 0.0, -1.0).0, 1.0);
-        close(guide.tooth_fraction(0.75, 0.0), 0.25);
-        close(guide.tooth_fraction(0.75, 0.5), 0.325);
+        close(guide.mouth_bounds(0.0, 0.0, 1.0).width, 1.13);
+        close(guide.mouth_bounds(1.0, 0.0, 1.0).width, 1.0 + 0.91 / 9.0);
+        close(guide.mouth_bounds(1.0, 0.0, -1.0).width, 1.0);
+    }
+
+    #[test]
+    fn the_upper_teeth_keep_their_length_and_the_lower_ones_sink_with_the_jaw() {
+        let guide = guide();
+        for (opening, width, teeth) in [
+            (0.2, 1.0, [0.08, 0.12]),
+            (0.425, 1.0, [0.08, 0.06]),
+            (0.6, 1.0, [0.08, 0.0]),
+            (1.0, 1.0, [0.08, 0.0]),
+            (1.0, 0.5, [0.145, 0.0]),
+            (1.0, 0.0, [0.21, 0.0]),
+        ] {
+            let bounds = guide.mouth_bounds(opening, width, 0.0);
+            close(bounds.teeth[0], teeth[0]);
+            close(bounds.teeth[1], teeth[1]);
+            assert!(bounds.gap() >= teeth[0] + teeth[1] - 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_lower_lip_narrows_with_its_edge_and_less_far_below_it() {
+        let (guide, hole) = (guide(), hole());
+        let across = |y: f64| {
+            let ends = [dvec2(5.0, y), dvec2(15.0, y)];
+            let [left, right] = guide
+                .mouth_pose(&ends, &hole, 0.3, -1.0, 0.0, Some(Lip::Lower))
+                .try_into()
+                .unwrap();
+            (right.x - left.x) / 10.0
+        };
+        // The round mouth is half as wide as the hole.
+        close(across(hole.seam_y(5.0)), 0.5);
+        close(across(60.0), 0.75);
     }
 
     #[test]
@@ -414,17 +556,19 @@ pub mod tests {
         let [closed, happy, half] =
             [MouthName::Closed, MouthName::ClosedHappy, MouthName::Half].map(|name| &guide[name]);
         guide[MouthName::HalfHappy] = open_smile(half, closed, happy);
-        let (_, line, _) = guide.mouth_bounds(0.0, 0.0, 1.0);
+        let line = guide.mouth_bounds(0.0, 0.0, 1.0).upper;
         for opening in [0.2, 0.5] {
-            let (_, upper, lower) = guide.mouth_bounds(opening, 0.0, 1.0);
-            let (_, above, below) = guide.mouth_bounds(opening, 0.0, 0.0);
+            let [smile, still] = [1.0, 0.0].map(|form| guide.mouth_bounds(opening, 0.0, form));
             for i in 0..33 {
-                close(upper[i] - upper[0], line[i] - line[0]);
-                close(lower[i] - upper[i], below[i] - above[i]);
+                close(smile.upper[i] - smile.upper[0], line[i] - line[0]);
+                close(
+                    smile.lower[i] - smile.upper[i],
+                    still.lower[i] - still.upper[i],
+                );
             }
         }
         let bow = |form| {
-            let (_, upper, _) = guide.mouth_bounds(1.0, 0.0, form);
+            let upper = guide.mouth_bounds(1.0, 0.0, form).upper;
             (upper[0], upper[16] - upper[0])
         };
         let (still, smiling) = (bow(0.0), bow(1.0));
@@ -447,6 +591,32 @@ pub mod tests {
             assert!((own.y - hole.chord_y(x)).abs() > 0.1);
             close(guide.level(&hole, 0.3)(x), hole.chord_y(x));
         }
+    }
+
+    #[test]
+    fn the_kinks_of_a_closed_line_go_with_its_ink_and_its_bow_later() {
+        let (mut guide, mut hole) = (guide(), hole());
+        guide[MouthName::Closed].upper = [0.0; 33];
+        guide[MouthName::Closed].lower = [0.0; 33];
+        let kinked = |size: f64| -> Contour {
+            std::array::from_fn(|i| {
+                let u = i as f64 / 16.0 - 1.0;
+                0.1 * (1.0 - u * u) + if i == 12 { size } else { 0.0 }
+            })
+        };
+        hole.seam_curve = Some(Curve::new(&kinked(0.03)));
+        // How far the line is from level beside its kink and at it.
+        let level = |opening: f64| {
+            let level = guide.level(&hole, opening);
+            [13, 12].map(|i| {
+                let x = hole.x0 + hole.span() * f64::from(i) / 32.0;
+                level(x) - hole.chord_y(x)
+            })
+        };
+        let [beside, at] = level(0.0);
+        assert!(at - beside > 0.4, "{at} {beside}");
+        let [beside, at] = level(SEAM_FADE);
+        assert!((at - beside).abs() < 0.1 && at > 0.8, "{at} {beside}");
     }
 
     #[test]

@@ -12,6 +12,16 @@ pub struct Seam {
     pub below: Vec<f64>,
 }
 
+impl Seam {
+    /// Whether its ink covers a texel.
+    pub fn covers(&self, y: usize, x: usize) -> bool {
+        let first = self.line.first().map_or(0, |start| start.x as usize);
+        let at = |i: usize| Some((self.line.get(i)?.y, *self.below.get(i)?));
+        let found = x.checked_sub(first).and_then(at);
+        found.is_some_and(|(row, below)| (y as f64 - row).abs() <= below)
+    }
+}
+
 /// Follows the darkest way across closed lips that bends gently. The line can
 /// fade in the middle, where the lips catch light and their shadow on the
 /// chin is the darker of the two.
