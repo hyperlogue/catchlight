@@ -29,7 +29,8 @@ use crate::rigmeasure;
 /// How far paint may land from its place at a key, in face heights: on the
 /// face, and on the rest of the figure. The lids shut to thin dark lines and the
 /// teeth end in one, on which a kink shows long before that. The lips' line and
-/// what is drawn below it bend as they go.
+/// what is drawn below it bend as they go, and one grid carries all the lines of
+/// the mouth.
 const ON_LINE: f64 = 0.000_4;
 const ON_LIPS: f64 = 0.000_8;
 const ON_FACE: f64 = 0.0012;
@@ -610,6 +611,7 @@ impl Thinner<'_> {
             "eyelid-crease",
             "mouth-teeth",
             "mouth-upper",
+            "mg-mouth",
         ];
         let lips = ["mouth-cavity", "mouth-rim", "mouth-lower"];
         let one = |kinds: &[&str]| kinds.iter().any(|kind| mesh.id.as_str().starts_with(kind));
