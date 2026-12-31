@@ -21,6 +21,7 @@ use self::nose::Nose;
 use self::pair::Pair;
 use self::twin::HiddenEar;
 use super::frame::{Anchors, Roll, corners, mean};
+use super::lash_paint;
 use super::layers::{HairPiece, Layer, Rect, SOLID, Stack};
 use crate::layers::Place;
 use crate::ops::filter::{Edge, gaussian_1d};
@@ -279,7 +280,11 @@ impl Skull {
             None
         };
         self.tilt = tilt.unwrap_or(0.0);
-        self.pair = middle.and_then(|middle| Pair::read(&self, stack, middle));
+        let closures = ["r", "l"].map(|side| {
+            let eye = a.eyes.get(side)?;
+            Some(lash_paint::shutting(stack, eye, side, &a.roll).0)
+        });
+        self.pair = middle.and_then(|middle| Pair::read(&self, stack, middle, &closures));
         let nose = stack.get("nose").zip(stack.get("face"));
         self.nose_drawn = nose.and_then(|(nose, skin)| Nose::read(&self, nose, skin));
         self
@@ -725,9 +730,9 @@ mod tests {
                 let hair = [0.0, 1.0].map(|behind| skull.hair(p, rest, behind));
                 let eyes = [false, true].map(|right| {
                     let brow = skull.brow(p, right, rest.yaw);
-                    let [lids, iris] =
-                        [Skull::lids, Skull::iris].map(|of| of(&skull, p, right, rest.yaw));
-                    [brow, lids, iris]
+                    let iris = skull.iris(p, right, rest.yaw);
+                    let [shut, open] = [0.0, 1.0].map(|open| skull.lids(p, right, rest.yaw, open));
+                    [brow, iris, shut, open]
                 });
                 let rest = [skull.nose(p, rest), skull.tail(p, rest), ear(p), cast(p)];
                 let all = features

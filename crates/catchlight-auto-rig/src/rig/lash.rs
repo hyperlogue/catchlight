@@ -185,6 +185,14 @@ impl Closure {
         self.level(x, SINK) - rise * self.height * self.arch(x)
     }
 
+    /// `count` places along it.
+    #[must_use]
+    pub fn line(&self, count: usize) -> Vec<DVec2> {
+        let [a, b] = self.ends.map(|end| end.x);
+        let xs = linspace(a, b, count).into_iter();
+        xs.map(|x| dvec2(x, self.y(x))).collect()
+    }
+
     #[must_use]
     pub fn slope(&self, x: f64) -> f64 {
         let step = 0.01 * (self.ends[1].x - self.ends[0].x);

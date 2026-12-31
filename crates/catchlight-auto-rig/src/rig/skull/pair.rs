@@ -11,6 +11,7 @@ use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::label::runs;
 use crate::ops::math::{interp, median, quantile, ramp, smoothstep};
 use crate::rig::gaze_rotation::{Course, FULL};
+use crate::rig::lash::Closure;
 use crate::rig::layers::{Layer, SOLID, Stack};
 
 /// The least that an opening counts as high, in widths of the eye.
@@ -122,6 +123,8 @@ struct Eye {
     ends: [f64; 2],
     upper: Line,
     lower: Line,
+    /// Where its lids meet.
+    shut: Line,
     /// The shares between which it is open.
     open: [f64; 2],
     /// The share and the row of the middle of the iris, and its size.
@@ -130,7 +133,7 @@ struct Eye {
 }
 
 impl Eye {
-    fn read(places: impl Fn(&str) -> Option<Vec<DVec2>>) -> Option<Self> {
+    fn read(places: impl Fn(&str) -> Option<Vec<DVec2>>, shut: &[DVec2]) -> Option<Self> {
         let opening = places("eye-aperture").or_else(|| places("eyewhite"))?;
         // A scrap of a lash does not say where the eye ends.
         let wide = |points: &[DVec2]| {
@@ -143,10 +146,13 @@ impl Eye {
         let ends = ends(&lash);
         let [lash, opening] = [lash, opening].map(|points| shares(&points, ends));
         let middle = shares(&[dvec2(iris.cx(), iris.cy())], ends)[0];
+        let lower = Line::read(&opening, 1.0, |rows| quantile(rows, 0.98))?;
         Some(Self {
             ends,
             upper: Line::read(&lash, SMOOTH, median)?,
-            lower: Line::read(&opening, 1.0, |rows| quantile(rows, 0.98))?,
+            // A scrap of a lash says as little about how it shuts.
+            shut: Line::read(&shares(shut, ends), 1.0, median).unwrap_or_else(|| lower.clone()),
+            lower,
             open: self::ends(&opening),
             iris: middle,
             size: dvec2(iris.w(), iris.h()),
@@ -172,13 +178,18 @@ impl Eye {
         self.ends[0] + share * self.width()
     }
 
-    /// Where `p` of this eye lies in the shape `to`.
-    fn onto(&self, to: &Self, p: DVec2) -> DVec2 {
+    /// Where `p` of this eye lies in the shape `to`. The more it shuts, the more
+    /// its lids go as a whole: no bend of the open ones is left in them.
+    fn onto(&self, to: &Self, p: DVec2, open: f64) -> DVec2 {
         let share = (p.x - self.ends[0]) / self.width();
         let [upper, lower] = [&self.upper, &self.lower].map(|line| line.at(share));
         let [high, low] = [to.upper.at(share) - upper, to.lower.at(share) - lower];
         let down = ramp((p.y - upper) / (lower - upper).max(LEAST * self.width()));
-        dvec2(to.place(share), p.y + high + (low - high) * down)
+        let (drawn, shut) = (
+            high + (low - high) * down,
+            to.shut.at(share) - self.shut.at(share),
+        );
+        dvec2(to.place(share), p.y + shut + (drawn - shut) * open)
     }
 }
 
@@ -232,22 +243,33 @@ const SIDES: [(&str, f64); 2] = [("r", -1.0), ("l", 1.0)];
 
 impl Pair {
     /// Missing unless both eyes are open and show enough to be told apart from
-    /// what hides them.
-    pub fn read(head: &Skull, stack: &Stack, middle: f64) -> Option<Self> {
+    /// what hides them. They shut by `closures`.
+    pub fn read(
+        head: &Skull,
+        stack: &Stack,
+        middle: f64,
+        closures: &[Option<Closure>; 2],
+    ) -> Option<Self> {
+        let outwards = |p: DVec2, side: f64, on: On| {
+            let p = head.straight_at(head.seen(p), on);
+            dvec2(side * (p.x - middle), p.y)
+        };
         let places = |kind: &str, (tag, side): (&str, f64), on: On| {
             let layer = stack.get(&format!("{kind}-{tag}"))?;
             let points = match kind {
                 "eyelash" => stroke(layer),
                 _ => layer.solid_points(SOLID),
             };
-            let outwards = |p| {
-                let p = head.straight_at(head.seen(p), on);
-                dvec2(side * (p.x - middle), p.y)
-            };
+            let outwards = |p| outwards(p, side, on);
             let places: Vec<_> = points.into_iter().map(outwards).collect();
             (!places.is_empty()).then_some(places)
         };
-        let [left, right] = SIDES.map(|side| Eye::read(|kind| places(kind, side, On::Feature)));
+        let [left, right] = [0, 1].map(|i| {
+            let (side, line) = (SIDES[i], closures[i].as_ref()?.line(4 * PLACES));
+            let shut = line.iter().map(|&p| head.roll.to_canvas(p));
+            let shut: Vec<_> = shut.map(|p| outwards(p, side.1, On::Feature)).collect();
+            Eye::read(|kind| places(kind, side, On::Feature), &shut)
+        });
         let drawn = [left?, right?];
         if !drawn[0].matches(&drawn[1]) {
             return None;
@@ -299,11 +321,11 @@ impl Skull {
     }
 
     /// Where a place of the lids goes for both eyes to be as alike as they are
-    /// with the head turned by `yaw`.
-    pub fn lids(&self, p: DVec2, right: bool, yaw: f64) -> DVec2 {
+    /// with the head turned by `yaw`, when they are `open` that far.
+    pub fn lids(&self, p: DVec2, right: bool, yaw: f64, open: f64) -> DVec2 {
         let share = self.evened(yaw);
         self.on_eye(p, right, |pair, eye, own| {
-            own.lerp(eye.onto(&pair.alike, own), share)
+            own.lerp(eye.onto(&pair.alike, own, open), share)
         })
     }
 
@@ -362,6 +384,8 @@ mod tests {
     use super::super::tests::head;
     use super::*;
     use crate::grid::Rgba8;
+    use crate::ops::math::Polynomial;
+    use crate::rig::{frame, lash_paint};
 
     const KINDS: [(&str, On); 4] = [
         ("eyewhite", On::Feature),
@@ -406,6 +430,26 @@ mod tests {
         Stack::new(dvec2(300.0, 400.0), layers.collect())
     }
 
+    fn closures(head: &Skull, stack: &Stack) -> [Option<Closure>; 2] {
+        SIDES.map(|(tag, _)| {
+            let white = stack.get(&format!("eyewhite-{tag}"))?.bbox(SOLID)?;
+            let opening = head.roll.box_to_aligned(&white);
+            let ends = [opening.x0, opening.x1].map(|x| dvec2(x, opening.cy()));
+            let eye = frame::Eye {
+                opening,
+                corners: ends,
+                lash: ends,
+                region: opening,
+                iris: None,
+            };
+            Some(lash_paint::shutting(stack, &eye, tag, &head.roll).0)
+        })
+    }
+
+    fn read(head: &Skull, stack: &Stack) -> Option<Pair> {
+        Pair::read(head, stack, 0.0, &closures(head, stack))
+    }
+
     #[test]
     fn from_the_front_both_eyes_are_mirror_images_that_look_ahead() {
         for yaw in [-20.0, 20.0] {
@@ -421,7 +465,7 @@ mod tests {
                             let p = match kind {
                                 "irides" => head.iris(p, right, look.yaw),
                                 "eyebrow" => head.brow(p, right, look.yaw),
-                                _ => head.lids(p, right, look.yaw),
+                                _ => head.lids(p, right, look.yaw, 1.0),
                             };
                             head.seen(head.turned(p, look, on)) * dvec2(side, 1.0)
                         });
@@ -436,7 +480,7 @@ mod tests {
             let (rest, front) = (head.rest, Look::default());
             head.pair = None;
             let [own, still] = [front, rest].map(|look| boxes(&head, look));
-            head.pair = Pair::read(&head, &stack, 0.0);
+            head.pair = read(&head, &stack);
             for (i, (now, own)) in boxes(&head, front).into_iter().zip(own).enumerate() {
                 let kind = KINDS[i].0;
                 assert!(apart(now) < 0.015, "{yaw} {kind} {}", apart(now));
@@ -445,7 +489,51 @@ mod tests {
             for (now, still) in boxes(&head, rest).into_iter().zip(still) {
                 assert!((0..2).all(|i| apart([now[i], still[i]]) < 1e-9), "{yaw}");
             }
+
+            // And so are the lines on which they shut, from the outer end inwards.
+            let mut closures = closures(&head, &stack).into_iter();
+            let [left, mut right] = SIDES.map(|(_, side)| {
+                let line = closures.next().flatten().unwrap().line(9).into_iter();
+                let shown = line.map(|p| {
+                    let p = head.lids(head.roll.to_canvas(p), side > 0.0, front.yaw, 0.0);
+                    head.seen(head.turned(p, front, On::Feature)) * dvec2(side, 1.0)
+                });
+                shown.collect::<Vec<_>>()
+            });
+            right.reverse();
+            for (a, b) in left.iter().zip(&right) {
+                assert!(a.distance(*b) < 0.015, "{yaw} {a} {b}");
+            }
         }
+    }
+
+    #[test]
+    fn no_bend_of_an_open_lash_is_left_in_the_shut_one() {
+        let mut head = head(20.0).0;
+        let mut layers = drawn(&head).layers;
+        let far = layers.iter_mut().find(|layer| layer.tag == "eyelash-l");
+        let far = far.unwrap();
+        far.repaint(far.image.like(|(y, x)| {
+            let wave = (4.0 * (x as f64 / 9.0).sin()).round() as isize;
+            let y = y.saturating_add_signed(wave).min(far.image.h() - 1);
+            far.image[(y, x)]
+        }));
+        let stack = Stack::new(dvec2(300.0, 400.0), layers);
+        head.pair = read(&head, &stack);
+        let [_, closure] = closures(&head, &stack);
+        let line = closure.unwrap().line(80);
+        let bends = |open: f64| {
+            let line = line.iter().map(|&p| {
+                let p = head.lids(head.roll.to_canvas(p), true, 0.0, open);
+                (p.x, p.y)
+            });
+            let (xs, ys): (Vec<_>, Vec<_>) = line.unzip();
+            let smooth = Polynomial::fit(&xs, &ys, 3);
+            let off = xs.iter().zip(&ys).map(|(&x, y)| (y - smooth.at(x)).abs());
+            off.fold(0.0, f64::max)
+        };
+        let [shut, drawn] = [0.0, 1.0].map(bends);
+        assert!(shut < 0.2 && drawn > 4.0 * shut, "{shut} {drawn}");
     }
 
     #[test]
@@ -477,9 +565,10 @@ mod tests {
     #[test]
     fn an_eye_or_a_brow_with_little_paint_is_left_as_it_is_drawn() {
         let head = head(20.0).0;
+        let whole = drawn(&head).layers;
         // Only the paint of a layer from the share `from` of its width on.
         let cut = |tag: &str, from: f64| {
-            let mut layers = drawn(&head).layers;
+            let mut layers = whole.clone();
             for layer in layers.iter_mut().filter(|layer| layer.tag == tag) {
                 let points: Vec<_> = layer.solid_points(0.5).iter().map(|p| p.x).collect();
                 let start = quantile(&points, from);
@@ -488,13 +577,13 @@ mod tests {
                     [r, g, b, if layer.centre(y, x).x < start { 0 } else { a }]
                 }));
             }
-            Pair::read(&head, &Stack::new(dvec2(300.0, 400.0), layers), 0.0)
+            read(&head, &Stack::new(dvec2(300.0, 400.0), layers))
         };
-        let whole = cut("", 0.0).unwrap();
+        let uncut = cut("", 0.0).unwrap();
         for from in [0.8, 0.999, 1.1] {
             for tag in ["eyelash-r", "eyelash-l"] {
                 let pair = cut(tag, from).unwrap();
-                for (now, before) in pair.drawn.iter().zip(&whole.drawn) {
+                for (now, before) in pair.drawn.iter().zip(&uncut.drawn) {
                     let share = now.width() / before.width();
                     assert!((0.8..1.25).contains(&share), "{tag} {from} {share}");
                 }
@@ -512,7 +601,7 @@ mod tests {
             let mut head = head(yaw).0;
             head.pair = None;
             assert!(head.ahead(true, 0.16).is_none());
-            head.pair = Pair::read(&head, &drawn(&head), 0.0);
+            head.pair = read(&head, &drawn(&head));
             let ahead = [false, true].map(|right| head.ahead(right, 0.16).unwrap());
             // Each is a mirror image of the other, and both look one way.
             let [left, right] = ahead.map(|(course, _)| course);

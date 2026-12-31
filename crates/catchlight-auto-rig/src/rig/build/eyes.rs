@@ -163,8 +163,9 @@ impl<'a> Builder<'a> {
         });
         members.sort_by_key(|part| part.layer.rank);
         let (rig, right) = (self.rig, side == "l");
-        let alike = Deform::each([rig.yaw_axis()], move |p, v| {
-            rig.skull.lids(p, right, rig.look(&[v[0], 0.0]).yaw)
+        let axes = [rig.yaw_axis(), Axis::new(&lids.open, UNIT)];
+        let alike = Deform::each(axes, move |p, v| {
+            rig.skull.lids(p, right, rig.look(&[v[0], 0.0]).yaw, v[1])
         });
         let name = format!("Lids {}", side.to_uppercase());
         let mut children = vec![Group::new(name, [alike], (16, 10), nodes(members)).into()];
