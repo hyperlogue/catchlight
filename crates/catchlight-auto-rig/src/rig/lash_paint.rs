@@ -6,13 +6,16 @@ use super::frame::{Anchors, Eye, Roll, SIDES};
 use super::lash::{Closure, Hair, Stroke};
 use super::layers::{Layer, Rect, Stack};
 use super::mouth_art::texels;
-use crate::grid::Rgb;
+use crate::ops::color::luma;
 use crate::ops::filter::Edge;
-use crate::ops::math::median;
+use crate::ops::math::{median, percentile_f32};
 use crate::ops::sample::{self, spread};
 
 /// The kind of the piece.
 pub const SHUT: &str = "eyelash-shut";
+
+/// How much of the open lash, by brightness and in percent, is paint of its own.
+const PALEST: f64 = 98.0;
 
 /// How many times as fine as the drawing it is painted. A smile bends it a lot.
 const FINER: f64 = 2.0;
@@ -139,7 +142,19 @@ fn paint(
     } else {
         lash.alpha.clone()
     };
-    let tones: Rgb = spread(&lash.image.rgb(), &ink);
+    // The palest bits of it are of the white that it was cut from.
+    let rgb = lash.image.rgb();
+    let inked = rgb.data().iter().zip(ink.data());
+    let inked = inked.filter(|(_, ink)| **ink > 0.0);
+    let bright: Vec<f32> = inked.map(|(colour, _)| luma(*colour)).collect();
+    let most = percentile_f32(&bright, PALEST) as f32;
+    let own = rgb.zip(
+        &ink,
+        |&colour, &ink| {
+            if luma(colour) > most { 0.0 } else { ink }
+        },
+    );
+    let tones = spread(&rgb, &own);
     let tone = |p: DVec2| {
         let at = lash.to_texel(roll.to_canvas(p)) - 0.5;
         sample::at_rgb(&tones, at.y, at.x, Edge::Nearest)
@@ -201,6 +216,7 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grid::Rgba8;
     use crate::rig::lash::tests::{LEVEL, eye};
 
     fn painted(outer_left: bool) -> (Layer, Closure) {
@@ -242,6 +258,31 @@ mod tests {
         for pixel in shut.image.data().iter().filter(|pixel| pixel[3] > 0) {
             assert_eq!(pixel[..3], [60, 40, 30]);
         }
+    }
+
+    #[test]
+    fn a_speck_of_the_white_in_the_lash_does_not_show_when_the_eye_is_shut() {
+        let ([mut lash, opening], eye) = eye();
+        let place = lash.place;
+        let speck = dvec2(138.0, 90.5);
+        lash.repaint(Rgba8::from_fn(200, 280, |y, x| {
+            let at = dvec2(place[0], place[1]) + 0.25 * dvec2(x as f64 + 0.5, y as f64 + 0.5);
+            let [r, g, b, a] = lash.image[(y, x)];
+            if a == 255 && at.distance(speck) < 0.7 {
+                [230, 230, 235, a]
+            } else {
+                [r, g, b, a]
+            }
+        }));
+        let pale = |layer: &Layer| {
+            let pixels = layer.image.data().iter();
+            pixels.filter(|p| p[3] > 0 && p[0] > 65).count()
+        };
+        assert!(pale(&lash) > 4);
+        let stroke = Stroke::of(&lash, &opening, &LEVEL).unwrap();
+        let closure = Closure::of(&eye, Some(&stroke), true);
+        let shut = paint(&lash, &stroke, &closure, &LEVEL, "eyelash-shut-r").unwrap();
+        assert_eq!(pale(&shut), 0);
     }
 
     #[test]
