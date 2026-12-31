@@ -363,7 +363,7 @@ impl Body {
     }
 
     /// Where the body's middle line crosses the row at `y`.
-    fn middle(&self, y: f64) -> f64 {
+    pub(super) fn middle(&self, y: f64) -> f64 {
         self.spine.map_or(self.centre, |spine| spine.middle(y))
     }
 
@@ -556,7 +556,7 @@ impl Body {
 
     /// The shoulder of one `side`. A body drawn with its arms on it is widest at
     /// its sleeves, a little outside of the joint.
-    fn shoulder(&self, side: &str) -> DVec2 {
+    pub(super) fn shoulder(&self, side: &str) -> DVec2 {
         if let Some(arm) = self.arms.get(side) {
             return arm.root;
         }

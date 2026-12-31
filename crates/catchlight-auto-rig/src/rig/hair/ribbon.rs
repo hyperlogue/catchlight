@@ -7,9 +7,10 @@ use crate::ops::math::{interp, linspace, range};
 use crate::rig::layers::Layer;
 use crate::rig::parts::{PartMesh, row_triangles};
 
-/// Rows of the mesh along a strand, in face widths.
-const ROW: f64 = 0.12;
-const MOST_ROWS: f64 = 16.0;
+/// Rows of the mesh along a strand, in face widths, and the most of them.
+const ROWS: (f64, f64) = (0.12, 16.0);
+/// The same for one that bends over the shoulders.
+const DRAPED: (f64, f64) = (0.09, 22.0);
 /// They lie closer together towards the root, where the strand bends most.
 const CLOSER: f64 = 1.3;
 /// The widths from which on a strand has one more column.
@@ -144,7 +145,7 @@ impl Line {
 
 /// Rows straight across the strand's main direction, each as wide as the
 /// paint on both sides of it, so that none falls outside.
-pub fn mesh(layer: &Layer, line: &Line, face: f64) -> PartMesh {
+pub fn mesh(layer: &Layer, line: &Line, face: f64, draped: bool) -> PartMesh {
     let down = line.chord();
     let across = DVec2::new(down.y, -down.x);
     let texel = layer.texels_per_unit().recip().max_element();
@@ -157,7 +158,8 @@ pub fn mesh(layer: &Layer, line: &Line, face: f64) -> PartMesh {
         .collect();
     let (low, high) = range(places.iter().map(|p| p.0));
     let (low, high) = (low - texel, high + texel);
-    let rows = ((high - low) / (ROW * face)).round().clamp(1.0, MOST_ROWS) as usize;
+    let (row, most) = if draped { DRAPED } else { ROWS };
+    let rows = ((high - low) / (row * face)).round().clamp(1.0, most) as usize;
     let row = |i: usize| low + (high - low) * (i as f64 / rows as f64).powf(CLOSER);
     let band = |s: f64| ((s - low) / (high - low)).powf(CLOSER.recip()) * rows as f64;
     let mut spans = vec![(f64::INFINITY, f64::NEG_INFINITY); rows];
@@ -213,7 +215,7 @@ mod tests {
             [90, 60, 40, if on { 255 } else { 0 }]
         });
         let layer = Layer::new("lock", [0.0, -10.0, 80.0, 120.0], image);
-        let mesh = mesh(&layer, &line, 100.0);
+        let mesh = mesh(&layer, &line, 100.0, false);
         assert!(mesh.verts.len() <= 33, "{}", mesh.verts.len());
         let inside = |p: DVec2| {
             mesh.tris.iter().any(|tri| {

@@ -5,6 +5,7 @@ pub mod build;
 pub mod cloth;
 mod collar;
 pub mod compact;
+mod drape;
 mod ear;
 mod ear_cut;
 pub mod ear_pieces;

@@ -248,9 +248,9 @@ impl Strand {
         !self.piece.front() || self.swing.as_ref().is_some_and(|swing| swing.tucked)
     }
 
-    pub(super) fn mesh(&self, layer: &Layer) -> Option<PartMesh> {
+    pub(super) fn mesh(&self, layer: &Layer, draped: bool) -> Option<PartMesh> {
         let swing = self.swing.as_ref()?;
-        Some(ribbon::mesh(layer, &self.line, swing.face))
+        Some(ribbon::mesh(layer, &self.line, swing.face, draped))
     }
 }
 
@@ -297,7 +297,7 @@ pub fn touching(strands: &[Strand], stack: &Stack, face: f64) -> Result<Option<A
 
 /// The mesh of something narrow that swings.
 pub fn strand_mesh(layer: &Layer, swing: &Swing) -> PartMesh {
-    ribbon::mesh(layer, &swing.line, swing.face)
+    ribbon::mesh(layer, &swing.line, swing.face, false)
 }
 
 fn is_strands(layer: &Layer) -> bool {

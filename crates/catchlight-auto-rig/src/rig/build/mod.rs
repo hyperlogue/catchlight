@@ -17,6 +17,7 @@ pub use self::body::{BODY_MOVE_X, BODY_MOVE_Y, BODY_YAW, SHOULDER_LEFT_LIFT, SHO
 use self::turn::Travel;
 use super::body::Body;
 use super::cloth::{Cloth, Maps};
+use super::drape::Drape;
 use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{Override, Tuning};
 use super::frame::Anchors;
@@ -30,7 +31,7 @@ pub use super::pitch::CONTROL as BODY_PITCH;
 use super::posture::{self, Posture};
 use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Node, Param, Part};
-use super::tuck::{Rests, Tuck};
+use super::tuck::Tuck;
 use super::{arm_front, expression_art, limbs, mouth_draw};
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb8, Rgba8};
@@ -94,8 +95,8 @@ struct Known {
     touch: OnceLock<Option<Arc<Touch>>>,
     /// What the clothes hold of the hair.
     tuck: OnceLock<Option<Tuck>>,
-    /// Where long hair lies on the body.
-    rests: OnceLock<Option<Rests>>,
+    /// How long hair drapes over the body.
+    drape: OnceLock<Option<Drape>>,
 }
 
 /// What a caller gives beside the artwork.
@@ -398,10 +399,10 @@ impl<'a> Builder<'a> {
         let (behind, hair) = self.hair();
         let mut hair = nodes(hair);
         hair.extend(self.hair_light().into_iter().map(Node::from));
-        if let Some(lifts) = self.hair_lifts().filter(|_| !hair.is_empty()) {
+        if let Some(lifts) = self.hair_lifts(false).filter(|_| !hair.is_empty()) {
             let hair = Group {
                 guide_rows: self.rig.body.hanging_rows(),
-                ..Group::new("Hair", lifts, (12, 24), hair)
+                ..Group::new("Hair", lifts, (12, 36), hair)
             };
             children.push(hair.into());
         } else {

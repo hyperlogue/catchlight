@@ -9,12 +9,14 @@ use glam::{DVec2, dvec2};
 use super::{BODY_ROLL, Builder, HEAD_ROLL, HEAD_YAW, ROLL_KEYS, Rig};
 use crate::ops::par;
 use crate::rig::body::{Lean, Role};
+use crate::rig::drape::Drape;
+use crate::rig::frame::SIDES;
 use crate::rig::hair::{Side, Strand, Swing};
 use crate::rig::hair_ride::{self, Ride, Slide};
 use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::painted_grid;
 use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Part};
-use crate::rig::tuck::{Rests, Tuck};
+use crate::rig::tuck::Tuck;
 use crate::rig::{fields, hair, hair_backing, hair_gloss};
 use crate::step::Step;
 use crate::tags::{self, HAIR_FILL, HAIR_SHADOW};
@@ -131,13 +133,15 @@ impl Rig {
         Some(tuck)
     }
 
-    /// Where long hair lies on the body.
-    pub(super) fn rests(&self) -> Option<&Rests> {
-        let rests = self.known.rests.get_or_init(|| {
+    /// How long hair drapes over the body.
+    pub(super) fn drape(&self) -> Option<&Drape> {
+        let drape = self.known.drape.get_or_init(|| {
             let hair: Vec<_> = self.hair().collect();
-            Rests::of(&hair, &self.stack, &self.anchors)
+            let joints = SIDES.map(|side| self.body.shoulder(side).y);
+            let joint = joints.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            Drape::of(&hair, &self.stack, &self.anchors, joint)
         });
-        rests.as_ref()
+        drape.as_ref()
     }
 
     pub(super) fn tuck(&self) -> Option<&Tuck> {
@@ -233,10 +237,11 @@ impl<'a> Builder<'a> {
         layers: &[&'a Layer],
         swings: impl Fn(&'a Layer, &[DVec2]) -> Vec<Deform<'a>> + Sync,
     ) -> Vec<Part<'a>> {
+        let draped = self.rig.drape().is_some();
         par::map(layers, |&layer| {
             let cells = layer.place[2].max(layer.place[3]) / (HAIR_CELL * self.a.face.w());
             let strand = self.rig.strand_of(layer);
-            let mesh = strand.and_then(|strand| strand.mesh(layer));
+            let mesh = strand.and_then(|strand| strand.mesh(layer, draped));
             let mesh = mesh.unwrap_or_else(|| painted_grid(layer, cells.ceil().max(1.0) as usize));
             let mut deforms = vec![self.turns[self.rig.alike(layer)].clone()];
             deforms.extend(swings(layer, &mesh.verts));
@@ -260,9 +265,11 @@ impl<'a> Builder<'a> {
             rig.tilted(p, v[0] / 30.0).lerp(p, held)
         });
         let parts = parts.into_iter().map(Node::from).collect();
-        let lifts = self.hair_lifts().into_iter().flatten();
+        let lifts = self.hair_lifts(true);
+        let rows = if lifts.is_some() { 36 } else { 24 };
+        let lifts = lifts.into_iter().flatten();
         let moves: Vec<_> = std::iter::once(tilted).chain(lifts).collect();
-        Some(Group::new("Hair Behind", moves, (12, 24), parts))
+        Some(Group::new("Hair Behind", moves, (12, rows), parts))
     }
 
     /// How a layer of hair turns with the head, and all that is `alike`.
@@ -787,11 +794,12 @@ mod tests {
                 }
                 if let Some(lock) = lock {
                     let rose = |part: &str, at: DVec2| (at.y - posed.place(&pose, part, at).y) / up;
-                    assert!(rose(lock, dvec2(93.0, 110.0)).abs() < 0.01);
-                    // Narrower than a cell of the grid that moves it, the lock
-                    // slides a little.
-                    let along = rose(lock, lying) / rose("torso", lying);
-                    assert!((0.6..1.05).contains(&along), "{lift}: {along}");
+                    assert!(rose(lock, dvec2(93.0, 85.0)).abs() < 0.01);
+                    let along = |at| rose(lock, at) / rose("torso", at);
+                    // It slides on the body, more so farther down.
+                    let [edge, low] = [dvec2(93.0, 184.0), lying].map(along);
+                    assert!((0.6..1.0).contains(&edge), "{lift}: {edge}");
+                    assert!((0.3..edge).contains(&low), "{lift}: {low}");
                     // Hair may be painted no farther than to the edge of the
                     // clothes that hide it, so it must not stay behind a drop.
                     let hidden = dvec2(183.0, 200.0);
@@ -801,6 +809,9 @@ mod tests {
                     let along = rose(behind, hidden) / rose("torso", hidden);
                     let range = if lift < 0.0 { 0.8..1.05 } else { -0.01..0.01 };
                     assert!(range.contains(&along), "{lift}: {along}");
+                    let aside = posed.place(&pose, behind, hidden).x - hidden.x;
+                    let body = posed.place(&pose, "torso", hidden).x - hidden.x;
+                    assert!(aside.abs() < body.abs() + 0.1, "{lift}: {aside}");
                 }
             }
         }
@@ -859,7 +870,7 @@ mod tests {
                 let free = (rig.tilted(at, tilt / 30.0) - at).length();
                 let (apart, held) = (own.distance(behind), behind.length());
                 assert!(
-                    apart < 0.21 * free && held < 0.7 * free,
+                    apart < 0.23 * free && held < 0.7 * free,
                     "{tag} {tilt} {at} {apart} {held} {free}"
                 );
             }

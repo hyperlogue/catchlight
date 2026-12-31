@@ -1,8 +1,6 @@
 //! How firmly the clothes hold hair as the head tilts. What they hide stays
 //! there, and the hair above that gives way. A strand in front of them that
 //! touches such hair is held along with it, so that the two stay together.
-//!
-//! And how firmly the body holds the hair that lies on it as a shoulder lifts.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,20 +20,13 @@ use crate::ops::sample;
 const GIVE: f64 = 0.5;
 const ASIDE: f64 = 2.0;
 /// Cells to a face height.
-const CELLS: f64 = 40.0;
+pub(super) const CELLS: f64 = 40.0;
 /// How much nearer to the clothes a touch has to bring a strand to count.
 const NEARER: f64 = 0.01;
 
-/// How far above the body the hair that lies on it hangs freely again, in face
-/// heights.
-const HANGS: f64 = 0.35;
-/// How far below the top of the clothes hair has to reach to rest on them, in
-/// face heights. Hair that ends at the shoulders hangs clear of them.
-const LOW: f64 = 0.25;
-
 /// How far each place lies from hair that is held. At 1 nothing holds it.
 #[derive(Debug, Clone)]
-struct Far {
+pub(super) struct Far {
     origin: DVec2,
     cell: DVec2,
     far: Grid<f64>,
@@ -44,7 +35,7 @@ struct Far {
 impl Far {
     /// `held` tells of a place on `hair`, and of the size of a cell there,
     /// whether hair is held. That lets go of it over `give`.
-    fn of(
+    pub(super) fn of(
         hair: &[&Layer],
         a: &Anchors,
         give: f64,
@@ -65,53 +56,14 @@ impl Far {
         })
     }
 
-    fn at(&self, p: DVec2) -> f64 {
+    pub(super) fn at(&self, p: DVec2) -> f64 {
         let at = (p - self.origin) / self.cell - 0.5;
         sample::at(&self.far, at.y, at.x, Edge::Nearest)
     }
 }
 
-/// Where long hair lies on the body or ends at it. The body takes it along.
-#[derive(Debug, Clone)]
-pub struct Rests(Option<Far>);
-
-impl Rests {
-    /// Where `hair` does. None is long enough if it all ends at the shoulders.
-    #[must_use]
-    pub fn of(hair: &[&Layer], stack: &Stack, a: &Anchors) -> Option<Self> {
-        let low = a.shoulder_y + LOW * a.face.h();
-        let ends = hair.iter().filter_map(|layer| layer.bbox(SOLID));
-        if ends.map(|bounds| bounds.y1).fold(low, f64::max) <= low {
-            return None;
-        }
-        let mut body = hair::body(stack);
-        body.retain(|layer| layer.opacity > 0.0 && !passes(layer));
-        let under = |p: DVec2| {
-            let under = body.iter().filter(|under| under.sample(p) > 0.5);
-            under.map(|under| under.rank).max()
-        };
-        // A lock that goes behind a shoulder can be painted in front of it and
-        // end at its edge.
-        let around = [(0.0, 0.0), (0.0, 1.0), (0.0, 2.0), (-2.0, 0.0), (2.0, 0.0)];
-        Some(Self(Far::of(hair, a, HANGS * a.face.h(), |p, cell| {
-            let under = around.map(|(x, y)| under(p + dvec2(x, y) * cell));
-            let under = under.into_iter().flatten().min();
-            under.is_some_and(|under| {
-                let mut over = hair.iter().filter(|layer| layer.rank > under);
-                over.any(|layer| layer.sample(p) > 0.5)
-            })
-        })))
-    }
-
-    /// How firmly the body holds each place on hair, from 0 where it hangs from
-    /// the head to 1 where it lies on the body.
-    #[must_use]
-    pub fn share(&self, p: DVec2) -> f64 {
-        self.0
-            .as_ref()
-            .map_or(0.0, |far| 1.0 - smoothstep(far.at(p)))
-    }
-}
+/// Where hair is clear of what the clothes hide, against where they let go of it.
+const CLEAR: f64 = 0.4;
 
 /// What the clothes hold.
 #[derive(Debug, Clone)]
@@ -175,6 +127,11 @@ impl Tuck {
         }
     }
 
+    /// Which places are clear of the hair that the clothes hide, at 1.
+    pub(super) fn clear(&self, p: DVec2) -> f64 {
+        smoothstep(self.far.at(p) / CLEAR)
+    }
+
     /// The distance on a strand in front, by what it has `touched`.
     fn far_on(&self, touched: &[(DVec2, f64)], p: DVec2) -> f64 {
         let far =
@@ -199,7 +156,7 @@ impl Tuck {
 
 /// Whether hair behind `layer` moves freely: a hand or a thing before it does
 /// not hold it.
-fn passes(layer: &Layer) -> bool {
+pub(super) fn passes(layer: &Layer) -> bool {
     let tag = layer.motion_tag();
     tag.starts_with("handwear") || matches!(tag, "objects" | "tail" | "wings")
 }
@@ -257,23 +214,6 @@ mod tests {
         let above = low - DVec2::Y * 30.0;
         assert!(held(near, above) < held(near, low) - 0.2);
         assert_eq!(held(near, low + DVec2::X * 40.0), 0.0);
-    }
-
-    #[test]
-    fn a_lock_that_ends_at_the_edge_of_the_clothes_rests_on_them() {
-        let rests = |length: f64| {
-            let mut layers = portrait().layers;
-            layers[0] = solid("back hair", [85.0, 20.0, 130.0, length]);
-            layers.push(solid("front hair", [95.0, 20.0, 20.0, 159.0]));
-            let stack = Stack::new(portrait().world, layers);
-            let hair = ["back hair", "front hair"].map(|tag| stack.get(tag).unwrap());
-            Rests::of(&hair, &stack, &measure(&stack).unwrap())
-        };
-        assert!(rests(155.0).is_none());
-        let rests = rests(230.0).unwrap();
-        let share = |y| rests.share(dvec2(105.0, y));
-        assert!(share(177.0) > 0.9 && share(100.0) == 0.0);
-        assert!((0.1..0.9).contains(&share(155.0)), "{}", share(155.0));
     }
 
     #[test]
