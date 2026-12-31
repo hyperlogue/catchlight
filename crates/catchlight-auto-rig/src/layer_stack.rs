@@ -29,8 +29,6 @@ struct Layout {
     joints: BTreeMap<String, [f64; 2]>,
     #[serde(default)]
     mouths: BTreeMap<MouthName, String>,
-    #[serde(default)]
-    blinks: [Option<String>; 2],
 }
 
 #[derive(Deserialize)]
@@ -265,17 +263,11 @@ impl Layout {
         &self,
         read: &impl Fn(&str) -> Result<Cow<'a, [u8]>>,
     ) -> Result<ExpressionPictures> {
-        let read = |key: &String| Ok::<_, RigError>(read(key)?.into_owned());
         let mouths = self.mouths.iter();
-        let [l, r] = &self.blinks;
         Ok(ExpressionPictures {
             mouths: mouths
-                .map(|(&shape, key)| Ok((shape, read(key)?)))
+                .map(|(&shape, key)| Ok((shape, read(key)?.into_owned())))
                 .collect::<Result<_>>()?,
-            blinks: [
-                l.as_ref().map(read).transpose()?,
-                r.as_ref().map(read).transpose()?,
-            ],
         })
     }
 }
@@ -708,6 +700,20 @@ mod tests {
         assert!(missing.contains("absent"), "{missing}");
         let stretched = turned("front hair", Some("wrong")).unwrap_err().to_string();
         assert!(stretched.contains("proportions"), "{stretched}");
+    }
+
+    #[test]
+    fn a_manifest_that_still_names_pictures_of_shut_eyes_is_read_without_them() {
+        let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
+        let mut textures = BTreeMap::new();
+        let mut layers = Vec::new();
+        for layer in complete(crate::rig::frame::tests::portrait().layers) {
+            textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
+            layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+        }
+        let doc = json!({"world":[300,400],"layers":layers,"blinks":["absent",null]});
+        let read = Character::from_layer_stack(doc.to_string().as_bytes(), &textures, &drawing);
+        assert!(read.is_ok(), "{:?}", read.err());
     }
 
     #[test]

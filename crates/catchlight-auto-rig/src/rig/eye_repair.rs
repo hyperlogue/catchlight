@@ -107,9 +107,8 @@ fn repaired(
     Some(layers.into_iter().flatten().collect())
 }
 
-/// `layer` with a new opening. The picture of a closed eye takes its scale from
-/// the rows of this one. So it keeps its texels, and gets more of them only where
-/// the new opening goes past them.
+/// `layer` with a new opening. It keeps its texels, and gets more of them only
+/// where the new opening goes past them.
 fn opened(layer: &Layer, cells: &Cells, opening: &Gray) -> Layer {
     let open = opening.cells().filter(|cell| *cell.2 > 0.0);
     let open: Vec<DVec2> = open.map(|(y, x, _)| cells.to_canvas((y, x))).collect();

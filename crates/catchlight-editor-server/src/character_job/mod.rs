@@ -1509,10 +1509,7 @@ impl<'a> CharacterJobs<'a> {
             .current()
             .map(|version| content(&files, &version.content))
             .transpose()?;
-        let art = catchlight_auto_rig::ExpressionArt {
-            mouth_sheet,
-            ..Default::default()
-        };
+        let art = catchlight_auto_rig::ExpressionArt { mouth_sheet };
         let tuning = tuning_overrides(&record.rig.tuning).map_err(bad)?;
         let options = crate::see_through::rig_options(record.rig.options);
         tracker.stage("rigging the layers");

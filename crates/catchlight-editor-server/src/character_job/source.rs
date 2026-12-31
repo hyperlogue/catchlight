@@ -88,18 +88,6 @@ impl Manifest {
     }
 }
 
-/// `manifest` without the pictures of shut eyes it may name. The job keeps
-/// none, and the rig would still ask for their files.
-fn without_blinks(manifest: Vec<u8>) -> Result<Vec<u8>, EditorError> {
-    let mut read: serde_json::Value =
-        serde_json::from_slice(&manifest).map_err(|e| bad(e.to_string()))?;
-    let named = read.as_object_mut().and_then(|read| read.remove("blinks"));
-    if named.is_none() {
-        return Ok(manifest);
-    }
-    serde_json::to_vec(&read).map_err(|e| bad(e.to_string()))
-}
-
 /// `bytes` as a PNG of the canvas's height and width.
 fn at_canvas(bytes: Vec<u8>, [h, w]: [usize; 2]) -> Result<Vec<u8>, EditorError> {
     let drawing = images::read(&bytes, "drawing").map_err(|e| refused(&e))?;
@@ -303,7 +291,6 @@ impl GivenSet {
         mut pictures: Vec<(&'static str, Vec<u8>)>,
     ) -> Result<Self, EditorError> {
         let read = Manifest::read(&manifest)?;
-        let manifest = without_blinks(manifest)?;
         let [w, h] = read.world;
         if !(1..=MAX_SIDE).contains(&w) || !(1..=MAX_SIDE).contains(&h) {
             return Err(bad("layers.json needs a usable world width and height"));

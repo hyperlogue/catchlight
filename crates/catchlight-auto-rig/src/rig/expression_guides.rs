@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
 use std::ops::{Index, IndexMut};
 
 use glam::{DVec2, dvec2};
 
 use super::expr::{Curve, Hole, Lip, mouth_expression_strength};
-use super::frame::SIDES;
 use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
 use crate::ops::math::{interp, smoothstep};
@@ -77,21 +75,11 @@ pub struct MouthGuide {
     pub art: MouthArtwork,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ClosedEye {
-    pub samples: Contour,
-    pub lash_image: Rgba8,
-    pub fold_image: Option<Rgba8>,
-    pub corners: [DVec2; 2],
-    pub reference_height: f64,
-}
-
-/// What a character's mouth and lids look like in its expressions, as
-/// [`Character::guides`](crate::Character::guides) reads them from drawings.
+/// What a character's mouth looks like in its expressions, as
+/// [`Character::guides`](crate::Character::guides) reads it from drawings.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExpressionGuides {
     pub(crate) mouth: Option<MouthGuide>,
-    pub(crate) closed_eyes: Option<BTreeMap<&'static str, ClosedEye>>,
 }
 
 fn require(fine: bool, message: &str) -> Result<()> {
@@ -108,45 +96,6 @@ fn left_to_right([left, right]: &[DVec2; 2]) -> bool {
 
 fn positive(value: f64) -> bool {
     value.is_finite() && value > 0.0
-}
-
-impl ExpressionGuides {
-    pub(crate) fn check(&self) -> Result<()> {
-        if let Some(mouth) = &self.mouth {
-            mouth.check()?;
-        }
-        if let Some(eyes) = &self.closed_eyes {
-            require(
-                !eyes.is_empty() && eyes.keys().all(|side| SIDES.contains(side)),
-                "closed-eye guidance needs an eye",
-            )?;
-            for eye in eyes.values() {
-                eye.check()?;
-            }
-        }
-        Ok(())
-    }
-}
-
-impl ClosedEye {
-    fn check(&self) -> Result<()> {
-        require(
-            left_to_right(&self.corners),
-            "artwork corners must run left to right",
-        )?;
-        require(
-            positive(self.reference_height),
-            "closed-eye artwork needs a height",
-        )?;
-        require(
-            self.samples.iter().all(|v| v.abs() <= 2.0),
-            "closed-eye curves must stay within two eye heights",
-        )?;
-        require(
-            self.samples[0].abs() <= 1e-6 && self.samples[32].abs() <= 1e-6,
-            "closed-eye curves must meet the original corners",
-        )
-    }
 }
 
 impl Index<MouthName> for MouthGuide {
@@ -189,7 +138,7 @@ fn blend(a: &Bounds, b: &Bounds, weights: [f64; 2]) -> Bounds {
 }
 
 impl MouthGuide {
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         require(
             left_to_right(&self.art.open_corners) && left_to_right(&self.art.closed_corners),
             "artwork corners must run left to right",
@@ -503,11 +452,7 @@ pub mod tests {
         let check = |change: fn(&mut MouthGuide)| {
             let mut mouth = guide();
             change(&mut mouth);
-            ExpressionGuides {
-                mouth: Some(mouth),
-                closed_eyes: None,
-            }
-            .check()
+            mouth.check()
         };
         assert!(check(|_| ()).is_ok());
         assert!(check(|m| m[MouthName::Open].width = f64::NAN).is_err());
@@ -519,37 +464,5 @@ pub mod tests {
         assert!(check(|m| m.art.line_width = f64::NAN).is_err());
         assert!(check(|m| m.art.reference_width = f64::INFINITY).is_err());
         assert!(check(|m| m[MouthName::Open].upper[3] = f64::NAN).is_err());
-
-        let eye = ClosedEye {
-            samples: [0.0; 33],
-            lash_image: Rgba8::new(1, 1, [0; 4]),
-            fold_image: None,
-            corners: [DVec2::ZERO, DVec2::X],
-            reference_height: 1.0,
-        };
-        let eyes = |eyes: &[&'static str], eye: &ClosedEye| {
-            ExpressionGuides {
-                mouth: None,
-                closed_eyes: Some(eyes.iter().map(|&side| (side, eye.clone())).collect()),
-            }
-            .check()
-        };
-        assert!(eyes(&["r", "l"], &eye).is_ok());
-        assert!(eyes(&["r"], &eye).is_ok());
-        assert!(eyes(&[], &eye).is_err());
-        let closed_eyes = Some(["r", "l"].map(|side| (side, eye.clone())).into());
-        let both = ExpressionGuides {
-            mouth: Some(guide()),
-            closed_eyes,
-        };
-        assert!(both.check().is_ok());
-        let none = ExpressionGuides {
-            mouth: None,
-            closed_eyes: None,
-        };
-        assert!(none.check().is_ok());
-        let mut lifted = eye;
-        lifted.samples[0] = 0.1;
-        assert!(eyes(&["r", "l"], &lifted).is_err());
     }
 }

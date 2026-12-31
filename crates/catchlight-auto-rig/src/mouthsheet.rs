@@ -15,9 +15,7 @@ use crate::ops::mesh::fill_convex;
 use crate::ops::resample::{self, gaussian};
 use crate::ops::{cv, morph, sample};
 use crate::rig::expr::arch;
-use crate::rig::expression_guides::{
-    Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape,
-};
+use crate::rig::expression_guides::{Contour, MouthArtwork, MouthGuide, MouthName, MouthShape};
 
 pub const SIZE: (usize, usize) = (1536, 1024);
 pub const PROMPT: &str = "\
@@ -141,25 +139,19 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
         }
     };
     let [(closed_image, closed_corners), (open_image, open_corners)] = art;
-    let guides = ExpressionGuides {
-        mouth: Some(MouthGuide {
-            shapes: MouthName::ALL.map(shape),
-            art: MouthArtwork {
-                open_image,
-                smile_image: None,
-                closed_image,
-                open_corners,
-                closed_corners,
-                reference_width: span,
-                line_width,
-            },
-        }),
-        closed_eyes: None,
+    let mouth = MouthGuide {
+        shapes: MouthName::ALL.map(shape),
+        art: MouthArtwork {
+            open_image,
+            smile_image: None,
+            closed_image,
+            open_corners,
+            closed_corners,
+            reference_width: span,
+            line_width,
+        },
     };
-    guides.check()?;
-    let mouth = guides
-        .mouth
-        .ok_or_else(|| unreadable("the mouth sheet has no mouths"))?;
+    mouth.check()?;
     let doubts = doubts(&mouth, &seen);
     Ok(Reading { mouth, doubts })
 }
@@ -261,8 +253,7 @@ fn envelope(x: &[f64], y: &[f64]) -> Vec<f64> {
     x.iter().map(|&x| interp(x, &xs, &ys)).collect()
 }
 
-#[must_use]
-pub fn stroke_centres(dark: &Gray, stroke: &Mask) -> Vec<Option<f64>> {
+fn stroke_centres(dark: &Gray, stroke: &Mask) -> Vec<Option<f64>> {
     let mut sums = vec![(0.0_f32, 0.0_f64); dark.w()];
     for (y, x, &dark) in dark.cells() {
         if stroke[(y, x)] {
@@ -680,8 +671,7 @@ impl Cell {
     }
 }
 
-#[must_use]
-pub fn unmixed(seen: [f32; 3], under: [f32; 3], alpha: f64, least: f64) -> [u8; 4] {
+fn unmixed(seen: [f32; 3], under: [f32; 3], alpha: f64, least: f64) -> [u8; 4] {
     let [r, g, b] = std::array::from_fn(|c| {
         let over = f64::from(seen[c]) - f64::from(under[c]) * (1.0 - alpha);
         (over / alpha.max(least)).clamp(0.0, 255.0)

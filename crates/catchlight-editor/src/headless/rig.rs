@@ -168,10 +168,7 @@ impl Rig {
                 eprintln!("no mouth sheet drawn: there is nothing in this artwork to draw from");
             }
         }
-        let art = ExpressionArt {
-            mouth_sheet,
-            ..ExpressionArt::default()
-        };
+        let art = ExpressionArt { mouth_sheet };
         if self
             .output
             .extension()

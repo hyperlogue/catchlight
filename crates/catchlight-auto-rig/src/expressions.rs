@@ -1,50 +1,19 @@
-use std::collections::BTreeMap;
-
 use crate::error::{Result, RigError};
-use crate::eyesheet::{self, Frame, Marks};
-use crate::grid::{Gray, Grid, Mask, Rgb8, Window};
+use crate::grid::{Grid, Rgb8, Window};
 use crate::image_edit::{ImageEditor, Reply};
 use crate::images;
-use crate::layers::{MAX_SIDE, onto};
+use crate::layers::MAX_SIDE;
 use crate::mouthsheet;
 use crate::ops::pil;
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::frame::Anchors;
-use crate::rig::layers::{Rect, Stack};
+use crate::rig::layers::Rect;
 
 const MAX_PIXELS: usize = 1 << 24;
 const PORTRAIT: usize = 1024;
 
 fn refused(message: impl Into<String>) -> RigError {
     RigError::Expression(message.into())
-}
-
-fn eye_frame(reference: &Rgb8, anchors: &Anchors) -> Result<Frame> {
-    let canvas = |p| anchors.roll.to_canvas(p);
-    let marks = anchors.eyes.iter().map(|(&side, eye)| {
-        let marks = Marks {
-            opening: eye.opening.corners().map(canvas),
-            corners: eye.corners.map(canvas),
-        };
-        (side, marks)
-    });
-    eyesheet::frame(reference, &marks.collect::<BTreeMap<_, _>>())
-}
-
-fn cover(stack: &Stack, sent: &Frame) -> Mask {
-    let mut cover = Gray::new(sent.size.1, sent.size.0, 0.0);
-    let corner = sent.origin - sent.offset / sent.scale;
-    let [w, h] = [sent.size.0, sent.size.1].map(|side| side as f64 / sent.scale);
-    let page = [corner.x, corner.y, w, h];
-    let face = stack.position("face").unwrap_or(0);
-    for layer in &stack.layers[face..] {
-        if !layer.tag.contains("hair") || layer.tag.contains("shadow") {
-            continue;
-        }
-        let hair = onto(&layer.alpha, layer.place, page, cover.shape());
-        cover.zip_apply(&hair, |cover, &hair| *cover = cover.max(hair));
-    }
-    cover.map(|&alpha| alpha > 0.5)
 }
 
 fn portrait(reference: &Rgb8, anchors: &Anchors) -> Result<Rgb8> {
@@ -86,7 +55,6 @@ pub fn decode<T>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawing {
     MouthSheet,
-    ClosedEyes,
 }
 
 impl Drawing {
@@ -95,7 +63,6 @@ impl Drawing {
     pub const fn prompt(self) -> &'static str {
         match self {
             Self::MouthSheet => mouthsheet::PROMPT,
-            Self::ClosedEyes => eyesheet::PROMPT,
         }
     }
 }
@@ -141,15 +108,7 @@ pub fn request(
             prompt: mouthsheet::PROMPT,
             size: mouthsheet::SIZE,
         }),
-        Drawing::ClosedEyes if !anchors.eyes.is_empty() => {
-            let sent = eye_frame(reference, anchors)?;
-            Some(ArtRequest {
-                picture: sent.picture,
-                prompt: eyesheet::PROMPT,
-                size: sent.size,
-            })
-        }
-        _ => None,
+        Drawing::MouthSheet => None,
     })
 }
 
@@ -157,13 +116,7 @@ pub fn on_white(bytes: &[u8]) -> Result<Rgb8> {
     Ok(pil::on_white(&pil::decode_rgba(bytes)?))
 }
 
-pub fn enhance(
-    stack: &Stack,
-    anchors: &Anchors,
-    reference: &Rgb8,
-    mouth_sheet: Option<&[u8]>,
-    closed_eyes: Option<&[u8]>,
-) -> Result<ExpressionGuides> {
+pub fn enhance(anchors: &Anchors, mouth_sheet: Option<&[u8]>) -> Result<ExpressionGuides> {
     let mut guides = ExpressionGuides::default();
     if let Some(file) = mouth_sheet {
         if anchors.mouth.is_none() {
@@ -176,40 +129,19 @@ pub fn enhance(
         }
         guides.mouth = Some(read.mouth);
     }
-    if let Some(file) = closed_eyes {
-        if anchors.eyes.is_empty() {
-            return Err(refused("a closed-eye image needs a measured eye opening"));
-        }
-        let sent = eye_frame(reference, anchors)?;
-        let page = images::read_on_white(file, "closed-eye picture")?;
-        if page.shape() != sent.picture.shape() {
-            let size = sent.size;
-            return Err(refused(format!(
-                "closed-eye picture must match the framed reference at {size:?}"
-            )));
-        }
-        let hair = cover(stack, &sent);
-        let read = eyesheet::read(&page, &sent.picture, &sent.eyes, &hair);
-        if !read.doubts.is_empty() {
-            let doubts = read.doubts.join(", ");
-            return Err(refused(format!("unreadable closed-eye picture: {doubts}")));
-        }
-        guides.closed_eyes = Some(read.eyes);
-    }
-    guides.check()?;
     Ok(guides)
 }
 
 #[cfg(test)]
 pub mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::grid::Rgba8;
     use crate::layers::{Layers, Part};
     use crate::mouthsheet::tests::atlas;
     use crate::rig::frame::{self, tests::portrait};
-    use crate::rig::layers::Layer;
-
-    const SKIN: [u8; 3] = [230, 190, 170];
+    use crate::rig::layers::{Layer, Stack};
 
     pub fn character() -> Stack {
         let mut layers = portrait().layers;
@@ -242,64 +174,20 @@ pub mod tests {
         }
     }
 
-    pub fn shut(sent: &Frame, sag: f64, hidden: &Mask) -> Rgb8 {
-        sent.picture.like(|(row, column)| {
-            let before = sent.picture[(row, column)];
-            for eye in sent.eyes.values() {
-                let [left, right] = eye.corners;
-                let width = right.x - left.x;
-                let t = (column as f64 - left.x) / width;
-                let drop = (row as f64 - left.y) / width;
-                if hidden[(row, column)] || !(-0.1..1.1).contains(&t) || drop.abs() > 0.55 {
-                    continue;
-                }
-                let lash = drop - sag * 4.0 * t * (1.0 - t);
-                let crease = drop + 0.3 - 0.05 * t;
-                return if (0.0..=1.0).contains(&t) && lash.abs() < 0.03 {
-                    [65, 32, 32]
-                } else if (0.15..0.85).contains(&t) && crease.abs() < 0.01 {
-                    [190, 145, 130]
-                } else {
-                    SKIN
-                };
-            }
-            before
-        })
-    }
-
     #[derive(Debug)]
-    pub struct Pages {
-        pub sheet: Rgb8,
-        pub shut: Rgb8,
-    }
+    struct Page(Rgb8);
 
-    impl ImageEditor for Pages {
-        fn ask(&self, _: &Rgb8, prompt: &str, (w, h): (usize, usize)) -> Result<Reply> {
-            if prompt == mouthsheet::PROMPT {
-                assert_eq!((w, h), mouthsheet::SIZE);
-                return Reply::of_picture(&self.sheet);
-            }
-            assert_eq!(prompt, eyesheet::PROMPT);
-            assert_eq!((h, w), self.shut.shape());
-            Reply::of_picture(&self.shut)
+    impl ImageEditor for Page {
+        fn ask(&self, _: &Rgb8, prompt: &str, size: (usize, usize)) -> Result<Reply> {
+            assert_eq!((prompt, size), (mouthsheet::PROMPT, mouthsheet::SIZE));
+            Reply::of_picture(&self.0)
         }
     }
 
-    pub fn hair_of(sag: f64) -> (Frame, Mask, Rgb8) {
-        let (stack, anchors, picture, pages) = setting(sag);
-        let sent = eye_frame(&picture, &anchors).unwrap();
-        let hair = cover(&stack, &sent);
-        (sent, hair, pages.shut)
-    }
-
-    pub fn setting(sag: f64) -> (Stack, Anchors, Rgb8, Pages) {
+    fn setting() -> (Anchors, Rgb8) {
         let stack = character();
         let anchors = frame::measure(&stack).unwrap();
-        let picture = layers(&stack).drawing();
-        let sent = eye_frame(&picture, &anchors).unwrap();
-        let shut = shut(&sent, sag, &cover(&stack, &sent));
-        let sheet = atlas();
-        (stack, anchors, picture, Pages { sheet, shut })
+        (anchors, layers(&stack).drawing())
     }
 
     fn message<T>(result: Result<T>) -> String {
@@ -311,72 +199,31 @@ pub mod tests {
     }
 
     #[test]
-    fn drawn_pages_become_guides() {
-        let (stack, anchors, picture, pages) = setting(0.12);
-        let sent = eye_frame(&picture, &anchors).unwrap();
-        assert_eq!(cover(&stack, &sent).count(), 8739);
-
-        let read = |sheet: Option<&[u8]>, eyes: Option<&[u8]>| {
-            enhance(&stack, &anchors, &picture, sheet, eyes).unwrap()
-        };
-        let draw = |drawing| {
-            let request = request(drawing, &picture, &anchors).unwrap().unwrap();
-            request.draw(&pages).unwrap()
-        };
-        let sheet = draw(Drawing::MouthSheet);
-        let shut = draw(Drawing::ClosedEyes);
-        let drawn = read(Some(&sheet), Some(&shut));
-        assert!(drawn.mouth.is_some() && drawn.closed_eyes.is_some());
-        assert_eq!(read(None, None), ExpressionGuides::default());
-        let mouth = read(Some(&sheet), None);
-        assert_eq!(
-            (mouth.mouth, mouth.closed_eyes),
-            (drawn.mouth.clone(), None)
-        );
-        let eyes = read(None, Some(&shut));
-        assert_eq!((eyes.mouth, eyes.closed_eyes), (None, drawn.closed_eyes));
+    fn a_drawn_page_becomes_a_guide() {
+        let (anchors, picture) = setting();
+        let request = request(Drawing::MouthSheet, &picture, &anchors);
+        let sheet = request.unwrap().unwrap().draw(&Page(atlas())).unwrap();
+        assert!(enhance(&anchors, Some(&sheet)).unwrap().mouth.is_some());
+        let nothing = enhance(&anchors, None).unwrap();
+        assert_eq!(nothing, ExpressionGuides::default());
     }
 
     #[test]
     fn bad_pages_are_refused() {
-        let (stack, anchors, picture, _) = setting(0.12);
-        let read = |sheet: Option<&[u8]>, eyes: Option<&[u8]>| {
-            message(enhance(&stack, &anchors, &picture, sheet, eyes))
-        };
+        let (anchors, picture) = setting();
+        let read = |sheet: &[u8]| message(enhance(&anchors, Some(sheet)));
         let blank = pil::encode_rgb_png(&Rgb8::new(90, 90, [255; 3])).unwrap();
-        assert_eq!(
-            read(Some(&blank), None),
-            "a cell of the mouth sheet has no skin patch"
-        );
-        assert_eq!(
-            read(None, Some(&blank)),
-            "closed-eye picture must match the framed reference at (1088, 896)"
-        );
+        assert_eq!(read(&blank), "a cell of the mouth sheet has no skin patch");
         for bad in [&b""[..], b"text", &blank[..30], &blank[..blank.len() / 2]] {
             let wanted = "mouth sheet is not a readable PNG or JPEG";
-            assert!(read(Some(bad), None).contains(wanted));
+            assert!(read(bad).contains(wanted));
         }
         let mut no_mouth = anchors.clone();
         no_mouth.mouth = None;
         let missing = request(Drawing::MouthSheet, &picture, &no_mouth).unwrap();
         assert_eq!(missing, None);
-        let found = enhance(&stack, &no_mouth, &picture, Some(&blank), None);
+        let found = enhance(&no_mouth, Some(&blank));
         assert_eq!(message(found), "a mouth sheet needs a measured mouth");
-        let mut no_eyes = anchors.clone();
-        no_eyes.eyes.clear();
-        let missing = request(Drawing::ClosedEyes, &picture, &no_eyes).unwrap();
-        assert_eq!(missing, None);
-        let found = enhance(&stack, &no_eyes, &picture, None, Some(&blank));
-        assert_eq!(
-            message(found),
-            "a closed-eye image needs a measured eye opening"
-        );
-        let shut = pil::encode_rgb_png(&setting(-0.2).3.shut).unwrap();
-        assert_eq!(
-            read(None, Some(&shut)),
-            "unreadable closed-eye picture: eye l closes upward, like a smiling crescent, \
-             eye r closes upward, like a smiling crescent"
-        );
     }
 
     #[test]

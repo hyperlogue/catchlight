@@ -379,7 +379,6 @@ mod tests {
         let sheet = crate::mouthsheet::tests::atlas();
         let guides = ExpressionGuides {
             mouth: Some(crate::mouthsheet::read(&sheet).unwrap().mouth),
-            closed_eyes: None,
         };
         for guide in [None, Some(&guides)] {
             let rig = Rig::new(&stack, guide).unwrap();

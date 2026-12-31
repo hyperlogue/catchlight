@@ -241,10 +241,9 @@ impl Rig {
         mut tuning: Tuning,
         given: &Given<'_>,
     ) -> Result<Self> {
-        let guides = given.guides;
-        let guide = guides.and_then(|guides| guides.mouth.as_ref());
-        if let Some(guides) = guides {
-            guides.check()?;
+        let guide = given.guides.and_then(|guides| guides.mouth.as_ref());
+        if let Some(guide) = guide {
+            guide.check()?;
         }
         let with = |step| !given.left_out.has(step);
         let picture = given.picture.filter(|_| with(Step::HairShadow));

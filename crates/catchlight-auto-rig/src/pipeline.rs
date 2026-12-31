@@ -20,12 +20,11 @@ use crate::rig::{cloth, far_ear, hair_sway, whole_limb};
 use crate::step::{LeftOut, Step};
 use crate::{ExpressionPictures, cut, finish, images, parts, tags};
 
-/// The sheets that an image model drew for the
-/// [requests](Character::request) of a character, as PNG or JPEG files.
+/// The sheet that an image model drew for the
+/// [request](Character::request) of a character, as a PNG or JPEG file.
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
     pub mouth_sheet: Option<Vec<u8>>,
-    pub closed_eyes: Option<Vec<u8>>,
 }
 
 /// A drawing in layers and what was measured on it: where a rig starts.
@@ -323,7 +322,6 @@ impl Character {
     pub fn has_picture(&self, drawing: Drawing) -> bool {
         match drawing {
             Drawing::MouthSheet => !self.pictures.mouths.is_empty(),
-            Drawing::ClosedEyes => self.pictures.has_blinks(),
         }
     }
 
@@ -338,35 +336,17 @@ impl Character {
         self.guides_with_pictures(art, &ExpressionPictures::default())
     }
 
-    /// Read separate mouth or blink images. For each feature, supply
-    /// either the original sheet or the isolated drawings.
+    /// Read separate mouth images. Supply either those or a mouth sheet.
     pub fn guides_with_pictures(
         &self,
         art: &ExpressionArt,
         pictures: &ExpressionPictures,
     ) -> Result<ExpressionGuides> {
         let mut timing = crate::Timings::start();
-        let mut guides = enhance(
-            &self.stack,
-            &self.anchors,
-            &self.picture,
-            art.mouth_sheet.as_deref(),
-            art.closed_eyes.as_deref(),
-        )?;
-        if self.pictures.mouths.is_empty() && !self.pictures.has_blinks() {
-            pictures.apply(&self.stack, &mut guides)?;
-        } else if pictures.mouths.is_empty() && !pictures.has_blinks() {
-            self.pictures.apply(&self.stack, &mut guides)?;
-        } else {
-            let mut merged = self.pictures.clone();
-            merged.mouths.extend(pictures.mouths.clone());
-            for (blink, given) in merged.blinks.iter_mut().zip(&pictures.blinks) {
-                if given.is_some() {
-                    blink.clone_from(given);
-                }
-            }
-            merged.apply(&self.stack, &mut guides)?;
-        }
+        let mut guides = enhance(&self.anchors, art.mouth_sheet.as_deref())?;
+        let mut merged = self.pictures.clone();
+        merged.mouths.extend(pictures.mouths.clone());
+        merged.apply(&self.stack, &mut guides)?;
         if guides.mouth.is_none() {
             guides.mouth = crate::pictures::drawn_mouth(&self.stack, &self.anchors);
         }
@@ -967,7 +947,6 @@ mod tests {
     fn a_mouth_sheet_gives_the_model_visemes() {
         let art = ExpressionArt {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
-            ..ExpressionArt::default()
         };
         let model = portrait().build(&art).unwrap();
         let expressions = model.extension::<Expressions>().unwrap();
@@ -1018,7 +997,6 @@ mod tests {
         use catchlight_extension_humanoid::{HeadGaze, Humanoid};
         let art = ExpressionArt {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
-            ..ExpressionArt::default()
         };
         let model = portrait().build(&art).unwrap();
         let humanoid = model.extension::<Humanoid>().unwrap();
@@ -1178,7 +1156,6 @@ mod tests {
         use catchlight_core::extension::Extension;
         let art = ExpressionArt {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
-            ..ExpressionArt::default()
         };
         let character = portrait();
         let guides = character.guides(&art).unwrap();
@@ -1262,7 +1239,6 @@ mod tests {
     fn a_finishing_step_left_out_adds_nothing() {
         let art = ExpressionArt {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
-            ..ExpressionArt::default()
         };
         let base = portrait();
         let guides = base.guides(&art).unwrap();

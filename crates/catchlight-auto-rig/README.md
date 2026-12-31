@@ -283,12 +283,11 @@ their joints. Reserve garment tags such as `topwear` for the `tag` field. The
 built model marks the humanoid `head`, `face` and `full_body` zones and the
 `chest` and `waist` landmarks.
 
-Supply individual transparent PNGs at a shared pixel scale through the manifest
-or `guides_with_pictures`. For example, `"mouths": {"open": "open.png",
+Supply individual transparent PNGs of mouths at a shared pixel scale through the
+manifest or `guides_with_pictures`. For example, `"mouths": {"open": "open.png",
 "round": "round.png"}` uses the neutral `mouth` layer as the closed shape and
-infers the remaining poses. `"blinks": ["left.png", "right.png"]` gives the
-closed lashes in character left, right order, with `null` for a hidden eye. The editor also accepts
-`mouth:open`, `mouth:half`, `blink:l` and `blink:r` attachments. Without a
-mouth sheet or mouth pictures, the open and rounded mouths are drawn from the
-`mouth` layer itself: its line parts into the opening's edges, with a cavity,
-teeth and tongue between them.
+infers the remaining poses. The editor also accepts `mouth:open` and
+`mouth:half` attachments. Without a mouth sheet or mouth pictures, the open and
+rounded mouths are drawn from the `mouth` layer itself: its line parts into the
+opening's edges, with a cavity, teeth and tongue between them. An eye shuts with
+its own lash and needs no picture.

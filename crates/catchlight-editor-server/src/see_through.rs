@@ -64,7 +64,6 @@ fn rig_attachments(
 ) -> Result<ProjectModel, EditorError> {
     let art = ExpressionArt {
         mouth_sheet: attachments.take("mouth_sheet"),
-        ..ExpressionArt::default()
     };
     let mut pictures = ExpressionPictures::default();
     for (name, bytes) in attachments.take_family("mouth") {

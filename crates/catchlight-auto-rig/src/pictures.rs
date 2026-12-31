@@ -5,33 +5,28 @@ use std::collections::BTreeMap;
 use glam::{DVec2, dvec2};
 
 use crate::drawn_mouth;
-use crate::grid::{Mask, Rgba8, Window};
+use crate::grid::{Mask, Rgba8};
 use crate::images;
 use crate::mouthsheet::teeth_share;
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::label::{label, largest};
+use crate::ops::label::largest;
 use crate::ops::math::{interp, linspace, percentiles_f32};
-use crate::ops::morph::{dilate, disk};
 use crate::paint::contact;
 use crate::rig::expr::{self, Curve};
 use crate::rig::expression_guides::{
-    ClosedEye, Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape,
-    open_smile,
+    Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape, open_smile,
 };
-use crate::rig::frame::{Anchors, Roll, SIDES};
+use crate::rig::frame::{Anchors, Roll};
 use crate::rig::layers::{Layer, Rect, SOLID, Stack};
 use crate::{Result, RigError};
 
-/// Drawings of single mouths and blinks, which need no sheet around them.
+/// Drawings of single mouths, which need no sheet around them.
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionPictures {
     /// Transparent PNGs. Supply Open and either Closed or a closed mouth
     /// layer. All other shapes are optional and override the inferred poses.
     pub mouths: BTreeMap<MouthName, Vec<u8>>,
-    /// Isolated closed lashes in character left, right order. Each shares
-    /// its open aperture's pixel scale. A hidden eye has none.
-    pub blinks: [Option<Vec<u8>>; 2],
 }
 
 fn refused(message: impl Into<String>) -> RigError {
@@ -361,73 +356,11 @@ pub fn drawn_mouth(stack: &Stack, anchors: &Anchors) -> Option<MouthGuide> {
     let bounds = anchors.mouth.as_ref()?;
     let guide = mouth_guide(drawn_mouth::pictures(&lips.image)?.into(), stack).ok()?;
     expr::lip_ends(lips, &anchors.roll, bounds)?;
-    let guides = ExpressionGuides {
-        mouth: Some(guide),
-        closed_eyes: None,
-    };
-    guides.check().ok()?;
-    guides.mouth
-}
-
-/// Whether a texel is of a line rather than of a shade.
-const fn inked([.., alpha]: &[u8; 4]) -> bool {
-    *alpha > 100
-}
-
-/// A closed eye in parts: the stroke of its lash alone, the whole lash, and the
-/// crease of the lid if one is drawn above it.
-fn lash_and_fold(mut image: Rgba8) -> (Mask, Rgba8, Option<Rgba8>) {
-    let marks = label(&image.map(|p| p[3] > 25), true);
-    // A faint shade beside the lash can be larger.
-    let (areas, windows) = (marks.counts(&image.map(inked)), marks.windows());
-    let Some(largest) = (0..marks.count).max_by_key(|&i| areas[i]) else {
-        return (image.map(|_| false), image, None);
-    };
-    // Where the lash is drawn in several strokes, the next one goes on beside
-    // the last and no farther up or down than they are thick.
-    let mut lash = windows[largest];
-    let thick = areas[largest] / lash.w();
-    let mut strokes = vec![1 + largest];
-    let goes_on = |mark: usize, lash: Window| {
-        let next = windows[mark - 1];
-        let shared = next.x1.min(lash.x1).saturating_sub(next.x0.max(lash.x0));
-        let apart = next.y0.max(lash.y0).saturating_sub(next.y1.min(lash.y1));
-        2 * shared < next.w() && apart <= thick && 10 * areas[mark - 1] > areas[largest]
-    };
-    while let Some(mark) =
-        (1..=marks.count).find(|&mark| !strokes.contains(&mark) && goes_on(mark, lash))
-    {
-        let next = windows[mark - 1];
-        lash.x0 = lash.x0.min(next.x0);
-        lash.x1 = lash.x1.max(next.x1);
-        lash.y0 = lash.y0.min(next.y0);
-        lash.y1 = lash.y1.max(next.y1);
-        strokes.push(mark);
-    }
-    let stroke = marks.mask_where(|mark| strokes.contains(&mark));
-    let above = |mark: usize| {
-        let window = windows[mark - 1];
-        !strokes.contains(&mark) && window.y0 + window.y1 < lash.y0 + lash.y1
-    };
-    let wide = |mark: usize| windows[mark - 1].w() * 3 > lash.w();
-    let fold = (1..=marks.count).any(|mark| above(mark) && wide(mark));
-    let fold = fold.then(|| {
-        let part = dilate(&marks.mask_where(above), &disk(2), 1).and_not(&stroke);
-        let mut fold = image.clone();
-        fold.fill_where(&part.not(), [0; 4]);
-        image.fill_where(&part, [0; 4]);
-        fold
-    });
-    (stroke, image, fold)
+    guide.check().ok()?;
+    Some(guide)
 }
 
 impl ExpressionPictures {
-    /// Whether there is a closed eye among them.
-    #[must_use]
-    pub fn has_blinks(&self) -> bool {
-        self.blinks.iter().any(Option::is_some)
-    }
-
     fn mouth(&self, stack: &Stack) -> Result<MouthGuide> {
         let mut pictures = BTreeMap::new();
         for (&name, bytes) in &self.mouths {
@@ -437,46 +370,16 @@ impl ExpressionPictures {
     }
 
     pub(crate) fn apply(&self, stack: &Stack, guides: &mut ExpressionGuides) -> Result<()> {
-        if !self.mouths.is_empty() {
-            if guides.mouth.is_some() {
-                return Err(refused("choose either mouth pictures or a mouth sheet"));
-            }
-            guides.mouth = Some(self.mouth(stack)?);
+        if self.mouths.is_empty() {
+            return Ok(());
         }
-        if self.has_blinks() {
-            if guides.closed_eyes.is_some() {
-                return Err(refused(
-                    "choose either separate blinks or a closed-eye picture",
-                ));
-            }
-            let mut eyes = BTreeMap::new();
-            for (side, bytes) in SIDES.into_iter().zip(&self.blinks) {
-                let Some(bytes) = bytes else {
-                    continue;
-                };
-                let name = format!("blink-{side}");
-                let (stroke, lash_image, fold_image) = lash_and_fold(images::read(bytes, &name)?);
-                let solid = stroke.zip(&lash_image, |&stroke, p| stroke && inked(p));
-                let stroke = Stroke::trace(&solid, &name)?;
-                let reference_height = stack
-                    .get(&format!("eye-aperture-{side}"))
-                    .ok_or_else(|| refused(format!("{name} needs its eye aperture")))?
-                    .image
-                    .h() as f64;
-                eyes.insert(
-                    side,
-                    ClosedEye {
-                        samples: stroke.seam(reference_height),
-                        lash_image,
-                        fold_image,
-                        corners: stroke.corners,
-                        reference_height,
-                    },
-                );
-            }
-            guides.closed_eyes = Some(eyes);
+        if guides.mouth.is_some() {
+            return Err(refused("choose either mouth pictures or a mouth sheet"));
         }
-        guides.check()
+        let mouth = self.mouth(stack)?;
+        mouth.check()?;
+        guides.mouth = Some(mouth);
+        Ok(())
     }
 }
 
@@ -523,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_pictures_supply_eyes_and_mouth_without_new_requests() {
+    fn embedded_pictures_supply_the_mouth_without_a_new_request() {
         let drawing_png = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let mut textures = BTreeMap::new();
         let mut layers = Vec::new();
@@ -532,15 +435,10 @@ mod tests {
                 .push(serde_json::json!({"name":layer.name,"file":layer.name,"place":layer.place}));
             textures.insert(layer.name, pil::encode_png(&layer.image).unwrap());
         }
-        for (name, w, h) in [
-            ("mouth", 101, 5),
-            ("open", 91, 51),
-            ("l", 25, 3),
-            ("r", 27, 3),
-        ] {
+        for (name, w, h) in [("mouth", 101, 5), ("open", 91, 51)] {
             textures.insert(name.to_owned(), pil::encode_png(&drawing(w, h)).unwrap());
         }
-        let doc = serde_json::json!({"world":[300,400],"layers":layers,"mouths":{"open":"open"},"blinks":["l","r"]});
+        let doc = serde_json::json!({"world":[300,400],"layers":layers,"mouths":{"open":"open"}});
         let c = Character::from_layer_stack(
             &serde_json::to_vec(&doc).unwrap(),
             &textures,
@@ -548,14 +446,8 @@ mod tests {
         )
         .unwrap();
         assert!(c.request(crate::Drawing::MouthSheet).unwrap().is_none());
-        assert!(c.request(crate::Drawing::ClosedEyes).unwrap().is_none());
         let guides = c.guides(&ExpressionArt::default()).unwrap();
         assert_eq!(guides.mouth.unwrap()[MouthName::Open].width, 0.9);
-        let eyes = guides.closed_eyes.unwrap();
-        assert_eq!(
-            [eyes["l"].lash_image.w(), eyes["r"].lash_image.w()],
-            [29, 31]
-        );
         let mut extra = ExpressionPictures::default();
         extra
             .mouths
@@ -775,46 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn a_crease_over_a_shut_eye_is_not_taken_for_its_lash() {
-        type Marks<'a> = &'a [([usize; 2], [usize; 2])];
-        let drawn = |marks: Marks| {
-            Rgba8::from_fn(40, 80, |y, x| {
-                let on = |([y0, y1], [x0, x1]): &([usize; 2], [usize; 2])| {
-                    (*y0..*y1).contains(&y) && (*x0..*x1).contains(&x)
-                };
-                [60, 20, 20, if marks.iter().any(on) { 255 } else { 0 }]
-            })
-        };
-        let lash = ([28, 32], [5, 75]);
-        let (crease, more) = (([8, 10], [15, 65]), ([14, 16], [4, 14]));
-        let (stroke, shut, fold) = lash_and_fold(drawn(&[lash, crease, more]));
-        let alpha = |image: &Rgba8| image.map(|p| p[3]).into_data();
-        assert!(alpha(&shut) == alpha(&drawn(&[lash])));
-        assert!(alpha(&fold.unwrap()) == alpha(&drawn(&[crease, more])));
-        assert_eq!(stroke.count(), 4 * 70);
-
-        let tick = ([20, 24], [70, 74]);
-        let (stroke, shut, fold) = lash_and_fold(drawn(&[lash, tick]));
-        assert!(fold.is_none());
-        assert!(alpha(&shut) == alpha(&drawn(&[lash, tick])));
-        assert_eq!(stroke.count(), 4 * 70);
-
-        let broken = [([28, 32], [5, 45]), ([25, 29], [48, 75])];
-        let (stroke, shut, fold) = lash_and_fold(drawn(&[broken[0], broken[1], crease]));
-        assert!(alpha(&shut) == alpha(&drawn(&broken)));
-        assert!(alpha(&fold.unwrap()) == alpha(&drawn(&[crease])));
-        assert_eq!(stroke.count(), 4 * (40 + 27));
-
-        // A faint shade below it, which is larger.
-        let shade = Rgba8::from_fn(40, 80, |y, x| match drawn(&[lash])[(y, x)] {
-            [.., 0] if (34..40).contains(&y) => [60, 20, 20, 70],
-            texel => texel,
-        });
-        assert_eq!(lash_and_fold(shade).0.count(), 4 * 70);
-    }
-
-    #[test]
-    fn separate_pictures_supply_blinks_visemes_and_optional_overrides() {
+    fn separate_pictures_supply_visemes_and_optional_overrides() {
         use MouthName::{Closed, Half, Open, Round, Wide};
         let mut stack = character();
         let index = stack.position("mouth").unwrap();
@@ -823,7 +676,6 @@ mod tests {
         let png = |w, h| pil::encode_png(&drawing(w, h)).unwrap();
         let mut pictures = ExpressionPictures::default();
         pictures.mouths.insert(Open, png(91, 51));
-        pictures.blinks = [png(25, 3), png(27, 3)].map(Some);
         let read = |pictures: &ExpressionPictures| {
             character
                 .guides_with_pictures(&ExpressionArt::default(), pictures)
@@ -834,9 +686,6 @@ mod tests {
         assert_eq!(mouth[Open].width, 0.9);
         assert_eq!(mouth[Half].width, 0.95);
         assert!(mouth[Round].width < mouth[Open].width && mouth[Wide].width > 1.0);
-        let eyes = guides.closed_eyes.as_ref().unwrap();
-        assert_eq!(eyes["l"].lash_image.w(), 29);
-        assert_eq!(eyes["r"].lash_image.w(), 31);
 
         pictures.mouths.insert(Closed, png(81, 5));
         pictures.mouths.insert(Round, png(41, 37));

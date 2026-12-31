@@ -6,7 +6,6 @@ mod drawn_mouth;
 mod error;
 mod expressions;
 mod eye_pieces;
-mod eyesheet;
 mod facepaint;
 mod figure;
 pub mod finish;
