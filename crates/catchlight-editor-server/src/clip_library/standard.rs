@@ -534,7 +534,9 @@ pub fn glance(s: &mut Score, from: f32, to: f32, x: f32, y: f32) -> bool {
 /// slow sway of the body and head, and blinks.
 pub fn life(s: &mut Score, from: f32, to: f32) -> bool {
     const BREATH: f32 = 3.4;
-    const BLINK_GAPS: [f32; 5] = [3.2, 0.4, 2.9, 3.6, 2.6];
+    /// From one blink's start to the next one's. Two follow each other
+    /// closely, with the eyes open between them.
+    const BLINK_GAPS: [f32; 5] = [3.2, Blink::SECONDS + 0.2, 2.9, 3.6, 2.6];
     let mut any = false;
     let mut at = from;
     while at + BREATH <= to + 0.01 {
