@@ -1,11 +1,12 @@
 use std::f64::consts::{PI, TAU};
 
-use glam::{DVec2, dvec2};
+use glam::{DVec2, DVec3, DVec4, dvec2};
 
 use super::expr::{Curve, Hole, Lip};
 use super::expression_guides::{MouthArtwork, MouthGuide, MouthName, MouthShape, TeethArt};
 use super::frame::Roll;
 use super::layers::{Layer, Rect, SOLID, Stack, floats};
+use super::lip_line::LipLine;
 use super::mouth::closed_lip;
 use super::mouth_art::{self, DENSITY};
 use crate::error::{Result, RigError};
@@ -836,12 +837,20 @@ fn with_mouth(stack: Stack, pieces: Vec<Layer>) -> Stack {
     Stack::new(stack.world, out)
 }
 
+/// The closed mouth of the drawing.
+#[derive(Clone, Copy)]
+pub struct RestLip<'a> {
+    pub layer: &'a Layer,
+    /// Whether the hole's seam follows the line on it.
+    pub lined: bool,
+}
+
 pub fn mouth(
     stack: Stack,
     roll: &Roll,
     hole: &Hole,
     guides: &MouthGuide,
-    rest_lip: Option<&Layer>,
+    rest_lip: Option<RestLip<'_>>,
 ) -> Result<Stack> {
     let template = stack
         .get("mouth-cavity")
@@ -890,8 +899,12 @@ pub fn mouth(
         ..layer(template, &sample(paint, &around), place(&rimmed), name, &[])
     };
     let under = |points: &Grid<DVec2>| Face::read(&stack, roll, points);
-    let lips = |points: &Grid<DVec2>| match rest_lip {
-        Some(lip) => rest_lips(hole, guides, points, roll, lip),
+    let own = rest_lip.map(|lip| {
+        let line = lip.lined.then_some((hole, guides));
+        OwnLips::new(lip.layer, roll, under, line)
+    });
+    let lips = |points: &Grid<DVec2>| match &own {
+        Some(own) => own.at(&rest_points(hole, guides, points, roll, own.layer)),
         None => {
             let mut lips = drawn_lips(hole, guides, points);
             // A picture for the rig can have paler skin round its lips.
@@ -973,6 +986,20 @@ impl Face {
         Self { paint, skin }
     }
 
+    /// `laid` as it has to be drawn on the face to show what a player shows of it.
+    fn drawn(&self, laid: &Paint) -> Paint {
+        laid.zip(&self.paint, |&[r, g, b, alpha], &face| {
+            if alpha == 0.0 {
+                return [r, g, b, alpha];
+            }
+            let own = |c: usize| {
+                let light = linear([r, g, b][c]) * alpha + linear(face[c]) * (1.0 - alpha);
+                (srgb(light) - face[c] * (1.0 - alpha)) / alpha
+            };
+            [own(0), own(1), own(2), alpha]
+        })
+    }
+
     /// `drawn` so that a player shows it as it was drawn on the face, though
     /// it lays it over `first`. A drawing mixes colours by their values and a
     /// player by their light, in which thin paint comes out paler.
@@ -1029,13 +1056,14 @@ fn drawn_lips(hole: &Hole, guides: &MouthGuide, points: &Grid<DVec2>) -> Paint {
     lips
 }
 
-fn rest_lips(
+/// Where on the closed lips the points of the parted ones are.
+fn rest_points(
     hole: &Hole,
     guides: &MouthGuide,
     points: &Grid<DVec2>,
     roll: &Roll,
     lip: &Layer,
-) -> Paint {
+) -> Grid<DVec2> {
     let closed: Vec<DVec2> = points
         .data()
         .iter()
@@ -1050,8 +1078,67 @@ fn rest_lips(
             p.x = f64::midpoint(left, right) + (p.x - hole.centre()) * ink / hole.span();
         }
     }
-    let at = points.like(|(y, x)| lip.to_texel(roll.to_canvas(neutral[y * points.w() + x])) - 0.5);
-    sample(&unit(&lip.image), &at)
+    points.like(|(y, x)| neutral[y * points.w() + x])
+}
+
+/// The closed lips of the drawing.
+struct OwnLips<'a, F> {
+    layer: &'a Layer,
+    image: Paint,
+    roll: &'a Roll,
+    face: F,
+    /// Their line, and how blurred it is to be, where it is drawn more blurred.
+    line: Option<(LipLine, f64)>,
+}
+
+impl<'a, F: Fn(&Grid<DVec2>) -> Face + Sync> OwnLips<'a, F> {
+    /// `on` is the seam that follows their line, and the pictures of the open mouth.
+    fn new(layer: &'a Layer, roll: &'a Roll, face: F, on: Option<(&Hole, &MouthGuide)>) -> Self {
+        /// How blurred those are, in their own pixels.
+        const PICTURED: f64 = 0.8;
+        let mut own = Self {
+            layer,
+            image: unit(&layer.image),
+            roll,
+            face,
+            line: None,
+        };
+        // An open mouth that is drawn from the closed one is just as blurred.
+        if let Some((hole, guides)) = on.filter(|(_, guides)| !guides.art.closed_own) {
+            let pictured = PICTURED * hole.span() / guides.art.reference_width;
+            let blur = pictured.max(0.75 / DENSITY);
+            let look = |points: &Grid<DVec2>| own.look(points);
+            let line = LipLine::measure(look, |x| hole.seam_y(x), [hole.x0, hole.x1]);
+            let line = line.filter(|line| line.blur > 1.25 * blur);
+            own.line = line.map(|line| (line, blur));
+        }
+        own
+    }
+
+    /// What they show at some points, over the face there.
+    fn look(&self, points: &Grid<DVec2>) -> Grid<(DVec4, DVec3)> {
+        let at = points.map(|&p| self.layer.to_texel(self.roll.to_canvas(p)) - 0.5);
+        let face = (self.face)(points);
+        let lips = premultiplied(&face.drawn(&sample(&self.image, &at)));
+        lips.zip(&face.paint, |&lips, &face| {
+            (
+                DVec4::from_array(lips.map(f64::from)),
+                DVec3::from_array(face.map(f64::from)),
+            )
+        })
+    }
+
+    fn at(&self, points: &Grid<DVec2>) -> Paint {
+        let look = self.look(points);
+        unmultiplied(points.par_like(|at| {
+            let (lips, _) = look[at];
+            let line = self.line.as_ref();
+            let lips = line.map_or(lips, |(line, blur)| {
+                line.redrawn(points[at], look[at], *blur)
+            });
+            lips.as_vec4().to_array()
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -1081,11 +1168,15 @@ mod tests {
         };
         let lip = Rgba8::new(2, 14, [90, 40, 40, 255]);
         let lip = Layer::new("mouth", [3.0, 49.0, 14.0, 2.0], lip);
+        let rest = RestLip {
+            layer: &lip,
+            lined: false,
+        };
         let own_lower = [825.9, 0.0, 0.0, 1800.0];
         let own_upper = [58188.6, 0.0, 0.0, 174_395.0];
-        let lower = [25162.1, 0.0, 0.0, 57168.0];
-        let upper = [104_022.4, 0.0, 0.0, 280_389.0];
-        for (rest, lower, upper) in [(None, own_lower, own_upper), (Some(&lip), lower, upper)] {
+        let lower = [14802.4, 6578.8, 6578.8, 41940.0];
+        let upper = [78173.6, 0.0, 0.0, 246_102.0];
+        for (rest, lower, upper) in [(None, own_lower, own_upper), (Some(rest), lower, upper)] {
             let stack = Stack::new(dvec2(40.0, 80.0), vec![lip.clone()]);
             let drawn = mouth(stack, &roll, &hole, &guides, rest).unwrap();
             let wanted: [(&str, [f64; 4]); 8] = [
@@ -1207,6 +1298,68 @@ mod tests {
                 assert!(off.iter().all(|&off| off < 0.01), "{pale} {p} {off:?}");
             }
         }
+    }
+
+    /// The closed lips as a layer, blurred by so many units.
+    fn own_lips(blur: f64) -> Layer {
+        let place = |i: usize, from: f64| from + 0.125 + 0.25 * i as f64;
+        let drawn = Grid::from_fn(56, 96, |y, x| {
+            closed(&dvec2(place(x, -2.0), place(y, 46.0)), false)
+        });
+        let soft = unmultiplied(gaussian(&premultiplied(&drawn), 4.0 * blur));
+        let image = soft.map(|paint| paint.map(|v| (v * 255.0).round() as u8));
+        Layer::new("mouth", [-2.0, 46.0, 24.0, 14.0], image)
+    }
+
+    fn bare(points: &Grid<DVec2>) -> Face {
+        Face {
+            paint: points.map(|_| SKIN),
+            skin: SKIN,
+        }
+    }
+
+    const LEVEL: Roll = Roll {
+        angle: 0.0,
+        pivot: DVec2::ZERO,
+    };
+
+    #[test]
+    fn a_player_shows_the_drawings_own_lips_alike_in_parts_and_whole() {
+        let (layer, guides) = (own_lips(0.0), crate::rig::expression_guides::tests::guide());
+        let own = OwnLips::new(&layer, &LEVEL, bare, None);
+        let mut hole = hole();
+        hole.seam_ink = Some([1.0; 33]);
+        let points = Grid::from_fn(56, 96, |y, x| {
+            dvec2(x as f64 * 0.25 - 1.875, 46.125 + y as f64 * 0.25)
+        });
+        let read = |points: &Grid<DVec2>| own.at(points);
+        let [upper, lower, shadow] = parted(read, bare, &hole, &guides.art, &points, 0.25);
+        for (y, x, p) in points.cells() {
+            let parts = [&lower, &shadow, &upper].map(|part| part[(y, x)]);
+            let seen = parts.into_iter().fold(SKIN.map(linear), laid);
+            let whole = layer.image[(y, x)].map(|v| f32::from(v) / 255.0);
+            let whole = laid(SKIN.map(linear), whole);
+            let off = [0, 1, 2].map(|c| (srgb(seen[c]) - srgb(whole[c])).abs());
+            assert!(off.iter().all(|&off| off < 0.01), "{p} {off:?}");
+        }
+    }
+
+    #[test]
+    fn a_blurred_line_gets_as_sharp_as_the_pictures_of_the_open_mouth() {
+        let hole = hole();
+        let mut guides = crate::rig::expression_guides::tests::guide();
+        let mut sharper = |blur: f64, width: f64, closed_own: bool| {
+            guides.art.reference_width = width;
+            guides.art.closed_own = closed_own;
+            let layer = own_lips(blur);
+            let own = OwnLips::new(&layer, &LEVEL, bare, Some((&hole, &guides)));
+            own.line.map(|(_, blur)| blur)
+        };
+        let blur = sharper(0.6, 80.0, false).unwrap();
+        assert!((blur - 0.8 * hole.span() / 80.0).abs() < 1e-9, "{blur}");
+        // Pictures that are no sharper, or that show this very line, ask for nothing.
+        assert!(sharper(0.6, 25.0, false).is_none());
+        assert!(sharper(0.6, 80.0, true).is_none());
     }
 
     #[test]
@@ -1417,9 +1570,13 @@ mod tests {
         let cavity = Layer::new("mouth-cavity", place, image);
         let layers = vec![mouth_layer.clone(), cavity, shadow];
         let stack = Stack::new(dvec2(40.0, 80.0), layers);
+        let rest = RestLip {
+            layer: &mouth_layer,
+            lined: false,
+        };
         let mut masks = |lip: Option<[f64; 33]>| {
             guides.art.lip = lip;
-            let drawn = mouth(stack.clone(), &roll, &hole, &guides, Some(&mouth_layer));
+            let drawn = mouth(stack.clone(), &roll, &hole, &guides, Some(rest));
             drawn.unwrap().get("shadow").unwrap().masks.clone()
         };
         assert_eq!(

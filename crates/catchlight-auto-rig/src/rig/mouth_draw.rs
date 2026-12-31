@@ -1,8 +1,9 @@
 use super::expr::{self, Curve, Hole};
+use super::expression_art::{self, RestLip};
 use super::expression_guides::{MouthGuide, MouthName};
 use super::frame::Anchors;
 use super::layers::Stack;
-use super::{expression_art, mouth_art};
+use super::mouth_art;
 use crate::error::Result;
 use crate::pictures::OwnLine;
 
@@ -28,8 +29,12 @@ pub fn draw(
     let ink = own.as_ref().map(|line| line.below);
     hole.seam_ink = Some(ink.unwrap_or([half_line; 33]));
     let drawn_line = || Curve::new(&guide[MouthName::Closed].upper);
+    let rest = closed.map(|layer| RestLip {
+        layer,
+        lined: own.is_some(),
+    });
     hole.seam_curve = Some(own.map_or_else(drawn_line, |line| line.curve));
-    let mut drawn = expression_art::mouth(drawn, roll, hole, guide, closed)?;
+    let mut drawn = expression_art::mouth(drawn, roll, hole, guide, rest)?;
     if guide.art.lip.is_some() {
         hole.lip_gain = expression_art::condense_lip(&mut drawn);
     }

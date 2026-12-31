@@ -36,6 +36,7 @@ mod legs;
 pub mod lid_paint;
 pub mod lid_skin;
 pub mod limbs;
+mod lip_line;
 pub mod material;
 mod meshing;
 mod mouth;

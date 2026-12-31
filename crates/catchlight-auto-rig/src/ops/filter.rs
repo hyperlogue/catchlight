@@ -1,3 +1,5 @@
+use std::f64::consts::TAU;
+
 use crate::grid::{Grid, Mask, Real, Window};
 use crate::ops::par;
 
@@ -90,6 +92,59 @@ pub fn gaussian_1d(values: &[f64], sigma: f64, edge: Edge) -> Vec<f64> {
         near(i) * half[0] + sides.sum::<f64>()
     };
     (0..values.len() as isize).map(smooth).collect()
+}
+
+/// `values` without what comes and goes faster than every `wave` of them. Each
+/// counts by its weight, and where that is 0 they run on evenly from the others.
+#[must_use]
+pub fn smooth<const N: usize>(values: &[[f64; N]], weights: &[f64], wave: f64) -> Vec<[f64; N]> {
+    let count = values.len();
+    if count < 4 {
+        return values.to_vec();
+    }
+    let stiff = (wave / TAU).powi(4);
+    // How much three values in a row bend, squared and summed up, is a matrix
+    // with these diagonals.
+    let own = |i: usize| [1.0, 5.0, 6.0][i.min(count - 1 - i).min(2)];
+    let next = |i: usize| if i == 0 || i == count - 2 { -2.0 } else { -4.0 };
+    let mut out = values.to_vec();
+    let mut pivots: Vec<[f64; 3]> = Vec::with_capacity(count);
+    for i in 0..count {
+        let weight = weights[i].max(1e-6);
+        let mut pivot = weight + stiff * own(i);
+        let mut first = if i + 1 < count { stiff * next(i) } else { 0.0 };
+        let second = if i + 2 < count { stiff } else { 0.0 };
+        let mut sum = values[i].map(|value| value * weight);
+        if let Some(&[before, near, far]) = i.checked_sub(1).and_then(|i| pivots.get(i)) {
+            pivot -= before * near * near;
+            first -= before * near * far;
+            for (sum, before) in sum.iter_mut().zip(out[i - 1]) {
+                *sum -= near * before;
+            }
+        }
+        if let Some(&[before, _, far]) = i.checked_sub(2).and_then(|i| pivots.get(i)) {
+            pivot -= before * far * far;
+            for (sum, before) in sum.iter_mut().zip(out[i - 2]) {
+                *sum -= far * before;
+            }
+        }
+        out[i] = sum;
+        pivots.push([pivot, first / pivot, second / pivot]);
+    }
+    for i in (0..count).rev() {
+        let [pivot, near, far] = pivots[i];
+        for c in 0..N {
+            let mut value = out[i][c] / pivot;
+            if i + 1 < count {
+                value -= near * out[i + 1][c];
+            }
+            if i + 2 < count {
+                value -= far * out[i + 2][c];
+            }
+            out[i][c] = value;
+        }
+    }
+    out
 }
 
 /// Weights that smooth over `sigma` and take a derivative of up to the second
@@ -398,6 +453,27 @@ mod tests {
             let got = gaussian_1d(&line, 1.0, edge);
             close(&[got[0], got[4]], &[first, last]);
         }
+    }
+
+    #[test]
+    fn smoothing_keeps_slow_changes_and_runs_on_where_nothing_counts() {
+        let wave = |i: usize, every: f64| (TAU * i as f64 / every).sin();
+        let rippled: Vec<_> = (0..200).map(|i| [wave(i, 100.0) + wave(i, 4.0)]).collect();
+        for (i, [value]) in smooth(&rippled, &[1.0; 200], 20.0).into_iter().enumerate() {
+            assert!((value - wave(i, 100.0)).abs() < 0.25, "{i} {value}");
+        }
+
+        let line = |i: usize| [3.0 + 0.5 * i as f64, 8.0];
+        let broken = |i: usize| (80..95).contains(&i);
+        let values: Vec<_> = (0..200)
+            .map(|i| if broken(i) { [500.0, 0.0] } else { line(i) })
+            .collect();
+        let weights: Vec<_> = (0..200).map(|i| f64::from(!broken(i))).collect();
+        for (i, got) in smooth(&values, &weights, 20.0).into_iter().enumerate() {
+            let off = [0, 1].map(|c| (got[c] - line(i)[c]).abs());
+            assert!(off.iter().all(|&off| off < 0.01), "{i} {got:?}");
+        }
+        assert_eq!(smooth(&[[1.0], [5.0]], &[1.0; 2], 20.0), [[1.0], [5.0]]);
     }
 
     #[test]

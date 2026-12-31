@@ -604,7 +604,13 @@ impl Thinner<'_> {
 
     fn error(&self, i: usize) -> f64 {
         let mesh = &self.meshes[i];
-        let lines = ["eyelash", "eye-aperture", "eyelid-crease", "mouth-teeth"];
+        let lines = [
+            "eyelash",
+            "eye-aperture",
+            "eyelid-crease",
+            "mouth-teeth",
+            "mouth-upper",
+        ];
         let lips = ["mouth-cavity", "mouth-rim", "mouth-lower"];
         let one = |kinds: &[&str]| kinds.iter().any(|kind| mesh.id.as_str().starts_with(kind));
         self.face
