@@ -11,6 +11,7 @@ use super::mouth_art::{self, DENSITY};
 use crate::error::{Result, RigError};
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8};
 use crate::layers::Place;
+use crate::ops::color::{linear, srgb};
 use crate::ops::label::largest;
 use crate::ops::math::{
     Polynomial, interp, linspace, median_f32, median_rgb, quantile_f32, range, smoothstep,
@@ -269,14 +270,6 @@ struct Sheet<'a> {
     deep: Grid<f64>,
 }
 
-/// A line drawn on `paper`, which is as `dark` as it gets where it covers all.
-#[derive(Clone, Copy)]
-struct Ink {
-    colour: [f32; 3],
-    paper: f32,
-    dark: f32,
-}
-
 impl<'a> Sheet<'a> {
     fn read(guides: &'a MouthGuide) -> Self {
         let (art, shape) = (&guides.art, &guides[MouthName::Open]);
@@ -371,33 +364,33 @@ impl<'a> Sheet<'a> {
         Ok(fill(&self.rgb, &clean, sigma, |_, _| 1.0))
     }
 
-    /// The line of the lips against `inner`, above or `under` it.
-    fn line_against(&self, inner: &Mask, under: bool) -> Option<Ink> {
-        let spans = column_span(inner);
-        let near = inner.like(|(y, x)| {
-            let beyond = |(top, bottom)| if under { y > bottom } else { y < top };
-            self.deep[(y, x)].abs() < self.art.line_width + feather(self.art)
-                && spans[x].is_some_and(beyond)
-        });
-        near.any().then(|| {
-            let paper = median_f32(&self.light.select(inner));
-            let dark = quantile_f32(&self.light.select(&near), 0.1);
-            let inked = near.zip(&self.light, |&near, &light| near && light <= dark);
-            Ink {
-                colour: median_rgb(&self.rgb.select(&inked)),
-                paper,
-                dark: dark.min(paper - 0.05),
-            }
+    /// The linear light of the lips' line where it is darkest, all round the
+    /// mouth.
+    fn ink(&self) -> [f32; 3] {
+        let line = self
+            .deep
+            .map(|deep| (0.0..=self.art.line_width).contains(deep));
+        let dark = quantile_f32(&self.light.select(&line), 0.1);
+        let inked = line.zip(&self.light, |&line, &light| line && light <= dark);
+        median_rgb(&self.rgb.select(&inked)).map(linear)
+    }
+
+    /// What the lips' line covers where it runs along `inner`.
+    fn paper(&self, inner: &Mask) -> Option<Paper> {
+        inner.any().then(|| Paper {
+            glow: median_rgb(&self.rgb.select(inner)).map(linear),
+            away: sample::distance(&inner.not()),
         })
     }
 
     /// The rim, without its part under the tongue or that part alone. It is
     /// sampled from the same painting as the teeth and the tongue, which move
     /// apart from it. The line against them is hardly thicker than its
-    /// antialiasing, so it is lifted off as ink.
+    /// antialiasing and paler than against the cavity, so it is lifted off as
+    /// dark ink that covers a part of them.
     fn rims(&self, teeth: &Mask, tongue: &Mask) -> [Paint; 2] {
-        let over_teeth = self.line_against(teeth, false);
-        let under_tongue = self.line_against(tongue, true);
+        let papers = [self.paper(teeth), self.paper(tongue)];
+        let dark = self.ink();
         let (feather, line_width) = (feather(self.art), self.art.line_width);
         let texel = 1.5 / self.line.run.x;
         [false, true].map(|lower| {
@@ -417,19 +410,50 @@ impl<'a> Sheet<'a> {
                 let depth = self.deep[(y, x)];
                 let within = |line: f64| 1.0 - smoothstep(0.5 + (depth - line) / (2.0 * feather));
                 let skirt = 1.0 - smoothstep((-depth - feather) / ((SKIRT - 1.0) * feather));
-                let shown = |line: f64| (f64::from(alpha) * within(line) * skirt) as f32;
-                let Some(ink) = (if below { under_tongue } else { over_teeth }) else {
-                    return [r, g, b, shown(line_width)];
-                };
-                let cover = (ink.paper - self.light[(y, x)]) / (ink.paper - ink.dark);
-                let cover = cover.clamp(0.0, 1.0) * (alpha * within(line_width) as f32);
-                let skin = shown(-0.5 * feather) * (1.0 - cover);
+                let inside = within(line_width) * (1.0 - within(-0.5 * feather));
+                let skin = alpha * (within(-0.5 * feather) * skirt) as f32;
+                let mut line = [r, g, b, 1.0];
+                if let Some(paper) = &papers[usize::from(below)] {
+                    let near = (paper.away[(y, x)] - line_width - feather) / (2.0 * feather);
+                    line = paper.lifted([r, g, b], dark, 1.0 - smoothstep(near) as f32);
+                }
+                let cover = line[3] * alpha * inside as f32;
                 let whole = cover + skin;
                 let mix = |ink: f32, own: f32| (ink * cover + own * skin) / whole.max(1e-6);
-                let [ink_r, ink_g, ink_b] = ink.colour;
-                [mix(ink_r, r), mix(ink_g, g), mix(ink_b, b), whole]
+                [mix(line[0], r), mix(line[1], g), mix(line[2], b), whole]
             })
         })
+    }
+}
+
+/// What a line is drawn on.
+struct Paper {
+    glow: [f32; 3],
+    /// How far each pixel is from it.
+    away: Grid<f64>,
+}
+
+impl Paper {
+    /// Ink no darker than `dark` that looks like `own` once a player lays it on
+    /// the paper, which it does in linear light. That holds for the share of
+    /// the line that is `on` the paper; the rest keeps its own colour.
+    fn lifted(&self, own: [f32; 3], dark: [f32; 3], on: f32) -> [f32; 4] {
+        let glow = own.map(linear);
+        let covers = [0, 1, 2].map(|c| {
+            let whole = (self.glow[c] - dark[c]).max(0.05);
+            (self.glow[c] - glow[c]) / whole
+        });
+        let cover = covers.into_iter().fold(0.0, f32::max).min(1.0);
+        let ink = [0, 1, 2].map(|c| {
+            let ink = self.glow[c] + (glow[c] - self.glow[c]) / cover.max(1e-3);
+            // Where the ink is thin its colour is a guess, which the paper
+            // hides but the cavity beside it would not.
+            srgb(dark[c] + (ink.clamp(0.0, 1.0) - dark[c]) * cover)
+        });
+        let (on, off) = (cover * on, 1.0 - on);
+        let whole = on + off;
+        let [r, g, b] = [0, 1, 2].map(|c| (ink[c] * on + own[c] * off) / whole.max(1e-6));
+        [r, g, b, whole]
     }
 }
 
@@ -820,8 +844,8 @@ mod tests {
                 ("mouth-cavity", [227_484.1, 97493.2, 97493.2, 828_692.0]),
                 ("mouth-tongue", [127_910.7, 65748.5, 65748.5, 152_417.0]),
                 ("mouth-teeth", [172_279.5, 172_081.8, 172_081.8, 173_187.0]),
-                ("mouth-rim", [15606.8, 6852.6, 6837.0, 55940.0]),
-                ("mouth-rim-lower", [6223.9, 2867.3, 2848.3, 21575.0]),
+                ("mouth-rim", [16290.6, 6935.0, 6841.0, 55407.0]),
+                ("mouth-rim-lower", [6564.9, 3232.5, 3186.4, 22618.0]),
                 ("mouth-lower", lower),
                 (
                     "mouth-tongue-front",
@@ -862,6 +886,27 @@ mod tests {
                 assert_eq!(layer.tag, tag);
             }
         }
+    }
+
+    #[test]
+    fn a_line_lifted_off_the_teeth_looks_as_drawn_when_laid_back_on_them() {
+        let paper = Paper {
+            glow: [0.95, 0.90, 0.88].map(linear::<f32>),
+            away: Grid::new(1, 1, 0.0),
+        };
+        let (drawn, dark) = ([0.53_f32, 0.35, 0.31], [0.37, 0.16, 0.15].map(linear));
+        let [r, g, b, cover] = paper.lifted(drawn, dark, 1.0);
+        let ink = [r, g, b].map(linear);
+        let laid = [0, 1, 2].map(|c| ink[c] * cover + paper.glow[c] * (1.0 - cover));
+        assert_near(
+            &laid.map(|v| f64::from(srgb(v))),
+            &drawn.map(f64::from),
+            0.02,
+        );
+        assert!(ink.iter().zip(dark).all(|(&ink, dark)| ink >= dark - 1e-4));
+        assert!(cover < 0.95, "{cover}");
+        let [r, g, b, cover] = paper.lifted(drawn, dark, 0.0);
+        assert_eq!(([r, g, b], cover), (drawn, 1.0));
     }
 
     #[test]

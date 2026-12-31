@@ -545,9 +545,13 @@ impl Mouth {
         };
         let reach = rim_reach(&drawn.art);
         let [skirt, ink] = reach.map(|painted| painted * size.y / drawn.art.reference_width);
+        // At a corner the ink lies beside the outline, where a round mouth has
+        // room for it and a pointed one has not.
+        let beside = (ink / size.x).min(0.5);
+        let room = |u: f64| size.y * gap(u.clamp(beside, 1.0 - beside)) / 3.0;
         let out = |row: usize, turn: f64| {
             let u = lip_at(turn).1;
-            let painted = [skirt, 0.0, -ink.min(size.y * gap(u) / 3.0)][row];
+            let painted = [skirt, 0.0, -ink.min(room(u))][row];
             let shown = if row == 2 { thin(u) } else { 1.0 };
             [painted, shown * painted / fitted.y]
         };

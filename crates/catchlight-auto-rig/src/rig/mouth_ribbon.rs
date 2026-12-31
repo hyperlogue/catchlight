@@ -168,17 +168,24 @@ impl Ribbon {
             let x = hole.x0 + u * hole.span();
             dvec2(x, hole.edge(x, lip))
         };
-        let probe = |&[turn, ..]: &[f64; 3]| [turn, turn - TURN, turn + TURN, TAU - turn].map(edge);
-        let probes: Vec<[DVec2; 4]> = self.places.iter().map(probe).collect();
+        let probe = |&[turn, out, _]: &[f64; 3]| {
+            // Paint inside a corner lies beside it, where a round mouth has
+            // room for it and a pointed one has not.
+            let beside = ((-out).max(0.0) / hole.span()).min(0.5);
+            let u = lip_at(turn).1.clamp(beside, 1.0 - beside);
+            let [over, under] = [Lip::Upper, Lip::Lower].map(|lip| self::turn(u, lip));
+            [turn, turn - TURN, turn + TURN, over, under].map(edge)
+        };
+        let probes: Vec<[DVec2; 5]> = self.places.iter().map(probe).collect();
         let posed = posed_edges(probes.as_flattened());
-        let place = |(&[_, out, lean], posed): (&[f64; 3], &[DVec2; 4])| {
-            let [edge, before, after, across] = *posed;
-            let room = edge.distance(across) * RIM_ROOM;
+        let place = |(&[_, out, lean], posed): (&[f64; 3], &[DVec2; 5])| {
+            let [edge, before, after, over, under] = *posed;
+            let room = over.distance(under) * RIM_ROOM;
             let inside = room * ((-out).max(0.0) / room.max(1e-9)).tanh();
             let shown = out.max(0.0) - inside + 1.0 / DENSITY;
             edge + shown * outward(before, edge, after, lean)
         };
-        let chunks = posed.as_chunks::<4>().0;
+        let chunks = posed.as_chunks::<5>().0;
         let mut shown: Vec<DVec2> = self.places.iter().zip(chunks).map(place).collect();
         for row in self.grid.chunks(self.across) {
             let mut row = row.to_vec();
