@@ -572,7 +572,8 @@ mod tests {
     #[test]
     fn sheets_put_back_the_shade_and_the_gloss_and_nothing_else() {
         let stack = glossy();
-        let rig = rigged(&stack, &[]);
+        // The lash of the shut eye does not show at rest.
+        let rig = rigged(&stack, &[Step::ShutLash]);
         let names = [
             "hair-shadow-face",
             "front-hair-gloss-l",

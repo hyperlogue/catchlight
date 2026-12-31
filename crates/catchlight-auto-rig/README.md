@@ -63,6 +63,7 @@ let character = Character::read_layer_stack("portrait.layers".as_ref())?;
 let guides = character.guides(&ExpressionArt::default())?;
 let mut rig = character.uncut(&guides)?;
 cut::blush(&mut rig);
+cut::shut_lash(&mut rig);
 cut::arms(&mut rig);
 one_lock(&mut rig); // in the place of cut::hair
 cut::limbs(&mut rig);
@@ -225,7 +226,7 @@ left or right:
 | Body | `neck`, `torso`, `pelvis`, each arm and each leg |
 | Worn or held | `headwear`, `eyewear`, `earwear`, `neckwear`, `collar-back`, `tail`, `wings`, `objects` |
 | Shading | `neck-shadow` or `face-shadow`, `hair-shadow`, `eyelash-shadow-*`, `bottomwear-shadow`, `front-hair-gloss`, `side-hair-gloss`, `back-hair-gloss`, `hair-gloss`, and a garment's tag with `-cast-shadow` |
-| Finer cuts | `head`, `eye-aperture-*`, `eye-close-*`, `eyelid-top-*`, `eyelid-bottom-*`, `eyelid-bottom2-*`, `mouth-cavity`, `mouth-rim`, `mouth-teeth`, `mouth-tongue`, `mouth-upper`, `mouth-lower`, `mouth-under-shadow`, `mouth-contact-stroke` |
+| Finer cuts | `head`, `eye-aperture-*`, `eye-close-*`, `eyelash-shut-*`, `eyelid-top-*`, `eyelid-bottom-*`, `eyelid-bottom2-*`, `mouth-cavity`, `mouth-rim`, `mouth-teeth`, `mouth-tongue`, `mouth-upper`, `mouth-lower`, `mouth-under-shadow`, `mouth-contact-stroke` |
 
 Each limb comes in one, two or three pieces, and the two sides may differ:
 
@@ -241,9 +242,10 @@ bends only slightly. Mark the `joints` of a limb drawn bent.
 
 Leave out the pieces of an eye hidden by an eyepatch or a blindfold, and give
 that as `eyewear`. An eye needs its `eyewhite-*` to blink and look. Without
-one, as with dot eyes or eyes drawn shut, it only follows the head. Paint the white only where the open eye shows it, and the lash in one piece:
-the rig makes the `eye-aperture-*` the lids close, and cuts off the lower lash
-and the lid crease.
+one, as with dot eyes or eyes drawn shut, it only follows the head. Paint the
+white only where the open eye shows it, and the lash in one piece: the rig makes
+the `eye-aperture-*` the lids close, cuts off the lid crease and paints
+`eyelash-shut-*`, the lash of the shut eye, from the open one.
 
 A missing `face`, an unknown name or paint given twice, such as
 `arm-l` beside `forearm-l`, is refused. `Character::notes` says what the

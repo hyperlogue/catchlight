@@ -4,6 +4,7 @@ mod body;
 mod eyes;
 mod face;
 mod hair;
+mod lids;
 pub mod masks;
 mod turn;
 
@@ -18,7 +19,7 @@ use self::turn::Travel;
 use super::body::Body;
 use super::cloth::{Cloth, Maps};
 use super::drape::Drape;
-use super::expression_guides::{Contour, ExpressionGuides};
+use super::expression_guides::ExpressionGuides;
 use super::fields::{Override, Tuning};
 use super::frame::Anchors;
 use super::hair::{Held, Strand, Touch, linked, touching};
@@ -32,7 +33,7 @@ use super::posture::{self, Posture};
 use super::skull::Skull;
 use super::tree::{Axis, Deform, Group, Node, Param, Part};
 use super::tuck::Tuck;
-use super::{arm_front, expression_art, limbs, mouth_draw};
+use super::{arm_front, lash, limbs, mouth_draw};
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb8, Rgba8};
 use crate::motion::{Motion, Spring};
@@ -61,7 +62,6 @@ pub struct Rig {
     pub(crate) anchors: Anchors,
     pub(crate) body: Body,
     pub(crate) mouth: Option<Mouth>,
-    closed_eyes: BTreeMap<&'static str, Contour>,
     pub(crate) tuning: Tuning,
     pub(super) skull: Skull,
     travel: Travel,
@@ -242,7 +242,6 @@ impl Rig {
     ) -> Result<Self> {
         let guides = given.guides;
         let guide = guides.and_then(|guides| guides.mouth.as_ref());
-        let eyes = guides.and_then(|guides| guides.closed_eyes.as_ref());
         if let Some(guides) = guides {
             guides.check()?;
         }
@@ -252,14 +251,11 @@ impl Rig {
         let ring = with(Step::HairGloss).then(|| hair_gloss::find(stack, &anchors));
         let lips = stack.get("mouth").cloned();
         let (stack, outline) = mouth_draw::draw(stack, &anchors, guide)?;
-        let refused = |message: &str| Err(RigError::Expression(message.to_owned()));
         if guide.is_some() && outline.is_none() {
-            return refused("mouth guidance requires a measured mouth aperture");
+            let message = "mouth guidance requires a measured mouth aperture";
+            return Err(RigError::Expression(message.to_owned()));
         }
-        if eyes.is_some_and(|eyes| !eyes.keys().eq(anchors.eyes.keys())) {
-            return refused("closed-eye guidance must cover each measured eye and no other");
-        }
-        let stack = with_eye_art(stack, &anchors, guides)?;
+        let stack = lash::joined(stack);
         let chin = anchors.roll.to_canvas(dvec2(anchors.cx, anchors.chin_y));
         let stack = super::collar::with_facing(stack, chin.x);
         tuning.apply(given.tuning);
@@ -283,11 +279,6 @@ impl Rig {
         Ok(Self {
             body,
             mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
-            closed_eyes: eyes
-                .into_iter()
-                .flatten()
-                .map(|(&side, eye)| (side, eye.samples))
-                .collect(),
             stack,
             anchors,
             tuning,
@@ -314,17 +305,6 @@ impl Rig {
     pub(super) fn chin(&self) -> DVec2 {
         let a = &self.anchors;
         a.roll.to_canvas(dvec2(a.cx, a.chin_y))
-    }
-}
-
-fn with_eye_art(
-    stack: Stack,
-    anchors: &Anchors,
-    guides: Option<&ExpressionGuides>,
-) -> Result<Stack> {
-    match guides.and_then(|guides| guides.closed_eyes.as_ref()) {
-        Some(closed) => expression_art::eyes(stack, anchors, closed),
-        None => Ok(stack),
     }
 }
 
@@ -470,7 +450,6 @@ pub mod tests {
     use crate::grid::Grid;
     use crate::layers::Place;
     use crate::ops::mesh::Triangle;
-    use crate::rig::expression_guides::ClosedEye;
     use crate::rig::frame::tests::portrait;
     use crate::rig::frame::{SIDES, measure};
     use crate::rig::material::bind;
@@ -618,7 +597,7 @@ pub mod tests {
         let mut puppet = Puppet::new(&model);
         puppet.set_motion_responses_enabled(false);
         assert!(lash_height(&model, &mut puppet, 1.0).abs() < 1e-3);
-        assert!(lash_height(&model, &mut puppet, 0.0) < -5.0);
+        assert!(lash_height(&model, &mut puppet, 0.0) < -2.0);
         for id in ["head_yaw", "body_roll", "mouth_open", "leg_left_swing"] {
             assert!(
                 puppet.param_limits(&ParamId::new(id).unwrap()).is_some(),
@@ -670,26 +649,5 @@ pub mod tests {
             Loaded::from_clm_bytes(&file.encode().unwrap()).unwrap();
         }
         assert!(Rig::new(&Stack::new(dvec2(64.0, 64.0), Vec::new()), None).is_err());
-    }
-
-    #[test]
-    fn closed_eye_guidance_covers_the_measured_eyes() {
-        let mut stack = character();
-        stack.layers.retain(|layer| !layer.tag.ends_with("-l"));
-        let eye = ClosedEye {
-            samples: [0.0; 33],
-            lash_image: Rgba8::new(1, 1, [0; 4]),
-            fold_image: None,
-            corners: [DVec2::ZERO, DVec2::X],
-            reference_height: 1.0,
-        };
-        for sides in [&["l", "r"][..], &["l"]] {
-            let guides = ExpressionGuides {
-                mouth: None,
-                closed_eyes: Some(sides.iter().map(|&side| (side, eye.clone())).collect()),
-            };
-            let error = Rig::new(&stack, Some(&guides)).unwrap_err().to_string();
-            assert!(error.contains("each measured eye"), "{error}");
-        }
     }
 }

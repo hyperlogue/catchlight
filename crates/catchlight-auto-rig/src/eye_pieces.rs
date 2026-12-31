@@ -9,13 +9,14 @@ use glam::{DVec2, dvec2};
 use crate::grid::{Mask, Rgba8, Window};
 use crate::lashsplit::eyelash_split;
 use crate::layers::{Layers, Part};
-use crate::ops::label::label;
+use crate::ops::label::{label, runs};
 use crate::ops::math::{median_rgb, smoothstep};
-use crate::ops::morph::{dilate, disk};
-use crate::ops::sample::distance;
+use crate::ops::morph::{dilate, disk, square};
+use crate::ops::sample::{distance, nearest};
 use crate::paint::nc_fill;
 use crate::repair::lid_crease;
-use crate::rig::frame::SIDES;
+use crate::rig::frame::{Roll, SIDES};
+use crate::rig::lash::Stroke;
 use crate::rig::layers::{Layer, Rect, SOLID, opacity};
 
 /// How far the white reaches past the drawn opening, as a share of the
@@ -34,6 +35,13 @@ const INK: f32 = 40.0;
 
 /// How near a line its faint rim lies, in pixels of the picture.
 const LINE_RIM: f64 = 3.0;
+
+/// How thick the crease of a lid is at most, and how far it goes along at least, in
+/// widths of the lash.
+const THIN: f64 = 0.035;
+const LONG: f64 = 0.15;
+/// Over how much of the lash it thins out where a hair cuts it off.
+const END: f64 = 0.06;
 
 /// Paint with this alpha looks the same under a second coat of itself. Lines
 /// cut out of a drawing are rarely quite solid.
@@ -55,14 +63,107 @@ pub fn separate(layers: &mut Vec<Layer>) {
     }
     split_lashes(layers);
     for side in SIDES {
+        fold(layers, side);
         crease(layers, side);
         corner(layers, side);
         rim(layers, side);
     }
 }
 
+/// The crease of the lid can be left with the lash, as a thin line that goes
+/// along over the stroke. There it would fold away with the hairs of the lash.
+fn fold(layers: &mut Vec<Layer>, side: &str) {
+    let find = |tag: &str| {
+        let tag = format!("{tag}-{side}");
+        layers.iter().position(|l| l.tag == tag && l.plain())
+    };
+    let opening = layers
+        .iter()
+        .find(|l| l.tag == format!("eye-aperture-{side}"));
+    let (Some(at), Some(opening)) = (find("eyelash"), opening) else {
+        return;
+    };
+    let crease = find("eyelid-crease");
+    let lash = &layers[at];
+    let flat = Roll {
+        angle: 0.0,
+        pivot: DVec2::ZERO,
+    };
+    let Some(stroke) = Stroke::of(lash, opening, &flat) else {
+        return;
+    };
+    let [from, to] = stroke.ends.map(|end| end.x);
+    let width = (to - from) * lash.texels_per_unit().x;
+    let ink = lash.alpha.map(|&alpha| alpha >= 0.35);
+    let mut over = ink.map(|_| false);
+    for x in 0..ink.w() {
+        let crest = lash.centre(0, x).x;
+        let crest = lash.to_texel(dvec2(crest, stroke.at(crest)[0])).y;
+        for run in runs(&ink.column(x)) {
+            let thin = run.len() as f64 <= THIN * width;
+            if thin && (run.end as f64) < crest - 1.5 {
+                run.for_each(|y| over[(y, x)] = true);
+            }
+        }
+    }
+    let marks = label(&over, true);
+    let spans = marks.windows();
+    let line = marks.mask_where(|mark| spans[mark - 1].w() as f64 > LONG * width);
+    if !line.any() {
+        return;
+    }
+    // The faint rim of the line goes along with it.
+    let (_, of) = nearest(&ink.not());
+    let own = ink.like(|cell| line[of[cell]]);
+    // Where a hair crosses it, it thins out over what the lash keeps of it.
+    let rest = ink.and_not(&own);
+    let crossed = own.and(&dilate(&rest, &square(3), 1));
+    let away = distance(&crossed.not());
+    let shows = |cell| {
+        if crossed.any() {
+            smoothstep(away[cell] / (END * width))
+        } else {
+            1.0
+        }
+    };
+    let left = lash.image.like(|cell| {
+        let [r, g, b, a] = lash.image[cell];
+        if !own[cell] {
+            return [r, g, b, a];
+        }
+        let (a, thin) = (f64::from(a) / 255.0, 1.0 - shows(cell));
+        let under = a * thin / (1.0 - a * (1.0 - thin)).max(1e-6);
+        [r, g, b, (255.0 * under).round() as u8]
+    });
+    let thinned = lash.image.like(|cell| {
+        let [r, g, b, a] = lash.image[cell];
+        let a = if own[cell] {
+            f64::from(a) * shows(cell)
+        } else {
+            0.0
+        };
+        [r, g, b, a.round() as u8]
+    });
+    let tag = format!("eyelid-crease-{side}");
+    let moved = Layer {
+        name: tag.clone(),
+        tag,
+        ..lash.showing(lash.place, thinned)
+    };
+    layers[at].repaint(left);
+    match crease {
+        Some(crease) => {
+            let Layer { name, tag, .. } = layers[crease].clone();
+            let both = moved.over(&layers[crease]);
+            layers[crease] = Layer { name, tag, ..both };
+        }
+        None => layers.insert(at, moved),
+    }
+}
+
 /// A crease cut out around a line of the lash keeps the faint rim of that line,
-/// which would stay behind as the lash moves. Hand it on.
+/// or the end of a hair, which would stay behind as the lash moves. Hand on all
+/// that is no line of its own.
 fn crease(layers: &mut Vec<Layer>, side: &str) {
     let find = |tag: &str| {
         let tag = format!("{tag}-{side}");
@@ -80,7 +181,10 @@ fn crease(layers: &mut Vec<Layer>, side: &str) {
     let marks = label(&crease.image.map(|pixel| pixel[3] > 10), true);
     let near = distance(&ink.not()).map(|&away| away <= LINE_RIM);
     let (near, whole) = (marks.counts(&near), marks.areas());
-    let rim = |mark: usize| 2 * near[mark - 1] > whole[mark - 1];
+    let (spans, bounds) = (marks.windows(), ink.bounds());
+    let most = LONG * bounds.map_or(0, |ink| ink.w()) as f64;
+    let rim =
+        |mark: usize| spans[mark - 1].w() as f64 <= most || 2 * near[mark - 1] > whole[mark - 1];
     let Some(moved) = crease.cut_out(&marks.mask_where(rim), &crease.name) else {
         return;
     };
@@ -225,8 +329,9 @@ fn uncovered(layers: &mut [Layer], side: &str) {
     opening.alpha = opening.image.alpha_unit();
 }
 
-/// The face can keep a sliver of the eye's white beside the opening. Lift it
-/// onto the eye, so that both together still show what was drawn.
+/// The face can keep a sliver of the eye's white. Beside the opening it is lifted
+/// onto the eye, so that both together still show what was drawn. Behind it only
+/// shut lids would show it, and the skin there takes the tone of that around.
 fn rim(layers: &mut Vec<Layer>, side: &str) {
     let find = |tag: String| layers.iter().position(|l| l.tag == tag);
     let (Some(opening), Some(white), Some(at)) = (
@@ -265,7 +370,7 @@ fn rim(layers: &mut Vec<Layer>, side: &str) {
         opening.sample(face.to_canvas(texel)) > SOLID
     });
     let reach = RIM * eye.w() * face.texels_per_unit().x;
-    let away = distance(&open.not());
+    let (away, inside) = (distance(&open.not()), distance(&open));
     let rgb = patch.rgb();
     let beside = patch.like(|at| away[at] > reach && patch[at][3] == 255);
     if !beside.any() {
@@ -289,33 +394,41 @@ fn rim(layers: &mut Vec<Layer>, side: &str) {
         let off = [0, 1, 2].map(|c| f64::from(rgb[i][c] - skin[i][c]));
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let far = dot(toward, toward);
-        if open[i] || y < lid || away[i] > reach || alpha < 255 || far < 20.0 * 20.0 {
+        if alpha < 255 || far < 20.0 * 20.0 {
             continue;
         }
         let share = (dot(off, toward) / far).clamp(0.0, 1.0);
-        let taken =
-            smoothstep((share - 0.25) / 0.15) * smoothstep((reach - away[i]) / (0.3 * reach));
+        let hidden = inside[i] > 1.5;
+        let taken = if hidden {
+            smoothstep((share - 0.06) / 0.1)
+        } else if away[i] > reach || (y < lid && !open[i]) {
+            0.0
+        } else {
+            smoothstep((share - 0.25) / 0.15) * smoothstep((reach - away[i]) / (0.3 * reach))
+        };
         let cover = (255.0 * share * taken).round();
         if cover == 0.0 {
             continue;
         }
         let byte = |v: f64| v.round().clamp(0.0, 255.0) as u8;
         let kept = [0, 1, 2].map(|c| byte(f64::from(skin[i][c]) + (1.0 - taken) * off[c]));
+        left[i] = [kept[0], kept[1], kept[2], 255];
+        if hidden {
+            continue;
+        }
         let [r, g, b] = [0, 1, 2].map(|c| {
             let over = f64::from(rgb[i][c]) - (1.0 - cover / 255.0) * f64::from(kept[c]);
             byte(over * 255.0 / cover)
         });
         lifted[i] = [r, g, b, cover as u8];
-        let [r, g, b] = kept;
-        left[i] = [r, g, b, 255];
     }
-    if lifted.data().iter().all(|pixel| pixel[3] == 0) {
-        return;
-    }
-    let mut rim = Layer::new(format!("eye-rim-{side}"), face.place_of(window), lifted);
-    rim.tag = format!("eye-corner-{side}");
+    let place = face.place_of(window);
     layers[at].image.paste(window.y0, window.x0, &left);
-    layers.insert(at + 1, rim);
+    if lifted.data().iter().any(|pixel| pixel[3] > 0) {
+        let mut rim = Layer::new(format!("eye-rim-{side}"), place, lifted);
+        rim.tag = format!("eye-corner-{side}");
+        layers.insert(at + 1, rim);
+    }
 }
 
 /// A lash drawn in one piece closes as a whole. Cut off the lower lash and
@@ -570,6 +683,100 @@ mod tests {
         let (before, after) = (composite(&given), composite(&layers));
         for (a, b) in before.data().iter().zip(after.data()) {
             assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 1), "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn white_left_on_the_skin_behind_an_eye_is_gone_once_it_is_shut() {
+        let mut layers = eye();
+        // From beside the opening to well behind it.
+        for (y, x) in (48..52).flat_map(|y| (27..45).map(move |x| (y, x))) {
+            layers[0].image[(y, x)] = [245, 245, 245, 255];
+        }
+        layers[0].alpha = layers[0].image.alpha_unit();
+        let given = layers.clone();
+        open(&mut layers, "l");
+        rim(&mut layers, "l");
+        for x in 27..45 {
+            let skin = layers[0].image[(50, x)];
+            let off = (0..3).map(|c| skin[c].abs_diff([240, 200, 180][c]));
+            assert!(off.max() < Some(8), "{x}: {skin:?}");
+        }
+        // Beside it the eye still shows what was drawn.
+        assert_eq!(layers[1].name, "eye-rim-l");
+        let [before, after] = [composite(&given[..1]), composite(&layers[..2])];
+        for (y, x, drawn) in before.cells().filter(|(_, x, _)| *x < 31) {
+            let off = (0..3).map(|c| drawn[c].abs_diff(after[(y, x)][c]));
+            assert!(off.max() < Some(3), "{y} {x}");
+        }
+    }
+
+    /// The same eye, twice as fine, with a crease that was left on the lash, a hair
+    /// across that and the tip of another hair on the layer of the creases.
+    fn creased() -> Vec<Layer> {
+        let on = |alpha: &dyn Fn(f64, f64) -> bool| {
+            Rgba8::from_fn(160, 240, |y, x| {
+                let (x, y) = (x as f64 + 0.5, y as f64 + 0.5);
+                [50, 30, 30, if alpha(x, y) { 255 } else { 0 }]
+            })
+        };
+        let arch = |x: f64, top: f64| top + 40.0 * ((x - 120.0) / 100.0).powi(2);
+        let stroke = move |x: f64, y: f64| {
+            (20.0..220.0).contains(&x) && (arch(x, 60.0)..arch(x, 60.0) + 12.0).contains(&y)
+        };
+        let fold = move |x: f64, y: f64| {
+            (40.0..180.0).contains(&x) && (arch(x, 40.0)..arch(x, 40.0) + 3.0).contains(&y)
+        };
+        let hair = |x: f64, y: f64| (24.0..75.0).contains(&y) && (150.0..154.0).contains(&x);
+        let white = Rgba8::from_fn(160, 240, |y, x| {
+            let (x, y) = (x as f64 + 0.5, y as f64 + 0.5);
+            let open = (30.0..210.0).contains(&x) && y > arch(x, 66.0) && y < 125.0;
+            [245, 245, 245, if open { 255 } else { 0 }]
+        });
+        let place = [10.0, 20.0, 60.0, 40.0];
+        let tip = on(&|x, y| (190.0..194.0).contains(&x) && (30.0..50.0).contains(&y));
+        let lash = on(&move |x, y| stroke(x, y) || fold(x, y) || hair(x, y));
+        vec![
+            eye().remove(0),
+            Layer::new("eyewhite-l", place, white),
+            Layer::new("eyelid-crease-l", place, tip),
+            Layer::new("eyelash-l", place, lash),
+        ]
+    }
+
+    #[test]
+    fn a_crease_that_was_left_on_the_lash_goes_to_the_creases_and_scraps_come_back() {
+        let given = creased();
+        let mut layers = given.clone();
+        separate(&mut layers);
+        let find = |tag: &str| layers.iter().find(|l| l.tag == tag).unwrap();
+        let [crease, lash] = ["eyelid-crease-l", "eyelash-l"].map(find);
+        let alpha =
+            |layer: &Layer, x: f64, y: f64| layer.sample(dvec2(10.0 + x / 4.0, 20.0 + y / 4.0));
+        let line = |x: f64| 41.5 + 40.0 * ((x - 120.0) / 100.0).powi(2);
+        for x in [60.0, 120.0] {
+            assert!(
+                alpha(crease, x, line(x)) > 0.9 && alpha(lash, x, line(x)) < 0.1,
+                "{x}"
+            );
+        }
+        // The hair stays whole, and the crease ends there without an edge.
+        for y in [26.0, line(152.0), 55.0] {
+            assert!(alpha(lash, 152.0, y) > 0.9, "{y}");
+        }
+        assert!((0.1..0.9).contains(&alpha(crease, 144.0, line(144.0))));
+        // The tip of a hair is no crease.
+        assert!(alpha(lash, 192.0, 40.0) > 0.9 && alpha(crease, 192.0, 40.0) < 0.1);
+        let picture = |layers: &[Layer]| {
+            let lines = ["eyelid-crease-l", "eyelash-bottom-l", "eyelash-l"];
+            let ink = layers.iter().filter(|l| lines.contains(&&*l.tag));
+            let ink = ink.cloned().reduce(|below, layer| layer.over(&below));
+            ink.unwrap().covering([10.0, 20.0, 60.0, 40.0])
+        };
+        let (before, after) = (picture(&given), picture(&layers));
+        for (y, x, &alpha) in before.alpha.cells() {
+            let p = before.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+            assert!((alpha - after.sample(p) as f32).abs() < 0.02, "{y} {x}");
         }
     }
 

@@ -13,7 +13,6 @@ pub mod expr;
 pub mod expression_art;
 pub mod expression_guides;
 pub mod eye_repair;
-mod eyelid;
 pub mod far_ear;
 pub mod fields;
 #[cfg(test)]
@@ -29,6 +28,8 @@ pub mod hair_scraps;
 pub mod hair_shadow;
 pub mod hair_sway;
 pub mod jaw_shadow;
+pub mod lash;
+pub mod lash_paint;
 pub mod layers;
 mod legs;
 pub mod limbs;

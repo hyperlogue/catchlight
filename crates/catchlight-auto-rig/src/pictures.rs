@@ -567,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_eye_needs_no_blink_and_the_other_still_closes() {
+    fn an_eye_beside_one_that_is_hidden_still_closes() {
         let mut textures = BTreeMap::new();
         let mut layers = Vec::new();
         for layer in crate::parts::tests::complete(character().layers) {
@@ -578,9 +578,8 @@ mod tests {
                 .push(serde_json::json!({"name":layer.name,"file":layer.name,"place":layer.place}));
             textures.insert(layer.name, pil::encode_png(&layer.image).unwrap());
         }
-        textures.insert("l".to_owned(), pil::encode_png(&drawing(25, 3)).unwrap());
         let white = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
-        let doc = serde_json::json!({"world":[300,400],"layers":layers,"blinks":["l",null]});
+        let doc = serde_json::json!({"world":[300,400],"layers":layers});
         let doc = serde_json::to_vec(&doc).unwrap();
         let c = Character::from_layer_stack(&doc, &textures, &white).unwrap();
         let model = c.build(&ExpressionArt::default()).unwrap();
@@ -589,8 +588,11 @@ mod tests {
             model.param(&id).is_some()
         };
         assert!(has("eye_left_open") && !has("eye_right_open"));
-        let closed = crate::rig::fixture::node("eyelash-closed-l").unwrap();
-        assert!(model.node(&closed).is_some());
+        let shut = ["l", "r"].map(|side| {
+            let name = format!("eyelash-shut-{side}");
+            model.node(&crate::rig::fixture::node(&name).unwrap())
+        });
+        assert!(shut[0].is_some() && shut[1].is_none());
     }
 
     #[test]

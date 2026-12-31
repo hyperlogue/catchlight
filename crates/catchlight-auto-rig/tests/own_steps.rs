@@ -10,7 +10,7 @@ use catchlight_auto_rig::motion::{
     Axis, Deform, Feel, HEAD_ROLL, Motion, Param, PartMesh, Spring, Swing,
 };
 use catchlight_auto_rig::{
-    Character, ExpressionArt, Layer, Rig, Stack, Strand, cut, finish, images,
+    Character, ExpressionArt, Layer, Rig, Stack, Step, Strand, cut, finish, images,
 };
 use catchlight_core::geometry::EvaluatedGeometry;
 use catchlight_core::{Model, ModelNode, ModelNodeKind, NodeId, ParamId, Puppet};
@@ -64,6 +64,8 @@ fn layers() -> Vec<Layer> {
         ellipse("eyewhite-l", [164.0, 90.0, 24.0, 12.0], [250; 3]),
         ellipse("irides-r", [119.0, 90.0, 10.0, 12.0], [70, 90, 60]),
         ellipse("irides-l", [171.0, 90.0, 10.0, 12.0], [70, 90, 60]),
+        rectangle("eyelash-r", [110.0, 88.0, 28.0, 3.0], [60, 40, 40]),
+        rectangle("eyelash-l", [162.0, 88.0, 28.0, 3.0], [60, 40, 40]),
         rectangle("nose", [147.0, 110.0, 6.0, 6.0], [210, 160, 140]),
         rectangle("mouth", [140.0, 130.0, 20.0, 3.0], [150, 70, 70]),
         fringe,
@@ -145,6 +147,7 @@ fn the_steps_by_hand_build_the_same_model() {
     let mut rig = character.clone().uncut(&guides).unwrap();
     let whole = rig.pieces().len();
     cut::blush(&mut rig);
+    cut::shut_lash(&mut rig);
     cut::arms(&mut rig);
     cut::hair(&mut rig);
     cut::limbs(&mut rig);
@@ -163,6 +166,26 @@ fn the_steps_by_hand_build_the_same_model() {
         by_hand.to_clm_bytes().unwrap(),
         model.to_clm_bytes().unwrap()
     );
+}
+
+#[test]
+fn an_eye_shuts_by_its_drawn_lash_alone_when_none_is_painted_for_it() {
+    let shows = |character: Character, open: f32| {
+        let model = rigged(character).model().unwrap();
+        let mut puppet = Puppet::new(&model);
+        puppet.set_param_value(&ParamId::new("eye_right_open").unwrap(), open);
+        puppet.tick(&model, 0.0);
+        ["eyelash-r", "eyelash-shut-r"].map(|part| {
+            let at = puppet.node_idx(&id(part))?;
+            puppet.opacity(at)
+        })
+    };
+    assert_eq!(shows(character(), 1.0), [Some(1.0), Some(0.0)]);
+    assert_eq!(shows(character(), 0.0), [Some(0.0), Some(1.0)]);
+    let without = || character().without(Step::ShutLash);
+    for open in [0.0, 1.0] {
+        assert_eq!(shows(without(), open), [Some(1.0), None]);
+    }
 }
 
 /// The front hair cut down its middle into two strands.

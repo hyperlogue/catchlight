@@ -121,6 +121,24 @@ const POSES: &[(&str, &[(&str, f32)])] = &[
         "blink-low",
         &[("eye_left_open", 0.15), ("eye_right_open", 0.15)],
     ),
+    (
+        "shut-smiling",
+        &[
+            ("eye_left_open", 0.0),
+            ("eye_right_open", 0.0),
+            ("eye_left_smile", 1.0),
+            ("eye_right_smile", 1.0),
+        ],
+    ),
+    (
+        "shut-sad",
+        &[
+            ("eye_left_open", 0.0),
+            ("eye_right_open", 0.0),
+            ("eye_left_smile", -1.0),
+            ("eye_right_smile", -1.0),
+        ],
+    ),
     ("gaze-left", &[("gaze_x", -1.0)]),
     ("gaze-right", &[("gaze_x", 1.0)]),
     ("mouth-open", &[("mouth_open", 1.0)]),

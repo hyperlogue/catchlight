@@ -87,6 +87,24 @@ mod real {
             "blink-50",
             &[("eye_left_open", 0.5), ("eye_right_open", 0.5)],
         ),
+        (
+            "shut-smiling",
+            &[
+                ("eye_left_open", 0.0),
+                ("eye_right_open", 0.0),
+                ("eye_left_smile", 1.0),
+                ("eye_right_smile", 1.0),
+            ],
+        ),
+        (
+            "shut-sad",
+            &[
+                ("eye_left_open", 0.0),
+                ("eye_right_open", 0.0),
+                ("eye_left_smile", -1.0),
+                ("eye_right_smile", -1.0),
+            ],
+        ),
         ("gaze-l", &[("gaze_x", -1.0)]),
         ("gaze-r", &[("gaze_x", 1.0)]),
         ("mouth-open", &[("mouth_open", 1.0)]),

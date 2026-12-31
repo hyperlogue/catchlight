@@ -7,15 +7,18 @@
 use crate::Rig;
 use crate::rig::body::Lean;
 use crate::rig::hair::{Cutting, Hair};
-use crate::rig::{arm_front, blush as paint, cloth as garments, hair_shadow as shades, posture};
+use crate::rig::{
+    arm_front, blush as paint, cloth as garments, hair_shadow as shades, lash_paint, posture,
+};
 use crate::step::{LeftOut, Step};
 
 type Cut = fn(&mut Rig);
 
 /// Every step but those that were `left_out`.
 pub(crate) fn all(rig: &mut Rig, left_out: LeftOut) {
-    let steps: [(Option<Step>, Cut); 7] = [
+    let steps: [(Option<Step>, Cut); 8] = [
         (Some(Step::Blush), blush),
+        (Some(Step::ShutLash), shut_lash),
         (Some(Step::ArmOrder), arms),
         (Some(Step::HairStrands), hair),
         (None, limbs),
@@ -34,6 +37,12 @@ pub(crate) fn all(rig: &mut Rig, left_out: LeftOut) {
 /// It is hidden until the `blush` control brings it out.
 pub fn blush(rig: &mut Rig) {
     rig.recut(|stack, rig| paint::add(stack, &rig.anchors));
+}
+
+/// Paints the lash of each eye once more as it lies when shut, with the colours
+/// and the hairs of the open one. It takes over as the lids meet.
+pub fn shut_lash(rig: &mut Rig) {
+    rig.recut(|stack, rig| lash_paint::add(stack, &rig.anchors));
 }
 
 /// Splits each arm that the body covers in part, so that it can pass in front.

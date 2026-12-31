@@ -1,0 +1,658 @@
+//! The lids of an eye, and all that moves with them.
+
+use std::sync::Arc;
+
+use glam::{DVec2, dvec2};
+
+use super::eyes::{brow_inner, cheek_raise, param};
+use super::turn::aligned;
+use super::{Builder, ENDS, UNIT};
+use crate::ops::math::{Polynomial, linspace, smoothstep};
+use crate::rig::expr::{self, Profile};
+use crate::rig::frame::{Anchors, Eye, Roll};
+use crate::rig::lash::{Closure, FOLDS, Stroke};
+use crate::rig::lash_paint::{self, SHUT};
+use crate::rig::layers::{Layer, Rect, Stack};
+use crate::rig::parts::{Detail, band_mesh, row_mesh};
+use crate::rig::tree::{Axis, Deform, Fade, Param, Part};
+
+/// What shuts to the line along with the lash, how much of its height is left
+/// then, and whether it fades out by then.
+const ALONG: [(&str, f64, bool); 3] = [
+    ("eye-aperture", 0.0, false),
+    ("eyelash-shadow", 0.88, true),
+    ("eye-corner", 0.88, true),
+];
+/// The `eye_*_open` value of the widest eye; 1 is the drawing.
+pub(super) const WIDE: f64 = 1.2;
+/// How far the upper and lower lids part past the drawing at the widest,
+/// at the eye's middle, as shares of the opening's height.
+const WIDE_PART: [f64; 2] = [0.22, 0.08];
+/// How much of the opening a full squint closes.
+const SQUINT: f64 = 0.45;
+/// How far a raised cheek pushes the lower lid of an open eye up and how far a
+/// smile does, as shares of the opening's height.
+const CHEEK: f64 = 0.26;
+const SMILE: f64 = 0.15;
+/// How far the outer corner of a sad open eye hangs down, and how much farther
+/// the upper lid beside it.
+const SAD: [f64; 2] = [0.1, 0.14];
+/// The share of its way to closing that the upper lid's inner end travels
+/// with a full inner brow raise or frown.
+const BROW: f64 = 0.3;
+/// The share of the way to the shut line that the crease of the lid goes, and the
+/// share it takes of how a smile bends that.
+const CREASE: [f64; 2] = [0.55, 0.5];
+/// How far the eye is open when the lash of the shut one starts to show.
+const HANDOVER: f64 = 0.34;
+
+pub(super) fn smile(side: &str) -> Param {
+    param(["eye", side, "smile"], [-1.0, 1.0], 0.0)
+}
+
+/// How one eye opens and shuts.
+pub(super) struct Lids<'a> {
+    pub(super) roll: Roll,
+    pub(super) opening: Rect,
+    pub(super) closure: Closure,
+    stroke: Option<Arc<Stroke>>,
+    stack: &'a Stack,
+    pub(super) side: &'static str,
+    pub(super) open: Param,
+    squint: Param,
+}
+
+impl<'a> Lids<'a> {
+    pub(super) fn of(stack: &'a Stack, a: &Anchors, eye: &Eye, side: &'static str) -> Self {
+        let (closure, stroke) = lash_paint::shutting(stack, eye, side, &a.roll);
+        Self {
+            roll: a.roll,
+            opening: eye.opening,
+            closure,
+            stroke: stroke.map(Arc::new),
+            stack,
+            side,
+            open: param(["eye", side, "open"], [0.0, WIDE], 1.0),
+            squint: param(["eye", side, "squint"], [0.0, 1.0], 0.0),
+        }
+    }
+
+    pub(super) fn get(&self, kind: &str) -> Option<&'a Layer> {
+        self.stack.get(&format!("{kind}-{}", self.side))
+    }
+
+    fn axis(&self, keys: &[f64]) -> [Axis; 1] {
+        [Axis::new(&self.open, keys)]
+    }
+
+    /// For what is gone well before the lids meet.
+    pub(super) fn fade(&self) -> Fade<'a> {
+        let axis = self.axis(&[0.0, 0.15, 0.3, 0.45, 0.6, 1.0]);
+        Fade::new(axis, |v| smoothstep((v[0] - 0.15) / 0.45))
+    }
+
+    /// `closing`, partly closed by the squint. Past the drawing the lids part
+    /// wider, holding the corners where the lash meets the white's edge.
+    fn squinted(&self, closing: Deform<'a>) -> Deform<'a> {
+        let open = closing.axes.into_iter().next();
+        let mut keys = open.map_or_else(|| UNIT.to_vec(), |axis| axis.keys);
+        keys.push(WIDE);
+        let axes = [
+            Axis::new(&self.open, keys),
+            Axis::new(&self.squint, [0.0, 0.5, 1.0]),
+        ];
+        let field = closing.field;
+        let (roll, opening, closure) = (self.roll, self.opening, self.closure.clone());
+        Deform::new(axes, move |points, v| {
+            let posed = field(points, &[v[0].min(1.0) * (1.0 - SQUINT * v[1])]);
+            let wide = ((v[0] - 1.0) / (WIDE - 1.0)).max(0.0);
+            if wide == 0.0 {
+                return posed;
+            }
+            let h = opening.h();
+            points
+                .iter()
+                .zip(posed)
+                .map(|(&p, q)| {
+                    let a = roll.to_aligned(p);
+                    let u = (a.x - opening.x0) / opening.w();
+                    let middle = (4.0 * u * (1.0 - u)).clamp(0.0, 1.0);
+                    let upper = smoothstep((closure.y(a.x) - a.y) / (0.3 * h) + 0.5);
+                    let part = WIDE_PART[0] * upper - WIDE_PART[1] * (1.0 - upper);
+                    let lifted = dvec2(a.x, a.y - part * h * middle * wide);
+                    q + roll.to_canvas(lifted) - p
+                })
+                .collect()
+        })
+    }
+
+    fn profile(&self, layer: &Layer) -> Option<Profile> {
+        let most = layer.alpha.data().iter().copied().fold(0.0, f32::max);
+        let threshold = (f64::from(most) / 2.0).min(0.2);
+        if threshold <= 0.01 {
+            return None;
+        }
+        let bounds = self.roll.box_to_aligned(&layer.bbox(threshold.min(0.05))?);
+        let step = (self.opening.w() / 90.0).max(0.2);
+        expr::profile(layer, &self.roll, &bounds, step, threshold)
+    }
+
+    /// Takes a layer that looks as `drawn` onto the shut line, with `height` of its
+    /// own left.
+    fn closing(&self, drawn: Option<Profile>, height: f64) -> Deform<'a> {
+        let closure = self.closure.clone();
+        let shuts = Deform::aligned(self.roll, self.axis(&UNIT), move |points, v| {
+            let mean = points.iter().map(|p| p.y).sum::<f64>() / points.len() as f64;
+            let to = |p: &DVec2| {
+                let middle = drawn.as_ref().map_or(mean, |drawn| drawn.centre_at(p.x));
+                let shut = closure.y(p.x) + (p.y - middle) * height;
+                dvec2(p.x, shut + (p.y - shut) * v[0])
+            };
+            points.iter().map(to).collect()
+        });
+        self.squinted(shuts)
+    }
+
+    /// Lets the crease of the lid follow it a part of the way, by its own smooth
+    /// `line`, so that it keeps what bumps it has.
+    fn folding(&self, line: &Profile) -> Deform<'a> {
+        let (from, to) = (line.xs[0], line.xs[line.xs.len() - 1]);
+        let drawn = Polynomial::fit(&line.xs, &line.centre, 2);
+        let closure = self.closure.clone();
+        self.squinted(aligned(self.roll, self.axis(&UNIT), move |p, v| {
+            let x = p.x.clamp(from, to);
+            let by = CREASE[0] * (closure.y(x) - drawn.at(x));
+            dvec2(p.x, p.y + by * (1.0 - v[0]))
+        }))
+    }
+
+    /// Lays a lash on a mesh that bends where its `stroke` does, and shuts it.
+    fn shut(&self, part: &mut Part<'a>, stroke: &Arc<Stroke>) {
+        let (xs, ys) = stroke.rows(&part.bounds(&self.roll));
+        part.mesh = row_mesh(part.layer, &self.roll, &xs, &ys);
+        let (stroke, closure) = (Arc::clone(stroke), self.closure.clone());
+        let axis = self.axis(&FOLDS);
+        let shuts = aligned(self.roll, axis, move |p, v| stroke.shuts(p, &closure, v[0]));
+        part.deforms.push(self.squinted(shuts));
+        if self.get(SHUT).is_some() {
+            // The one painted over it is solid by then.
+            let axis = self.axis(&[0.0, 0.04, 0.07, 0.1, 1.0]);
+            let shows = |v: &[f64]| smoothstep((v[0] - 0.04) / 0.06);
+            part.fades.push(Fade::new(axis, shows));
+        }
+    }
+
+    /// Opens the lash that was painted for the shut eye, along with the one it
+    /// was made from, and lets it take over while both still look alike. `rides`
+    /// is what else moves the open one by then.
+    fn opens(&self, part: &mut Part<'a>, stroke: &Arc<Stroke>, rides: &[Deform<'a>]) {
+        let bounds = part.bounds(&self.roll);
+        let xs = linspace(bounds.x0, bounds.x1, 97);
+        let rows = |x| {
+            let [top, bottom] = self.closure.edges(x);
+            let low = f64::midpoint(bottom, bounds.y1);
+            [bounds.y0, top, bottom, low, bounds.y1].map(|y| y.clamp(bounds.y0, bounds.y1))
+        };
+        let ys: Vec<Vec<f64>> = (0..5)
+            .map(|row| xs.iter().map(|&x| rows(x)[row]).collect())
+            .collect();
+        part.mesh = row_mesh(part.layer, &self.roll, &xs, &ys);
+
+        let (roll, closure) = (self.roll, self.closure.clone());
+        let own = Arc::clone(stroke);
+        let place = move |p: DVec2, open: f64, hangs: f64| {
+            let [top, bottom] = closure.edges(p.x);
+            let [crest, lid, _] = own.at(p.x);
+            let [up, down] = [(top, crest), (bottom, lid)].map(|(a, b)| a + (b - a) * open);
+            let t = ((p.y - top) / (bottom - top).max(1e-6)).clamp(0.0, 1.0);
+            let off = (p.y - top).min(0.0) + hangs * (p.y - bottom).max(0.0);
+            dvec2(p.x, up + (down - up) * t + off)
+        };
+        let drawn = place.clone();
+        let axis = self.axis(&[0.0, 0.1, 0.2, HANDOVER, 1.0]);
+        part.deforms
+            .push(self.squinted(aligned(roll, axis, move |p, v| {
+                place(p, v[0], smoothstep((HANDOVER - v[0]) / HANDOVER))
+            })));
+
+        let closure = self.closure.clone();
+        // A hair turns half as far as the lid it is rooted in.
+        let lean = 0.5 * lash_paint::lean(stroke, &closure);
+        let from = move |&p: &DVec2| {
+            let p = roll.to_aligned(p);
+            let down = (p.y - closure.edges(p.x)[1]).max(0.0);
+            roll.to_canvas(drawn(dvec2(p.x - lean * down, p.y), 1.0, 0.0))
+        };
+        part.deforms.extend(rides.iter().map(|ride| {
+            let (field, from) = (Arc::clone(&ride.field), from.clone());
+            Deform::new(ride.axes.clone(), move |points, v| {
+                let from: Vec<DVec2> = points.iter().map(&from).collect();
+                let moved = field(&from, v).into_iter().zip(from);
+                let moved = moved.zip(points);
+                moved.map(|((to, from), &p)| p + (to - from)).collect()
+            })
+        }));
+
+        let axis = self.axis(&[0.0, 0.1, 0.18, 0.26, HANDOVER, 1.0]);
+        let shows = |v: &[f64]| smoothstep((HANDOVER - v[0]) / (HANDOVER - 0.1));
+        part.fades.push(Fade::new(axis, shows));
+    }
+
+    /// How far something that pushes the lower lid up takes a point of the open
+    /// eye along: its middle in full, and nothing of the upper lid.
+    fn pushed(&self) -> impl Fn(DVec2) -> f64 + Clone + Send + Sync + use<> {
+        let (closure, opening) = (self.closure.clone(), self.opening);
+        move |p| {
+            let h = opening.h();
+            let n = 2.0 * (p.x - opening.cx()) / opening.w();
+            let below = smoothstep(((p.y - closure.y(p.x)) / h + 0.16) / 0.62);
+            h * below * (0.3 + 0.7 * (1.0 - n * n).max(0.0))
+        }
+    }
+
+    /// How a raised cheek narrows the open eye.
+    fn raised(&self) -> Deform<'a> {
+        let pushed = self.pushed();
+        let axes = [
+            Axis::new(&cheek_raise(self.side), UNIT),
+            Axis::new(&self.open, UNIT),
+        ];
+        aligned(self.roll, axes, move |p, v| {
+            dvec2(p.x, p.y - CHEEK * v[0] * v[1] * pushed(p))
+        })
+    }
+
+    fn moods(&self) -> [Axis; 2] {
+        [
+            Axis::new(&smile(self.side), ENDS),
+            Axis::new(&self.open, UNIT),
+        ]
+    }
+
+    /// How the lids bend as the eye smiles or is sad. Both lids of a shut eye go
+    /// alike.
+    fn mood(&self) -> Deform<'a> {
+        let (closure, pushed) = (self.closure.clone(), self.pushed());
+        let h = self.opening.h();
+        aligned(self.roll, self.moods(), move |p, v| {
+            let open = if v[0] > 0.0 {
+                -v[0] * SMILE * pushed(p)
+            } else {
+                let inward = closure.inward(p.x);
+                let corner = smoothstep((0.4 - inward) / 0.4);
+                let lid = smoothstep(inward / 0.3) * smoothstep((0.8 - inward) / 0.5);
+                let upper = smoothstep((closure.y(p.x) - p.y) / (0.25 * h));
+                -v[0] * h * (SAD[0] * corner + SAD[1] * lid * upper)
+            };
+            let shut = closure.mood(p.x, v[0]);
+            dvec2(p.x, p.y + shut + (open - shut) * v[1])
+        })
+    }
+
+    /// How the upper lid follows the inner brow, lowering under a frown and
+    /// lifting with a worried brow, so the eyes carry the brow's mood even where
+    /// the fringe hides the brow.
+    fn frown(&self) -> Deform<'a> {
+        let (closure, opening) = (self.closure.clone(), self.opening);
+        let inward = if self.side == "r" { 1.0 } else { -1.0 };
+        let axes = [
+            Axis::new(&brow_inner(self.side), ENDS),
+            Axis::new(&self.open, UNIT),
+        ];
+        aligned(self.roll, axes, move |p, v| {
+            let across = ((p.x - opening.cx()) / (opening.w() / 2.0) * inward).clamp(-1.0, 1.0);
+            let inner = if v[0] < 0.0 {
+                0.65 + 0.35 * across
+            } else {
+                smoothstep((across + 0.2) / 1.2)
+            };
+            let shut = closure.y(p.x) - p.y;
+            let above = smoothstep(shut / (0.25 * opening.h()));
+            dvec2(p.x, p.y - shut * BROW * v[0] * inner * above * v[1])
+        })
+    }
+}
+
+impl<'a> Builder<'a> {
+    /// The parts of an eye that its lids take along, with their mask.
+    pub(super) fn lids(&mut self, lids: &Lids<'a>) -> Vec<Part<'a>> {
+        let side = lids.side;
+        let along = [lids.raised(), lids.mood(), lids.frown()];
+        let mut out = Vec::new();
+        for (kind, height, fades) in ALONG {
+            for mut part in self.take_side(Detail::Feature, &[kind], side) {
+                let drawn = lids.profile(part.layer);
+                if let Some(drawn) = drawn.as_ref().filter(|_| kind == "eye-aperture") {
+                    let bounds = part.bounds(&lids.roll);
+                    let xs = linspace(bounds.x0, bounds.x1, 65);
+                    let edges = |x| (drawn.top_at(x), drawn.bottom_at(x));
+                    let rows = [1, 3, 1];
+                    part.mesh = band_mesh(part.layer, &lids.roll, &bounds, &xs, edges, rows);
+                }
+                part.deforms.push(lids.closing(drawn, height));
+                part.fades.extend(fades.then(|| lids.fade()));
+                part.deforms.extend(along.clone());
+                out.push(part);
+            }
+        }
+        for mut part in self.take_side(Detail::Feature, &["eyelid-crease"], side) {
+            if let Some(line) = lids.profile(part.layer) {
+                part.deforms.push(lids.folding(&line));
+            }
+            let closure = lids.closure.clone();
+            let bends = aligned(lids.roll, lids.moods(), move |p, v| {
+                let by = CREASE[1] * closure.mood(p.x, v[0]);
+                dvec2(p.x, p.y + by * (1.0 - v[1]))
+            });
+            part.deforms.extend([bends, lids.frown()]);
+            out.push(part);
+        }
+        for mut part in self.take_side(Detail::Feature, &["eyelash", "eyelash-bottom"], side) {
+            if let Some(stroke) = &lids.stroke {
+                lids.shut(&mut part, stroke);
+            } else {
+                let drawn = lids.profile(part.layer);
+                part.deforms.push(lids.closing(drawn, 0.88));
+            }
+            part.deforms.extend(along.clone());
+            out.push(part);
+        }
+        if let Some(stroke) = &lids.stroke {
+            for mut part in self.take_side(Detail::Feature, &[SHUT], side) {
+                lids.opens(&mut part, stroke, &along);
+                out.push(part);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
+
+    use super::*;
+    use crate::rig::build::tests::{Posed, character, solid};
+    use crate::rig::build::{Rig, document};
+    use crate::rig::fields::Tuning;
+
+    fn lids(rig: &Rig) -> Lids<'_> {
+        Lids::of(&rig.stack, &rig.anchors, &rig.anchors.eyes["r"], "r")
+    }
+
+    const OPEN: &str = "eye_right_open";
+    const SMILE_AT: &str = "eye_right_smile";
+
+    /// Where a pose takes the upper and the lower edge that the opening of the right
+    /// eye has at `x`.
+    fn opening(posed: &Posed, pose: &[(&str, f64)], x: f64) -> [DVec2; 2] {
+        let half = 6.0 * (1.0 - ((x - 124.0) / 12.0).powi(2)).sqrt() - 0.4;
+        [96.0 - half, 96.0 + half].map(|y| posed.place(pose, "eye-aperture-r", dvec2(x, y)))
+    }
+
+    /// The opacity of parts of the right eye, for each opening of it and smile.
+    fn opacities<const N: usize>(
+        rig: &Rig,
+        parts: [&str; N],
+    ) -> impl FnMut(&[(&str, f32)]) -> [f32; N] {
+        let model = Loaded::from_clm_file(&document(rig).unwrap()).unwrap();
+        let nodes = parts.map(|name| NodeId::new(name).unwrap());
+        move |pose| {
+            let mut puppet = Puppet::new(&model);
+            for (name, value) in pose {
+                puppet.set_param_value(&ParamId::new(*name).unwrap(), *value);
+            }
+            puppet.tick(&model, 0.0);
+            nodes
+                .each_ref()
+                .map(|node| puppet.opacity(puppet.node_idx(node).unwrap()).unwrap())
+        }
+    }
+
+    #[test]
+    fn one_of_the_two_lashes_is_solid_all_the_way_down() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let mut shown = opacities(&rig, ["eyelash-r", "eyelash-shut-r"]);
+        for step in 0..=60 {
+            let open = step as f32 / 50.0;
+            let [drawn, shut] = shown(&[(OPEN, open)]);
+            assert!(drawn.max(shut) > 0.999, "{open}: {drawn} {shut}");
+            if open >= HANDOVER as f32 {
+                assert_eq!([drawn, shut], [1.0, 0.0], "{open}");
+            }
+        }
+        assert_eq!(shown(&[(OPEN, 0.0)]), [0.0, 1.0]);
+    }
+
+    #[test]
+    fn both_lashes_lie_alike_while_one_takes_over() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let posed = Posed::of(&rig);
+        let stroke = lids(&rig).stroke.unwrap();
+        let brow = "brow_right_inner_height";
+        for (open, bend, by) in [
+            (0.3, SMILE_AT, 0.0),
+            (0.1, SMILE_AT, 0.0),
+            (0.2, "eye_right_squint", 1.0),
+            (0.2, SMILE_AT, 1.0),
+            (0.2, SMILE_AT, -1.0),
+            (0.2, brow, -1.0),
+            (0.2, "cheek_right_raise", 1.0),
+        ] {
+            let pose = [(OPEN, open), (bend, by)];
+            for x in [114.0, 124.0, 134.0] {
+                let [crest, lid, _] = stroke.at(x);
+                let at = dvec2(x, f64::midpoint(crest, lid));
+                let [drawn, shut] =
+                    ["eyelash-r", "eyelash-shut-r"].map(|part| posed.place(&pose, part, at));
+                assert!(drawn.distance(shut) < 0.12, "{pose:?} {x}: {drawn} {shut}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shut_eye_smiles_and_droops_by_its_own_param_alone() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let posed = Posed::of(&rig);
+        let shut = "eyelash-shut-r";
+        let line = |x: f64, pose: &[(&str, f64)]| {
+            let pose = [&[(OPEN, 0.0)], pose].concat();
+            posed.place(&pose, shut, dvec2(x, 89.4)).y
+        };
+        let [outer, middle, inner] = [111.0, 124.0, 137.0];
+        assert!(line(middle, &[]) > line(outer, &[]) + 2.0);
+        let smiling = [(SMILE_AT, 1.0)];
+        assert!(line(middle, &smiling) < line(outer, &smiling) - 2.0);
+        let sad = [(SMILE_AT, -1.0)];
+        assert!(line(outer, &sad) > line(outer, &[]) + 1.0);
+        assert!(line(inner, &sad) < line(inner, &[]));
+        for part in [shut, "eye-aperture-r"] {
+            let rest = posed.shape(part, &[(OPEN, 0.0)]).1;
+            for other in ["cheek_right_raise", "mouth_smile", "eye_left_smile"] {
+                let moved = posed.shape(part, &[(OPEN, 0.0), (other, 1.0)]).1;
+                let far = rest.iter().zip(&moved).map(|(a, b)| a.distance(*b));
+                assert!(far.fold(0.0, f64::max) < 0.01, "{part} {other}");
+            }
+        }
+        // The slit between the lids stays behind the lash, whatever they do.
+        for smile in [-1.0, 0.0, 1.0] {
+            let pose = [(OPEN, 0.0), (SMILE_AT, smile)];
+            for x in [114.0, 124.0, 134.0] {
+                let [top, bottom] = opening(&posed, &pose, x);
+                assert!((top.y - bottom.y).abs() < 0.05, "{smile} {x}");
+                assert!((top.y - line(x, &pose[1..])).abs() < 0.3, "{smile} {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_smile_and_a_raised_cheek_push_up_the_lower_lid_of_their_own_eye() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let posed = Posed::of(&rig);
+        let lids = |pose: &[(&str, f64)]| opening(&posed, pose, 124.0).map(|p| p.y);
+        let [top, bottom] = lids(&[]);
+        let h = 12.0;
+        for (param, by) in [(SMILE_AT, SMILE), ("cheek_right_raise", CHEEK)] {
+            let [up, low] = lids(&[(param, 1.0)]);
+            assert!((up - top).abs() < 0.02 * h, "{param}: {}", up - top);
+            assert!(
+                (bottom - low - by * h).abs() < 0.03 * h,
+                "{param}: {}",
+                bottom - low
+            );
+            let other = |pose: &[(&str, f64)]| posed.shape("eye-aperture-l", pose).1;
+            assert_eq!(other(&[]), other(&[(param, 1.0)]));
+        }
+        // The outer corner of a sad eye hangs, and its lower lid stays.
+        let sad = [(SMILE_AT, -1.0)];
+        let corner = |pose: &[(&str, f64)]| posed.place(pose, "eyelash-r", dvec2(111.0, 89.5)).y;
+        assert!(corner(&sad) > corner(&[]) + 0.08 * h);
+        assert!((lids(&sad)[1] - bottom).abs() < 0.02 * h);
+    }
+
+    #[test]
+    fn a_crease_follows_the_lid_a_part_of_the_way_and_keeps_its_shape() {
+        let mut layers = character().layers;
+        let at = layers.iter().position(|l| l.tag == "eyelash-r").unwrap();
+        layers.insert(at, solid("eyelid-crease-r", [112.0, 83.0, 24.0, 2.0]));
+        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        let (posed, closure) = (Posed::of(&rig), lids(&rig).closure);
+        let down = |x: f64| {
+            let [top, bottom] = [83.2, 84.8].map(|y| {
+                let to = posed.place(&[(OPEN, 0.0)], "eyelid-crease-r", dvec2(x, y));
+                to.y - y
+            });
+            assert!((top - bottom).abs() < 0.05, "{top} {bottom}");
+            top
+        };
+        for x in [116.0, 124.0, 132.0] {
+            let whole = closure.y(x) - 84.0;
+            assert!(
+                (down(x) - CREASE[0] * whole).abs() < 0.4,
+                "{} of {whole}",
+                down(x)
+            );
+        }
+    }
+
+    #[test]
+    fn an_eye_without_an_outline_of_its_lash_still_shuts() {
+        // Its paint is too faint to follow.
+        let mut layers = character().layers;
+        for layer in layers.iter_mut().filter(|l| l.tag == "eyelash-r") {
+            layer.repaint(layer.image.map(|_| [60, 50, 50, 1]));
+        }
+        let stack = Stack::new(character().world, layers);
+        let anchors = character();
+        let anchors = crate::rig::frame::measure(&anchors).unwrap();
+        let rig = Rig::measured(&stack, anchors, Tuning::default(), &Default::default()).unwrap();
+        assert!(rig.stack.get("eyelash-shut-r").is_none());
+        assert!(rig.stack.get("eyelash-shut-l").is_some());
+        let mut shown = opacities(&rig, ["eyelash-r"]);
+        assert_eq!(shown(&[(OPEN, 0.0)]), [1.0]);
+        let posed = Posed::of(&rig);
+        let [top, bottom] = opening(&posed, &[(OPEN, 0.0)], 124.0);
+        assert!((bottom - top).length() < 0.05, "{top} {bottom}");
+    }
+
+    #[test]
+    fn the_lashes_of_an_eye_drawn_all_but_shut_still_meet() {
+        let mut layers = character().layers;
+        layers.retain(|layer| !layer.tag.starts_with("eyelash"));
+        for x in [110.0, 162.0] {
+            let side = if x < 150.0 { "r" } else { "l" };
+            layers.push(solid(&format!("eyelash-{side}"), [x, 86.0, 28.0, 15.0]));
+        }
+        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        let posed = Posed::of(&rig);
+        let closure = lids(&rig).closure;
+        let off = |open: f64| {
+            let verts = posed.shape("eyelash-r", &[("eye_right_open", open)]).1;
+            let far = verts.iter().map(|p| (p.y - closure.y(p.x)).abs());
+            far.fold(0.0, f64::max)
+        };
+        assert!(off(0.0) < 0.8 * off(1.0), "{} {}", off(0.0), off(1.0));
+    }
+
+    #[test]
+    fn the_lid_opens_wide_squints_and_follows_a_frowning_brow() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let id = |name: &str| ParamId::new(name).unwrap();
+        let (open, squint, frown) = (
+            id("eye_right_open"),
+            id("eye_right_squint"),
+            id("brow_right_inner_height"),
+        );
+        let parts = ["eyelash-r", "eyelash-l"].map(|name| NodeId::new(name).unwrap());
+        let [lash, other] = &parts;
+        let pose = |values: &[(&ParamId, f64)]| {
+            crate::rigmeasure::geometry(&model, values, &parts).unwrap()
+        };
+        let rest = pose(&[]);
+        // Model space points up: a positive rise lifts the lash.
+        let rise = |posed: &crate::rigmeasure::Geometry| -> Vec<f64> {
+            posed[lash]
+                .iter()
+                .zip(&rest[lash])
+                .map(|(a, b)| a.y - b.y)
+                .collect()
+        };
+        let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+
+        let xs: Vec<f64> = rest[lash].iter().map(|p| p.x).collect();
+        let (lo, hi) = xs
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        let wide = rise(&pose(&[(&open, WIDE)]));
+        let band = |from: f64, to: f64| -> Vec<f64> {
+            let span = from * (hi - lo) + lo..to * (hi - lo) + lo;
+            xs.iter()
+                .zip(&wide)
+                .filter(|(x, _)| span.contains(x))
+                .map(|(_, r)| *r)
+                .collect()
+        };
+        let middle = mean(&band(0.4, 0.6));
+        assert!(middle > 1.0, "{middle}");
+        for corner in [band(0.0, 0.03), band(0.97, 1.01)] {
+            assert!(mean(&corner).abs() < 0.2 * middle);
+        }
+
+        let blink = mean(&rise(&pose(&[(&open, 0.0)])));
+        let squinted = mean(&rise(&pose(&[(&squint, 1.0)])));
+        assert!(
+            squinted < 0.0 && squinted > 0.7 * blink,
+            "{squinted} of {blink}"
+        );
+
+        let frowned = pose(&[(&frown, -1.0)]);
+        assert_eq!(frowned[other], rest[other]);
+        let centre = mean(&rest[other].iter().map(|p| p.x).collect::<Vec<_>>());
+        let inner_end = |p: &DVec2| (p.x - centre).abs() < (f64::midpoint(lo, hi) - centre).abs();
+        let (inner, outer): (Vec<_>, Vec<_>) = rest[lash]
+            .iter()
+            .zip(rise(&frowned))
+            .partition(|(p, _)| inner_end(p));
+        let drop =
+            |side: Vec<(&DVec2, f64)>| mean(&side.into_iter().map(|(_, r)| r).collect::<Vec<_>>());
+        let (inner, outer) = (drop(inner), drop(outer));
+        assert!(inner < outer && outer < 0.0, "inner {inner}, outer {outer}");
+    }
+
+    #[test]
+    fn lid_paint_is_gone_once_an_eye_is_shut() {
+        let mut layers = character().layers;
+        layers.push(solid("eyelid-top-r", [110.0, 84.0, 28.0, 4.0]));
+        layers.push(solid("eyelid-bottom-r", [110.0, 100.0, 28.0, 4.0]));
+        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        let mut shown = opacities(&rig, ["eyelid-top-r", "eyelid-bottom-r"]);
+        assert_eq!(shown(&[]), [1.0, 1.0]);
+        // The lower one would be a second outline over a lid that comes up.
+        for push in [SMILE_AT, "cheek_right_raise"] {
+            assert_eq!(shown(&[(push, 1.0)]), [1.0, 0.0]);
+        }
+        assert_eq!(shown(&[(SMILE_AT, -1.0)]), [1.0, 1.0]);
+        assert_eq!(shown(&[(OPEN, 0.0)]), [0.0, 0.0]);
+    }
+}

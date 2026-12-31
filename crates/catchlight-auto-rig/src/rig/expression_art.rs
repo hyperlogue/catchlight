@@ -1,20 +1,16 @@
-use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
-use glam::{DMat2, DVec2, dvec2};
+use glam::{DVec2, dvec2};
 
 use super::expr::{Curve, Hole, Lip};
-use super::expression_guides::{ClosedEye, MouthArtwork, MouthGuide, MouthName, MouthShape};
-use super::eyelid;
-use super::frame::{Anchors, Eye, Roll};
+use super::expression_guides::{MouthArtwork, MouthGuide, MouthName, MouthShape};
+use super::frame::Roll;
 use super::layers::{Layer, Rect, SOLID, Stack, floats};
 use super::mouth::closed_lip;
 use super::mouth_art::{self, DENSITY};
 use crate::error::{Result, RigError};
-use crate::eye_pieces::run_under;
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8};
-use crate::lashsplit::eyelash_split;
-use crate::layers::{Layers, Part, Place};
+use crate::layers::Place;
 use crate::ops::label::largest;
 use crate::ops::math::{
     Polynomial, interp, linspace, median_f32, median_rgb, quantile_f32, range, smoothstep,
@@ -788,113 +784,9 @@ fn rest_lips(
     sample(&unit(&lip.image), &at)
 }
 
-#[must_use]
-pub fn eye_layer(
-    template: &Layer,
-    image: &Rgba8,
-    art: &ClosedEye,
-    eye: &Eye,
-    roll: &Roll,
-    name: &str,
-) -> Layer {
-    let [from, to] = [art.corners, eye.corners].map(|[left, right]| right - left);
-    let scale = dvec2(to.x / from.x, eye.opening.h() / art.reference_height);
-    let slope = (to.y - from.y * scale.y) / from.x;
-    let matrix = DMat2::from_cols(dvec2(scale.x, slope), dvec2(0.0, scale.y));
-    let origin = eye.corners[0] - matrix * art.corners[0];
-    let page = Rect::new(0.0, 0.0, image.w() as f64, image.h() as f64);
-    let corners = page.corners().map(|p| roll.to_canvas(matrix * p + origin));
-    let bounds = Rect::of(&corners);
-    let density = scale.recip().max_element();
-    let cols = (bounds.w() * density).ceil() as usize;
-    let rows = (bounds.h() * density).ceil() as usize;
-    let back = matrix.inverse();
-    let at = Grid::from_fn(rows, cols, |y, x| {
-        let canvas = dvec2(
-            bounds.x0 + (x as f64 + 0.5) * bounds.w() / cols as f64,
-            bounds.y0 + (y as f64 + 0.5) * bounds.h() / rows as f64,
-        );
-        back * (roll.to_aligned(canvas) - origin) - 0.5
-    });
-    let place = [bounds.x0, bounds.y0, bounds.w(), bounds.h()];
-    layer(template, &sample(&unit(image), &at), place, name, &[])
-}
-
-fn repainted(layer: &Layer, place: Place, image: Rgba8) -> Layer {
-    Layer {
-        opacity: 1.0,
-        ..layer.showing(place, image)
-    }
-}
-
-pub fn eyes(
-    mut stack: Stack,
-    anchors: &Anchors,
-    closed: &BTreeMap<&'static str, ClosedEye>,
-) -> Result<Stack> {
-    for side in closed.keys() {
-        let find = |tag: &str| stack.position(&format!("{tag}-{side}"));
-        let aperture = find("eye-aperture").or_else(|| find("eyewhite"));
-        let (Some(upper), Some(lower), Some(aperture)) =
-            (find("eyelash"), find("eyelash-bottom"), aperture)
-        else {
-            continue;
-        };
-        let opening = &stack.layers[aperture];
-        let whole = stack.layers[upper].over(&stack.layers[lower]);
-        let mut parts = vec![
-            Part::new(&whole.tag, whole.place, whole.image.clone()),
-            Part::new(&opening.tag, opening.place, opening.image.clone()),
-        ];
-        let face = stack.position("face").map(|at| &stack.layers[at]);
-        parts.extend(face.map(|face| Part::new(&face.tag, face.place, face.image.clone())));
-        let mut view = Layers {
-            width: stack.world.x as usize,
-            height: stack.world.y as usize,
-            parts,
-            source: None,
-            mattes: BTreeMap::new(),
-            head: None,
-        };
-        eyelash_split(&mut view);
-        for index in [upper, lower] {
-            let old = &stack.layers[index];
-            if let Some(part) = view.get(&old.tag) {
-                let image = if index == lower {
-                    run_under(&part.image, &whole.image)
-                } else {
-                    part.image.clone()
-                };
-                stack.layers[index] = repainted(old, whole.place, image);
-            }
-        }
-    }
-    let mut out = Vec::with_capacity(stack.layers.len() + 4);
-    for layer in stack.layers {
-        let side = layer.tag.strip_prefix("eyelash-").unwrap_or_default();
-        let found = closed.get(side).zip(anchors.eyes.get(side));
-        let drawn = found.map(|(art, eye)| {
-            let drawn = |image: &Rgba8, kind: &str| {
-                let name = format!("{kind}-closed-{side}");
-                eye_layer(&layer, image, art, eye, &anchors.roll, &name)
-            };
-            let fold = art.fold_image.as_ref();
-            let fold = fold.map(|image| drawn(image, "eyelid-fold"));
-            (fold, drawn(&art.lash_image, "eyelash"))
-        });
-        out.push(layer);
-        if let Some((fold, lash)) = drawn {
-            out.extend(fold);
-            out.push(lash);
-        }
-    }
-    eyelid::with_lower_edges(Stack::new(stack.world, out), anchors)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expressions::{enhance, tests::setting};
     use crate::mouthsheet::tests::{assert_ink, assert_near, atlas, ink};
     use crate::rig::expression_guides::MouthName;
     use crate::rig::expression_guides::tests::hole;
@@ -1061,91 +953,5 @@ mod tests {
         let drawn = mouth(stack, &roll, &hole, &guides, None).unwrap();
         let [red, _, _, alpha] = ink(&drawn.get("mouth-tongue-front").unwrap().image);
         assert_near(&[red / alpha], &[0.743], 0.01);
-    }
-
-    #[test]
-    fn the_halves_of_a_lash_leave_no_gap_when_they_part() {
-        let (mut stack, anchors, picture, pages) = setting(0.12);
-        let ring = |half: std::ops::Range<usize>| {
-            Rgba8::from_fn(240, 260, |y, x| {
-                let (across, down) = ((x as f64 - 129.5) / 130.0, (y as f64 - 119.5) / 120.0);
-                let ink = (0.8..1.0).contains(&across.hypot(down)) && half.contains(&y);
-                [60, 40, 40, if ink { 255 } else { 0 }]
-            })
-        };
-        for (tag, half) in [("eyelash-l", 0..120), ("eyelash-bottom-l", 120..240)] {
-            let at = stack.position(tag).unwrap();
-            stack.layers[at] = Layer::new(tag, [163.0, 84.0, 26.0, 24.0], ring(half));
-        }
-        let shut = crate::ops::pil::encode_rgb_png(&pages.shut).unwrap();
-        let guides = enhance(&stack, &anchors, &picture, None, Some(&shut)).unwrap();
-        let drawn = eyes(stack, &anchors, &guides.closed_eyes.unwrap()).unwrap();
-        let image = |tag: &str| drawn.get(tag).unwrap().image.map(|pixel| pixel[3]);
-        let (upper, lower) = (image("eyelash-l"), image("eyelash-bottom-l"));
-        let whole = ring(0..240).map(|pixel| pixel[3]);
-        assert_eq!(upper.zip(&lower, |a, b| *a.max(b)), whole);
-        // The upper half moves up by two texels.
-        for (y, x) in (0..238).flat_map(|y| (0..260).map(move |x| (y, x))) {
-            let solid = whole[(y, x)].min(whole[(y + 2, x)]);
-            assert!(lower[(y, x)].max(upper[(y + 2, x)]) >= solid, "{y} {x}");
-        }
-    }
-
-    #[test]
-    fn closed_eyes_are_drawn_over_the_open_lashes() {
-        let (stack, anchors, picture, pages) = setting(0.12);
-        let shut = crate::ops::pil::encode_rgb_png(&pages.shut).unwrap();
-        let guides = enhance(&stack, &anchors, &picture, None, Some(&shut)).unwrap();
-        let drawn = eyes(stack, &anchors, &guides.closed_eyes.unwrap()).unwrap();
-        assert_eq!(
-            names(&drawn)[11..],
-            [
-                "eye-aperture-r",
-                "eyelid-edge-r",
-                "eyelash-bottom-r",
-                "eyelash-r",
-                "eyelid-fold-closed-r",
-                "eyelash-closed-r",
-                "eye-aperture-l",
-                "eyelid-edge-l",
-                "eyelash-bottom-l",
-                "eyelash-l",
-                "eyelid-fold-closed-l",
-                "eyelash-closed-l",
-                "front hair",
-            ]
-        );
-        for (name, place, ink) in [
-            (
-                "eyelid-fold-closed-r",
-                [104.31576, 86.07404, 39.29812, 18.63469],
-                [58205.6, 44420.0, 39824.9, 78118.0],
-            ),
-            (
-                "eyelash-closed-r",
-                [104.31576, 86.07404, 39.29812, 18.63469],
-                [193_310.5, 95168.3, 95168.3, 758_372.0],
-            ),
-            (
-                "eyelid-fold-closed-l",
-                [156.28003, 86.05483, 39.29812, 18.6521],
-                [53372.1, 40731.4, 36517.8, 71631.0],
-            ),
-            (
-                "eyelash-closed-l",
-                [156.28003, 86.05483, 39.29812, 18.6521],
-                [158_110.8, 77839.2, 77839.2, 620_281.0],
-            ),
-        ] {
-            let layer = &drawn.layers[drawn.position(name).unwrap()];
-            assert_near(&layer.place, &place, 2e-5);
-            assert_ink(&layer.image, (173, 364), ink);
-        }
-        for (name, x) in [("eyelid-edge-r", 110.54333), ("eyelid-edge-l", 162.54333)] {
-            let edge = &drawn.layers[drawn.position(name).unwrap()];
-            assert_near(&edge.place, &[x, 101.07975, 26.91333, 1.67025], 2e-5);
-            let ink = [7_105_798.6, 5_870_007.5, 5_252_112.0, 7_878_168.0];
-            assert_ink(&edge.image, (81, 1292), ink);
-        }
     }
 }
