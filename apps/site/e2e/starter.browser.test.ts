@@ -69,9 +69,12 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
     await page.route(/@mediapipe_tasks-vision.*\.js/, route => route.fulfill({
       contentType: "application/javascript",
       body: `export const FilesetResolver = { forVisionTasks: async () => ({}) };
+        const s = Math.sin(0.2), c = Math.cos(0.2);
+        // By columns, x toward the image's right: a head turned and tilted toward the subject's left.
+        const head = [c * c, -s * c, -s, 0, s, c, 0, 0, c * s, -s * s, c, 0, 0, 0, -50, 1];
         export const FaceLandmarker = { createFromOptions: async () => ({
           close() { globalThis.detectorClosed = true; },
-          detectForVideo() { return { faceLandmarks: [[]], facialTransformationMatrixes: [],
+          detectForVideo() { return { faceLandmarks: [[]], facialTransformationMatrixes: [{ rows: 4, columns: 4, data: head }],
             faceBlendshapes: [{ categories: [
               { categoryName: "eyeBlinkLeft", score: 1 },
               { categoryName: "jawOpen", score: 0.5 }
@@ -83,9 +86,9 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
           if (globalThis.failPose) throw new Error("pose unavailable");
           return {
           close() { globalThis.poserClosed = true; },
-          // Level shoulders turned toward the subject's left: that shoulder is 0.1 m further away.
+          // Shoulders turned and leaning toward the subject's left: that one is further away and lower.
           detectForVideo() { return { landmarks: [shoulders(point(0.7, 0.5, 0), point(0.5, 0.5, 0))],
-            worldLandmarks: [shoulders(point(0.1, 0, 0.1), point(-0.1, 0, 0))] }; }
+            worldLandmarks: [shoulders(point(0.1, 0.05, 0.1), point(-0.1, 0, 0))] }; }
         }; } };`,
     }));
     await page.goto(`${server.resolvedUrls!.local[0]}?demo=face&probe=1`);
@@ -117,9 +120,20 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
     await page.getByRole("status").filter({ hasText: "Tracking live" }).waitFor();
     const readPose = () => page.evaluate(() => {
       const { player } = (globalThis as unknown as { __catchlightProbe: { player: import("@catchlight/player").Player } }).__catchlightProbe;
-      return player.params().filter(p => ["eye_left_open", "eye_right_open", "mouth_open", "body_yaw"].includes(p.name))
+      return player.params().filter(p => ["eye_left_open", "eye_right_open", "mouth_open", "head_yaw", "head_roll", "body_yaw", "body_roll"].includes(p.name))
         .map(p => ({ name: p.name, value: player.paramValue(p.id), default: p.default }));
     });
+    // Whether head and torso both go toward the left of the screen, or both toward its right. Her
+    // yaw params are positive toward her left, and her roll params toward her right.
+    const goes = (side: "left" | "right") => async () => {
+      const values = new Map((await readPose()).map(p => [p.name, p.value ?? 0]));
+      return [["head_yaw", -1], ["body_yaw", -1], ["head_roll", 1], ["body_roll", 1]].every(([name, left]) =>
+        values.get(name as string)! * (left as number) * (side === "left" ? 1 : -1) > 5);
+    };
+    const reaches = async (there: () => Promise<boolean>) => {
+      for (let tries = 0; tries < 100 && !(await there()); tries++) await page.waitForTimeout(100);
+      return there();
+    };
     // Mirrored by default: the tracked left eye closes the eye on that side of the screen.
     let pose = await readPose();
     expect(pose.find(p => p.name === "eye_right_open")?.value).toBe(0);
@@ -128,6 +142,7 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
     const bodyYaw = async () => (await readPose()).find(p => p.name === "body_yaw")?.value;
     for (let tries = 0; tries < 100 && (await bodyYaw()) !== -7.5; tries++) await page.waitForTimeout(100);
     expect(await bodyYaw()).toBe(-7.5);
+    expect(await reaches(goes("left"))).toBe(true);
     await page.getByRole("switch", { name: "Mirror left and right" }).uncheck();
     await page.waitForFunction(() => !document.querySelector("video")!.classList.contains("mirrored"));
     for (let tries = 0; tries < 100 && (await readPose()).find(p => p.name === "eye_left_open")?.value !== 0; tries++)
@@ -136,6 +151,7 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
     expect(pose.find(p => p.name === "eye_left_open")?.value).toBe(0);
     for (let tries = 0; tries < 100 && (await bodyYaw()) !== 7.5; tries++) await page.waitForTimeout(100);
     expect(await bodyYaw()).toBe(7.5);
+    expect(await reaches(goes("right"))).toBe(true);
     await page.getByRole("switch", { name: "Stats for nerds" }).check();
     const stats = page.getByRole("region", { name: "Stats for nerds" });
     await stats.getByText("mouth_open").waitFor();

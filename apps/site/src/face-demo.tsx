@@ -43,7 +43,7 @@ export function torsoTargets(result: PoseLandmarkerResult): Map<string, number> 
   const l = world[LEFT_SHOULDER]!, r = world[RIGHT_SHOULDER]!;
   // The rig's torso range is a few degrees, so a real turn is scaled down to fit.
   targets.set("body_yaw", Math.atan2(r.z - l.z, l.x - r.x) * degrees * 0.5);
-  // Lan's body_roll runs opposite to head_roll.
+  // Lan's roll params are positive tilting toward her right.
   targets.set("body_roll", Math.atan2(l.y - r.y, l.x - r.x) * degrees);
   // Sway: the shoulder midpoint reaches the full range a quarter frame off centre.
   targets.set("body_move_x", (0.5 - (image[LEFT_SHOULDER]!.x + image[RIGHT_SHOULDER]!.x) / 2) * 40);
@@ -193,9 +193,9 @@ export function FaceDemo({ player, canvas }: { player: Player; canvas: HTMLCanva
               const m = result.facialTransformationMatrixes[0]?.data;
               if (m) {
                 const degrees = 180 / Math.PI;
-                steady("head_yaw", -side * Math.atan2(m[8]!, m[10]!) * degrees, "head");
+                steady("head_yaw", side * Math.atan2(m[8]!, m[10]!) * degrees, "head");
                 steady("head_pitch", -Math.atan2(-m[9]!, Math.hypot(m[8]!, m[10]!)) * degrees, "head");
-                steady("head_roll", -side * Math.atan2(m[1]!, m[5]!) * degrees, "head");
+                steady("head_roll", side * Math.atan2(m[1]!, m[5]!) * degrees, "head");
               }
               const targets = torsoTargets(posture);
               for (const name of ["body_yaw", "body_roll", "body_move_x", "body_pitch"]) {
