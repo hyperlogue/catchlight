@@ -18,19 +18,19 @@ use crate::ops::sample::nearest;
 
 /// How far the outer and the inner end of a lash go down as the eye shuts, in
 /// heights of the opening.
-const SINK: [f64; 2] = [0.22, 0.32];
+const SINK: [f64; 2] = [0.1, 0.24];
 /// How far down the opening its lids meet, in the middle. The lower one hardly
 /// moves.
 const MEET: f64 = 0.86;
 /// How far the shut line hangs through there, at least and at most, in widths of
 /// the lash.
-const SAG: [f64; 2] = [0.07, 0.14];
+const SAG: [f64; 2] = [0.07, 0.16];
 /// How much more it does so in its outer half than in its inner one, where it
 /// runs out flat.
 const FLAT: f64 = 0.35;
 /// How far its outer and its inner end go down from there as the shut eye smiles,
 /// in heights of the opening.
-const SMILE: [f64; 2] = [0.17, 0.03];
+const SMILE: [f64; 2] = [0.29, 0.11];
 /// How far its middle lies above them then, at least and at most, in widths of the
 /// lash. A narrow eye does not smile higher than this far down its opening.
 const RISE: [f64; 2] = [0.09, 0.175];
@@ -38,9 +38,8 @@ const HIGHEST: f64 = 0.3;
 /// How far the outer end of a smile turns up, in those, and over which share of
 /// the lash.
 const CURL: [f64; 2] = [0.02, 0.12];
-/// How far the ends go down in sadness, and how much farther it hangs through
-/// between them.
-const DROOP: [f64; 3] = [0.07, -0.03, 0.05];
+/// How far the outer and the inner end go down from there in sadness, in those.
+const DROOP: [f64; 2] = [0.19, 0.05];
 /// How thick the lash lies once shut, in its own widths, and how much of the
 /// thickness it is drawn with is added to that. Heavy lashes get lighter.
 const SHUT_WEIGHT: [f64; 2] = [0.04, 0.45];
@@ -254,11 +253,7 @@ impl Closure {
         smile.sag = -rise.clamp(RISE[0] * width, RISE[1] * width);
         smile.flat = 0.0;
         smile.curl = CURL[0] * width;
-        let [outer, inner, more] = DROOP;
-        let sad = Line {
-            sag: sag + more * width,
-            ..shut.lowered([outer, inner].map(|by| by * height))
-        };
+        let sad = shut.lowered(DROOP.map(|by| by * height));
         let [own, drawn] = SHUT_WEIGHT;
         Self {
             lines: [shut, smile, sad],
@@ -985,8 +980,8 @@ pub mod tests {
                 assert!(at(125.0, -1.0) > at(end, -1.0) + 0.1 * h);
             }
             assert!(at(125.0, -1.0) > at(125.0, 0.0) + 0.05 * h);
-            assert!(at(outer, -1.0) > at(outer, 0.0) + 0.06 * h);
-            assert!(at(inner, -1.0) < at(inner, 0.0) - 0.02 * h);
+            let hangs = |end: f64| (at(end, -1.0) - at(end, 0.0)) / h;
+            assert!(hangs(outer) > 0.1 && hangs(outer) > hangs(inner) + 0.1);
             for x in [107.0, 125.0, 143.0] {
                 near(closure.mood(x, 0.0), 0.0, 1e-9);
                 near(closure.mood(x, 0.5), 0.5 * closure.mood(x, 1.0), 1e-9);
