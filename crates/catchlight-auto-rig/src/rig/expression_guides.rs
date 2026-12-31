@@ -120,6 +120,11 @@ impl IndexMut<MouthName> for MouthGuide {
     }
 }
 
+/// How much wider a smile makes an open mouth, by what it makes of another one.
+fn widened(still: &MouthShape, smiling: &MouthShape) -> f64 {
+    (smiling.width / still.width).clamp(1.0, 1.25)
+}
+
 /// An open mouth's smile: it hangs from the line that the closed lips smile
 /// along, and its upper lip loses its arch.
 #[must_use]
@@ -127,7 +132,7 @@ pub fn open_smile(open: &MouthShape, closed: &MouthShape, happy: &MouthShape) ->
     let line = |i: usize| closed.upper[i] + EXPRESSED * (happy.upper[i] - closed.upper[i]);
     let shift = |i: usize| (line(i) - open.upper[i]) / EXPRESSED;
     MouthShape {
-        width: open.width * (happy.width / closed.width).clamp(1.0, 1.25),
+        width: open.width * widened(closed, happy),
         upper: std::array::from_fn(|i| open.upper[i] + shift(i)),
         lower: std::array::from_fn(|i| open.lower[i] + shift(i)),
         teeth_fraction: open.teeth_fraction,
@@ -250,8 +255,10 @@ impl MouthGuide {
         let [closed, happy, open] =
             [MouthName::Closed, MouthName::ClosedHappy, MouthName::Open].map(|name| &self[name]);
         let hung = open_smile(open, closed, happy);
+        // The closed lips of a small mouth smile wider than its open ones do.
+        let wider = widened(&self[MouthName::Half], &self[MouthName::HalfHappy]) - 1.0;
         (
-            HUNG * (hung.width - open.width),
+            HUNG * open.width * wider,
             std::array::from_fn(|i| HUNG * (hung.upper[i] - open.upper[i])),
             std::array::from_fn(|i| 0.5 * HUNG * (hung.lower[i] - open.lower[i])),
         )
@@ -395,7 +402,7 @@ pub mod tests {
             close(lower[16], guide[name].lower[16]);
         }
         close(guide.mouth_bounds(0.0, 0.0, 1.0).0, 1.13);
-        close(guide.mouth_bounds(1.0, 0.0, 1.0).0, 1.091);
+        close(guide.mouth_bounds(1.0, 0.0, 1.0).0, 1.0 + 0.91 / 9.0);
         close(guide.mouth_bounds(1.0, 0.0, -1.0).0, 1.0);
         close(guide.tooth_fraction(0.75, 0.0), 0.25);
         close(guide.tooth_fraction(0.75, 0.5), 0.325);

@@ -17,8 +17,8 @@ pub const CONTACT: &str = "mouth-contact-stroke";
 pub const TONGUE_FRONT: &str = "mouth-tongue-front";
 pub const DENSITY: f64 = 5.0;
 const OPEN_REACH: f64 = 0.33;
-/// The width of a closed mouth that opens as its shapes are drawn, in widths of
-/// the face. One drawn smaller opens as far as this.
+/// The width of a closed mouth that takes its shapes as they are drawn, in widths
+/// of the face. One drawn smaller opens and smiles as far as this.
 const OPEN_WIDTH: f64 = 0.19;
 const FAINT: f32 = 0.02;
 const MOST_TEXELS: f64 = 67_108_864.0;
@@ -223,22 +223,28 @@ fn within_reach(hole: Hole, reach: f64) -> Hole {
     Hole::new(hole.xs().to_vec(), top, bottom, hole.seam)
 }
 
-/// The guide with its open shapes as large as a small mouth has to open to show
-/// on the face, and no larger than there is room above the chin.
+/// The guide with its shapes as large as a small mouth has to make them to show
+/// on the face, and its open ones no larger than there is room above the chin.
 #[must_use]
 pub fn guides_within_reach(guide: &MouthGuide, hole: &Hole) -> MouthGuide {
     let mut out = guide.clone();
     let Some(reach) = hole.reach else {
         return out;
     };
-    for name in MouthName::ALL {
+    let line = guide[MouthName::Closed].upper;
+    for name in MouthName::ALL
+        .into_iter()
+        .filter(|&name| name != MouthName::Closed)
+    {
         let shape = &mut out[name];
         let gaps = shape.lower.iter().zip(&shape.upper).map(|(b, a)| b - a);
-        if !name.is_closed() {
-            let k = hole.opens(reach / (hole.span() * gaps.fold(1e-9, f64::max)));
-            shape.width *= k.x;
-            for value in shape.upper.iter_mut().chain(&mut shape.lower) {
-                *value *= k.y;
+        let k = hole.opens(reach / (hole.span() * gaps.fold(1e-9, f64::max)));
+        // Lips that stay closed bend away from their own line.
+        let from = if name.is_closed() { line } else { [0.0; 33] };
+        shape.width *= k.x;
+        for edge in [&mut shape.upper, &mut shape.lower] {
+            for (value, from) in edge.iter_mut().zip(from) {
+                *value = from + (*value - from) * k.y;
             }
         }
     }
@@ -612,16 +618,21 @@ mod tests {
     }
 
     #[test]
-    fn a_small_mouth_opens_taller_and_rounder_as_far_as_there_is_room() {
+    fn a_small_mouth_moves_farther_than_drawn_as_far_as_there_is_room() {
         let (guide, mut hole) = (guides::guide(), guides::hole());
         hole.grown = 1.69;
         let grown = |hole: &Hole| {
             let fitted = guides_within_reach(&guide, hole);
-            let closed = |name: &MouthName| name.is_closed();
-            for name in MouthName::ALL.into_iter().filter(closed) {
-                assert_eq!(fitted[name], guide[name]);
+            assert_eq!(fitted[MouthName::Closed], guide[MouthName::Closed]);
+            // Closed lips need no room, and keep to their own line.
+            for name in [MouthName::ClosedHappy, MouthName::ClosedSad] {
+                let [drawn, fitted] = [&guide[name], &fitted[name]];
+                assert!((fitted.width / drawn.width - 1.3).abs() < 1e-9);
+                assert_eq!(fitted.upper, fitted.lower);
+                assert!((fitted.upper[16] / drawn.upper[16] - 1.69).abs() < 1e-9);
+                assert_eq!(fitted.upper[0], drawn.upper[0]);
             }
-            let open = MouthName::ALL.into_iter().filter(|name| !closed(name));
+            let open = MouthName::ALL.into_iter().filter(|name| !name.is_closed());
             open.map(|name| fitted[name].against(&guide[name]))
                 .collect::<Vec<_>>()
         };
