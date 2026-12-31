@@ -247,12 +247,15 @@ pub struct Stroke {
 }
 
 impl Stroke {
-    /// Of a `lash` around an `opening`.
+    /// Of a `lash` around an `opening`. Missing if only a scrap of it is left.
     #[must_use]
     pub fn of(lash: &Layer, opening: &Layer, roll: &Roll) -> Option<Self> {
         let most = f64::from(lash.alpha.data().iter().copied().fold(0.0, f32::max));
         let drawn = roll.box_to_aligned(&lash.bbox((0.5 * most).max(0.01))?);
         let white = opening.bbox(0.5).map(|b| roll.box_to_aligned(&b));
+        if white.is_some_and(|white| 2.0 * drawn.w() < white.w()) {
+            return None;
+        }
         let bounds = Rect::union_all([Some(drawn), white])?;
         let step = drawn.w() / 320.0;
         let (xs, ys, ink) = expr::grid(lash, roll, &bounds, step);
@@ -608,8 +611,12 @@ pub mod tests {
         assert!(hair.tip.distance(HAIR_AT[1]) < 0.7, "{hair:?}");
         assert!(hair.root.distance(HAIR_AT[0]) < 2.5, "{hair:?}");
         assert!(hair.width < 2.0, "{hair:?}");
-        let nothing = drawn("eyelash-r", |_| false);
-        assert_eq!(Stroke::of(&nothing, &opening, &LEVEL), None);
+        for width in [0.0, 0.3, 12.0] {
+            let scrap = drawn("eyelash-r", |p| {
+                (112.0..112.0 + width).contains(&p.x) && (88.0..91.0).contains(&p.y)
+            });
+            assert_eq!(Stroke::of(&scrap, &opening, &LEVEL), None, "{width}");
+        }
     }
 
     #[test]
