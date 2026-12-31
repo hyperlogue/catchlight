@@ -72,18 +72,24 @@ impl Reader {
     }
 }
 
-/// How fast the smoothed weights move, as first-order time constants in
-/// seconds.
+/// How fast the mouth moves, as first-order time constants in seconds.
 mod smoothing {
     /// From a closed mouth, so a vowel onset lands within its own syllable.
-    pub(super) const ATTACK: f32 = 0.025;
+    pub(super) const ATTACK: f32 = 0.02;
     /// Toward a closed mouth, so it shuts in the gap between two words.
-    pub(super) const RELEASE: f32 = 0.03;
+    pub(super) const RELEASE: f32 = 0.015;
+    /// Wider or less wide open while speaking on: a jaw does not follow every
+    /// ripple in how loud a voice is.
+    pub(super) const OPENING: f32 = 0.14;
     /// From shape to shape while speaking, so hop-to-hop doubt and short
     /// consonants do not make the mouth buzz.
-    pub(super) const BLEND: f32 = 0.04;
-    /// Total weight below which the mouth counts as closed.
-    pub(super) const REST: f32 = 0.25;
+    pub(super) const BLEND: f32 = 0.08;
+    /// All of these once more, so that no move starts or stops at once.
+    pub(super) const EASE: f32 = 0.02;
+    /// How far open a mouth counts as closed.
+    pub(super) const REST: f32 = 0.08;
+    /// The seconds in which [`ATTACK`] and [`EASE`] open the mouth halfway.
+    pub(super) const HALFWAY: f32 = 0.034;
 }
 
 /// Follows one mono voice, its samples pushed as they are heard, and gives
@@ -122,6 +128,10 @@ pub struct LipSync {
     reader: Reader,
     loudness: Loudness,
     level: f32,
+    /// How far the mouth opens and the shape it has, which sums to 1, before
+    /// they are eased into `weights`.
+    open: f32,
+    shape: [f32; SHAPES],
     /// Smoothed, in the order of [`LIP_SYNC_VISEMES`].
     weights: [f32; SHAPES],
 }
@@ -178,6 +188,8 @@ impl LipSync {
             },
             loudness: Loudness::default(),
             level: 0.0,
+            open: 0.0,
+            shape: [0.0; SHAPES],
             weights: [0.0; SHAPES],
         }
     }
@@ -196,8 +208,7 @@ impl LipSync {
     #[must_use]
     pub fn latency(sample_rate: u32) -> f32 {
         let sample_rate = sample_rate.max(1);
-        0.75 * window_size(sample_rate) as f32 / sample_rate as f32
-            + smoothing::ATTACK * std::f32::consts::LN_2
+        0.75 * window_size(sample_rate) as f32 / sample_rate as f32 + smoothing::HALFWAY
     }
 
     #[must_use]
@@ -302,21 +313,26 @@ impl LipSync {
         };
         // Concave, so a soft syllable still shows.
         let open = 1.0 - (1.0 - self.level) * (1.0 - self.level);
-        self.step(shape.map(|w| w * open));
+        self.step(open, shape);
     }
 
-    fn step(&mut self, targets: [f32; SHAPES]) {
-        use smoothing::{ATTACK, BLEND, RELEASE, REST};
-        let tau = if targets.iter().sum::<f32>() < REST {
-            RELEASE
-        } else if self.weights.iter().sum::<f32>() < REST {
-            ATTACK
+    /// Moves the mouth for one hop toward being `open` in a `shape`.
+    fn step(&mut self, open: f32, shape: [f32; SHAPES]) {
+        use smoothing::{ATTACK, BLEND, EASE, OPENING, RELEASE, REST};
+        let within = |tau: f32| 1.0 - (-self.hop_seconds / tau).exp();
+        // A closed mouth can take on any shape unseen.
+        let [opens, turns] = if self.open < REST {
+            [ATTACK; 2]
         } else {
-            BLEND
-        };
-        let k = 1.0 - (-self.hop_seconds / tau).exp();
-        for (weight, target) in self.weights.iter_mut().zip(targets) {
-            *weight += (target - *weight) * k;
+            [OPENING, BLEND]
+        }
+        .map(within);
+        let eased = within(EASE);
+        let opens = if open < REST { within(RELEASE) } else { opens };
+        self.open += (open - self.open) * opens;
+        for ((own, weight), target) in self.shape.iter_mut().zip(&mut self.weights).zip(shape) {
+            *own += (target - *own) * turns;
+            *weight += (self.open * *own - *weight) * eased;
         }
     }
 }

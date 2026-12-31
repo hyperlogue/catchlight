@@ -117,7 +117,7 @@ export function LipSyncDemo({ player, canvas }: { player: Player; canvas: HTMLCa
           onChange={e => setDelaySound(e.target.checked)} />Delay the sound to meet the mouth</label>
       </div>
       <p className="choice-about">
-        Reading a mouth takes about 50 ms. A file can be held back that long; a live microphone cannot.
+        Reading a mouth takes about 70 ms. A file can be held back that long; a live microphone cannot.
       </p>
 
       <h2>The code</h2>

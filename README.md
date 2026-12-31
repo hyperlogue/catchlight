@@ -96,7 +96,7 @@ and pin review comments directly to parts of the model.
 
 `startLipSync` syncs a character's mouth to a microphone, a live call, or an
 `<audio>` or `<video>` element—no transcript needed. A 27 KB neural network
-predicts mouth shapes directly from audio with ~50 ms latency, and works across
+predicts mouth shapes directly from audio with ~70 ms latency, and works across
 languages.
 
 <p align="center">

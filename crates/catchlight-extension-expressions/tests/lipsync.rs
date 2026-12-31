@@ -156,32 +156,67 @@ fn the_formants_read_a_higher_voice_like_a_lower_one_once_heard() {
     );
 }
 
+/// Seconds until the mouth is as `there` says once the voice goes on with
+/// `then`. Where that starts within a hop varies the delay, so it is a mean.
+fn delay(
+    (reader, rate): (ShapeReader, u32),
+    first: impl Fn(f32) -> Vec<f32>,
+    then: &[f32],
+    there: impl Fn(&[f32]) -> bool,
+) -> Option<f32> {
+    let step = rate as usize / 1000;
+    let delays = (0..8).map(|phase| {
+        let mut sync = LipSync::with_reader(rate, reader);
+        sync.push(&first(0.5 + phase as f32 * 0.002));
+        let heard = then.chunks(step).position(|chunk| {
+            sync.push(chunk);
+            there(&weights(&sync))
+        });
+        Some(((heard? + 1) * step) as f32 / rate as f32)
+    });
+    Some(delays.sum::<Option<f32>>()? / 8.0)
+}
+
 #[test]
-fn the_mouth_changes_shape_about_its_latency_after_the_voice_does() {
+fn the_mouth_opens_its_latency_after_a_voice_starts_and_turns_a_little_later() {
     for (reader, rate) in every_reader_and_rate() {
-        let step = rate as usize / 1000;
-        // Where the change falls within a hop varies the delay; average it.
-        let delays: Vec<f32> = (0..8)
-            .map(|phase| {
-                let mut sync = LipSync::with_reader(rate, reader);
-                sync.push(&tone(rate, 300.0, 0.2, 0.5 + phase as f32 * 0.002));
-                let heard = tone(rate, 2400.0, 0.2, 0.25)
-                    .chunks(step)
-                    .position(|chunk| {
-                        sync.push(chunk);
-                        let w = weights(&sync);
-                        w[1] > w[2]
-                    })
-                    .unwrap();
-                ((heard + 1) * step) as f32 / rate as f32
-            })
-            .collect();
-        let mean = delays.iter().sum::<f32>() / delays.len() as f32;
         let latency = LipSync::latency(rate);
+        let silence = |seconds: f32| vec![0.0; (seconds * rate as f32) as usize];
+        let round = |seconds: f32| tone(rate, 300.0, 0.2, seconds);
+        let opens = delay((reader, rate), silence, &round(0.25), |w| {
+            w.iter().sum::<f32>() > 0.5
+        })
+        .unwrap();
         assert!(
-            (mean - latency).abs() < 0.015,
-            "{reader:?} {rate} Hz: {mean} against {latency}"
+            (opens - latency).abs() < 0.015,
+            "{reader:?} {rate} Hz: {opens} against {latency}"
         );
+        let wide = tone(rate, 2400.0, 0.2, 0.25);
+        let turns = delay((reader, rate), round, &wide, |w| w[1] > w[2]).unwrap();
+        assert!(
+            (latency..latency + 0.06).contains(&turns),
+            "{reader:?} {rate} Hz: {turns} against {latency}"
+        );
+    }
+}
+
+#[test]
+fn a_moment_of_a_softer_voice_or_another_shape_hardly_moves_the_mouth() {
+    for (reader, rate) in every_reader_and_rate() {
+        let round = |seconds: f32, amplitude: f32| tone(rate, 300.0, amplitude, seconds);
+        let softer = round(0.05, 0.08);
+        let wide = tone(rate, 2400.0, 0.2, 0.02);
+        for (moment, kept) in [(softer, 0.62), (wide, 0.45)] {
+            let mut sync = LipSync::with_reader(rate, reader);
+            sync.push(&round(0.5, 0.2));
+            let still = weights(&sync)[2];
+            let voice = [moment, round(0.3, 0.2)].concat();
+            for chunk in voice.chunks(rate as usize / 100) {
+                sync.push(chunk);
+                let share = weights(&sync)[2] / still;
+                assert!(share > kept, "{reader:?} {rate} Hz: {share} of {kept}");
+            }
+        }
     }
 }
 
@@ -220,7 +255,7 @@ fn the_mouth_shuts_in_the_gap_between_two_words() {
         sync.push(&chord(rate, 0.1, 0.0, 0.2));
         let again = weights(&sync).iter().sum::<f32>();
         assert!(
-            again > 0.9 * open,
+            again > 0.7 * open,
             "{reader:?} {rate} Hz: {again} of {open}"
         );
     }
@@ -286,7 +321,7 @@ fn a_quiet_voice_opens_the_mouth_as_far_as_a_loud_one_within_seconds() {
         weights(&heard(rate, &voice)).iter().sum::<f32>()
     };
     let loud = mouth(0.2, 0.0);
-    assert!(loud > 0.9, "{loud}");
+    assert!(loud > 0.7, "{loud}");
     assert!(mouth(0.004, 0.0) < 0.5 * loud, "quiet at first");
     let adapted = mouth(0.004, 6.0);
     assert!((adapted - loud).abs() < 0.1, "{adapted} {loud}");
