@@ -45,6 +45,7 @@ pub mod neck_up;
 pub mod parts;
 mod pitch;
 pub mod posture;
+pub mod response;
 mod rest_view;
 mod sampling;
 mod scalp;

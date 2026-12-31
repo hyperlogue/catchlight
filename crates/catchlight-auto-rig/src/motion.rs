@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use catchlight_core::Model;
-use catchlight_core::formats::clm::{ClmFile, ClmStructure};
+use catchlight_core::formats::clm::{ClmFile, ClmNode, ClmStructure};
 
 pub use crate::rig::body::Lean;
 pub use crate::rig::build::{
@@ -31,6 +31,7 @@ pub use crate::rig::build::{
 };
 pub use crate::rig::hair::{Feel, Hold, Swing};
 pub use crate::rig::parts::PartMesh;
+pub use crate::rig::response::Trail;
 pub use crate::rig::skull::{Look, On};
 pub use crate::rig::tree::{Axis, Deform, Fade, Group, Node, Param, Part, Weld, poses};
 
@@ -53,6 +54,8 @@ pub struct Motion<'a> {
     pub welds: Vec<Weld>,
     /// The springs, each after those of what it hangs from.
     pub springs: Vec<Spring>,
+    /// The params that trail behind others.
+    pub trails: Vec<Trail>,
 }
 
 /// Parts that swing by springs of their own.
@@ -71,12 +74,14 @@ impl<'a> Motion<'a> {
         root: Group<'a>,
         welds: Vec<Weld>,
         springs: Vec<Spring>,
+        trails: Vec<Trail>,
     ) -> Self {
         Self {
             rig,
             root,
             welds,
             springs,
+            trails,
         }
     }
 
@@ -213,7 +218,12 @@ impl Motion<'_> {
             });
             swing.install(doc, &parent, &verts.collect::<Vec<_>>(), &mut followed)?;
         }
-        Ok(())
+        let root = |node: &&ClmNode| node.name == self.root.name;
+        let Some(root) = doc.nodes.iter().find(root).map(|node| node.id.clone()) else {
+            return Ok(());
+        };
+        let mut trails = self.trails.iter();
+        trails.try_for_each(|trail| trail.install(doc, &root))
     }
 }
 

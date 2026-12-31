@@ -11,6 +11,7 @@ use crate::error::{Result, RigError};
 use crate::grid::Rgba8;
 use crate::ops::pil;
 use crate::repair::Clothing;
+use crate::rig::response::Trail;
 use crate::rig::{arm_front, cloth, compact, mouth_lead};
 
 fn clothes(model: &Model, clothing: &Clothing) -> Result<Option<TuningDefinition>> {
@@ -160,8 +161,8 @@ fn samples(model: &Model, patches: Vec<ModelPatch>) -> Result<Vec<Target>> {
     Ok(targets)
 }
 
-/// Every response of the rig but those of its cloth swings hair, so the choices
-/// scale all others.
+/// Every response of the rig but those of its cloth and those that trail behind a
+/// param swings hair, so the choices scale all others.
 fn hair(model: &Model) -> Result<Option<TuningDefinition>> {
     const CHOICES: [(&str, f32, f32); 5] = [
         ("as-built", 1.0, 1.0),
@@ -178,6 +179,9 @@ fn hair(model: &Model) -> Result<Option<TuningDefinition>> {
         let Some(ModelNodeKind::MotionResponse(built)) = model.node(&id).map(|n| &n.kind) else {
             continue;
         };
+        if Trail::is(built) {
+            continue;
+        }
         for (patch, (_, gain, damping)) in patches.iter_mut().zip(CHOICES).skip(1) {
             let mut response = built.clone();
             response.damping_ratio *= damping;
@@ -249,7 +253,7 @@ pub mod tests {
     use super::*;
     use crate::grid::Rgba8;
     use crate::rig::fixture::{add_param, hair, head, respond};
-    use catchlight_core::{NodeId, ResponseInput};
+    use catchlight_core::{MotionResponse, NodeId, ParamId, ResponseInput};
     use catchlight_project::{Contents, Files, MemoryStore, Project};
     use std::collections::BTreeMap;
 
@@ -293,22 +297,32 @@ pub mod tests {
     }
 
     #[test]
-    fn a_hair_swing_choice_leaves_cloth_as_it_is() {
+    fn a_hair_swing_choice_leaves_cloth_and_lids_as_they_are() {
         let mut rig = hair(0.1, 0.02).unwrap();
-        add_param(&mut rig, "cloth_1_bend_1", 1.0).unwrap();
-        let [cloth, hair] = [
-            respond(&mut rig, "mg-hair", "cloth_1_bend_1", 0.5).unwrap(),
-            NodeId::new("motion/front_hair_lift").unwrap(),
-        ];
+        for param in ["cloth_1_bend_1", "eye_left_open", "eye_left_open_lag"] {
+            add_param(&mut rig, param, 1.0).unwrap();
+        }
+        let [cloth, lid] = ["cloth_1_bend_1", "eye_left_open_lag"]
+            .map(|output| respond(&mut rig, "mg-hair", output, 0.5).unwrap());
+        let param = ParamId::new("eye_left_open").unwrap();
+        let source = ResponseSource::PoseParam { param };
+        let trail = MotionResponse {
+            inputs: vec![ResponseInput { source, gain: 1.0 }],
+            output_param: Some(ParamId::new("eye_left_open_lag").unwrap()),
+            ..MotionResponse::default()
+        };
+        rig.set_motion_response(&lid, trail).unwrap();
+        let hair = NodeId::new("motion/front_hair_lift").unwrap();
         let mut held = tuned(rig, &Clothing::new()).unwrap();
         let spring =
             |rig: &Model, id: &NodeId| Property::MotionResponse(id.clone()).capture(rig).unwrap();
-        let built = [&cloth, &hair].map(|id| spring(&held.model, id));
+        let built = [&cloth, &lid, &hair].map(|id| spring(&held.model, id));
         for choice in ["looser", "calmer", "subtler", "livelier"] {
             let choice = tuning::TuningValue::Choice(choice.into());
             tuning::select(&mut held, &MemoryStore::new(), "hair-swing", choice).unwrap();
             assert_eq!(spring(&held.model, &cloth), built[0]);
-            assert_ne!(spring(&held.model, &hair), built[1]);
+            assert_eq!(spring(&held.model, &lid), built[1]);
+            assert_ne!(spring(&held.model, &hair), built[2]);
         }
     }
 

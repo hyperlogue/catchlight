@@ -268,6 +268,7 @@ impl<'a> Builder<'a> {
                 let own = smoothstep(sign * (p.x - a.cx) / (0.3 * a.rx));
                 p + v[0] * own * rig.cheek_lift(p, sign)
             }));
+            out.extend(self.cheek_pulled(side));
         }
         out
     }

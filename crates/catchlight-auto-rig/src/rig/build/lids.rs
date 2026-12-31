@@ -6,7 +6,7 @@ use glam::{DVec2, dvec2};
 
 use super::eyes::{brow_inner, cheek_raise, param};
 use super::turn::aligned;
-use super::{Builder, ENDS, UNIT};
+use super::{Builder, ENDS, Rig, UNIT};
 use crate::ops::math::{Polynomial, linspace, smoothstep};
 use crate::rig::expr::{self, Profile};
 use crate::rig::frame::{Anchors, Eye, Roll};
@@ -14,6 +14,7 @@ use crate::rig::lash::{Closure, FOLDS, Stroke};
 use crate::rig::lash_paint::{self, SHUT};
 use crate::rig::layers::{Layer, Rect, Stack};
 use crate::rig::parts::{Detail, band_mesh, row_mesh};
+use crate::rig::response::Trail;
 use crate::rig::tree::{Axis, Deform, Fade, Param, Part};
 
 /// What shuts to the line along with the lash, how much of its height is left
@@ -45,9 +46,26 @@ const BROW: f64 = 0.3;
 const CREASE: [f64; 2] = [0.55, 0.5];
 /// How far the eye is open when the lash of the shut one starts to show.
 const HANDOVER: f64 = 0.34;
+/// How far a lid that shuts takes the brow down and the cheek up, in heights of
+/// the opening: at once, by and by, and more if it is squeezed shut.
+const BROW_DOWN: [f64; 3] = [0.03, 0.05, 0.09];
+const CHEEK_UP: [f64; 3] = [0.04, 0.0, 0.06];
+/// How much higher an iris lies in an eye that was shut for long, in the same.
+const IRIS_UP: f64 = 0.06;
+/// The period in seconds and the damping of what follows by and by. Half of it is
+/// there after a fifth of a second and all after one.
+const SLOW: [f64; 2] = [6.0, 1.4];
 
 pub(super) fn smile(side: &str) -> Param {
     param(["eye", side, "smile"], [-1.0, 1.0], 0.0)
+}
+
+fn open(side: &str) -> Param {
+    param(["eye", side, "open"], [0.0, WIDE], 1.0)
+}
+
+fn squint(side: &str) -> Param {
+    param(["eye", side, "squint"], [0.0, 1.0], 0.0)
 }
 
 /// How one eye opens and shuts.
@@ -72,8 +90,8 @@ impl<'a> Lids<'a> {
             stroke: stroke.map(Arc::new),
             stack,
             side,
-            open: param(["eye", side, "open"], [0.0, WIDE], 1.0),
-            squint: param(["eye", side, "squint"], [0.0, 1.0], 0.0),
+            open: open(side),
+            squint: squint(side),
         }
     }
 
@@ -313,7 +331,98 @@ impl<'a> Lids<'a> {
     }
 }
 
+impl Rig {
+    /// What the brows, the cheeks and the irises follow the lids by.
+    pub(super) fn trails(&self) -> Vec<Trail> {
+        let sides = self.anchors.eyes.keys();
+        let sides = sides.filter(|_| self.tuning.lid_pull > 0.0);
+        let [period, damping] = SLOW;
+        let trail = |&side: &&'static str| Trail {
+            of: open(side),
+            period,
+            damping,
+        };
+        sides.map(trail).collect()
+    }
+}
+
 impl<'a> Builder<'a> {
+    /// How the lids of an eye take what is `beside` them along, which gives the way
+    /// that a place goes in a pull by one. The squeeze goes by another way.
+    fn pulled(
+        &self,
+        side: &str,
+        shares: [f64; 3],
+        beside: impl Fn(DVec2) -> [DVec2; 2] + Clone + Send + Sync + 'a,
+    ) -> Vec<Deform<'a>> {
+        let Some(eye) = self.a.eyes.get(side) else {
+            return Vec::new();
+        };
+        let pull = self.tuning.lid_pull * eye.opening.h();
+        if pull <= 0.0 {
+            return Vec::new();
+        }
+        let [once, slowly, squeezed] = shares.map(|share| pull * share);
+        let roll = self.a.roll;
+        let by = beside.clone();
+        let axes = [Axis::new(&open(side), UNIT), Axis::new(&squint(side), UNIT)];
+        let now = aligned(roll, axes, move |p, v| {
+            let [way, squeeze] = by(p);
+            let shut = 1.0 - v[0];
+            let lid = 1.0 - v[0] * (1.0 - SQUINT * v[1]);
+            p + (once * lid + slowly * shut) * way + squeezed * shut * v[1] * squeeze
+        });
+        // The slow part of it is not there yet.
+        let lag = Trail::lag(&open(side));
+        let late = aligned(roll, [Axis::new(&lag, ENDS)], move |p, v| {
+            p - slowly * v[0] * beside(p)[0]
+        });
+        let late = (slowly > 0.0).then_some(late);
+        std::iter::once(now).chain(late).collect()
+    }
+
+    /// How a brow within `bounds` comes down with the lid below it, and most at its
+    /// inner end if the eye is squeezed shut.
+    pub(super) fn brow_pulled(&self, side: &str, bounds: Rect) -> Vec<Deform<'a>> {
+        let outer_left = side == "r";
+        self.pulled(side, BROW_DOWN, move |p| {
+            let along = ((p.x - bounds.x0) / bounds.w().max(1e-6)).clamp(0.0, 1.0);
+            let inner = if outer_left { along } else { 1.0 - along };
+            [DVec2::Y, (0.5 + inner) * DVec2::Y]
+        })
+    }
+
+    /// How the cheek below an eye goes up as that shuts.
+    pub(super) fn cheek_pulled(&self, side: &str) -> Vec<Deform<'a>> {
+        let Some(eye) = self.a.eyes.get(side) else {
+            return Vec::new();
+        };
+        let Rect { y1: lid, .. } = eye.opening;
+        let (middle, half) = (eye.opening.cx(), 0.5 * eye.opening.w());
+        self.pulled(side, CHEEK_UP, move |p| {
+            let across = (p.x - middle) / (1.5 * half);
+            let down = (p.y - lid - 0.5 * half) / (1.5 * half);
+            let share = (1.0 - across * across - down * down).max(0.0).powi(2);
+            [-share * DVec2::Y; 2]
+        })
+    }
+
+    /// How an iris comes down to its place again after the eye was shut for long.
+    pub(super) fn iris_settles(&self, side: &str) -> Vec<Deform<'a>> {
+        let up = self.a.eyes.get(side).map_or(0.0, |eye| eye.opening.h());
+        let up = IRIS_UP * self.tuning.lid_pull * up;
+        if up <= 0.0 {
+            return Vec::new();
+        }
+        let open = open(side);
+        let [open, lag] = [Axis::new(&open, UNIT), Axis::new(&Trail::lag(&open), ENDS)];
+        let way = self.a.roll.to_canvas(DVec2::NEG_Y) - self.a.roll.to_canvas(DVec2::ZERO);
+        let raised = Deform::each([open], move |p, v| p + up * (1.0 - v[0]) * way);
+        // It is up only once the eye has been shut for a while.
+        let late = Deform::each([lag], move |p, v| p - up * v[0] * way);
+        vec![raised, late]
+    }
+
     /// The parts of an eye that its lids take along, with their mask.
     pub(super) fn lids(&mut self, lids: &Lids<'a>) -> Vec<Part<'a>> {
         let side = lids.side;
@@ -508,6 +617,92 @@ mod tests {
         let corner = |pose: &[(&str, f64)]| posed.place(pose, "eyelash-r", dvec2(111.0, 89.5)).y;
         assert!(corner(&sad) > corner(&[]) + 0.08 * h);
         assert!((lids(&sad)[1] - bottom).abs() < 0.02 * h);
+    }
+
+    const LAG: &str = "eye_right_open_lag";
+
+    #[test]
+    fn a_brow_comes_down_and_a_cheek_goes_up_with_the_lid_between_them() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let posed = Posed::of(&rig);
+        let h = rig.anchors.eyes["r"].opening.h();
+        let down =
+            |part: &str, at: DVec2, pose: &[(&str, f64)]| (posed.place(pose, part, at) - at).y / h;
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} for {b}");
+        let [now, late, squeezed] = BROW_DOWN;
+        let just = [(OPEN, 0.0), (LAG, 1.0)];
+        let long = [(OPEN, 0.0)];
+        let tight = [(OPEN, 0.0), ("eye_right_squint", 1.0)];
+        for (x, inner) in [(116.0, 1.0 / 6.0), (132.0, 5.0 / 6.0)] {
+            let brow = |pose: &[(&str, f64)]| down("eyebrow-r", dvec2(x, 79.5), pose);
+            near(brow(&just), now);
+            near(brow(&long), now + late);
+            near(brow(&tight), now + late + squeezed * (0.5 + inner));
+            // It is still down for a moment after the eye was shut for long.
+            near(brow(&[(LAG, -1.0)]), late);
+            near(brow(&[(OPEN, WIDE)]), 0.0);
+        }
+        let cheek = dvec2(124.0, 108.0);
+        near(down("face", cheek, &long), -CHEEK_UP[0]);
+        near(down("face", cheek, &tight), -CHEEK_UP[0] - CHEEK_UP[2]);
+        for (part, at) in [
+            ("eyebrow-l", dvec2(176.0, 79.5)),
+            ("face", dvec2(176.0, 108.0)),
+        ] {
+            assert_eq!(down(part, at, &tight), down(part, at, &[]));
+        }
+    }
+
+    #[test]
+    fn an_iris_comes_down_to_its_place_after_the_eye_was_shut_for_long() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let posed = Posed::of(&rig);
+        let h = rig.anchors.eyes["r"].opening.h();
+        let middle = dvec2(124.0, 96.0);
+        let up = |pose: &[(&str, f64)]| (middle - posed.place(pose, "irides-r", middle)).y / h;
+        for (open, lag, share) in [
+            (1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (0.5, -0.5, 1.0),
+            (1.0, -1.0, 1.0),
+            (1.0, -0.3, 0.3),
+        ] {
+            let found = up(&[(OPEN, open), (LAG, lag)]);
+            assert!(
+                (found - share * IRIS_UP).abs() < 0.003,
+                "{open} {lag}: {found}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_trails_a_lid_catches_up_with_it_and_can_be_turned_off() {
+        let still = [crate::Override::of("lid_pull", 0.0).unwrap()];
+        for (tuning, trails) in [(&[][..], 2), (&still[..], 0)] {
+            let rig = Rig::tuned(&character(), None, tuning).unwrap();
+            assert_eq!(rig.motion().unwrap().trails.len(), trails);
+            let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+            let mut puppet = Puppet::new(&model);
+            let mut lag = |open: f32, ticks: usize| {
+                puppet.set_param_value(&ParamId::new(OPEN).unwrap(), open);
+                for _ in 0..ticks {
+                    puppet.tick(&model, 1.0 / 60.0);
+                }
+                puppet.param_value(&ParamId::new(LAG).unwrap())
+            };
+            if trails == 0 {
+                assert_eq!(lag(0.0, 60), None);
+                continue;
+            }
+            let mut lag = |open, ticks| lag(open, ticks).unwrap();
+            assert_eq!(lag(1.0, 1), 0.0);
+            assert!(lag(0.0, 1) > 0.9);
+            assert!((0.2..0.6).contains(&lag(0.0, 15)));
+            assert!(lag(0.0, 45).abs() < 0.1);
+            assert!(lag(1.0, 1) < -0.9);
+            assert!(lag(1.0, 60).abs() < 0.1);
+        }
     }
 
     #[test]

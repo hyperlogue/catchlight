@@ -206,7 +206,8 @@ impl Rig {
         let builder = Builder::new(self);
         let (root, welds) = builder.body()?;
         timing.stage("motion");
-        Ok(Motion::new(self, root, welds, self.springs()))
+        let (springs, trails) = (self.springs(), self.trails());
+        Ok(Motion::new(self, root, welds, springs, trails))
     }
 
     /// The model that draws the pieces and moves them by the default

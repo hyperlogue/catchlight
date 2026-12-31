@@ -7,17 +7,16 @@ use std::f64::consts::PI;
 use std::fmt;
 use std::sync::Arc;
 
-use catchlight_core::formats::clm::{ClmNode, ClmNodeKind, ClmSlot, ClmStructure, ClmTransform};
-use catchlight_core::{
-    ModelError, MotionResponse, NodeId, ParamId, ResponseInput, ResponseSource, SlotId,
-};
+use catchlight_core::formats::clm::{ClmNodeKind, ClmSlot, ClmStructure};
+use catchlight_core::{ModelError, NodeId, ParamId, ResponseSource, SlotId};
 use glam::DVec2;
 
 use super::ribbon::Line;
 use crate::error::{Result, RigError};
 use crate::ops::math::smoothstep;
 use crate::rig::frame::Anchors;
-use crate::rig::tree::{Axis, Deform, Field, Param, param_id};
+use crate::rig::response::{input, respond, response_id};
+use crate::rig::tree::{Axis, Deform, Field, Param};
 
 /// How readily something swings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -626,44 +625,6 @@ fn slot(
         });
     }
     Some(Ok((row.id.clone(), id)))
-}
-
-const fn input(source: ResponseSource, gain: f64) -> ResponseInput {
-    ResponseInput {
-        source,
-        gain: gain as f32,
-    }
-}
-
-fn response_id(output: &Param) -> Result<NodeId> {
-    Ok(NodeId::new(format!("motion/{}", output.id)).map_err(ModelError::from)?)
-}
-
-fn respond(
-    doc: &mut ClmStructure,
-    parent: &NodeId,
-    output: &Param,
-    inputs: Vec<ResponseInput>,
-    period: f64,
-    damping: f64,
-) -> Result<NodeId> {
-    let id = response_id(output)?;
-    doc.nodes.push(ClmNode {
-        id: id.clone(),
-        parent: Some(parent.clone()),
-        name: output.id.to_string(),
-        enabled: true,
-        z_order: 0.0,
-        transform: ClmTransform::default(),
-        lock_to_root: false,
-        kind: ClmNodeKind::MotionResponse(MotionResponse {
-            inputs,
-            period_s: period as f32,
-            damping_ratio: damping as f32,
-            output_param: Some(param_id(output)?),
-        }),
-    });
-    Ok(id)
 }
 
 #[cfg(test)]

@@ -233,6 +233,7 @@ impl<'a> Builder<'a> {
                 let by = sight.rise * (share * FULL * v[1] - nod);
                 p + up * by + disc.narrows(p, dvec2(0.0, v[1]))
             }));
+            part.deforms.extend(self.iris_settles(side));
         }
         irises
     }
@@ -329,7 +330,9 @@ impl<'a> Builder<'a> {
             rig.skull.brow(p, side == "l", rig.look(&[v[0], 0.0]).yaw)
         });
         let name = format!("Brow {}", side.to_uppercase());
-        let shape = Group::new(format!("{name} Shape"), [alike], (8, 4), nodes(members));
+        let mut deforms = self.brow_pulled(side, bounds);
+        deforms.push(alike);
+        let shape = Group::new(format!("{name} Shape"), deforms, (8, 4), nodes(members));
         Some(self.feature_group(On::Brow, name, (3, 3), vec![shape.into()]))
     }
 }
@@ -381,8 +384,9 @@ mod tests {
         let sliders = grids.iter().flat_map(|grid| &grid.axes);
         let sliders: Vec<_> = sliders.map(|axis| &*axis.param.id).collect();
         let [across, up] = ["eye_right_gaze_x", "eye_right_gaze_y"];
-        assert_eq!(grids.len(), 2);
-        assert_eq!(sliders, ["head_yaw", across, "head_pitch", up]);
+        let [lid, lag] = ["eye_right_open", "eye_right_open_lag"];
+        assert_eq!(grids.len(), 4);
+        assert_eq!(sliders, ["head_yaw", across, "head_pitch", up, lid, lag]);
     }
 
     #[test]

@@ -79,6 +79,9 @@ tuning! {
     /// The share of the gap between a brow and the eye that a lowered brow
     /// always keeps.
     brow_keep: 0.5,
+    /// Multiplier on how far the brow comes down and the cheek up as an eye
+    /// shuts, and on how far the iris then lies up.
+    lid_pull: 1.0,
 }
 
 /// A tuning key as [`Tuning::described`] lists it. `doc` is empty for a key
@@ -95,7 +98,7 @@ fn range(key: &str) -> (f64, f64) {
     match key {
         "gaze_x" | "gaze_y" | "brow_keep" => (0.0, 1.0),
         "turn_degrees" | "nod_degrees" => (0.0, 60.0),
-        "brow_scale" => (0.0, 4.0),
+        "brow_scale" | "lid_pull" => (0.0, 4.0),
         _ => (f64::MIN, f64::MAX),
     }
 }
