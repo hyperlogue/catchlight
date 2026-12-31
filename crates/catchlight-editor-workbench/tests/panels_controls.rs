@@ -251,15 +251,15 @@ fn zones_on_a_real_model() {
     let (mut bench, session, _dir) = lan();
     let wb = &mut bench.workbench;
     let controls = read(wb, session);
-    assert_eq!(controls.mapped, 30);
+    assert_eq!(controls.mapped, 47);
     let head = controls.zones.iter().find(|z| z.key == "head").unwrap();
     assert!(head.marked);
-    assert_eq!(head.nodes.len(), 4);
+    let marked = head.nodes.len();
     assert!(!head.can_use_selection && !head.can_add);
     assert_eq!(head.use_selection_hint, "Select a node to mark it");
 
-    let topwear = NodeId::new("topwear").unwrap();
-    wb.select(session, Some(topwear)).unwrap();
+    let torso = NodeId::new("torso").unwrap();
+    wb.select(session, Some(torso)).unwrap();
     let controls = read(wb, session);
     let head = controls.zones.iter().find(|z| z.key == "head").unwrap();
     assert!(head.can_use_selection && head.can_add);
@@ -270,7 +270,7 @@ fn zones_on_a_real_model() {
     assert_eq!(undo_steps(wb, session), before + 1);
     let controls = read(wb, session);
     let head = controls.zones.iter().find(|z| z.key == "head").unwrap();
-    assert_eq!(head.nodes.len(), 5);
+    assert_eq!(head.nodes.len(), marked + 1);
     assert!(head.nodes.last().unwrap().selected);
     assert!(!head.can_add, "it has the selection now");
 
@@ -321,7 +321,7 @@ fn a_custom_zone_row_and_a_nonstandard_key() {
         "adding a row is no edit"
     );
 
-    wb.select(session, Some(NodeId::new("topwear").unwrap()))
+    wb.select(session, Some(NodeId::new("torso").unwrap()))
         .unwrap();
     assert_eq!(
         wb.mark_zone_with_selection(session, "mystudio.tail", false)
@@ -372,20 +372,25 @@ fn landmarks_set_on_the_selected_part_and_clear() {
         .iter()
         .find(|l| l.key == "chest")
         .unwrap();
-    let LandmarkPin::Pinned { part, vertex, .. } = &chest.pin else {
+    let LandmarkPin::Pinned {
+        part,
+        vertex: Some(vertex),
+        ..
+    } = &chest.pin
+    else {
         panic!("chest is pinned in the fixture");
     };
-    assert_eq!((part.node.as_str(), *vertex), ("topwear", Some(141)));
-    assert_eq!(chest.pin.text(), "vertex 141");
+    assert_eq!(part.node.as_str(), "torso");
+    assert_eq!(chest.pin.text(), format!("vertex {vertex}"));
     assert!(
         wb.mark_landmark(session, "chest", 3).is_err(),
         "no part is selected"
     );
 
-    let topwear = NodeId::new("topwear").unwrap();
-    wb.select(session, Some(topwear.clone())).unwrap();
+    let torso = NodeId::new("torso").unwrap();
+    wb.select(session, Some(torso.clone())).unwrap();
     let part = read(wb, session).landmark_part.unwrap();
-    assert_eq!(part.node, topwear);
+    assert_eq!(part.node, torso);
     assert!(part.vertices > 10);
     assert_eq!(part.vertex("10"), Ok(10));
     assert_eq!(

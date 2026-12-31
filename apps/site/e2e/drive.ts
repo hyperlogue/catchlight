@@ -310,9 +310,9 @@ try {
       const tip = await page.evaluate(() => {
         const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/editor-core").Editor } }).__catchlightProbe;
         const id = Number(document.querySelector("[data-catchlight-session][data-current]")!.getAttribute("data-session"));
-        return editor.session(id)?.nodeInfo("motion/front_hair_chain_1_link_2");
+        return editor.session(id)?.nodeInfo("motion/front_hair_strand_3_bend_2");
       });
-      if (tip?.kind !== "motion_response" || tip.parent !== "motion/front_hair_chain_1_link_1")
+      if (tip?.kind !== "motion_response" || tip.parent !== "motion/front_hair_strand_3_bend_1")
         throw new Error("expected the bundled Lan hair response at startup");
     });
   }

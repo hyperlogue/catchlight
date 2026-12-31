@@ -1040,7 +1040,7 @@ fn the_person_reads_the_selection_and_the_composer_by_plain_labels() {
     };
     wb.compose(session, Some(artwork)).unwrap();
     let composer = wb.review_panel(session).unwrap().composer.unwrap();
-    assert_eq!(composer.field, "Comment on back hair’s artwork");
+    assert_eq!(composer.field, "Comment on hair fill’s artwork");
     wb.compose(session, None).unwrap();
 
     wb.set_manual_mode(true).unwrap();

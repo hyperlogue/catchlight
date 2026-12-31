@@ -1,5 +1,5 @@
 /** The homepage's live character: Lan in `@catchlight/player`, started after the first paint. */
-import type { FrameOptions, HitTester, LipSync, Player } from "@catchlight/player";
+import type { Camera, HitTester, LipSync, Player } from "@catchlight/player";
 import { useEffect, useRef, useState } from "react";
 import poster from "../../../assets/home-poster.webp";
 import { lanHero as lan } from "./examples.js";
@@ -8,8 +8,10 @@ import en from "./voices/en.m4a?url";
 import ja from "./voices/ja.m4a?url";
 import zh from "./voices/zh.m4a?url";
 
-/** Head and shoulders; the poster is drawn with the same frame. */
-const BUST: FrameOptions = { padding: 0.32, offset: [0, -6] };
+/** Head and shoulders, in world units; the poster is drawn with the same camera. */
+const BUST: Camera = { center: [-2.8, 807.8], height: 484 };
+/** Pulled back to the waist, where this Lan ends, so that the hair's springs show under the mesh. */
+const PULLED: Camera = { center: [-2.8, 720], height: 701.6 };
 
 const VOICES = [
   { id: "en", label: "English", url: en },
@@ -23,18 +25,16 @@ const MESH = "#2f95ee";
 const SPRING = "#f2711c";
 /** CSS pixels under which an edge is too short to read as a line; the eyelids' would paint the eyes solid. */
 const FINE = 4;
-/** The frame the mesh is shown in, pulled back to the waist, where this Lan ends, so the hair's springs show. */
-const PULLED = { zoom: 0.69, rise: 0.133 };
 /** How far Lan's head follows the cursor, against how far a head turns by itself. */
 const HEAD_TURN = 1.5;
 
-/** The bust's frame, pulled back by `amount` of the way to the mesh's. */
-function framed(amount: number, height: number): FrameOptions {
+/** The bust's camera, pulled back by `amount` of the way to the mesh's. */
+function pulledBack(amount: number): Camera {
   const eased = amount * amount * (3 - 2 * amount);
+  const between = (from: number, to: number) => from + (to - from) * eased;
   return {
-    ...BUST,
-    zoom: 1 + (PULLED.zoom - 1) * eased,
-    offset: [0, BUST.offset![1] * (1 - eased) - PULLED.rise * height * eased],
+    center: [between(BUST.center[0], PULLED.center[0]), between(BUST.center[1], PULLED.center[1])],
+    height: between(BUST.height, PULLED.height),
   };
 }
 
@@ -63,31 +63,29 @@ function sketch(player: Player, pen: CanvasRenderingContext2D) {
   }
   pen.stroke();
 
-  // A chain is drawn from the vertex its first link reads, through where each link starts to
-  // move the hair. One that reads no vertex has nowhere to start, and is left out.
+  // A strand's chain is drawn through where each of its links starts to bend it, down to the
+  // vertex the last one reads. A response on its own only lifts a strand, and is left out.
   const responses = player.motionResponses();
   const byId = new Map(responses.map(response => [response.id, response]));
-  const rooted = new Set<string>();
-  for (const { id, parent, origin } of responses) {
-    // A parent comes before the responses that follow it.
-    if (origin || (parent !== undefined && rooted.has(parent))) rooted.add(id);
-  }
+  const held = new Set(responses.map(response => response.parent));
+  const links = responses.filter(({ id, parent, anchor }) => anchor && (parent !== undefined || held.has(id)));
   pen.globalAlpha = 1;
   pen.strokeStyle = pen.fillStyle = SPRING;
   pen.lineWidth = 1.5;
   pen.beginPath();
-  for (const { id, parent, origin, anchor } of responses) {
-    const from = (parent !== undefined ? byId.get(parent)?.anchor : undefined) ?? origin;
-    if (!rooted.has(id) || !anchor || !from) continue;
-    pen.moveTo(from[0], from[1]);
-    pen.lineTo(anchor[0], anchor[1]);
+  for (const { id, parent, origin, anchor } of links) {
+    const above = parent !== undefined ? byId.get(parent)?.anchor : undefined;
+    for (const end of [above, held.has(id) ? undefined : origin]) {
+      if (!end) continue;
+      pen.moveTo(end[0], end[1]);
+      pen.lineTo(anchor![0], anchor![1]);
+    }
   }
   pen.stroke();
-  for (const { id, anchor, output } of responses) {
-    if (!rooted.has(id) || !anchor) continue;
-    // A link swells with what it gives its param.
+  for (const { anchor, output } of links) {
+    // A link swells with what it gives its param, of which even a wild swing is a part.
     pen.beginPath();
-    pen.arc(anchor[0], anchor[1], 2.5 + 5 * Math.min(1, Math.abs(output)), 0, Math.PI * 2);
+    pen.arc(anchor![0], anchor![1], 2.5 + 5 * Math.min(1, 4 * Math.abs(output)), 0, Math.PI * 2);
     pen.fill();
   }
 }
@@ -133,7 +131,7 @@ export function HeroStage() {
       const created = await Player.create(wasm, canvas, bytes, { background: "transparent" });
       if (disposed) { created.dispose(); return; }
       made = created;
-      created.frame("head", BUST);
+      created.setCamera(BUST);
       created.setBlinking(true);
       created.setHeadTurn(HEAD_TURN);
       created.express(mood.current, { fade: 0 });
@@ -184,7 +182,7 @@ export function HeroStage() {
         const touch = hits.touch(event.offsetX, event.offsetY);
         if (!touch) return;
         setTouched(true);
-        // Hair lies over the face and is outside the head zone, so any part under the point counts.
+        // Long hair hangs over her head and is not in its zone, so any part under the point counts.
         const head = touch.parts.some(part => part.zones.includes("head"));
         player.express(head ? "happy" : "surprised");
         clearTimeout(settling);
@@ -210,8 +208,7 @@ export function HeroStage() {
   }, [player]);
 
   useEffect(() => {
-    const canvas = stage.current;
-    if (!player || !canvas) return;
+    if (!player) return;
     const target = meshed ? 1 : 0;
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
     let frame = 0;
@@ -220,7 +217,7 @@ export function HeroStage() {
       const step = calm ? 1 : (now - (last ?? now)) / 500;
       last = now;
       pulled.current = Math.max(0, Math.min(1, pulled.current + (target - pulled.current > 0 ? step : -step)));
-      player.frame("head", framed(pulled.current, canvas.clientHeight));
+      player.setCamera(pulledBack(pulled.current));
       if (pulled.current !== target) frame = requestAnimationFrame(pull);
     };
     if (pulled.current !== target) frame = requestAnimationFrame(pull);

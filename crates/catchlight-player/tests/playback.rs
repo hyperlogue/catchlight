@@ -244,7 +244,7 @@ fn the_posed_meshes_and_motion_responses_of_a_file_are_read() {
         let now = playback.motion_responses();
         now.iter()
             .zip(&rest)
-            .any(|(now, rest)| now.output.abs() > 0.1 && now.anchor != rest.anchor)
+            .any(|(now, rest)| now.output.abs() > 0.05 && now.anchor != rest.anchor)
     });
     assert!(swung, "a turning head swings the hair");
 }

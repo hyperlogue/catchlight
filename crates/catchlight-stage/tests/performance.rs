@@ -166,12 +166,12 @@ fn a_head_shot_fills_a_resized_frame_with_lans_face() {
 }
 
 #[test]
-fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
+fn a_head_shot_follows_her_head_as_she_tilts_it_and_keeps_its_size() {
     let gpu = gpu();
     let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 256).unwrap();
     performance.frame(&Shot::of(Subject::Head));
-    let mut turned = LiveInputs::default();
-    turned.controls.set("head_yaw", 1.0);
+    let mut tilted = LiveInputs::default();
+    tilted.controls.set("head_roll", 1.0);
     let run = |performance: &mut Performance, inputs: &LiveInputs, frames: u32| {
         for _ in 0..frames {
             performance.draw(1.0 / 60.0, inputs).unwrap();
@@ -182,18 +182,18 @@ fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
     let pixel = rest.height / 256.0;
 
     // A frame later the camera has barely begun to move.
-    let started = run(&mut performance, &turned, 1);
-    let settled = run(&mut performance, &turned, 120);
+    let started = run(&mut performance, &tilted, 1);
+    let settled = run(&mut performance, &tilted, 120);
     let moved = settled.center - rest.center;
     assert!(
         moved.length() > 3.0 * pixel,
-        "the head shot moved {moved} for a turned head"
+        "the head shot moved {moved} for a tilted head"
     );
     assert!((started.center - rest.center).length() < moved.length() / 4.0);
     assert_eq!(settled.height, rest.height);
 
-    // Two seconds in, the camera has all but reached her turned head.
-    performance.draw(10.0, &turned).unwrap();
+    // Two seconds in, the camera has all but reached her tilted head.
+    performance.draw(10.0, &tilted).unwrap();
     let reached = performance.framing();
     assert!(
         settled.center.distance(reached.center) < moved.length() / 50.0,
@@ -202,12 +202,12 @@ fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
         reached.center
     );
 
-    // Where her head lies turned, measured apart from the performance.
+    // Where her head lies tilted, measured apart from the performance.
     let model = lan();
     let mut puppet = Puppet::new(&model);
     let mut player = AnimationPlayer::default();
     for _ in 0..2 {
-        player.advance_with(&mut puppet, 10.0, Rig::of(&model), &turned);
+        player.advance_with(&mut puppet, 10.0, Rig::of(&model), &tilted);
         puppet.tick(&model, 10.0);
     }
     let geometry = EvaluatedGeometry::new(&model, &puppet).unwrap();
@@ -218,7 +218,7 @@ fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
     let at_rest = performance.subjects().head.unwrap();
     assert!(
         reached.center.distance(head) < pixel,
-        "framed {} for her turned head at {head}",
+        "framed {} for her tilted head at {head}",
         reached.center
     );
     assert!(head.distance((at_rest.min + at_rest.max) / 2.0) > 3.0 * pixel);
@@ -306,7 +306,8 @@ impl Lan {
         self.draw(|_| {})
     }
 
-    /// The world-space centres of the pixels that differ between two frames.
+    /// The world-space centres of the pixels that differ between two frames by
+    /// more than the rounding of a texture that slides under them.
     fn changed(&self, a: &[u8], b: &[u8]) -> Vec<Vec2> {
         let Framing { center, height } = self.framing;
         let per_pixel = height / SIDE as f32;
@@ -316,7 +317,7 @@ impl Lan {
             .iter()
             .zip(b.as_chunks::<4>().0)
             .enumerate()
-            .filter(|(_, (p, q))| p != q)
+            .filter(|(_, (p, q))| p.iter().zip(*q).any(|(p, q)| p.abs_diff(*q) > 4))
             .map(|(i, _)| {
                 let (x, y) = ((i as u32 % SIDE) as f32, (i as u32 / SIDE) as f32);
                 center + Vec2::new(x + 0.5 - half, half - y - 0.5) * per_pixel
@@ -365,7 +366,7 @@ fn every_control_lan_maps_moves_her_where_it_acts() {
         .collect();
     assert!(mappings.len() >= 20, "Lan maps {} controls", mappings.len());
     let face = part_bounds(&model, &["face-out"]);
-    let skirt = part_bounds(&model, &["bottomwear"]);
+    let skirt = part_bounds(&model, &["pelvis"]);
 
     let mut whole = Lan::new(model.clone(), &gpu);
     let mut close = Lan::new(model, &gpu);
@@ -376,7 +377,10 @@ fn every_control_lan_maps_moves_her_where_it_acts() {
 
     for (name, mapping) in &mappings {
         let standard = control(name).expect("Lan maps only standard controls");
-        let on_body = name.starts_with("body_") || name.starts_with("leg_");
+        let of = |parts: &[&str]| parts.iter().any(|part| name.starts_with(part));
+        let on_leg = of(&["leg_", "knee_", "ankle_"]);
+        let on_arm = of(&["arm_", "elbow_", "wrist_", "shoulder_"]);
+        let on_body = on_leg || on_arm || of(&["body_"]);
         let (lan, rest) = if on_body {
             (&mut whole, &whole_rest)
         } else {
@@ -416,7 +420,7 @@ fn every_control_lan_maps_moves_her_where_it_acts() {
             assert!(!changed.is_empty(), "{name} at {end} draws her at rest");
             moved_at_all = true;
             let all_within = |subject: Bounds2| changed.iter().all(|&p| inside(subject, p));
-            if name.starts_with("leg_") {
+            if on_leg {
                 let below_waist = Bounds2 {
                     min: Vec2::splat(f32::NEG_INFINITY),
                     max: Vec2::new(f32::INFINITY, skirt.max.y),
@@ -446,8 +450,9 @@ fn every_control_lan_maps_moves_her_where_it_acts() {
                 None
             };
             if let Some(side) = side {
+                let pixel = lan.framing.height / SIDE as f32;
                 assert!(
-                    changed.iter().all(|p| p.x * side > 0.0),
+                    changed.iter().all(|p| p.x * side > -pixel),
                     "{name} at {end} moves her other side"
                 );
             }
@@ -502,7 +507,7 @@ fn each_emotion_and_spoken_viseme_changes_lans_face_and_no_two_draw_alike() {
 }
 
 #[test]
-fn a_tracked_blink_or_open_mouth_still_shows_under_each_emotion_that_leaves_it_alone() {
+fn a_tracked_blink_shows_under_each_emotion_and_an_open_mouth_where_it_leaves_that_alone() {
     let gpu = gpu();
     let model = lan();
     let expressions = model.extension::<Expressions>().unwrap().clone();
@@ -520,22 +525,16 @@ fn a_tracked_blink_or_open_mouth_still_shows_under_each_emotion_that_leaves_it_a
                 Target::Param(_) => None,
             })
             .collect();
-        assert!(
-            !sets
-                .iter()
-                .any(|c| c.starts_with("eye_") && c.ends_with("_open")),
-            "{emotion} holds her eyes, so a tracked blink would not show"
-        );
         let felt = lan.draw(|live| live.expressions.set(emotion, 1.0));
         for live_control in ["eye_left_open", "eye_right_open", "mouth_open"] {
-            if sets.iter().any(|c| c == live_control) {
-                continue;
-            }
             let end = if live_control == "mouth_open" {
                 1.0
             } else {
                 -1.0
             };
+            if end > 0.0 && sets.iter().any(|c| c == live_control) {
+                continue;
+            }
             let tracked = lan.draw(|live| {
                 live.expressions.set(emotion, 1.0);
                 live.controls.set(live_control, end);

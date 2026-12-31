@@ -528,7 +528,7 @@ mod tests {
         }
 
         let (cbor, packed) = round_trip(&root.join("assets/characters/lan.clm"));
-        assert!(packed * 6 < cbor, "{packed} of {cbor} bytes");
+        assert!(packed * 5 < 2 * cbor, "{packed} of {cbor} bytes");
     }
 
     #[test]

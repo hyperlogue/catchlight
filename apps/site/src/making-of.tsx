@@ -1,6 +1,6 @@
 /** The homepage's making-of: how Lan was built from one drawing, a step at a time. */
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import closedEyes from "./made/closed-eyes.webp";
+import eyes from "./made/eyes.webp";
 import figure from "./made/figure.webp";
 import head from "./made/head.webp";
 import made from "./made/made.json";
@@ -26,8 +26,8 @@ const STEPS: { shot: Shot; seconds: number; tag: string; title: string; text: st
     text: `AI separates the artwork into ${counts.layers} layers and fills in hidden areas, like the face under her hair, so nothing leaves gaps when she moves.`,
   },
   {
-    shot: "face", seconds: 9, tag: "Closed eyes & 9 mouths", title: "Generate blinks and mouth shapes",
-    text: `An image model generates what wasn’t in the original art: closed eyes and nine mouth shapes. Together, they power natural blinks and ${counts.visemes} lip-sync visemes for speech.`,
+    shot: "face", seconds: 9, tag: "9 mouth shapes", title: "Generate mouth shapes",
+    text: `An image model generates what wasn’t in the original art: nine mouth shapes, which power ${counts.visemes} lip-sync visemes for speech. Closed eyes need no extra art. Her own lashes bend into every blink, smile, and sad look.`,
   },
   {
     shot: "parts", seconds: 9, tag: `${counts.parts} parts`, title: "Break into movable parts",
@@ -180,8 +180,8 @@ export function MakingOf() {
           <div className="home-made-shot" data-shot="face" data-on={shot === "face" || undefined}>
             {clip("face", talk, talked, 0)}
             <figure className="home-made-card" data-card="eyes">
-              <img src={near ? closedEyes : undefined} alt="" width="540" height="208" />
-              <figcaption>Closed eyes</figcaption>
+              <img src={near ? eyes : undefined} alt="" width="540" height="350" />
+              <figcaption>Her own lashes</figcaption>
             </figure>
             <figure className="home-made-card" data-card="mouths">
               <img src={near ? mouths : undefined} alt="" width="540" height="360" />

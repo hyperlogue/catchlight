@@ -1,5 +1,5 @@
 """Builds the homepage's making-of from Lan: her split layers and rigged parts as atlases,
-the parts' meshes, and the two clips.
+the parts' meshes, her eyes, and the two clips.
 
 Run it from the repository root after `cargo build --release -p catchlight-cli` and
 `cargo build -p catchlight-editor-server`, with ffmpeg on PATH:
@@ -31,10 +31,19 @@ HEAD = (60, 0, 964, 1010)
 STAGE = [0.890, 0.925, 0.965]
 WIRE = (47, 149, 238)
 # The parts whose meshes read at a clip's size; the eyelids' and shadows' would bury the face.
-MESHED = ['back-hair', 'front-hair', 'face', 'neck', 'topwear', 'handwear-l', 'handwear-r', 'ears-l', 'ears-r',
-          'eyebrow-l', 'eyebrow-r', 'nose', 'mouth-upper', 'mouth-lower', 'irides-l', 'irides-r']
-# How far, in layers, a group of the head stands behind the one before it.
-APART = {'neck': 1, 'headback': 1.5, 'eyewhite': 1, 'front-hair': 2.5}
+MESHED = re.compile(r'(back|front)-hair(-strand-\d+)?|face|neck|torso|upper-arm-[lr]-front|ears-[lr]|eyebrow-[lr]'
+                    r'|nose|mouth-(upper|lower)|irides-[lr]')
+# The back of the skull. It shows only the hair that fills a gap as she turns.
+SKULL = 'headback'
+# How much more than a layer a group of the head stands before the one behind it.
+APART = {'neck': 1, 'ears': 1.5, 'eyewhite': 1, 'front-hair': 2.5}
+# How far apart in layers two pieces of one sheet of hair stand, and how deep the whole head is in
+# the units of home.css.
+LOCK = 0.3
+DEEP = 32
+# One eye of the model, and how she wears it.
+EYE = [12, 762, 96, 62]
+WORN = [{}, {'eye_left_open': -1}, {'eye_left_open': -1, 'eye_left_smile': 1}, {'eye_left_open': -1, 'eye_left_smile': -1}]
 FPS = 30
 
 
@@ -123,11 +132,12 @@ def head(work, names, drawn):
         client.export_to(session, flat)
     base = {'rect': world(*HEAD), 'scale': 2, 'background': {'srgb': [0, 0, 0], 'alpha': 0}}
     render(flat, work, 'head', {'all': {**base, 'geometry': names},
-                                **{f'p-{name}': {'extends': 'all', 'only_parts': [name], 'geometry': []} for name in drawn}})
+                                **{f'p-{name}': {'extends': 'all', 'only_parts': [name], 'geometry': []}
+                                   for name in drawn if name != SKULL}})
     geometry = json.loads((work / 'head/all--geometry.json').read_text())
     (ax, _, bx), (_, ay, by) = geometry['framing']['world_to_pixel']
-    parts, images, coords, pairs, depths = [], [], [], [], {}
-    for name in sorted(drawn, key=lambda name: drawn[name]['z']):
+    parts, images, coords, pairs, depths, deep = [], [], [], [], {}, -1
+    for name in sorted(drawn.keys() - {SKULL}, key=lambda name: (drawn[name]['z'], name)):
         image = Image.open(work / 'head' / f'p-{name}.png').convert('RGBA')
         paint = image.getbbox()
         if not paint:
@@ -141,14 +151,18 @@ def head(work, names, drawn):
         images.append(image.crop(box))
         coords += [round(c * 8) for x, y in points for c in (x - box[0], y - box[1])]
         pairs += [index for edge in edges for index in edge]
-        # A left and right twin share a depth.
+        # A left and right twin share a depth, and the locks of a sheet of hair fan out in it.
         group = re.sub(r'-[lr](?=-|$)', '', name)
-        if group not in depths:
-            depths[group] = max(depths.values()) + 1 + APART.get(group, 0) if depths else 0
-        parts.append({'name': name, 'box': [box[0], box[1], box[2] - box[0], box[3] - box[1]], 'z': depths[group],
+        sheet = re.match(r'(back|front)-hair|', name)[0]
+        if sheet and sheet in depths:
+            deep = depths[name] = deep + LOCK
+        elif group not in depths:
+            deep = depths[group] = depths[sheet or group] = deep + 1 + APART.get(sheet or group, 0)
+        parts.append({'name': name, 'box': [box[0], box[1], box[2] - box[0], box[3] - box[1]],
+                      'z': depths[name] if name in depths else depths[group],
                       'shade': drawn[name]['shade'], 'mesh': [len(points), len(edges)]})
     for part in parts:
-        part['z'] = round(part['z'] - max(depths.values()) / 2, 2)
+        part['z'] = round((part['z'] / deep - 0.5) * DEEP, 2)
     at, tall = pack([image.size for image in images], 2048)
     atlas = Image.new('RGBA', (2048, tall))
     for part, image, place in zip(parts, images, at):
@@ -242,7 +256,7 @@ def film(work, names, drawn):
     }, clips())
     frames = work / 'clips'
     count = len(list(frames.glob('move--*--geometry.json')))
-    order = sorted(MESHED, key=lambda name: drawn[name]['z'])
+    order = sorted(filter(MESHED.fullmatch, drawn), key=lambda name: drawn[name]['z'])
     with ProcessPoolExecutor() as pool:
         list(pool.map(meshed, [(frames, index, count, order) for index in range(count)], chunksize=4))
     rate = ['-framerate', str(FPS)]
@@ -254,12 +268,19 @@ def film(work, names, drawn):
     webp(Image.open(frames / f'move--{count - 1:06d}.png').convert('RGB'), 'move.webp')
 
 
-def sheets():
-    """The two pictures the image model drew for the rig."""
+def cards(work):
+    """The mouths the image model drew for the rig, and an eye that the rig opens and shuts."""
     mouths = Image.open(ART / 'mouth-sheet.png').convert('RGB')
     webp(mouths.resize((540, round(540 * mouths.height / mouths.width)), Image.LANCZOS), 'mouths.webp')
-    eyes = Image.open(ART / 'closed-eyes.png').convert('RGB').crop((0, 330, 1088, 750))
-    webp(eyes.resize((540, round(540 * eyes.height / eyes.width)), Image.LANCZOS), 'closed-eyes.webp')
+    gap, width = 6, 267
+    height = round(width * EYE[3] / EYE[2])
+    render(LAN, work, 'eyes', {f'eye-{at}': {'rect': EYE, 'scale': 4 * width / EYE[2], 'controls': worn}
+                               for at, worn in enumerate(WORN)})
+    eyes = Image.new('RGB', (2 * width + gap, 2 * height + gap), 'white')
+    for at in range(len(WORN)):
+        eye = Image.open(work / 'eyes' / f'eye-{at}.png').convert('RGB').resize((width, height), Image.LANCZOS)
+        eyes.paste(eye, (at % 2 * (width + gap), at // 2 * (height + gap)))
+    webp(eyes, 'eyes.webp')
 
 
 def main():
@@ -276,7 +297,7 @@ def main():
         }}
         made['counts']['layers'] = len(made['figure']['layers'])
         (OUT / 'made.json').write_text(json.dumps(made, separators=(',', ':')) + '\n')
-        sheets()
+        cards(work)
         film(work, names, drawn)
 
 

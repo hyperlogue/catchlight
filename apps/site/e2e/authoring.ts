@@ -224,7 +224,7 @@ export async function authoring(
         ?.keys[0]?.[0],
       -0.25,
     );
-    const output = (await read("motion/back_hair_chain_2_link_4")).info!.motion_response!.output_param!;
+    const output = (await read("motion/back_hair_strand_2_bend_4")).info!.motion_response!.output_param!;
     const param = page.getByRole("combobox", { name: "Param", exact: true });
     await param.selectOption(output);
     const authorDeform = page.locator("[data-catchlight-bindings-panel] summary").filter({ hasText: "Author a mesh deform" });
@@ -328,8 +328,8 @@ export async function authoring(
     await change(rev);
     const filled = (await read("face")).slots;
     assert(filled?.result === "slots" && filled.slots[0]?.vertex === 0);
-    const tip = "motion/back_hair_chain_2_link_4";
-    await selectNode(page, tip, "back_hair_chain_2_link_4");
+    const tip = "motion/back_hair_strand_2_bend_4";
+    await selectNode(page, tip, "back_hair_strand_2_bend_4");
     await disclosure("Motion response");
     const original = (await read(tip)).info!.motion_response!;
     await field("Period", "0.75");

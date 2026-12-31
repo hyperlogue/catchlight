@@ -182,12 +182,14 @@ export function FaceDemo({ player, canvas }: { player: Player; canvas: HTMLCanva
               pose(flip ? "eye_right_open" : "eye_left_open", 1 - score("eyeBlinkLeft"));
               pose(flip ? "eye_left_open" : "eye_right_open", 1 - score("eyeBlinkRight"));
               steady("mouth_open", score("jawOpen") * 1.5, "face");
-              steady("mouth_expression", (score("mouthSmileLeft") + score("mouthSmileRight")) / 2, "face");
+              steady("mouth_smile", (score("mouthSmileLeft") + score("mouthSmileRight")) / 2, "face");
               // Brow scores rarely pass 0.6, so they are scaled toward the rig's full range.
               for (const [subject, own] of [["Left", flip ? "right" : "left"], ["Right", flip ? "left" : "right"]] as const) {
                 const down = score(`browDown${subject}`);
-                steady(`eyebrow_${own}_height`, (score(`browOuterUp${subject}`) - down) * 1.5, "face");
-                steady(`eyebrow_${own}_inner_height`, (score("browInnerUp") - down) * 1.5, "face");
+                steady(`brow_${own}_height`, (score(`browOuterUp${subject}`) - down) * 1.5, "face");
+                steady(`brow_${own}_inner_height`, (score("browInnerUp") - down) * 1.5, "face");
+                // Speech moves the mouth's corners a little, and only a smile past that reaches the eyes.
+                steady(`eye_${own}_smile`, Math.max(0, (score(`mouthSmile${subject}`) - 0.3) / 0.5), "face");
               }
               // MediaPipe's rotation matrix is column-major.
               const m = result.facialTransformationMatrixes[0]?.data;

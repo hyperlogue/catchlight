@@ -1,0 +1,816 @@
+{
+  "world": [
+    2048,
+    2048
+  ],
+  "layers": [
+    {
+      "name": "back hair",
+      "file": "00_back_hair.png",
+      "place": [
+        818.66,
+        31.33,
+        405.98,
+        644.38
+      ],
+      "opacity": 1.0,
+      "depth": 0.9765,
+      "region": "hair"
+    },
+    {
+      "name": "handwear-r-cast-shadow",
+      "file": "01_handwear-r-cast-shadow.png",
+      "place": [
+        767.0,
+        405.0,
+        180.0,
+        709.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "back hair"
+      ]
+    },
+    {
+      "name": "hand-r",
+      "file": "02_hand-r.png",
+      "place": [
+        773.0,
+        915.0,
+        75.0,
+        184.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8941,
+      "region": "body"
+    },
+    {
+      "name": "forearm-r",
+      "file": "03_forearm-r.png",
+      "place": [
+        779.0,
+        672.0,
+        127.0,
+        276.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8941,
+      "region": "body"
+    },
+    {
+      "name": "upper-arm-r",
+      "file": "04_upper-arm-r.png",
+      "place": [
+        820.0,
+        403.0,
+        121.0,
+        304.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8941,
+      "region": "body"
+    },
+    {
+      "name": "handwear-l-cast-shadow",
+      "file": "05_handwear-l-cast-shadow.png",
+      "place": [
+        1100.0,
+        407.0,
+        176.0,
+        708.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "back hair"
+      ]
+    },
+    {
+      "name": "hand-l",
+      "file": "06_hand-l.png",
+      "place": [
+        1193.0,
+        916.0,
+        77.0,
+        184.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8941,
+      "region": "body"
+    },
+    {
+      "name": "forearm-l",
+      "file": "07_forearm-l.png",
+      "place": [
+        1137.0,
+        674.0,
+        126.0,
+        275.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8941,
+      "region": "body"
+    },
+    {
+      "name": "upper-arm-l",
+      "file": "08_upper-arm-l.png",
+      "place": [
+        1106.0,
+        405.0,
+        114.0,
+        304.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8941,
+      "region": "body"
+    },
+    {
+      "name": "neck",
+      "file": "09_neck.png",
+      "place": [
+        982.0,
+        267.0,
+        83.0,
+        112.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8118,
+      "region": "body"
+    },
+    {
+      "name": "face-shadow",
+      "file": "10_face-shadow.png",
+      "place": [
+        940.0,
+        211.0,
+        167.0,
+        168.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "neck"
+      ]
+    },
+    {
+      "name": "trouser-l-cast-shadow",
+      "file": "11_trouser-l-cast-shadow.png",
+      "place": [
+        997.0,
+        934.0,
+        187.0,
+        869.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "hand-l",
+        "forearm-l",
+        "upper-arm-l",
+        "hand-r",
+        "forearm-r",
+        "upper-arm-r"
+      ]
+    },
+    {
+      "name": "trouser-r-cast-shadow",
+      "file": "12_trouser-r-cast-shadow.png",
+      "place": [
+        855.0,
+        934.0,
+        142.0,
+        868.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "hand-l",
+        "forearm-l",
+        "upper-arm-l",
+        "hand-r",
+        "forearm-r",
+        "upper-arm-r"
+      ]
+    },
+    {
+      "name": "shin-l",
+      "file": "13_shin-l.png",
+      "place": [
+        997.0,
+        1359.0,
+        147.0,
+        431.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8118,
+      "region": "body"
+    },
+    {
+      "name": "thigh-l",
+      "file": "14_thigh-l.png",
+      "place": [
+        1019.0,
+        929.0,
+        161.0,
+        461.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8118,
+      "region": "body"
+    },
+    {
+      "name": "shin-r",
+      "file": "15_shin-r.png",
+      "place": [
+        889.0,
+        1359.0,
+        108.0,
+        431.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8118,
+      "region": "body"
+    },
+    {
+      "name": "thigh-r",
+      "file": "16_thigh-r.png",
+      "place": [
+        859.0,
+        929.0,
+        160.0,
+        461.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8118,
+      "region": "body"
+    },
+    {
+      "name": "footwear-l-cast-shadow",
+      "file": "17_footwear-l-cast-shadow.png",
+      "place": [
+        1013.0,
+        1742.0,
+        109.0,
+        224.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "shin-l",
+        "thigh-l",
+        "shin-r",
+        "thigh-r"
+      ]
+    },
+    {
+      "name": "footwear-r-cast-shadow",
+      "file": "18_footwear-r-cast-shadow.png",
+      "place": [
+        906.0,
+        1742.0,
+        107.0,
+        223.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "shin-l",
+        "thigh-l",
+        "shin-r",
+        "thigh-r"
+      ]
+    },
+    {
+      "name": "foot-l",
+      "file": "19_foot-l.png",
+      "place": [
+        1013.0,
+        1737.0,
+        105.0,
+        216.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8108,
+      "region": "body"
+    },
+    {
+      "name": "foot-r",
+      "file": "20_foot-r.png",
+      "place": [
+        910.0,
+        1737.0,
+        103.0,
+        216.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.8108,
+      "region": "body"
+    },
+    {
+      "name": "bottomwear-cast-shadow",
+      "file": "21_bottomwear-cast-shadow.png",
+      "place": [
+        827.0,
+        670.0,
+        384.0,
+        422.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "shin-l",
+        "thigh-l",
+        "shin-r",
+        "thigh-r",
+        "hand-l",
+        "forearm-l",
+        "upper-arm-l",
+        "hand-r",
+        "forearm-r",
+        "upper-arm-r",
+        "back hair"
+      ]
+    },
+    {
+      "name": "pelvis",
+      "file": "22_pelvis.png",
+      "place": [
+        833.0,
+        668.0,
+        372.0,
+        409.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.7255,
+      "region": "body"
+    },
+    {
+      "name": "topwear-cast-shadow",
+      "file": "23_topwear-cast-shadow.png",
+      "place": [
+        830.0,
+        351.0,
+        380.0,
+        659.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "pelvis",
+        "shin-l",
+        "thigh-l",
+        "shin-r",
+        "thigh-r",
+        "neck",
+        "hand-l",
+        "forearm-l",
+        "upper-arm-l",
+        "hand-r",
+        "forearm-r",
+        "upper-arm-r",
+        "back hair"
+      ]
+    },
+    {
+      "name": "torso",
+      "file": "24_torso.png",
+      "place": [
+        836.0,
+        349.0,
+        368.0,
+        646.0
+      ],
+      "opacity": 1.0,
+      "depth": 0.6863,
+      "region": "body"
+    },
+    {
+      "name": "ears-r",
+      "file": "25_ears-r.png",
+      "place": [
+        903.82,
+        211.96,
+        45.44,
+        61.49
+      ],
+      "opacity": 1.0,
+      "depth": 0.5265,
+      "region": "head"
+    },
+    {
+      "name": "ears-l",
+      "file": "26_ears-l.png",
+      "place": [
+        1093.12,
+        212.93,
+        46.02,
+        61.88
+      ],
+      "opacity": 1.0,
+      "depth": 0.5265,
+      "region": "head"
+    },
+    {
+      "name": "face",
+      "file": "27_face.png",
+      "place": [
+        921.61,
+        86.86,
+        199.16,
+        247.69
+      ],
+      "opacity": 1.0,
+      "depth": 0.5255,
+      "region": "head"
+    },
+    {
+      "name": "blush-l",
+      "file": "28_blush-l.png",
+      "place": [
+        1022.35,
+        224.53,
+        79.28,
+        62.26
+      ],
+      "opacity": 1.0,
+      "masks": [
+        "face"
+      ]
+    },
+    {
+      "name": "blush-deep-l",
+      "file": "29_blush-deep-l.png",
+      "place": [
+        983.87,
+        213.7,
+        129.16,
+        103.25
+      ],
+      "opacity": 1.0,
+      "masks": [
+        "face"
+      ]
+    },
+    {
+      "name": "blush-r",
+      "file": "30_blush-r.png",
+      "place": [
+        942.3,
+        223.56,
+        80.24,
+        59.75
+      ],
+      "opacity": 1.0,
+      "masks": [
+        "face"
+      ]
+    },
+    {
+      "name": "hair-shadow",
+      "file": "31_hair-shadow.png",
+      "place": [
+        891.74,
+        49.71,
+        258.91,
+        322.0
+      ],
+      "opacity": 1.0,
+      "blend": "Multiply",
+      "masks": [
+        "face"
+      ]
+    },
+    {
+      "name": "blush-deep-r",
+      "file": "32_blush-deep-r.png",
+      "place": [
+        930.12,
+        213.12,
+        131.68,
+        104.99
+      ],
+      "opacity": 1.0,
+      "masks": [
+        "face"
+      ]
+    },
+    {
+      "name": "eye-aperture-r",
+      "file": "33_eye-aperture-r.png",
+      "place": [
+        943.27,
+        211.19,
+        50.08,
+        33.06
+      ],
+      "opacity": 0.0
+    },
+    {
+      "name": "eyewhite-r",
+      "file": "34_eyewhite-r.png",
+      "place": [
+        935.44,
+        194.05,
+        67.49,
+        67.49
+      ],
+      "opacity": 1.0,
+      "masks": [
+        "eye-aperture-r"
+      ],
+      "depth": 0.5245,
+      "region": "head"
+    },
+    {
+      "name": "eyelash-shadow-r",
+      "file": "35_eyelash-shadow-r.png",
+      "place": [
+        932.0,
+        208.0,
+        65.0,
+        28.0
+      ],
+      "opacity": 1.0,
+      "blend": "ColorBurn",
+      "masks": [
+        "eyewhite-r"
+      ]
+    },
+    {
+      "name": "eye-aperture-l",
+      "file": "36_eye-aperture-l.png",
+      "place": [
+        1050.97,
+        211.19,
+        49.11,
+        33.06
+      ],
+      "opacity": 0.0
+    },
+    {
+      "name": "eyewhite-l",
+      "file": "37_eyewhite-l.png",
+      "place": [
+        1041.55,
+        194.75,
+        66.15,
+        66.15
+      ],
+      "opacity": 1.0,
+      "masks": [
+        "eye-aperture-l"
+      ],
+      "depth": 0.5245,
+      "region": "head"
+    },
+    {
+      "name": "eyelash-shadow-l",
+      "file": "38_eyelash-shadow-l.png",
+      "place": [
+        1049.0,
+        209.0,
+        62.0,
+        28.0
+      ],
+      "opacity": 1.0,
+      "blend": "ColorBurn",
+      "masks": [
+        "eyewhite-l"
+      ]
+    },
+    {
+      "name": "nose",
+      "file": "39_nose.png",
+      "place": [
+        1017.71,
+        245.8,
+        6.96,
+        21.08
+      ],
+      "opacity": 1.0,
+      "depth": 0.524,
+      "region": "head"
+    },
+    {
+      "name": "mouth",
+      "file": "40_mouth.png",
+      "place": [
+        1003.6,
+        292.4,
+        35.0,
+        7.4
+      ],
+      "opacity": 1.0,
+      "depth": 0.524,
+      "region": "head"
+    },
+    {
+      "name": "irides-r",
+      "file": "41_irides-r.png",
+      "place": [
+        956.61,
+        209.06,
+        32.09,
+        36.93
+      ],
+      "opacity": 1.0,
+      "depth": 0.5235,
+      "region": "head"
+    },
+    {
+      "name": "eye-gloss-r",
+      "file": "42_eye-gloss-r.png",
+      "place": [
+        956.61,
+        209.06,
+        32.09,
+        36.93
+      ],
+      "opacity": 1.0
+    },
+    {
+      "name": "irides-l",
+      "file": "43_irides-l.png",
+      "place": [
+        1055.23,
+        208.67,
+        31.91,
+        37.31
+      ],
+      "opacity": 1.0,
+      "depth": 0.5235,
+      "region": "head"
+    },
+    {
+      "name": "eye-gloss-l",
+      "file": "44_eye-gloss-l.png",
+      "place": [
+        1055.23,
+        208.67,
+        31.91,
+        37.31
+      ],
+      "opacity": 1.0
+    },
+    {
+      "name": "eyelash-bottom-r",
+      "file": "45_eyelash-bottom-r.png",
+      "place": [
+        930.51,
+        204.61,
+        66.52,
+        40.99
+      ],
+      "opacity": 1.0
+    },
+    {
+      "name": "eyelid-crease-r",
+      "file": "46_eyelid-crease-r.png",
+      "place": [
+        930.51,
+        204.61,
+        66.52,
+        40.99
+      ],
+      "opacity": 1.0
+    },
+    {
+      "name": "eyelash-r",
+      "file": "47_eyelash-r.png",
+      "place": [
+        930.51,
+        204.61,
+        66.52,
+        40.99
+      ],
+      "opacity": 1.0,
+      "depth": 0.5225,
+      "region": "head"
+    },
+    {
+      "name": "eyelash-bottom-l",
+      "file": "48_eyelash-bottom-l.png",
+      "place": [
+        1045.75,
+        204.61,
+        66.32,
+        40.99
+      ],
+      "opacity": 1.0
+    },
+    {
+      "name": "eyelid-crease-l",
+      "file": "49_eyelid-crease-l.png",
+      "place": [
+        1045.75,
+        204.61,
+        66.32,
+        40.99
+      ],
+      "opacity": 1.0
+    },
+    {
+      "name": "eyelash-l",
+      "file": "50_eyelash-l.png",
+      "place": [
+        1045.75,
+        204.61,
+        66.32,
+        40.99
+      ],
+      "opacity": 1.0,
+      "depth": 0.5225,
+      "region": "head"
+    },
+    {
+      "name": "eyebrow-r",
+      "file": "51_eyebrow-r.png",
+      "place": [
+        934.18,
+        177.74,
+        67.29,
+        17.02
+      ],
+      "opacity": 1.0,
+      "depth": 0.5225,
+      "region": "head"
+    },
+    {
+      "name": "eyebrow-l",
+      "file": "52_eyebrow-l.png",
+      "place": [
+        1043.82,
+        177.16,
+        61.49,
+        17.02
+      ],
+      "opacity": 1.0,
+      "depth": 0.5225,
+      "region": "head"
+    },
+    {
+      "name": "front hair",
+      "file": "53_front_hair.png",
+      "place": [
+        870.55,
+        41.5,
+        302.21,
+        560.24
+      ],
+      "opacity": 1.0,
+      "depth": 0.1961,
+      "region": "hair"
+    }
+  ],
+  "joints": {
+    "shoulder-r": [
+      877.2,
+      464.4
+    ],
+    "elbow-r": [
+      860.9,
+      702.9
+    ],
+    "wrist-r": [
+      811.6,
+      944.4
+    ],
+    "shoulder-l": [
+      1168.6,
+      466.3
+    ],
+    "elbow-l": [
+      1180.8,
+      704.5
+    ],
+    "wrist-l": [
+      1230.0,
+      945.5
+    ],
+    "hip-l": [
+      1094.2,
+      999.5
+    ],
+    "knee-l": [
+      1088.2,
+      1390.0
+    ],
+    "hip-r": [
+      928.5,
+      998.5
+    ],
+    "knee-r": [
+      945.7,
+      1390.0
+    ],
+    "ankle-l": [
+      1060.3,
+      1781.0
+    ],
+    "ankle-r": [
+      962.7,
+      1781.0
+    ]
+  }
+}

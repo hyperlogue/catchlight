@@ -342,14 +342,14 @@ fn curated_configs(stem: &str) -> Vec<Curated> {
             },
             Curated {
                 label: "half_happy",
-                params: &[("mouth_open", 0.5, 0.0), ("mouth_expression", 1.0, 0.0)],
+                params: &[("mouth_open", 0.5, 0.0), ("mouth_smile", 1.0, 0.0)],
                 camera_preset: "lan_face",
                 frame_puppets: &[],
                 ticks_after_pose: 0,
             },
             Curated {
                 label: "half_sad",
-                params: &[("mouth_open", 0.5, 0.0), ("mouth_expression", -1.0, 0.0)],
+                params: &[("mouth_open", 0.5, 0.0), ("mouth_smile", -1.0, 0.0)],
                 camera_preset: "lan_face",
                 frame_puppets: &[],
                 ticks_after_pose: 0,

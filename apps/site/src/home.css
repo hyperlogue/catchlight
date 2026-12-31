@@ -786,9 +786,9 @@ html[data-page="home"] .loading {
   text-align: center;
 }
 .home-made-card[data-card="eyes"] {
-  inset-block-start: 4%;
+  inset-block-end: 4%;
   inset-inline-end: 4%;
-  rotate: 3deg;
+  rotate: 2deg;
 }
 .home-made-card[data-card="mouths"] {
   inset-block-end: 4%;

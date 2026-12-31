@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Builds `assets/characters/lan-hero.clm`, the Lan the homepage's hero plays, from `lan.clm`.
+"""Builds `assets/characters/lan-hero.clm`, the Lan the homepage's hero plays, from `lan.clm`, and
+`assets/home-poster.webp`, the picture of her that stands in until she plays.
 
-The hero never shows her below the waist, so this Lan has no legs, feet or skirt, her top and arms
-end a little under the lowest frame the hero takes, and no texture holds more texels per world unit
-than her hair's do: the head's are scaled down to that. Nothing is scaled up.
+The hero never shows her below the waist, so this Lan has no legs, skirt, forearms or hands, her top
+and arms end a little under the lowest frame the hero takes, and no texture holds more texels per
+world unit than her hair's do: the head's are scaled down to that. Nothing is scaled up.
 
 Run it from the repository root after `cargo build --release -p catchlight-cli` and
 `cargo build -p catchlight-editor-server`, and again whenever `lan.clm` changes:
 
     uv run --with pillow apps/site/scripts/hero-model.py
 
-It prints each texture's texels per world unit before and after. The hero's poster,
-`assets/home-poster.webp`, is a picture of this model and is drawn again after it.
+It prints each texture's texels per world unit before and after.
 """
 
 import hashlib
@@ -31,6 +31,7 @@ import catchlight as cl  # noqa: E402
 CLI = ROOT / 'target/release/catchlight-cli'
 LAN = ROOT / 'assets/characters/lan.clm'
 OUT = ROOT / 'assets/characters/lan-hero.clm'
+POSTER = ROOT / 'assets/home-poster.webp'
 
 # The part whose texels per world unit no texture is to exceed.
 MEASURE = 'back-hair'
@@ -38,10 +39,15 @@ MEASURE = 'back-hair'
 NEAR = 1.02
 # The world rectangle the whole of Lan is drawn in: left, bottom, width, height.
 ALL = [-257.84, -941.83, 512, 1940]
-# World y under which the body is cut. The hero's lowest frame ends at 370, and no pose of the
-# body lifts a vertex from under this line that far.
+# The middle and the height of the hero's first frame, `BUST` in hero-stage.tsx, and the poster's size.
+MIDDLE, HEIGHT = (-2.8, 807.8), 484.0
+SIZE = (924, 1050)
+# World y where the hero's lowest frame ends, `PULLED` in hero-stage.tsx. A part that lies under it goes,
+# and so do the pieces of an arm that reaches across her, which none does here.
+LOWEST = 370.0
+REACHING = '-reach'
+# World y under which the body is cut. No pose of the body lifts a vertex from under it to LOWEST.
 CUT = 335.0
-GONE = ('legwear', 'footwear', 'bottomwear')
 
 
 def rest(nodes):
@@ -78,6 +84,21 @@ def density(mesh, texture):
     return texture.width * (max(us) - min(us)) / (max(xs) - min(xs))
 
 
+def poster():
+    """The hero as she starts, in her happy mood and on nothing."""
+    scale = SIZE[1] / HEIGHT
+    corner = [middle - side / scale / 2 for middle, side in zip(MIDDLE, SIZE)]
+    with tempfile.TemporaryDirectory() as work:
+        spec = Path(work) / 'spec.json'
+        spec.write_text(json.dumps({'schema': 1, 'requests': {'poster': {
+            'rect': [*corner, SIZE[0] / scale, SIZE[1] / scale], 'scale': scale,
+            'expressions': {'happy': 1}, 'background': {'srgb': [0, 0, 0], 'alpha': 0},
+        }}}))
+        subprocess.run([CLI, 'render', OUT, '--spec', spec, '--out-dir', work], check=True, stdout=subprocess.DEVNULL)
+        picture = Image.open(Path(work) / 'poster.png').convert('RGBA')
+        picture.crop((0, 0, *SIZE)).save(POSTER, quality=82, method=6)
+
+
 def main():
     with cl.launch(root='/') as server, tempfile.TemporaryDirectory() as work:
         client = server.client()
@@ -96,12 +117,13 @@ def main():
         files = {hashlib.sha256(path.read_bytes()).hexdigest(): path for path in Path(work).glob('tex*')}
         textures = {t.id: t for t in send(cl.TextureList(session=session)).textures}
 
-        for node in [n for n in nodes if n.startswith(GONE) and nodes[n]['kind'] == cl.NodeKind.PART]:
-            send(cl.NodeDelete(session=session, node=node))
-            nodes[nodes.pop(node)['parent']]['children'].remove(node)
-
-        meshed = [n for n, v in nodes.items() if v['kind'] in (cl.NodeKind.PART, cl.NodeKind.MESH_GROUP)]
-        world = rest(meshed)
+        world = rest([n for n, v in nodes.items() if v['kind'] in (cl.NodeKind.PART, cl.NodeKind.MESH_GROUP)])
+        for node in list(world):
+            if nodes[node]['kind'] == cl.NodeKind.PART and (REACHING in node or max(y for _, y in world[node]) < LOWEST):
+                send(cl.NodeDelete(session=session, node=node))
+                nodes[nodes.pop(node)['parent']]['children'].remove(node)
+                del world[node]
+        meshed = list(world)
         meshes = {n: send(cl.MeshGet(session=session, node=n)).mesh for n in meshed}
         parts = {n: send(cl.CommandNodeInfo(session=session, node=n)).node
                  for n in meshed if nodes[n]['kind'] == cl.NodeKind.PART}
@@ -197,6 +219,7 @@ def main():
     for node, before, after, was, now in sorted(report, key=lambda row: (-row[2], row[0])):
         print(f'{node:26s} {before:6.2f} -> {after:5.2f} texels per unit   {was[0]}x{was[1]} -> {now[0]}x{now[1]}')
     print(f'{OUT.relative_to(ROOT)}: {OUT.stat().st_size} bytes, from {LAN.stat().st_size}')
+    poster()
 
 
 if __name__ == '__main__':
