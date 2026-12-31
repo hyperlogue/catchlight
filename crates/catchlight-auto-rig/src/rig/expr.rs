@@ -258,13 +258,17 @@ impl Hole {
     /// How far the closed line's ink reaches below the seam.
     #[must_use]
     pub fn ink(&self, x: f64) -> f64 {
-        let Some(below) = &self.seam_ink else {
-            return 0.0;
-        };
-        let last = below.len() - 1;
+        let below = self.seam_ink.as_ref();
+        below.map_or(0.0, |below| self.along(below, x))
+    }
+
+    /// What `values` has at `x`, by the share of the way across.
+    #[must_use]
+    pub fn along(&self, values: &Contour, x: f64) -> f64 {
+        let last = values.len() - 1;
         let at = ((x - self.x0) / self.span()).clamp(0.0, 1.0) * last as f64;
         let first = (at as usize).min(last - 1);
-        below[first] + (at - first as f64) * (below[first + 1] - below[first])
+        values[first] + (at - first as f64) * (values[first + 1] - values[first])
     }
 
     fn across(&self, x: f64) -> f64 {

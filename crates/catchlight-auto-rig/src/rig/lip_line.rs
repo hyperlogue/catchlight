@@ -22,11 +22,9 @@ const ASIDE: f64 = 5.2;
 const BEND: f64 = 3.0;
 const PAINT: f64 = 5.0;
 const INK: f64 = 2.0;
-/// How far from its edges the pale rim round the line ends that enlarging a
-/// drawing leaves.
+/// How far from its edges the pale rim round the line ends that enlarging or
+/// sharpening a drawing leaves.
 const RIMMED: f64 = 2.5;
-/// How much paler than the paint such a rim is, by how much darker the line is.
-const RIM: f64 = 0.15;
 /// How wide a hair seems by how blurred it is.
 const HAIR: f64 = 2.5;
 
@@ -117,20 +115,34 @@ impl Across {
         }
     }
 
-    /// What is seen from so far above the middle of a row, or below it, over
-    /// half a pixel.
-    fn band(&self, i: usize, side: usize, from: f64) -> Look {
+    /// What is seen so far above the middle of a row, or below it.
+    fn beside(
+        &self,
+        i: usize,
+        side: usize,
+        [from, to]: [f64; 2],
+    ) -> impl Iterator<Item = Look> + '_ {
         let away = [-1.0, 1.0][side];
         let row = self.asides.iter().zip(self.look.row(i));
-        let within = row.filter(|(aside, _)| (from..=from + 0.5).contains(&(away * **aside)));
+        let within = row.filter(move |(aside, _)| (from..=to).contains(&(away * **aside)));
+        within.map(|(_, &look)| look)
+    }
+
+    /// That on average over half a pixel.
+    fn band(&self, i: usize, side: usize, from: f64) -> Look {
         let (mut lips, mut face, mut count) = (DVec4::ZERO, DVec3::ZERO, 0.0);
-        for (_, look) in within {
+        for look in self.beside(i, side, [from, from + 0.5]) {
             lips += look.0;
             face += look.1;
             count += 1.0;
         }
         (lips / count, face / count)
     }
+}
+
+/// How long a smooth step is that is as soft as an edge with such a blur.
+fn edge_length(blur: f64) -> f64 {
+    20.0_f64.sqrt() * blur
 }
 
 /// The values where the line is at least so `strong`.
@@ -152,6 +164,8 @@ struct Side {
     far: Vec<DVec4>,
     /// The first of them on the face.
     seen: Vec<DVec3>,
+    /// How much paler than beyond it the rim is.
+    paler: Vec<f64>,
 }
 
 impl Side {
@@ -159,8 +173,11 @@ impl Side {
         let read = |i: usize| {
             let (near, face) = across.band(i, side, half[i] + blurred);
             let (far, _) = across.band(i, side, half[i] + RIMMED);
-            let rimmed = light(seen((near, face))) > light(seen((far, face)));
-            (if rimmed { far } else { near }, far, face)
+            let beyond = light(seen((far, face)));
+            let rimmed = light(seen((near, face))) > beyond;
+            let rim = across.beside(i, side, [half[i], half[i] + RIMMED]);
+            let palest = rim.map(|look| light(seen(look))).fold(beyond, f64::max);
+            (if rimmed { far } else { near }, far, face, palest - beyond)
         };
         let read: Vec<_> = (0..half.len()).map(read).collect();
         // Without the glosses, which are shorter than half of this.
@@ -181,6 +198,7 @@ impl Side {
             .map(|(&near, read)| seen((near, read.2)));
         Self {
             seen: on_face.collect(),
+            paler: read.iter().map(|read| read.3).collect(),
             far: even(&|i| read[i].1),
             near,
         }
@@ -241,6 +259,18 @@ impl Ink {
         }
     }
 
+    /// How much paler than the paint what is taken for the line's rim can be, by how
+    /// much darker the line is. A gloss is more than that.
+    fn rim(&self) -> f64 {
+        let on_side = |side: &Side| {
+            let paler = side.paler.iter().zip(&self.dark);
+            let paler: Vec<f64> = paler.map(|(paler, dark)| paler / dark).collect();
+            median(&clear(&paler, &self.strong, 0.5))
+        };
+        let [above, below] = self.sides.each_ref().map(on_side);
+        (1.5 * above.max(below)).clamp(0.15, 0.4)
+    }
+
     /// How wide the line seems where it is clear to see.
     fn widths(&self) -> Vec<f64> {
         clear(&self.seems, &self.strong, 0.5)
@@ -267,25 +297,40 @@ impl Ink {
             let darker = paper[i] / lack[i].max(DVec3::splat(1e-3));
             darker.min_element().max(1.0)
         };
-        let own = |i: usize| {
-            let whole = 1.0 - (HAIR * blur / self.wide[i].max(1e-3)).powi(3);
-            let darker = whole.max(1e-3).cbrt().recip();
-            darker.min(DARKER).min(black(i))
+        let by_width = |wide: f64| {
+            let whole = 1.0 - (HAIR * blur / wide.max(1e-3)).powi(3);
+            whole.max(1e-3).cbrt().recip().min(DARKER)
         };
+        let own = |i: usize| by_width(self.wide[i]).min(black(i));
         let full: Vec<DVec3> = (0..lack.len()).map(|i| own(i) * lack[i]).collect();
         let most = DVec3::from_array([0, 1, 2].map(|c| {
             let full: Vec<f64> = full.iter().map(|full| full[c]).collect();
             median(&clear(&full, &self.strong, 0.85))
         }));
+        // Ink of another hue is no thin stretch of the same line, nor is what turns
+        // into it.
+        let other = |i: usize| {
+            let turn = full[i].normalize_or_zero().dot(most.normalize_or_zero());
+            smoothstep((turn.clamp(-1.0, 1.0).acos().to_degrees() - 5.0) / 7.0)
+        };
+        let other: Vec<f64> = (0..lack.len()).map(other).collect();
+        let clearly = |i: usize| other[i] * smoothstep((self.strong[i] - 0.1) / 0.15);
+        let clearly: Vec<f64> = (0..lack.len()).map(clearly).collect();
+        let near = (INK / STEP) as usize;
+        let turning = |i: usize| {
+            let near = &clearly[i.saturating_sub(near)..(i + near + 1).min(clearly.len())];
+            near.iter().copied().fold(0.0, f64::max)
+        };
+        let turning = evened(&(0..lack.len()).map(turning).collect::<Vec<_>>(), INK / 2.0);
+        // How wide that is where it is thin says too little of the blur in it.
+        let even = evened(&self.wide, 2.0 * PAINT);
         let stroke = |i: usize| {
             let share = full[i].dot(most) / most.length_squared();
             let same = own(i) / share.clamp(0.05, 1.0);
             let same = same.min(self.wide[i] / THIN).max(own(i));
-            // Ink of another hue is no thin stretch of the same line.
-            let turn = full[i].normalize_or_zero().dot(most.normalize_or_zero());
-            let turn = turn.clamp(-1.0, 1.0).acos().to_degrees();
-            let alike = 1.0 - smoothstep((turn - 5.0) / 7.0);
-            let darker = (own(i) + (same - own(i)) * alike).min(black(i));
+            let other = other[i].max(turning[i]);
+            let apart = own(i) + (by_width(even[i]) - own(i)) * turning[i];
+            let darker = (same + (apart - same) * other).min(black(i));
             let colour = paper[i] - darker * lack[i];
             (self.wide[i] / darker, colour.clamp(DVec3::ZERO, DVec3::ONE))
         };
@@ -386,7 +431,7 @@ impl LipLine {
         let sure: Vec<f64> = sure.collect();
         let sure = evened(&median_1d(&sure, 5, Edge::Nearest), 1.5);
         let dark = evened(&ink.dark, INK);
-        let stroke = ink.stroke(blur);
+        let (stroke, rim) = (ink.stroke(blur), ink.rim());
         let knot = |i: usize| Knot {
             y: ys[i],
             slope: across.slope[i],
@@ -394,7 +439,7 @@ impl LipLine {
             width: stroke[i].0,
             colour: stroke[i].1,
             paint: ink.sides.each_ref().map(|side| [side.near[i], side.far[i]]),
-            rim: (RIM * dark[i]).max(2.0 / 255.0),
+            rim: (rim * dark[i]).max(2.0 / 255.0),
             sure: sure[i].clamp(0.0, 1.0),
         };
         let knots: Vec<Knot> = (0..count).map(knot).collect();
@@ -425,6 +470,15 @@ impl LipLine {
         self.knots[first].mix(&self.knots[first + 1], at - first as f64)
     }
 
+    /// How far below `p`, which is on it, the line reaches when it is as sharp as
+    /// `blur`.
+    pub fn below(&self, p: DVec2, blur: f64) -> f64 {
+        let line = self.at(p.x.clamp(self.ends[0], self.ends[1]));
+        let reach = line.width / 2.0 + edge_length(blur) / 2.0;
+        let below = line.y + reach * line.slope.hypot(1.0) - p.y;
+        below.max(0.0) * smoothstep(line.sure / 0.2)
+    }
+
     /// The lips' paint at `p`, where they have the given look, with the line as
     /// sharp as `blur`.
     pub fn redrawn(&self, p: DVec2, (lips, face): Look, blur: f64) -> DVec4 {
@@ -451,8 +505,7 @@ impl LipLine {
         let rimmed = f64::from(paler > 0.0) * (1.0 - smoothstep((beyond - RIMMED + 0.6) / 1.2));
         let gloss = smoothstep(paler / line.rim - 1.0);
         let clean = lips.lerp(paint, (1.0 - further).max(rimmed) * (1.0 - gloss));
-        // A smooth step is as soft as a blur by this part of its length.
-        let edge = |inside: f64| smoothstep(0.5 + inside / (20.0_f64.sqrt() * blur));
+        let edge = |inside: f64| smoothstep(0.5 + inside / edge_length(blur));
         let ink = edge(line.width / 2.0 - away) - edge(-line.width / 2.0 - away);
         let drawn = clean.lerp(line.colour.extend(1.0), ink.clamp(0.0, 1.0));
         lips.lerp(drawn, line.sure)
@@ -470,6 +523,7 @@ mod tests {
     const LIP: DVec3 = DVec3::new(0.98, 0.78, 0.72);
     const GLOSS: DVec3 = DVec3::new(1.0, 0.97, 0.95);
     const DARK: DVec3 = DVec3::new(0.25, 0.1, 0.06);
+    const PINK: DVec3 = DVec3::new(0.84, 0.57, 0.51);
     const GLOSSY: DVec2 = dvec2(30.0, 13.0);
     /// How many texels of the test's pictures there are to a pixel.
     const TEXELS: f64 = 10.0;
@@ -480,6 +534,8 @@ mod tests {
         course: fn(f64) -> f64,
         thin: f64,
         gap: f64,
+        /// How long the stretch in the middle is whose ink is pink.
+        pink: Option<f64>,
         /// How much paler than the paint the rim round the line is, by how much
         /// darker that is.
         rim: f64,
@@ -502,6 +558,7 @@ mod tests {
             course: bent,
             thin: 0.4,
             gap: 0.0,
+            pink: None,
             rim: 0.0,
         };
 
@@ -512,7 +569,8 @@ mod tests {
                 let off = p.y - (self.course)(p.x);
                 let lined = middle < 20.0 && 2.0 * middle > self.gap;
                 let colour = if lined && off.abs() < self.thin / 2.0 + 0.03 * middle {
-                    DARK
+                    let pink = |long: f64| smoothstep((long / 2.0 - middle) / 9.0 + 0.5);
+                    DARK.lerp(PINK, self.pink.map_or(0.0, pink))
                 } else if p.distance(GLOSSY) < 1.0 {
                     GLOSS
                 } else if off > 0.0 && off < 5.0 - 0.02 * middle * middle {
@@ -568,8 +626,12 @@ mod tests {
         let near = |p: DVec2| (10.0..50.0).contains(&p.x) && (p.y - bent(p.x)).abs() < 1.5;
         let [was, is] = [&drawn, &again].map(|picture| apart(picture, &crisp, near));
         assert!(is < was / 4.0, "{was} {is}");
-        let blur = Lips::BENT.line(&drawn).unwrap().blur;
-        assert!((blur - 0.5).abs() < 0.1, "{blur}");
+        let line = Lips::BENT.line(&drawn).unwrap();
+        assert!((line.blur - 0.5).abs() < 0.1, "{}", line.blur);
+        // It is 1.3 wide here.
+        let below = line.below(dvec2(15.0, bent(15.0)), 0.2);
+        let reach = 0.65 + edge_length(0.2) / 2.0;
+        assert!((below - reach).abs() < 0.1, "{below} {reach}");
     }
 
     #[test]
@@ -583,20 +645,18 @@ mod tests {
 
     #[test]
     fn only_the_blur_and_the_pale_rim_of_the_line_go() {
-        let rimmed = Lips {
-            rim: 0.25,
-            ..Lips::BENT
-        };
-        let [drawn, again] = rimmed.redrawn();
         let away = |p: DVec2| (p.y - bent(p.x)).abs();
-        assert_eq!(apart(&again, &drawn, |p| away(p) > 4.5), 0.0);
         let glossy = |p: DVec2| p.distance(GLOSSY) < 1.0;
-        assert!(apart(&again, &drawn, glossy) < 0.02);
-        let clean = Lips::BENT.picture(0.2);
         let above = |p: DVec2| (12.0..48.0).contains(&p.x) && p.y < bent(p.x);
-        let rim = |p: DVec2| above(p) && (1.6..2.4).contains(&away(p));
-        assert!(apart(&drawn, &clean, rim) > 0.01);
-        assert!(apart(&again, &clean, rim) < 0.002);
+        let beside = |p: DVec2| above(p) && (1.6..2.4).contains(&away(p));
+        let clean = Lips::BENT.picture(0.2);
+        for rim in [0.25, 0.8] {
+            let [drawn, again] = Lips { rim, ..Lips::BENT }.redrawn();
+            assert_eq!(apart(&again, &drawn, |p| away(p) > 4.5), 0.0);
+            assert!(apart(&again, &drawn, glossy) < 0.02 + 0.03 * rim);
+            let [was, is] = [&drawn, &again].map(|picture| apart(picture, &clean, beside));
+            assert!(was > 0.04 * rim && is < was / 5.0, "{rim} {was} {is}");
+        }
     }
 
     #[test]
@@ -608,6 +668,22 @@ mod tests {
         let [drawn, again] = parted.redrawn();
         let gap = |p: DVec2| (p.x - 30.0).abs() < 2.5 && (p.y - bent(p.x)).abs() < 2.0;
         assert!(apart(&again, &drawn, gap) < 0.01);
+    }
+
+    #[test]
+    fn a_line_is_not_pinched_where_its_ink_turns_pink() {
+        let lips = Lips {
+            thin: 0.8,
+            pink: Some(20.0),
+            ..Lips::BENT
+        };
+        let line = lips.line(&lips.picture(0.5)).unwrap();
+        let mut widest: f64 = 0.0;
+        for x in (14..=30).rev() {
+            let width = line.at(f64::from(x)).width;
+            assert!(width > 0.98 * widest, "{x} {width} {widest}");
+            widest = widest.max(width);
+        }
     }
 
     #[test]
