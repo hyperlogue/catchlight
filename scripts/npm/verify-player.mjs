@@ -115,10 +115,16 @@ window.start = async () => {
 
   // Transparent: the page shows in a corner, and a pointer can tell the model from it.
   player.setBackground('transparent');
-  await picture();
-  const image = await player.capture();
-  let solid = 0;
-  while (solid < image.data.length && image.data[solid + 3] !== 255) solid += 4;
+  let image;
+  let solid;
+  // Now and then Mesa's software renderer, which CI draws with, gives an empty picture.
+  for (let tries = 0; tries < 5; tries++) {
+    await picture();
+    image = await player.capture();
+    solid = 0;
+    while (solid < image.data.length && image.data[solid + 3] !== 255) solid += 4;
+    if (solid < image.data.length) break;
+  }
   const at = [(solid / 4) % image.width + 0.5, Math.floor(solid / 4 / image.width) + 0.5]
     .map((pixel, axis) => pixel * (axis ? canvas.clientHeight / image.height : canvas.clientWidth / image.width));
   const tester = await player.hitTester();
