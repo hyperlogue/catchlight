@@ -26,6 +26,8 @@ const TEETH: Param = Param::new("teeth_upper_raise", -1.0, 1.0, 0.0);
 const FUNNEL: Param = Param::new("mouth_funnel", 0.0, 2.0, 0.0);
 const LOWER: Param = Param::new("lip_lower_drop", -1.0, 1.0, 0.0);
 const TONGUE: Param = Param::new("tongue_out", -1.0, 1.0, 0.0);
+/// From here on the front of the tongue shows, and none of it below half of this.
+const TONGUE_UP: f64 = 0.1;
 
 const FORM_KEYS: [f64; 9] = [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
 const OPEN_KEYS: [f64; 7] = [0.0, 0.08, 0.2, 0.3, 0.5, 0.75, 1.0];
@@ -463,6 +465,8 @@ impl Mouth {
     }
 
     fn tongue_tip<'a>(&'a self, part: &mut Part<'a>) {
+        /// How far up the mouth it reaches, in gaps.
+        const REACH: f64 = 0.65;
         let centre = self.hole.centre();
         let [top, bottom] = self.interior_bounds(1.0, 0.0, 0.0);
         let gap = bottom.y - top.y;
@@ -479,30 +483,38 @@ impl Mouth {
             let project = |p: &DVec2| {
                 let x = centre + (p.x - centre) * (0.9 + 0.1 * v[1]) * gate;
                 let (upper, lower, _) = edges(x);
-                let start = lower - 0.65 * (lower - upper);
+                let start = lower - REACH * (lower - upper);
                 let tuck = 0.015 * (lower - upper) * (1.0 - out);
                 let end = lower + gap * 0.5 * out * gate - tuck;
                 dvec2(x, start + (p.y - root) / height * (end - start))
             };
             points.iter().map(project).collect()
         }));
-        let lower = move |opening, form, width| self.interior_bounds(opening, form, width)[1];
-        part.deforms.push(self.shift(speech(), move |v| {
-            lower(v[1], v[0], 0.0) - lower(v[1], 0.0, 0.0)
+        // It goes along with the lower lip, and its root stays below the upper one.
+        let taken = move |opening, form, width| {
+            let shapes = [(0.0, 0.0), (form, width)];
+            let [from, to] = shapes.map(|(form, width)| self.interior_bounds(opening, form, width));
+            let lost = (from[1].y - from[0].y) - (to[1].y - to[0].y);
+            let along = to[1] - from[1];
+            move |p: DVec2| along + DVec2::Y * REACH * lost * (1.0 - (p.y - root) / height)
+        };
+        part.deforms.push(self.deform(speech(), move |points, v| {
+            let taken = taken(v[1], v[0], 0.0);
+            points.iter().map(|&p| p + taken(p)).collect()
         }));
         if let Some(guide) = &self.guide {
             part.deforms.push(self.deform(wide(), move |points, v| {
-                let shift = lower(v[1], 0.0, v[0]) - lower(v[1], 0.0, 0.0);
+                let taken = taken(v[1], 0.0, v[0]);
                 let widen = Self::widen(guide, &self.hole, v[0], v[1]);
-                points.iter().map(|&p| p + widen(p) + shift).collect()
+                points.iter().map(|&p| p + widen(p) + taken(p)).collect()
             }));
         }
         let axes = [
             Axis::new(&OPEN, [0.0, 0.02, 1.0]),
-            Axis::new(&TONGUE, [0.0, 0.1, 0.2, 1.0]),
+            Axis::new(&TONGUE, [0.0, 0.5 * TONGUE_UP, TONGUE_UP, 1.0]),
         ];
         part.fades.push(Fade::new(axes, |v| {
-            (v[0] / 0.02).min(1.0) * smoothstep(v[1] / 0.2)
+            (v[0] / 0.02).min(1.0) * (2.0 * v[1] / TONGUE_UP - 1.0).clamp(0.0, 1.0)
         }));
     }
 
@@ -1079,6 +1091,36 @@ mod tests {
             let lip = mouth.interior_bounds(opening, -1.0, 0.0)[1];
             let spare = posed(&model, "mouth-tongue", &[below], &pose)[0].y - lip.y;
             assert!(spare > 3.5, "{opening}: {spare}");
+        }
+    }
+
+    #[test]
+    fn the_root_of_a_tongue_that_is_out_stays_below_the_upper_lip() {
+        let roll = measure(&portrait()).unwrap().roll;
+        let mouth = Mouth::new(roll, hole(), Some(guide()));
+        let model = model(&mouth, painted("mouth-tongue-front"));
+        let [_, bottom] = mouth.interior_bounds(1.0, 0.0, 0.0);
+        let root = bottom - DVec2::Y * 1.05 * mouth.open_gap() / 2.0;
+        for (opening, form, width) in [
+            (1.0, 0.0, 0.0),
+            (1.0, 0.0, 1.0),
+            (0.5, 0.0, 1.0),
+            (1.0, 0.0, -1.0),
+            (1.0, 1.0, 0.0),
+            (0.5, -1.0, 0.0),
+        ] {
+            let [top, bottom] = mouth.interior_bounds(opening, form, width);
+            for tongue in [TONGUE_UP, 0.2, 1.0] {
+                let pose = [
+                    ("mouth_open", opening),
+                    ("mouth_smile", form),
+                    ("mouth_width", width),
+                    ("tongue_out", tongue),
+                ];
+                let root = posed(&model, "mouth-tongue-front", &[root], &pose)[0];
+                let share = (bottom.y - root.y) / (bottom.y - top.y);
+                assert!((0.55..0.75).contains(&share), "{pose:?} {share}");
+            }
         }
     }
 

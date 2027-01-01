@@ -1239,6 +1239,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_made_with_the_tip_of_the_tongue_shows_it_whole_and_no_other_does() {
+        use catchlight_core::geometry::EvaluatedGeometry;
+        use catchlight_core::{NodeId, Puppet};
+        let art = ExpressionArt {
+            mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
+        };
+        let model = portrait().build(&art).unwrap();
+        let front = NodeId::new("mouth-tongue-front").unwrap();
+        let sounds = model.extension::<Expressions>().unwrap();
+        for sound in sounds.names(Group::Viseme) {
+            let mut puppet = Puppet::new(&model);
+            for (param, value) in evaluate(&model, &[], &[(sound, 1.0)]) {
+                puppet.set_param_value(&param, value);
+            }
+            puppet.tick(&model, 0.0);
+            let geometry = EvaluatedGeometry::new(&model, &puppet).unwrap();
+            let shown = f32::from(["dd", "ll", "th"].contains(&sound));
+            assert_eq!(geometry.opacity(&front), Some(shown), "{sound}");
+        }
+    }
+
+    #[test]
     fn a_finishing_step_left_out_adds_nothing() {
         let art = ExpressionArt {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
