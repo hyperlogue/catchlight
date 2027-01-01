@@ -1,5 +1,72 @@
 # Changelog
 
+## [0.17.0] - 2027-01-01
+
+### New
+
+- **Auto-rig**
+  - **Blinks and moods from the open lash.** New rigs shut an eye with its
+    own lash, drawn as one clean stroke, so no picture of closed eyes is
+    needed. Brow and cheek follow the lid; tune them with `lid_pull`. The
+    new controls `eye_left_smile` and `eye_right_smile` bend each eye into a
+    smile or a droop, open or shut.
+  - **Mouths true to their pictures.** Open mouths keep the tongue, gloss,
+    lower lip and both rows of teeth they are drawn with, and closed mouths
+    are as sharp as open ones. If a layer folder has a `closed` mouth
+    picture, the resting mouth takes most of its form from it;
+    `--tune mouth_picture=0` keeps the drawn one. Tiny mouths open to a
+    normal size.
+  - **Shrugs.** `shoulder_left_lift` and `shoulder_right_lift` raise or drop
+    a shoulder with its arm, and long hair slides over it.
+  - **Blush and elbows on more characters.** A face drawn without a blush
+    gets one that the `blush` control shows. An arm drawn whole on an
+    `upper-arm-*` layer now bends at the elbow and wrist.
+- **Player**
+  - **A third of the download.** The browser player is 553 kB compressed
+    instead of 1,558. It opens models in about two-thirds of the time and
+    draws WebGL2 frames about twice as fast.
+- **Core and rendering**
+  - **Controls record how far they go.** Each control that moves the head,
+    body or a limb says its reach in degrees or face heights, so a gesture
+    can look the same on every model. Set it in the Editor's Controls panel
+    or with `catchlight-editor-cli humanoid map --travel`. Update players
+    first: 0.16 and older cannot read the controls of new rigs.
+
+### Fixed
+
+- **Auto-rig**
+  - **Tilts and leans to the wrong side.** On new rigs, `head_roll`,
+    `body_roll` and `body_pitch` follow the standard, so clips and face
+    trackers made for it tilt a character the right way. Clips tuned by eye
+    to an older rig's controls lean the other way after re-rigging.
+  - **Kinked sleeves and loose hair tips.** Swung sleeves bend smoothly, and
+    the hidden tip of a lock moves along with it.
+- **Player**
+  - **No blinks during an expression.** Characters keep blinking while they
+    look sad, relaxed or surprised. Automatic blinks now ease shut and open
+    more slowly.
+  - **Wobbling lip sync.** The mouth holds steady while a voice speaks on.
+    It follows the voice by 66 ms instead of 49.
+- **Editor**
+  - **False shake warnings.** The motion check no longer takes a hard swing
+    for shaking, which could fail the standard hair clip.
+- **Core and rendering**
+  - **Crafted model files.** A small file can no longer take gigabytes of
+    memory by listing the same bytes many times.
+
+### Removed
+
+- **Auto-rig**
+  - **Closed-eye pictures.** `--closed-eyes`, the `closed_eyes` job unit and
+    the `blink:l` and `blink:r` attachments are gone, as are
+    `ExpressionArt::closed_eyes` and `ExpressionPictures::blinks` in Rust.
+    Saved jobs and layer folders that name one still open.
+- **Core and rendering**
+  - **Format 5 models.** Only 0.2 to 0.4 wrote them. Convert one with
+    `catchlight-cli migrate` from 0.16 first.
+  - **`image` crate types.** `TextureFormat::to_image_format` is gone, and
+    `EncodedTexture` reports errors as `TextureError`.
+
 ## [0.16.0] - 2026-12-29
 
 ### New
@@ -790,6 +857,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.17.0]: https://github.com/hyperlogue/catchlight/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/hyperlogue/catchlight/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/hyperlogue/catchlight/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/hyperlogue/catchlight/compare/v0.13.0...v0.14.0
