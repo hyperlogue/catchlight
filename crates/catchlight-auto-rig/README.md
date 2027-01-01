@@ -289,7 +289,10 @@ built model marks the humanoid `head`, `face` and `full_body` zones and the
 Supply individual transparent PNGs of mouths at a shared pixel scale through the
 manifest or `guides_with_pictures`. For example, `"mouths": {"open": "open.png",
 "round": "round.png"}` uses the neutral `mouth` layer as the closed shape and
-infers the remaining poses. The editor also accepts `mouth:open` and
+infers the remaining poses. With a `closed` picture or a mouth sheet, the resting
+mouth takes most of its form from there, along the line and in the colours that
+the layer has. `--tune mouth_picture=0` leaves it as it is drawn, and 1 takes all
+of the picture's. The editor also accepts `mouth:open` and
 `mouth:half` attachments. Without a mouth sheet or mouth pictures, the open and
 rounded mouths are drawn from the `mouth` layer itself: its line parts into the
 opening's edges, with a cavity, teeth and tongue between them. An eye shuts with

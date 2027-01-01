@@ -1336,6 +1336,45 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_grin_rests_as_it_is_where_no_picture_shows_it_closed() {
+        let mut stack = character();
+        let at = stack.position("mouth").unwrap();
+        let grin = |line: [u8; 4], inside: [u8; 4]| {
+            let image = Rgba8::from_fn(41, 121, |y, x| {
+                let u = (x as f64 - 60.0) / 56.0;
+                let (below, deep) = (y as f64 - 4.0, 30.0 * (1.0 - u * u));
+                match below.abs().min((below - deep).abs()) {
+                    _ if u.abs() > 1.0 => [0; 4],
+                    ..2.5 => line,
+                    _ if (0.0..deep).contains(&below) => inside,
+                    _ => [0; 4],
+                }
+            });
+            (image, [138.0, 127.0, 24.0, 8.2])
+        };
+        let (image, place) = grin([70, 30, 30, 255], [250, 246, 240, 255]);
+        stack.layers[at] = Layer::new("mouth", place, image);
+        let (image, place) = grin([0; 4], [90, 30, 30, 255]);
+        let cavity = Layer::new("mouth-cavity", place, image);
+        stack.layers.insert(at, cavity);
+        let reference = expressions::tests::layers(&stack).drawing();
+        let character = Character::from_stack(stack, reference).unwrap();
+        let guides = character.guides(&ExpressionArt::default()).unwrap();
+        assert!(guides.mouth.is_some());
+        let rig = character.uncut(&guides).unwrap();
+        let lower = rig
+            .pieces()
+            .iter()
+            .find(|piece| piece.name == "mouth-lower");
+        let lower = lower.unwrap().image.data();
+        let [teeth, line] = [200..=255, 0..=90].map(|green| {
+            let alike = |p: &&[u8; 4]| p[3] > 200 && green.contains(&p[1]);
+            lower.iter().filter(alike).count()
+        });
+        assert!(teeth > 800 && line > 200, "{teeth} {line}");
+    }
+
+    #[test]
     fn a_model_whose_mouth_shows_no_line_has_no_visemes() {
         let model = portrait().build(&ExpressionArt::default()).unwrap();
         let expressions = model.extension::<Expressions>().unwrap();

@@ -11,6 +11,7 @@ use super::layers::{Layer, Rect, SOLID, Stack, floats};
 use super::lip_line::{LipLine, Look};
 use super::mouth::closed_lip;
 use super::mouth_art::{self, DENSITY};
+use super::picture_lips::{self, PictureLips, Takes};
 use crate::error::{Result, RigError};
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8};
 use crate::layers::Place;
@@ -51,7 +52,7 @@ const SKIRT: f64 = 5.0;
 
 type Paint = Grid<[f32; 4]>;
 
-fn unit(image: &Rgba8) -> Paint {
+pub(super) fn unit(image: &Rgba8) -> Paint {
     floats(image).map(|p| p.map(|v| v / 255.0))
 }
 
@@ -130,19 +131,19 @@ pub fn rim_reach(art: &MouthArtwork) -> [f64; 2] {
 }
 
 #[derive(Clone, Copy)]
-struct Line {
+pub(super) struct Line {
     start: DVec2,
     run: DVec2,
     width: f64,
 }
 
 impl Line {
-    fn new([start, end]: [DVec2; 2], width: f64) -> Self {
+    pub(super) fn new([start, end]: [DVec2; 2], width: f64) -> Self {
         let run = end - start;
         Self { start, run, width }
     }
 
-    fn at(&self, t: f64, depth: f64) -> DVec2 {
+    pub(super) fn at(&self, t: f64, depth: f64) -> DVec2 {
         self.start + t * self.run + dvec2(0.0, self.width * depth)
     }
 }
@@ -677,8 +678,8 @@ impl<'a> Fit<'a> {
 
 /// The lips above and below the line they part along, and what is drawn below the
 /// lower one. That lip is clean of the line and of the pale edge that drawings have
-/// round it, and ends where the closed picture's does. The upper one, which fades as
-/// the mouth opens, holds what the closed lips show over that.
+/// round it, and ends as deep as `lip` tells. The upper one, which fades as the mouth
+/// opens, holds what the closed lips show over that.
 /// `read` paints the closed lips at some points, and `under` the face there.
 /// `ink` tells how far below the seam a line reaches that is drawn again. There is
 /// no pale edge round it, and the lower lip goes on under it.
@@ -687,7 +688,7 @@ fn parted(
     under: impl Fn(&Grid<DVec2>) -> Face,
     hole: &Hole,
     ink: Option<Contour>,
-    art: &MouthArtwork,
+    lip: Option<Contour>,
     points: &Grid<DVec2>,
     texel: f64,
 ) -> [Paint; 3] {
@@ -695,7 +696,7 @@ fn parted(
     const SOFT: f64 = 0.03;
     let span = hole.span();
     let line = |x: f64| hole.seam_y(x) + hole.ink(x);
-    let lip = art.lip.as_ref().map(|below| Curve::new(below));
+    let lip = lip.map(|below| Curve::new(&below));
     let ends = |x: f64| {
         let lip = lip.as_ref();
         lip.map_or(f64::INFINITY, |lip| lip.at((x - hole.x0) / span))
@@ -867,12 +868,15 @@ pub struct RestLip<'a> {
     pub lined: bool,
 }
 
+/// The stack with its mouth in the parts that `hole` opens. `share` tells how much its
+/// closed lips are as their picture has them and no longer as they are drawn.
 pub fn mouth(
     stack: Stack,
     roll: &Roll,
     hole: &Hole,
     guides: &MouthGuide,
     rest_lip: Option<RestLip<'_>>,
+    share: f64,
 ) -> Result<Stack> {
     let template = stack
         .get("mouth-cavity")
@@ -921,26 +925,52 @@ pub fn mouth(
         ..layer(template, &sample(paint, &around), place(&rimmed), name, &[])
     };
     let under = |points: &Grid<DVec2>| Face::read(&stack, roll, points);
-    let own = rest_lip.map(|lip| (lip.layer, unit(&lip.layer.image)));
-    let look = |points: &Grid<DVec2>| {
-        let face = under(points);
-        let lips = match &own {
-            Some((lip, image)) => own_lips(lip, image, roll, points, &face),
-            None => drawn_lips(hole, guides, points, &face),
+    let own = rest_lip.map(|RestLip { layer, lined }| {
+        let image = unit(&layer.image);
+        let look = move |points: &Grid<DVec2>| {
+            let face = under(points);
+            face.look(&own_lips(layer, &image, roll, points, &face))
         };
-        face.look(&lips)
+        let lips = if lined {
+            ClosedLips::new(look, hole, guides)
+        } else {
+            ClosedLips { look, line: None }
+        };
+        let on = move |points: &Grid<DVec2>| rest_points(hole, guides, points, roll, layer);
+        (lips, on)
+    });
+    let parted = |read: &dyn Fn(&Grid<DVec2>) -> Paint, ink, lip| {
+        parted(read, under, hole, ink, lip, &points, texel)
     };
-    let closed = match rest_lip {
-        Some(RestLip { lined: false, .. }) => ClosedLips { look, line: None },
-        _ => ClosedLips::new(look, hole, guides),
+    let taken = |points: &Grid<DVec2>| -> Grid<Takes> {
+        let Some((lips, on)) = &own else {
+            return points.map(|_| [0.0; 3]);
+        };
+        let on = on(points);
+        let (lips, face) = (lips.at(&on), under(&on).paint);
+        lips.zip(&face, |&lips, &face| picture_lips::takes(lips, face))
     };
-    let on_closed = |points: &Grid<DVec2>| match rest_lip {
-        Some(lip) => rest_points(hole, guides, points, roll, lip.layer),
-        None => points.clone(),
+    let drawn = guides.art.closed_own || share == 0.0 && own.is_some();
+    let picture = (!drawn).then(|| {
+        let own = own.as_ref().map(|_| &taken as &dyn Fn(&Grid<DVec2>) -> _);
+        PictureLips::new(guides, hole, under(&points).skin, own, share)
+    });
+    let [upper, lower, shadow] = match (picture.flatten(), &own) {
+        (Some(picture), _) => {
+            let read = |points: &Grid<DVec2>| {
+                let takes = picture.over(hole, points, &taken(points));
+                let face = under(points).paint;
+                takes.zip(&face, |&takes, &face| picture_lips::paint(takes, face))
+            };
+            let lip = guides.art.lip.map(|lip| picture.depth(&lip));
+            parted(&read, Some(picture.ink(hole)), lip)
+        }
+        (None, Some((lips, on))) => {
+            let read = |points: &Grid<DVec2>| lips.at(&on(points));
+            parted(&read, lips.ink(hole, on), guides.art.lip)
+        }
+        (None, None) => [0, 1, 2].map(|_| points.map(|_| [0.0; 4])),
     };
-    let lips = |points: &Grid<DVec2>| closed.at(&on_closed(points));
-    let ink = closed.ink(hole, on_closed);
-    let [upper, lower, shadow] = parted(lips, under, hole, ink, &guides.art, &points, texel);
     let piece = |paint: &Paint, name: &str, masks: &[&str]| {
         layer(template, paint, place(&canvas), name, masks)
     };
@@ -1064,39 +1094,6 @@ impl Face {
     }
 }
 
-fn drawn_lips(hole: &Hole, guides: &MouthGuide, points: &Grid<DVec2>, face: &Face) -> Paint {
-    let art = &guides.art;
-    let span = hole.span();
-    let closed = smooth_mouth(&art.closed_image, art.reference_width);
-    let line = Line::new(art.closed_corners, art.reference_width);
-    let curve = Curve::new(&guides[MouthName::Closed].upper);
-    let along = |p: &DVec2| (p.x - hole.x0) / span;
-    let away = |p: &DVec2| (p.y - hole.seam_y(p.x)) / span;
-    let at = points.map(|p| line.at(along(p), curve.at(along(p)) + away(p)));
-    let mut lips = sample(&closed, &at);
-    fade(&mut lips, |y, x| {
-        let p = &points[(y, x)];
-        let side = (2.0 * along(p) - 1.0).abs();
-        let away = away(p).abs();
-        let corner = smoothstep((1.0 - side) / 0.15);
-        let reach = 0.004 + 0.3 * corner;
-        (1.0 - smoothstep((side - 1.1) / 0.7))
-            * (1.0 - smoothstep((away - 0.08) / 0.3))
-            * corner
-            * (1.0 - smoothstep((away - reach) / 0.01))
-    });
-    // A picture for the rig can have paler skin round its lips.
-    if !art.closed_own {
-        let paler = lips.zip(&face.paint, |&[r, g, b, _], &face| {
-            light([r, g, b]) - light(face)
-        });
-        fade(&mut lips, |y, x| {
-            1.0 - smoothstep(f64::from(paler[(y, x)]) / 0.02)
-        });
-    }
-    lips
-}
-
 /// Where on the closed lips the points of the parted ones are.
 fn rest_points(
     hole: &Hole,
@@ -1211,12 +1208,12 @@ mod tests {
             lined: false,
         };
         let own_lower = [0.0; 4];
-        let own_upper = [40987.7, 0.0, 0.0, 150_700.0];
+        let own_upper = [53602.0, 0.0, 0.0, 174_726.0];
         let lower = [14802.4, 6578.8, 6578.8, 41940.0];
         let upper = [78173.6, 0.0, 0.0, 246_102.0];
         for (rest, lower, upper) in [(None, own_lower, own_upper), (Some(rest), lower, upper)] {
             let stack = Stack::new(dvec2(40.0, 80.0), vec![lip.clone()]);
-            let drawn = mouth(stack, &roll, &hole, &guides, rest).unwrap();
+            let drawn = mouth(stack, &roll, &hole, &guides, rest, 0.0).unwrap();
             let wanted: [(&str, [f64; 4]); 8] = [
                 ("mouth-lower", lower),
                 ("mouth-cavity", [227_484.1, 97493.2, 97493.2, 828_692.0]),
@@ -1296,25 +1293,19 @@ mod tests {
 
     /// Those lips parted, where an open mouth keeps the lower one to `ends`.
     fn lips(pale: bool, ends: Option<f64>) -> (Grid<DVec2>, [Paint; 3]) {
-        let mut guides = crate::rig::expression_guides::tests::guide();
-        guides.art.lip = ends.map(|depth| [depth; 33]);
+        let lip = ends.map(|depth| [depth; 33]);
         let mut hole = hole();
         hole.seam_ink = Some([1.0; 33]);
         let points = Grid::from_fn(160, 240, |y, x| {
             dvec2(x as f64 * 0.1 - 1.95, 42.05 + y as f64 * 0.1)
         });
         let read = |points: &Grid<DVec2>| points.map(|p| closed(p, pale));
-        let under = |points: &Grid<DVec2>| Face {
-            paint: points.map(|_| SKIN),
-            skin: SKIN,
-        };
-        let parts = parted(read, under, &hole, None, &guides.art, &points, 0.1);
+        let parts = parted(read, bare, &hole, None, lip, &points, 0.1);
         (points, parts)
     }
 
     #[test]
     fn a_line_that_is_drawn_again_leaves_nothing_pale_below_it_on_the_upper_lip() {
-        let art = &crate::rig::expression_guides::tests::guide().art;
         let mut hole = hole();
         hole.seam_ink = Some([1.0; 33]);
         let points = Grid::from_fn(100, 200, |y, x| {
@@ -1329,7 +1320,7 @@ mod tests {
             })
         };
         let left = |ink: Option<Contour>| {
-            let [upper, ..] = parted(read, bare, &hole, ink, art, &points, 0.1);
+            let [upper, ..] = parted(read, bare, &hole, ink, None, &points, 0.1);
             let below = points.cells().filter(|(_, _, p)| p.y > 50.7);
             let left = below.map(|(y, x, _)| upper[(y, x)][3]);
             left.fold(0.0, f32::max)
@@ -1391,14 +1382,13 @@ mod tests {
     fn a_player_shows_the_drawings_own_lips_alike_in_parts_and_whole() {
         let layer = closed_layer(0.0);
         let image = unit(&layer.image);
-        let guides = crate::rig::expression_guides::tests::guide();
         let mut hole = hole();
         hole.seam_ink = Some([1.0; 33]);
         let points = Grid::from_fn(56, 96, |y, x| {
             dvec2(x as f64 * 0.25 - 1.875, 46.125 + y as f64 * 0.25)
         });
         let read = |points: &Grid<DVec2>| own_lips(&layer, &image, &LEVEL, points, &bare(points));
-        let [upper, lower, shadow] = parted(read, bare, &hole, None, &guides.art, &points, 0.25);
+        let [upper, lower, shadow] = parted(read, bare, &hole, None, None, &points, 0.25);
         for (y, x, p) in points.cells() {
             let parts = [&lower, &shadow, &upper].map(|part| part[(y, x)]);
             let seen = parts.into_iter().fold(SKIN.map(linear), laid);
@@ -1549,15 +1539,16 @@ mod tests {
         };
         let face = Rgba8::new(80, 40, [240, 200, 180, 255]);
         let face = Layer::new("face", [0.0, 0.0, 40.0, 80.0], face);
-        let lip = Layer::new(
-            "mouth",
-            [3.0, 49.0, 14.0, 2.0],
-            Rgba8::new(2, 14, [90, 40, 40, 255]),
-        );
+        let pale = Rgba8::new(6, 14, [255, 250, 246, 255]);
+        let lip = Layer::new("mouth", [3.0, 49.0, 14.0, 6.0], pale);
         let mut lower = |own: bool| {
             guides.art.closed_own = own;
+            let rest = own.then_some(RestLip {
+                layer: &lip,
+                lined: false,
+            });
             let stack = Stack::new(dvec2(40.0, 80.0), vec![face.clone(), lip.clone()]);
-            let drawn = mouth(stack, &roll, &hole, &guides, None).unwrap();
+            let drawn = mouth(stack, &roll, &hole, &guides, rest, 1.0).unwrap();
             let lower = &drawn.get("mouth-lower").unwrap().image;
             lower.data().iter().filter(|p| p[3] > 200).count()
         };
@@ -1645,7 +1636,7 @@ mod tests {
         };
         let mut masks = |lip: Option<[f64; 33]>| {
             guides.art.lip = lip;
-            let drawn = mouth(stack.clone(), &roll, &hole, &guides, Some(rest));
+            let drawn = mouth(stack.clone(), &roll, &hole, &guides, Some(rest), 0.0);
             drawn.unwrap().get("shadow").unwrap().masks.clone()
         };
         assert_eq!(
@@ -1723,7 +1714,7 @@ mod tests {
             }
         }
         let stack = Stack::new(dvec2(40.0, 80.0), vec![lip]);
-        let drawn = mouth(stack, &roll, &hole, &guides, None).unwrap();
+        let drawn = mouth(stack, &roll, &hole, &guides, None, 0.0).unwrap();
         let [red, _, _, alpha] = ink(&drawn.get("mouth-tongue-front").unwrap().image);
         assert_near(&[red / alpha], &[0.743], 0.01);
     }

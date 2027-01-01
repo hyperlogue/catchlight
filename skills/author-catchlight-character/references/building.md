@@ -122,8 +122,10 @@ yours.
 Layers are enough. Without a mouth sheet the rig parts the drawn mouth line
 into lips with a cavity, teeth and tongue. For drawn mouth shapes, run the
 paid unit `mouth_sheet`, or give a picture the person has: `character-job
-give mouth_sheet=mouths.png`. The eyes need no picture: they shut with
-their own lash.
+give mouth_sheet=mouths.png`. The resting mouth then takes most of its form
+from the sheet, along the drawn line and in the drawn colours:
+`--tune mouth_picture=0` keeps it as it is drawn. The eyes need no picture:
+they shut with their own lash.
 
 ## Rig settings
 

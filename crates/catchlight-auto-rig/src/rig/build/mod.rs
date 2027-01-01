@@ -250,7 +250,8 @@ impl Rig {
         let shades = picture.map(|picture| hair_shadow::find(stack, picture, &anchors));
         let ring = with(Step::HairGloss).then(|| hair_gloss::find(stack, &anchors));
         let lips = stack.get("mouth").cloned();
-        let (stack, outline) = mouth_draw::draw(stack, &anchors, guide)?;
+        tuning.apply(given.tuning);
+        let (stack, outline) = mouth_draw::draw(stack, &anchors, guide, tuning.mouth_picture)?;
         if guide.is_some() && outline.is_none() {
             let message = "mouth guidance requires a measured mouth aperture";
             return Err(RigError::Expression(message.to_owned()));
@@ -258,7 +259,6 @@ impl Rig {
         let stack = lash::joined(stack);
         let chin = anchors.roll.to_canvas(dvec2(anchors.cx, anchors.chin_y));
         let stack = super::collar::with_facing(stack, chin.x);
-        tuning.apply(given.tuning);
         let roll = anchors.roll;
         if stack.get("face").or_else(|| stack.get("head")).is_none() {
             return Err(RigError::Rig("the rig needs a face layer".to_owned()));

@@ -82,6 +82,9 @@ tuning! {
     /// Multiplier on how far the brow comes down and the cheek up as an eye
     /// shuts, and on how far the iris then lies up.
     lid_pull: 1.0,
+    /// How far the closed mouth goes from the one that is drawn, at 0, to that of
+    /// its picture or the mouth sheet, at 1.
+    mouth_picture: 0.8,
 }
 
 /// A tuning key as [`Tuning::described`] lists it. `doc` is empty for a key
@@ -96,7 +99,7 @@ pub struct TuningKey {
 
 fn range(key: &str) -> (f64, f64) {
     match key {
-        "gaze_x" | "gaze_y" | "brow_keep" => (0.0, 1.0),
+        "gaze_x" | "gaze_y" | "brow_keep" | "mouth_picture" => (0.0, 1.0),
         "turn_degrees" | "nod_degrees" => (0.0, 60.0),
         "brow_scale" | "lid_pull" => (0.0, 4.0),
         _ => (f64::MIN, f64::MAX),

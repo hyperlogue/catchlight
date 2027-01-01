@@ -47,6 +47,7 @@ mod mouth_ribbon;
 mod neck;
 pub mod neck_up;
 pub mod parts;
+mod picture_lips;
 mod pitch;
 pub mod posture;
 pub mod response;
