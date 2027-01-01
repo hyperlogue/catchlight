@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.17.1] - 2027-01-01
+
+### Fixed
+
+- **Auto-rig**
+  - **A second tongue in speech.** D, K, L and TH showed a painted tongue
+    over the drawn one, so a tongue came and went as a character spoke.
+    Speech moves only the drawn one now. `tongue_out` raises it inside the
+    mouth up to 0.2 and sticks it out from there, as one tongue. Rig a
+    character again to get this and the fixes below.
+  - **A K nearly as wide as an AH.** It opens the mouth as far as an EH now.
+  - **Mouths sliding across a tilted face.** In 0.17.0, tilting the head or
+    turning the body pulled the mouth aside. It stays in place now.
+
 ## [0.17.0] - 2027-01-01
 
 ### New
@@ -857,6 +871,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.17.1]: https://github.com/hyperlogue/catchlight/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/hyperlogue/catchlight/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/hyperlogue/catchlight/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/hyperlogue/catchlight/compare/v0.14.0...v0.15.0
