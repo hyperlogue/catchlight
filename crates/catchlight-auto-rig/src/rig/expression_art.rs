@@ -1006,9 +1006,10 @@ pub fn mouth(
     ]);
     let level = hole.chord_y(hole.centre());
     let shape = fit.shape;
-    let tongue = [shape.upper[16], shape.lower[16]].map(|edge| level + span * fit.factor.y * edge);
+    let [top, bottom] =
+        [shape.upper[16], shape.lower[16]].map(|edge| level + span * fit.factor.y * edge);
     let stack = with_mouth(stack, pieces);
-    mouth_art::tongue_front(stack, roll, hole, Some(tongue.into()))
+    mouth_art::tongue_front(stack, roll, hole, Some([top, bottom, shape.width]))
 }
 
 /// The face under the mouth.
@@ -1225,7 +1226,7 @@ mod tests {
                 ("mouth-rim-lower", [6017.3, 2624.5, 2496.1, 20604.0]),
                 (
                     "mouth-tongue-front",
-                    [423_711.7, 218_752.5, 218_594.5, 527_613.0],
+                    [234_132.7, 120_891.8, 120_794.9, 278_717.0],
                 ),
                 ("mouth-upper", upper),
             ];
@@ -1250,7 +1251,7 @@ mod tests {
             assert!(line.clone().any(|[r, .., a]| r < 120 && a > 128));
             for (layer, (name, ink)) in drawn.layers.iter().zip(wanted) {
                 let (shape, place) = match name {
-                    "mouth-tongue-front" => ((51, 70), [1.618743, 48.844214, 13.967213, 10.171339]),
+                    "mouth-tongue-front" => ((41, 50), [3.637947, 50.485029, 9.809010, 8.083662]),
                     "mouth-rim" | RIM_LOWER => {
                         ((50, 44), [4.652069, 45.046886, 8.699193, 9.806312])
                     }
@@ -1705,7 +1706,7 @@ mod tests {
         let lip = Rgba8::new(2, 14, [90, 40, 40, 255]);
         let lip = Layer::new("mouth", [3.0, 49.0, 14.0, 2.0], lip);
         let art = &mut guides.art.open_image;
-        for y in 24..=29 {
+        for y in 24..art.h() {
             for x in 0..art.w() {
                 if art[(y, x)][0] == 214 {
                     art[(y, x)] = [170, 85, 85, 255];
@@ -1715,6 +1716,6 @@ mod tests {
         let stack = Stack::new(dvec2(40.0, 80.0), vec![lip]);
         let drawn = mouth(stack, &roll, &hole, &guides, None, 0.0).unwrap();
         let [red, _, _, alpha] = ink(&drawn.get("mouth-tongue-front").unwrap().image);
-        assert_near(&[red / alpha], &[0.743], 0.01);
+        assert_near(&[red / alpha], &[0.667], 0.01);
     }
 }

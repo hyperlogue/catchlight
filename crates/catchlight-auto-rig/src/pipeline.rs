@@ -1239,7 +1239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_made_with_the_tip_of_the_tongue_shows_it_whole_and_no_other_does() {
+    fn no_sound_brings_the_tongue_out_of_the_mouth() {
         use catchlight_core::geometry::EvaluatedGeometry;
         use catchlight_core::{NodeId, Puppet};
         let art = ExpressionArt {
@@ -1255,8 +1255,7 @@ mod tests {
             }
             puppet.tick(&model, 0.0);
             let geometry = EvaluatedGeometry::new(&model, &puppet).unwrap();
-            let shown = f32::from(["dd", "ll", "th"].contains(&sound));
-            assert_eq!(geometry.opacity(&front), Some(shown), "{sound}");
+            assert_eq!(geometry.opacity(&front), Some(0.0), "{sound}");
         }
     }
 

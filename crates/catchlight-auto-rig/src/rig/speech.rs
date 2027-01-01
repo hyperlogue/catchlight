@@ -5,7 +5,7 @@ use glam::{DVec2, dvec2};
 use super::expr::Hole;
 use super::expression_guides::{MouthGuide, MouthName};
 use super::material::{Track, bind};
-use super::mouth::{self, puckered_width};
+use super::mouth::{self, TONGUE_UP, puckered_width};
 use super::mouth_art::guides_within_reach;
 use crate::error::{Result, RigError};
 use crate::ops::math::{arange, argmin, interp, linspace, round_to, smoothstep};
@@ -46,12 +46,12 @@ const VISEMES: [Viseme; 20] = [
     viseme("ay", [0.99, 0.30, 0.04, 0.0, 0.0]),
     viseme("hh", [0.84, 0.18, 0.18, 0.25, 0.0]),
     viseme("rr", [0.51, 0.21, 0.0, 0.85, 0.0]),
-    viseme("ll", [0.75, 0.18, 0.40, 0.35, 0.2]),
+    viseme("ll", [0.75, 0.18, 0.40, 0.35, TONGUE_UP]),
     viseme("ss", [0.74, 0.13, 0.87, 0.5, -0.5]),
     viseme("sh", [0.32, 0.13, 0.82, 1.65, -0.5]),
-    viseme("th", [0.83, 0.19, 0.48, 0.3, 0.21]),
+    viseme("th", [0.83, 0.19, 0.48, 0.3, TONGUE_UP]),
     viseme("ff", [0.58, 0.05, 0.92, 0.85, -1.0]),
-    viseme("dd", [0.90, 0.17, 0.26, 0.0, 0.2]),
+    viseme("dd", [0.90, 0.17, 0.26, 0.0, TONGUE_UP]),
     viseme("kk", [0.98, 0.26, 0.04, 0.0, 0.0]),
 ];
 const CLOSED: &str = "pp";

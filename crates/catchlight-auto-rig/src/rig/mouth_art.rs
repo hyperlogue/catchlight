@@ -14,7 +14,11 @@ use crate::ops::mesh::KdTree;
 use crate::ops::sample::{self, Cubic};
 
 pub const CONTACT: &str = "mouth-contact-stroke";
+/// What of the tongue comes out over the lower lip.
 pub const TONGUE_FRONT: &str = "mouth-tongue-front";
+/// How far it lies over the edge of that lip and hangs below it, in gaps of the
+/// open mouth.
+pub const TONGUE_OUT: [f64; 2] = [0.35, 0.5];
 pub const DENSITY: f64 = 5.0;
 const OPEN_REACH: f64 = 0.33;
 /// The width of a closed mouth that takes its shapes as they are drawn, in widths
@@ -52,23 +56,29 @@ fn painted(layer: &Layer) -> bool {
     layer.alpha.data().iter().any(|&alpha| alpha > FAINT)
 }
 
+/// Adds the part of the tongue that comes out of the mouth. `open` has the top and
+/// the bottom of the open mouth in its middle, and its width in spans.
 pub fn tongue_front(
     stack: Stack,
     roll: &Roll,
     hole: &Hole,
-    bounds: Option<(f64, f64)>,
+    open: Option<[f64; 3]>,
 ) -> Result<Stack> {
     let shown = |layer: &&Layer| layer.opacity > 0.0 && painted(layer);
     let Some(source) = stack.get("mouth-tongue").filter(shown) else {
         return Ok(stack);
     };
     let (span, centre) = (hole.span(), hole.centre());
-    let (top, bottom) = bounds.unwrap_or_else(|| {
-        let (top, bottom, _) = hole.edges(centre);
-        (top, bottom)
-    });
-    let (width, height) = (span * 0.62, (bottom - top) * 1.05);
-    let root = bottom - height / 2.0;
+    let edges = |x: f64| {
+        open.unwrap_or_else(|| {
+            let (top, bottom, _) = hole.edges(x);
+            [top, bottom, 1.0]
+        })
+    };
+    let [top, bottom, wide] = edges(centre);
+    let [over, out] = TONGUE_OUT.map(|share| share * (bottom - top));
+    let (width, height, root) = (span * wide * 0.62, over + out, bottom - over);
+    let edge = over / height;
     let frame = Rect::new(
         centre - width * 0.53,
         root - height * 0.03,
@@ -77,29 +87,32 @@ pub fn tongue_front(
     );
     let (place, points) = texels(roll, &frame, DENSITY)?;
     let sampler = Sampler::new(source, true);
+    // It has one colour, that of the tongue along the lip: a pattern from there
+    // would show twice.
+    let along = linspace(-0.25, 0.25, 9).into_iter().flat_map(|u| {
+        let x = centre + u * span * wide;
+        let [top, bottom, _] = edges(x);
+        [0.05, 0.1, 0.15, 0.2].map(|up| dvec2(x, bottom - up * (bottom - top)))
+    });
+    let along: Vec<[f64; 4]> = along.map(|p| sampler.at(roll.to_canvas(p))).collect();
+    let own = [0, 1, 2].map(|c| median(&along.iter().map(|paint| paint[c]).collect::<Vec<_>>()));
     let bump = |u: f64, at: f64, width: f64| ((u - at) / width).powi(2);
     let paint = points.map(|p| {
         let u = (p.x - centre) / (width / 2.0);
         let v = (p.y - root) / height;
-        let oval = 1.0 - u * u - bump(v, 0.42, 0.58);
-        let distance = (oval * (width / 2.0).min(height * 0.58) / 2.0).min(v * height);
-        let x = centre + u.clamp(-1.0, 1.0) * span * 0.25;
-        let (top, bottom) = bounds.unwrap_or_else(|| {
-            let (top, bottom, _) = hole.edges(x);
-            (top, bottom)
-        });
-        let y = top + (0.55 + 0.4 * v.clamp(0.0, 1.0)) * (bottom - top);
-        let [r, g, b, _] = sampler.at(roll.to_canvas(dvec2(x, y)));
-        let crease = 0.12
-            * (-bump(u, 0.0, 0.055)).exp()
-            * smoothstep(v / 0.15)
-            * (1.0 - smoothstep((v - 0.78) / 0.12));
-        let lit = (0.7 + 0.3 * smoothstep(v / 0.35)) * (1.0 - crease);
+        let inside = v < edge;
+        let oval = 1.0 - u * u - bump(v, edge, if inside { edge } else { 1.0 - edge });
+        let distance = oval * (width / 2.0).min(out) / 2.0;
         let shine = 0.18 * (-bump(u, -0.18, 0.22) - bump(v, 0.84, 0.055)).exp()
             + 0.1 * (-bump(u, 0.2, 0.08) - bump(v, 0.82, 0.035)).exp();
-        let shone = |own: f64, light: f64| own * lit * (1.0 - shine) + light * shine;
-        let alpha = (0.5 + distance * DENSITY).clamp(0.0, 1.0) * smoothstep(v / 0.12);
-        [shone(r, 1.0), shone(g, 0.88), shone(b, 0.82), alpha]
+        let [r, g, b] = [(own[0], 1.0), (own[1], 0.88), (own[2], 0.82)]
+            .map(|(own, light)| own * (1.0 - shine) + light * shine);
+        let alpha = if inside {
+            smoothstep(oval / 0.4)
+        } else {
+            (0.5 + distance * DENSITY).clamp(0.0, 1.0)
+        };
+        [r, g, b, alpha]
     });
     let front = Layer {
         opacity: source.opacity,
