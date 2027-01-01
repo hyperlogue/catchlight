@@ -1,12 +1,12 @@
 //! The lash of a shut eye, drawn in the colours of the open one: a stroke that
 //! swells and runs out to both ends, with a fin for each flick that stands off the
-//! open lash. They hang from it, and stand on it in a smile.
+//! open lash. They hang from it, and stand on it in a row in a smile.
 
 use glam::{DVec2, Vec2, dvec2, vec2};
 
 use super::frame::{Anchors, Eye, Roll, SIDES};
 use super::ink::{self, bend};
-use super::lash::{Closure, Stroke};
+use super::lash::{Closure, Line, Stroke};
 use super::layers::{Layer, Rect, Stack};
 use crate::grid::Grid;
 use crate::ops::color::luma;
@@ -14,8 +14,8 @@ use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{median_rgb, percentile_f32};
 use crate::ops::sample::{self, spread};
 
-/// The kind of the stroke, and those of the fins that hang from it and that stand
-/// on it in a smile.
+/// The kind of the stroke, and those of the fins that hang from it, with the one
+/// that splits its outer end, and that stand on it in a smile.
 pub const SHUT: &str = "eyelash-shut";
 pub const FINS: [&str; 2] = ["eyelash-shut-below", "eyelash-shut-above"];
 
@@ -64,6 +64,13 @@ const SPLIT: Flick = Flick {
     wide: 0.02,
 };
 const SPLIT_LEAN: f64 = 2.6;
+/// In a smile they are a row: where the outermost is rooted and how far in from it
+/// the next is, and how long it is and how much longer the next, in those widths.
+const ROW: [[f64; 2]; 2] = [[0.17, 0.1], [0.105, -0.007]];
+/// How many that are at most, and how long a flick is drawn for one of them, in
+/// pixels. What is shorter may be a bump of a coarse edge.
+const MOST: usize = 4;
+const SEEN: f64 = 3.0;
 
 /// What an eye with a lash shuts by.
 pub fn shutting(stack: &Stack, eye: &Eye, side: &str, roll: &Roll) -> (Closure, Option<Stroke>) {
@@ -164,52 +171,67 @@ fn flicks<'a>(eyes: impl Iterator<Item = (&'a Closure, &'a Stroke)>) -> Vec<Flic
         .unwrap_or_default()
 }
 
-/// How far a place of the fins is above and below the stroke.
-pub fn off(closure: &Closure, p: DVec2) -> [f64; 2] {
-    let [top, bottom] = closure.edges(p.x);
-    [(top - p.y).max(0.0), (p.y - bottom).max(0.0)]
+/// How far a place of the fins is off the stroke they are on, that of a smile or
+/// not.
+pub fn off(closure: &Closure, p: DVec2, smiling: bool) -> f64 {
+    let [top, bottom] = if smiling {
+        closure.smile_edges(p.x)
+    } else {
+        closure.edges(p.x)
+    };
+    p.y - p.y.clamp(top, bottom)
 }
 
 /// Where a place of the fins is rooted, by which it follows the lids. A fin turns
 /// half as far as they do.
-pub fn root(closure: &Closure, p: DVec2) -> f64 {
-    let [up, down] = off(closure, p);
-    p.x - 0.5 * LEAN * closure.outward() * (up + down)
+pub fn root(closure: &Closure, p: DVec2, smiling: bool) -> f64 {
+    p.x - 0.5 * LEAN * closure.outward() * off(closure, p, smiling).abs()
 }
 
-/// It leaves the edge of the stroke along it, runs out to a tip and comes back in a
-/// hollow, `above` or below the lash of an eye that is `smiling` or not.
-fn fin(closure: &Closure, flick: &Flick, lean: f64, [smiling, above]: [bool; 2]) -> Vec<DVec2> {
-    let line = closure.line(smiling);
-    let place = |inward: f64| line.at(inward.clamp(0.0, 1.0));
-    let side = if above { -1.0 } else { 1.0 };
+/// It leaves the edge of a stroke along it, runs out to a tip and comes back in a
+/// hollow. Its root goes down to the `line` of the stroke.
+fn fin(line: &Line, [from, leaves, tip, hollow, to]: [DVec2; 5]) -> Vec<DVec2> {
+    let within = [to, from].map(|p| dvec2(p.x, line.y(p.x)));
+    bend([from, leaves, tip])
+        .chain(bend([tip, hollow, to]))
+        .chain(within)
+        .collect()
+}
+
+/// One `above` or below the lash of a shut eye.
+fn shut_fin(closure: &Closure, flick: &Flick, lean: f64, above: bool) -> Vec<DVec2> {
+    let line = closure.line(false);
     let edge = |inward: f64| {
-        let x = place(inward);
-        let half = closure.half() * Closure::taper(inward);
-        dvec2(x, line.y(x) + side * half * line.slope(x).hypot(1.0))
+        let x = line.at(inward.clamp(0.0, 1.0));
+        dvec2(x, closure.edges(x)[usize::from(!above)])
     };
     let Flick { inward, long, wide } = *flick;
     let size = long * closure.width();
-    let along = DVec2::from_angle(line.slope(place(inward)).atan());
-    let (out, off) = (closure.outward() * along, side * along.perp());
+    let along = DVec2::from_angle(line.slope(edge(inward).x).atan());
+    let out = closure.outward() * along;
+    let off = if above { -along.perp() } else { along.perp() };
     let tip = edge(inward) + size * (lean * out + off) / lean.hypot(1.0);
-    let [from, to] = [inward + 0.55 * long + 0.6 * wide, inward - 0.1 * long];
     let leaves = edge(inward - 0.1 * long) + 0.1 * size * off;
-    let hollow = edge(to).lerp(tip, 0.4) - size * (0.1 * out + 0.03 * off);
-    let within = [to, from].map(|inward| {
-        let x = place(inward);
-        dvec2(x, line.y(x))
-    });
-    let fin = bend([edge(from), leaves, tip])
-        .chain(bend([tip, hollow, edge(to)]))
-        .chain(within);
-    // The layer has it where the smile takes it from.
-    let from = |q: DVec2| {
-        (0..6).fold(q, |p, _| {
-            dvec2(q.x, q.y - closure.mood(root(closure, p), 1.0))
-        })
+    let [from, to] = [inward + 0.55 * long + 0.6 * wide, inward - 0.1 * long].map(edge);
+    let hollow = to.lerp(tip, 0.4) - size * (0.1 * out + 0.03 * off);
+    fin(line, [from, leaves, tip, hollow, to])
+}
+
+/// One on the lash of a smile, `long` and rooted `inward` of its outer end. It turns
+/// up more.
+fn smile_fin(closure: &Closure, [inward, long]: [f64; 2]) -> Vec<DVec2> {
+    let line = closure.line(true);
+    let edge = |out: f64| {
+        let x = line.at((inward - out * long).clamp(0.0, 1.0));
+        dvec2(x, closure.smile_edges(x)[0])
     };
-    fin.map(|p| if smiling { from(p) } else { p }).collect()
+    let root = edge(0.0);
+    let along = DVec2::from_angle(line.slope(root.x).atan());
+    let at = |out: f64, up: f64| {
+        root + long * closure.width() * (out * closure.outward() * along - up * along.perp())
+    };
+    let [leaves, tip, hollow] = [at(0.42, 0.12), at(0.72, 0.69), at(0.5, 0.12)];
+    fin(line, [edge(-0.45), leaves, tip, hollow, edge(0.25)])
 }
 
 /// What the lash of an open eye is painted with, by how far along it from the left
@@ -348,29 +370,39 @@ impl Paint {
         let line = closure.line(false);
         let [from, to] = [line.at(0.0), line.at(1.0)];
         let stroke = ink::band([from.min(to), from.max(to)], |x| closure.edges(x));
-        let split = fin(closure, &SPLIT, SPLIT_LEAN, [false, true]);
-        let fins = [false, true].map(|above| {
-            let fins = flicks.iter();
-            let fins = fins.map(|flick| fin(closure, flick, LEAN, [above; 2]));
-            fins.collect::<Vec<_>>()
-        });
-        let pieces = FINS.into_iter().zip(fins);
-        let pieces = pieces.chain([(SHUT, vec![stroke, split])]);
-        let pieces = pieces.filter(|(_, outlines)| !outlines.is_empty());
-        let filled = |(kind, outlines): (&str, Vec<Vec<DVec2>>)| {
-            self.filled(&format!("{kind}-{side}"), &outlines, closure, roll)
+        let split = shut_fin(closure, &SPLIT, SPLIT_LEAN, true).into_iter();
+        let split = split.map(|p| dvec2(p.x, p.y.max(closure.split(p.x))));
+        let hang = flicks
+            .iter()
+            .map(|flick| shut_fin(closure, flick, LEAN, false));
+        let hang = hang.chain([split.collect()]).collect();
+        let seen = flicks.iter();
+        let seen = seen.filter(|flick| flick.long * closure.width() >= SEEN);
+        let row =
+            (0..seen.count().min(MOST)).map(|i| ROW.map(|[first, next]| first + next * i as f64));
+        let stand: Vec<_> = row.map(|fin| smile_fin(closure, fin)).collect();
+        let pieces = [
+            (FINS[0], hang, line),
+            (FINS[1], stand, closure.line(true)),
+            (SHUT, vec![stroke], line),
+        ];
+        let pieces = pieces.into_iter();
+        let pieces = pieces.filter(|(_, outlines, _)| !outlines.is_empty());
+        let filled = |(kind, outlines, line): (&str, Vec<Vec<DVec2>>, &Line)| {
+            self.filled(&format!("{kind}-{side}"), &outlines, closure, line, roll)
         };
         pieces.filter_map(filled).collect()
     }
 
+    /// What lies within `outlines` on the stroke along `line`, or beside it.
     fn filled(
         &self,
         name: &str,
         outlines: &[Vec<DVec2>],
         closure: &Closure,
+        line: &Line,
         roll: &Roll,
     ) -> Option<Layer> {
-        let line = closure.line(false);
         let outer_left = closure.outward() < 0.0;
         let left = line.at(if outer_left { 0.0 } else { 1.0 });
         let density = (FINER[0] * self.density).max(FINER[1] / closure.half().max(1e-6));
@@ -427,42 +459,79 @@ mod tests {
         for x in (105..=145).map(f64::from) {
             let [top, bottom] = closure.edges(x);
             assert!(stroke.sample(dvec2(x, closure.y(x))) > 0.95, "{x}");
+            assert!(stroke.sample(dvec2(x, top - 0.3)) < 0.05, "{x}");
             assert!(stroke.sample(dvec2(x, bottom + 0.3)) < 0.05, "{x}");
-            // Only the split of its outer end stands off it.
-            let split = closure.inward(x) < 0.2;
-            assert!(split || stroke.sample(dvec2(x, top - 0.3)) < 0.05, "{x}");
         }
-        let split = solid(stroke).into_iter();
-        assert!(split.filter(|p| p.y < closure.edges(p.x)[0] - 0.4).count() > 20);
         for x in [102.5, 147.5] {
             assert!(stroke.sample(dvec2(x, closure.y(x))) < 0.05, "{x}");
         }
 
-        let hangs = solid(below).into_iter();
-        let hangs: Vec<DVec2> = hangs.filter(|p| p.y > closure.edges(p.x)[1]).collect();
-        assert!(hangs.len() > 60);
-        assert!(hangs.iter().all(|p| closure.inward(p.x) < 0.4));
-        // In a smile the others stand on the arch, as far from it as these hang.
-        let smile = |p: DVec2| dvec2(p.x, p.y + closure.mood(root(&closure, p), 1.0));
-        let stands = solid(above).into_iter().map(smile);
-        let stands = stands.map(|p| {
-            let line = closure.line(true);
-            let half = closure.edges(p.x);
-            line.y(p.x) - 0.5 * (half[1] - half[0]) - p.y
-        });
-        let highest = stands.fold(0.0, f64::max);
-        let lowest = hangs.iter().map(|p| p.y - closure.edges(p.x)[1]);
-        let lowest = lowest.fold(0.0, f64::max);
-        assert!((highest - lowest).abs() < 0.4, "{highest} {lowest}");
+        // Its outer end is split above, and the others hang from it.
+        let off = |layer: &Layer, smiling: bool| {
+            let places = solid(layer).into_iter();
+            let places = places.map(|p| (closure.inward(p.x), off(&closure, p, smiling)));
+            places.filter(|(_, off)| *off != 0.0).collect::<Vec<_>>()
+        };
+        let (up, down): (Vec<_>, Vec<_>) = off(below, false).into_iter().partition(|p| p.1 < 0.0);
+        assert!(up.iter().filter(|p| p.1 < -0.4).count() > 20);
+        assert!(up.iter().all(|p| p.0 < 0.25));
+        assert!(down.len() > 60 && down.iter().all(|p| p.0 < 0.4));
+        let lowest = down.iter().map(|p| p.1).fold(0.0, f64::max);
         assert!(lowest > 1.0, "{lowest}");
+        // In a smile they stand on the arch.
+        let stands = off(above, true);
+        assert!(stands.iter().all(|p| p.0 < 0.3 && p.1 < 0.0));
+        let highest = stands.iter().map(|p| -p.1).fold(0.0, f64::max);
+        assert!(highest > lowest, "{highest} {lowest}");
         for pixel in stroke.image.data().iter().filter(|pixel| pixel[3] > 0) {
             assert_eq!(pixel[..3], [60, 40, 30]);
         }
     }
 
     #[test]
+    fn fins_stand_on_a_smile_in_a_row_unless_the_drawing_is_too_coarse_for_them() {
+        let ([lash, opening], eye) = eye();
+        let stroke = Stroke::of(&lash, &opening, &LEVEL).unwrap();
+        let closure = Closure::of(&eye, Some(&stroke), true);
+        let paint = Paint::of(&lash, &stroke, None, &LEVEL).unwrap();
+        let tips = |flicks: &[Flick]| {
+            let above = paint.pieces(&closure, flicks, &LEVEL, "r");
+            let above = above.iter().find(|piece| piece.tag.starts_with(FINS[1]))?;
+            let places = solid(above).into_iter();
+            let mut highest = [0.0; 200];
+            for p in places {
+                let at = &mut highest[(200.0 * closure.inward(p.x)) as usize];
+                *at = f64::max(*at, -off(&closure, p, true));
+            }
+            let tips = (2..198).filter(|&i| {
+                let here = highest[i];
+                here > 0.5 && (i - 2..=i + 2).all(|j| highest[j] <= here)
+            });
+            Some(tips.map(|i| (i, highest[i])).collect::<Vec<_>>())
+        };
+        // Wherever they are on the open lash.
+        let flick = |inward: f64, long: f64| Flick {
+            inward,
+            long,
+            wide: 0.02,
+        };
+        let long = SEEN / closure.width() + 0.001;
+        let row = tips(&[0.16, 0.24, 0.5].map(|inward| flick(inward, long))).unwrap();
+        assert_eq!(row.len(), 3, "{row:?}");
+        for pair in row.windows(2) {
+            assert!((17..=23).contains(&(pair[1].0 - pair[0].0)), "{row:?}");
+        }
+        assert!(row[2].1 < row[0].1.min(row[1].1) - 0.1, "{row:?}");
+        assert!(tips(&[flick(0.2, long - 0.002)]).is_none());
+        assert!(tips(&[]).is_none());
+    }
+
+    #[test]
     fn a_hair_near_the_nose_or_alone_in_the_middle_gives_no_fin() {
-        assert_eq!(painted(false).0.len(), 1);
+        // Only its outer end is split.
+        let pieces = painted(false).0;
+        let names: Vec<&str> = pieces.iter().map(|piece| &*piece.tag).collect();
+        assert_eq!(names, ["eyelash-shut-below-r", "eyelash-shut-r"]);
         let ([lash, opening], eye) = eye();
         let mut stroke = Stroke::of(&lash, &opening, &LEVEL).unwrap();
         let closure = Closure::of(&eye, Some(&stroke), true);

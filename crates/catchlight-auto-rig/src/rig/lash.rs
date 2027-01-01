@@ -28,17 +28,22 @@ const SAG: [f64; 2] = [0.07, 0.16];
 /// How much more it does so in its outer half than in its inner one, where it
 /// runs out flat.
 const FLAT: f64 = 0.35;
-/// How far its outer and its inner end go down from there as the shut eye smiles,
-/// in heights of the opening.
-const SMILE: [f64; 2] = [0.29, 0.11];
-/// How far its middle lies above them then, at least and at most, in widths of the
-/// lash. A narrow eye does not smile higher than this far down its opening.
-const RISE: [f64; 2] = [0.09, 0.175];
-const HIGHEST: f64 = 0.3;
-/// How far the outer end of a smile turns up, in those, and over which share of
-/// the lash.
-const CURL: [f64; 2] = [0.02, 0.12];
-/// How far the outer and the inner end go down from there in sadness, in those.
+/// A shut eye smiles in an arch. How far down the opening its top lies, how high it
+/// is, in widths of the lash and in heights of the opening, and how much more of
+/// that is in its outer half.
+const TOP: f64 = 0.3;
+const RISE: [f64; 2] = [0.1, 0.17];
+const SKEW: f64 = -0.1;
+/// How far its outer end hangs below its inner one, in widths of the lash, and how
+/// much of the slant that the lash is drawn with is added to that.
+const SLANT: [f64; 2] = [0.06, 0.47];
+/// How many times as thick the lash lies in it as on the shut line.
+const SWELL: f64 = 1.1;
+/// It is thick up to the wing that it runs out in. Which share of the lash that is,
+/// and how far its tip lies below the upper edge where it starts, in those widths.
+const WING: [f64; 2] = [0.12, 0.03];
+/// How far the outer and the inner end of the shut line go down in sadness, in
+/// heights of the opening.
 const DROOP: [f64; 2] = [0.19, 0.05];
 /// How thick the lash lies once shut, in its own widths, and how much of the
 /// thickness it is drawn with is added to that. Heavy lashes get lighter.
@@ -60,8 +65,8 @@ const TAPER: [[f64; 2]; 14] = [
     [0.97, 0.2],
     [1.0, 0.0],
 ];
-/// How far the room for the split of its outer end goes above it there, in those,
-/// and over which share of the lash it closes.
+/// How high above it the split of its outer end goes at most, in those, and over
+/// which share of the lash that comes down to it.
 const SPLIT: [f64; 2] = [1.5, 0.2];
 /// How far around the lash the room for it goes, for a soft edge, in those.
 const SOFT: f64 = 0.1;
@@ -132,8 +137,9 @@ pub struct Line {
     /// outer half.
     sag: f64,
     flat: f64,
-    /// How far its outer end turns up.
-    curl: f64,
+    /// How far its outer end bends up, over the share of a wing: in step with how
+    /// near one is to the end, and with the square of that.
+    wing: [f64; 2],
     outer_left: bool,
 }
 
@@ -182,8 +188,14 @@ impl Line {
     pub fn y(&self, x: f64) -> f64 {
         let u = self.inward(x);
         let hangs = self.arch(x) * (1.0 + self.flat * (1.0 - 2.0 * u.clamp(0.0, 1.0)));
-        let end = (1.0 - u.max(-0.2) / CURL[1]).max(0.0);
-        self.chord(x) + self.sag * hangs - self.curl * end * end
+        let [near, squared] = Self::near(u);
+        self.chord(x) + self.sag * hangs - self.wing[0] * near - self.wing[1] * squared
+    }
+
+    /// How near to the outer end it is in a wing there, and the square of that.
+    fn near(inward: f64) -> [f64; 2] {
+        let near = (1.0 - inward.max(0.0) / WING[0]).max(0.0);
+        [near, near * near]
     }
 
     #[must_use]
@@ -235,7 +247,7 @@ impl Closure {
             ends,
             sag: 0.0,
             flat: 0.0,
-            curl: 0.0,
+            wing: [0.0; 2],
             outer_left,
         };
         let line = line.lowered(SINK.map(|by| by * height));
@@ -247,17 +259,32 @@ impl Closure {
             flat: FLAT,
             ..line.lowered([meet - sag - level; 2])
         };
-        let mut smile = shut.lowered(SMILE.map(|by| by * height));
-        let level = f64::midpoint(smile.ends[0].y, smile.ends[1].y);
-        let rise = level - lids[0] - HIGHEST * (lids[1] - lids[0]);
-        smile.sag = -rise.clamp(RISE[0] * width, RISE[1] * width);
-        smile.flat = 0.0;
-        smile.curl = CURL[0] * width;
-        let sad = shut.lowered(DROOP.map(|by| by * height));
+        let rise = RISE[0] * width + RISE[1] * height;
+        let level = lids[0] + TOP * (lids[1] - lids[0]) + rise;
+        let outer = usize::from(!outer_left);
+        let hangs = SLANT[0] * width + SLANT[1] * (ends[outer].y - ends[1 - outer].y);
+        let arch = Line {
+            ends: ends.map(|end| dvec2(end.x, level)),
+            sag: -rise,
+            flat: SKEW,
+            wing: [0.0; 2],
+            outer_left,
+        };
+        let arch = arch.lowered([0.5 * hangs, -0.5 * hangs]);
         let [own, drawn] = SHUT_WEIGHT;
+        let weight = stroke.map_or(0.0, |stroke| own * width + drawn * stroke.thick);
+        // The upper edge bends up to the tip, and the lower one goes straight there.
+        let [tip, start] = [0.0, WING[0]].map(|inward| arch.at(inward));
+        let thick = SWELL * weight * arch.slope(tip).hypot(1.0);
+        let bends = (arch.y(tip) - arch.y(start) - WING[1] * width).max(0.0);
+        let smile = Line {
+            wing: [0.5 * (bends + thick), 0.5 * bends],
+            ..arch
+        };
+        let sad = shut.lowered(DROOP.map(|by| by * height));
         Self {
             lines: [shut, smile, sad],
-            weight: stroke.map_or(0.0, |stroke| own * width + drawn * stroke.thick),
+            weight,
             height,
         }
     }
@@ -332,13 +359,48 @@ impl Closure {
         self.around(x, [Self::taper(self.inward(x)); 2])
     }
 
-    /// Between what it lies at `x` with its soft edge and its split end.
+    /// Those of the lash of a smile.
+    #[must_use]
+    pub fn smile_edges(&self, x: f64) -> [f64; 2] {
+        self.edges(x).map(|y| self.smiled(dvec2(x, y)).y)
+    }
+
+    /// Between what the shut lash lies at `x` with its soft edge.
     #[must_use]
     pub fn room(&self, x: f64) -> [f64; 2] {
-        let inward = self.inward(x);
-        let half = Self::taper(inward) + SOFT;
-        let split = (1.0 - inward / SPLIT[1]).clamp(0.0, 1.0);
-        self.around(x, [half + SPLIT[0] * split, half])
+        self.around(x, [Self::taper(self.inward(x)) + SOFT; 2])
+    }
+
+    /// How high the split of its outer end goes there at most.
+    #[must_use]
+    pub fn split(&self, x: f64) -> f64 {
+        let up = SPLIT[0] * (1.0 - self.inward(x) / SPLIT[1]).clamp(0.0, 1.0);
+        self.around(x, [Self::taper(self.inward(x)) + SOFT + up, 0.0])[0]
+    }
+
+    /// Where a place on the shut lash, or beside it, lies on that of a smile.
+    #[must_use]
+    pub fn smiled(&self, p: DVec2) -> DVec2 {
+        let [shut, smile, _] = &self.lines;
+        let arch = Line {
+            wing: [0.0; 2],
+            ..smile.clone()
+        };
+        // At the very ends neither is thick.
+        let inward = self.inward(p.x).clamp(0.01, 0.99);
+        let x = shut.at(inward);
+        let own = self.half() * Self::taper(inward) * shut.slope(x).hypot(1.0);
+        let thick = SWELL * self.half() * Self::taper(inward.max(0.3)) * arch.slope(x).hypot(1.0);
+        let [near, squared] = Line::near(inward);
+        let half = thick - smile.wing[0] * near + smile.wing[1] * squared;
+        let times = if own > 0.0 { half / own } else { 1.0 };
+        dvec2(p.x, smile.y(p.x) + times * (p.y - shut.y(p.x)))
+    }
+
+    /// How much farther down it goes there than the line.
+    #[must_use]
+    pub fn swells(&self, p: DVec2) -> f64 {
+        self.smiled(p).y - p.y - self.mood(p.x, 1.0)
     }
 
     /// How far down the shut line goes at `x` as the eye smiles, from 0 to 1, or
@@ -857,12 +919,14 @@ pub mod tests {
             near(thick(0.4), most, 0.02);
             assert!(thick(0.15) > 0.8 * most && thick(0.75) > 0.7 * most);
             assert!(thick(0.0) < 1e-9 && thick(1.0) < 1e-9);
-            // Its room is wider only above its outer end.
+            // There is room for more than its soft edge only above its outer end.
             for inward in [0.0, 0.1, 0.5, 1.0] {
                 let x = line.at(inward);
                 let ([a, b], [high, low]) = (closure.edges(x), closure.room(x));
-                assert!(high < a && low > b && low - b < 0.2 * most);
-                assert_eq!(a - high > 0.3 * most, inward < 0.15, "{inward}");
+                assert!(high < a && low > b);
+                assert!(a - high < 0.1 * most && low - b < 0.1 * most);
+                let split = closure.split(x);
+                assert_eq!(a - split > 0.3 * most, inward < 0.15, "{inward}");
             }
         }
         let bare = Closure::of(&eye, None, true);
@@ -871,21 +935,69 @@ pub mod tests {
     }
 
     #[test]
-    fn a_narrow_eye_smiles_no_higher_than_it_opens() {
-        let (_, mut eye) = eye();
-        let arch = |eye: &Eye| {
-            let closure = Closure::of(eye, None, true);
+    fn a_shut_eye_smiles_in_a_level_arch_however_it_slants_while_open() {
+        let (_, eye) = eye();
+        let width = 36.0;
+        let arch = |eye: &Eye, outer_left: bool| {
+            let closure = Closure::of(eye, None, outer_left);
             let line = closure.line(true);
-            let [a, middle, b] = [107.0, 125.0, 143.0].map(|x| line.y(x));
-            (f64::midpoint(a, b) - middle, middle)
+            let ys = linspace(0.0, 1.0, 101).into_iter();
+            let ys: Vec<f64> = ys.map(|inward| line.y(line.at(inward))).collect();
+            let top = (0..101).min_by(|&a, &b| ys[a].total_cmp(&ys[b])).unwrap();
+            (top, ys[top], [ys[0], ys[100]])
         };
-        let wide = arch(&eye).0;
-        near(wide, 36.0 * RISE[1], 0.5);
-        eye.opening.y0 = 95.0;
-        eye.corners = eye.corners.map(|corner| dvec2(corner.x, 99.0));
-        let (narrow, middle) = arch(&eye);
-        assert!(narrow < 0.8 * wide && narrow > 36.0 * RISE[0] - 0.5);
-        assert!(middle > 95.0, "{middle}");
+        for outer_left in [true, false] {
+            for slant in [-7.0, 0.0, 7.0] {
+                let mut eye = eye.clone();
+                eye.corners[usize::from(!outer_left)].y += slant;
+                let (top, highest, [outer, inner]) = arch(&eye, outer_left);
+                assert!((40..=62).contains(&top), "{slant}: {top}");
+                near(highest, 87.0 + 20.0 * TOP, 0.02 * width);
+                assert!((outer - inner).abs() < 0.14 * width, "{outer} {inner}");
+                assert!(outer.min(inner) > highest + 0.08 * width);
+            }
+        }
+        // A narrow one smiles lower, and no higher than it opens either.
+        let mut narrow = eye.clone();
+        narrow.opening.y0 = 99.0;
+        let [(_, wide, [_, a]), (_, highest, [_, b])] = [&eye, &narrow].map(|eye| arch(eye, true));
+        assert!(highest > 99.0 && b - highest < 0.8 * (a - wide));
+    }
+
+    #[test]
+    fn the_lash_of_a_smile_is_no_thinner_where_it_is_steep_and_runs_out_in_a_wing() {
+        let ([lash, opening], eye) = eye();
+        let stroke = Stroke::of(&lash, &opening, &LEVEL).unwrap();
+        for outer_left in [true, false] {
+            let closure = Closure::of(&eye, Some(&stroke), outer_left);
+            let line = closure.line(true);
+            let edges = |inward: f64| closure.smile_edges(line.at(inward));
+            let thick = |inward: f64| {
+                let [top, bottom] = edges(inward);
+                (bottom - top) / line.slope(line.at(inward)).hypot(1.0)
+            };
+            let most = 2.0 * SWELL * closure.half();
+            for inward in [0.15_f64, 0.2, 0.3, 0.5, 0.8, 0.95] {
+                let taper = Closure::taper(inward.max(0.3));
+                near(thick(inward), most * taper, 0.01 * most);
+            }
+
+            let width = closure.width();
+            let [start, tip] = [WING[0], 0.01].map(edges);
+            assert!(tip[1] - tip[0] < 0.15 * most);
+            near(tip[0] - start[0], WING[1] * width, 0.01 * width);
+            // Its lower edge goes straight to the tip, and its upper one in a bend.
+            let middle = edges(0.5 * WING[0]);
+            near(middle[1], f64::midpoint(start[1], tip[1]), 0.01 * width);
+            assert!(middle[0] > f64::midpoint(start[0], tip[0]) + 0.005 * width);
+
+            let on = dvec2(125.0, closure.y(125.0));
+            near(closure.swells(on), 0.0, 1e-9);
+            assert!(closure.swells(on - DVec2::Y) < 0.0 && closure.swells(on + DVec2::Y) > 0.0);
+        }
+        // Without a lash there is nothing to get thicker.
+        let bare = Closure::of(&eye, None, true);
+        near(bare.swells(dvec2(125.0, 90.0)), 0.0, 1e-9);
     }
 
     #[test]

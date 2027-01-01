@@ -49,9 +49,10 @@ const BROW: f64 = 0.21;
 /// over the shut line, the height of that arch in heights of the opening, and the
 /// shares it takes of how a mood bends the shut line and the open lid.
 const CREASE: [f64; 4] = [0.65, 0.1, 0.5, 0.8];
-/// How far it stays above the lash of an eye that smiles as it is shut, in widths
-/// of that.
-const CLEAR: f64 = 0.09;
+/// How far it lies above the lash of an eye that smiles as it is shut, in widths of
+/// that and in heights of the opening, and from where to where along it at least.
+const CLEAR: [f64; 2] = [0.04, 0.14];
+const COVERS: [f64; 2] = [0.2, 0.93];
 /// How far the eye is open when the lash of the shut one starts to show.
 const HANDOVER: f64 = 0.34;
 /// The openings at which the lash of the shut eye is posed on the way to that.
@@ -65,6 +66,11 @@ const IRIS_UP: f64 = 0.06;
 /// The period in seconds and the damping of what follows by and by. Half of it is
 /// there after a fifth of a second and all after one.
 const SLOW: [f64; 2] = [6.0, 1.4];
+
+/// How much of what only a shut eye has is there with it that far open.
+fn shutness(open: f64) -> f64 {
+    smoothstep((HANDOVER - open) / HANDOVER)
+}
 
 pub(super) fn smile(side: &str) -> Param {
     param(["eye", side, "smile"], [-1.0, 1.0], 0.0)
@@ -199,13 +205,24 @@ impl<'a> Lids<'a> {
             dvec2(p.x, p.y + goes(p.x) * (1.0 - v[0]))
         });
 
-        // The lash of a smile must not reach it, as it would in a narrow eye.
+        // In a smile it goes along the lash, as far above it from end to end.
         let (closure, line) = (self.closure.clone(), line.clone());
-        let clear = move |x: f64| {
+        let clear = CLEAR[0] * closure.width() + CLEAR[1] * self.opening.h();
+        let covers = {
+            let [a, b] = [from, to].map(|x| closure.inward(x));
+            let [outer, inner] = [a.min(b).min(COVERS[0]), a.max(b).max(COVERS[1])];
+            let ends = if a < b {
+                [outer, inner]
+            } else {
+                [inner, outer]
+            };
+            ends.map(|inward| closure.line(true).at(inward))
+        };
+        let smiles = move |x: f64| {
             let x = x.clamp(from, to);
-            let up = closure.mood(x, 1.0);
-            let least = closure.edges(x)[0] + up - CLEAR * closure.width();
-            (line.centre_at(x) + by(x) + CREASE[2] * up - least).max(0.0)
+            let to = covers[0] + (x - from) / (to - from).max(1e-6) * (covers[1] - covers[0]);
+            let shut = line.centre_at(x) + by(x) + CREASE[2] * closure.mood(x, 1.0);
+            dvec2(to - x, closure.smile_edges(to)[0] - clear - shut)
         };
         let mood = self.mood([CREASE[2], CREASE[3]]);
         let bends = Deform::new(self.moods(), {
@@ -216,7 +233,7 @@ impl<'a> Lids<'a> {
                 moved
                     .map(|(to, &p)| {
                         let p = roll.to_aligned(p);
-                        to + roll.to_canvas(p - up * clear(p.x) * DVec2::Y) - roll.to_canvas(p)
+                        to + roll.to_canvas(p + up * smiles(p.x)) - roll.to_canvas(p)
                     })
                     .collect()
             }
@@ -260,8 +277,27 @@ impl<'a> Lids<'a> {
         part.deforms
             .push(self.squinted(aligned(roll, self.axis(&MEETS), move |p, v| place(p, v[0]))));
         let from = move |p: DVec2| roll.to_canvas(drawn(roll.to_aligned(p), 1.0));
-        let rides = rides.iter().map(|ride| Self::riding(ride, from.clone()));
-        part.deforms.extend(rides);
+        let [raised, mood, frown] = rides
+            .each_ref()
+            .map(|ride| Self::riding(ride, from.clone()));
+        // It lies thicker in a smile.
+        let closure = self.closure.clone();
+        let axes = [
+            Axis::new(&smile(self.side), ENDS),
+            Axis::new(&self.open, MEETS),
+        ];
+        let mood = Deform::new(axes, move |points, v| {
+            let moved = (mood.field)(points, v).into_iter().zip(points);
+            let by = v[0].max(0.0) * shutness(v[1]);
+            moved
+                .map(|(to, &p)| {
+                    let p = roll.to_aligned(p);
+                    let down = by * closure.swells(p);
+                    to + roll.to_canvas(p + down * DVec2::Y) - roll.to_canvas(p)
+                })
+                .collect()
+        });
+        part.deforms.extend([raised, mood, frown]);
 
         let axis = self.axis(&[0.0, 0.1, 0.18, 0.26, HANDOVER, 1.0]);
         let shows = |v: &[f64]| smoothstep((HANDOVER - v[0]) / (HANDOVER - 0.1));
@@ -283,90 +319,111 @@ impl<'a> Lids<'a> {
         }
     }
 
-    /// Lets the fins of the shut lash come out as the lids meet. Those below fold
-    /// away as it starts to smile, and then those `above` stand up.
+    /// Lets the fins of the shut lash come out as the lids meet. Those of the shut
+    /// line fold away as it starts to smile, and then those of a `smile` stand up,
+    /// which their layer has where they are then.
     fn fins(
         &self,
         part: &mut Part<'a>,
-        above: bool,
+        smiling: bool,
         stroke: &Arc<Stroke>,
         rides: &[Deform<'a>; 3],
     ) {
         let bounds = part.bounds(&self.roll);
         let xs = linspace(bounds.x0, bounds.x1, 65);
         let rows = |x| {
-            let [top, bottom] = self.closure.edges(x);
-            let rows = if above {
-                [bounds.y0, f64::midpoint(bounds.y0, top), top, bounds.y1]
+            let [top, bottom] = if smiling {
+                self.closure.smile_edges(x)
             } else {
-                [
-                    bounds.y0,
-                    bottom,
-                    f64::midpoint(bottom, bounds.y1),
-                    bounds.y1,
-                ]
+                self.closure.edges(x)
             };
+            let up = f64::midpoint(bounds.y0, top);
+            let down = f64::midpoint(bottom, bounds.y1);
+            let rows = [bounds.y0, up, top, bottom, down, bounds.y1];
             rows.map(|y| y.clamp(bounds.y0, bounds.y1))
         };
-        let ys: Vec<Vec<f64>> = (0..4)
+        let ys: Vec<Vec<f64>> = (0..6)
             .map(|row| xs.iter().map(|&x| rows(x)[row]).collect())
             .collect();
         part.mesh = row_mesh(part.layer, &self.roll, &xs, &ys);
 
         // How far they are out, and what is left of that in a smile.
-        let out = |open: f64| smoothstep((HANDOVER - open) / HANDOVER);
         let stand = move |smile: f64| {
-            if above {
+            if smiling {
                 (2.0 * smile - 1.0).clamp(0.0, 1.0)
             } else {
                 (1.0 - 2.0 * smile).clamp(0.0, 1.0)
             }
         };
+        let (roll, place) = (self.roll, self.opened(stroke));
         let off = {
             let closure = self.closure.clone();
+            move |p: DVec2| lash_paint::off(&closure, p, smiling)
+        };
+        let root = {
+            let closure = self.closure.clone();
+            move |p: DVec2| lash_paint::root(&closure, p, smiling)
+        };
+        // The place on the edge of the shut stroke that it stands on.
+        let foot = {
+            let (closure, off, root) = (self.closure.clone(), off.clone(), root.clone());
             move |p: DVec2| {
-                let [up, down] = lash_paint::off(&closure, p);
-                if above { -up } else { down }
+                if smiling {
+                    let x = root(p);
+                    dvec2(x, closure.edges(x)[0])
+                } else {
+                    dvec2(p.x, p.y - off(p))
+                }
             }
         };
-        let (roll, closure, place) = (self.roll, self.closure.clone(), self.opened(stroke));
-        // The place on the edge of the stroke that it stands on.
-        let foot = {
-            let off = off.clone();
-            move |p: DVec2, open: f64| place(dvec2(p.x, p.y - off(p)), open)
+        let opens = {
+            let (closure, place, off, foot) = (
+                self.closure.clone(),
+                place.clone(),
+                off.clone(),
+                foot.clone(),
+            );
+            aligned(roll, self.axis(&MEETS), move |p, v| {
+                let on = foot(p);
+                let drawn = if smiling { closure.smiled(on) } else { on };
+                let down = place(on, v[0]).y - drawn.y;
+                let folded = 1.0 - shutness(v[0]) * stand(0.0);
+                dvec2(p.x, p.y + down - folded * off(p))
+            })
         };
-        let (own, by) = (foot.clone(), off.clone());
-        let opens = aligned(roll, self.axis(&MEETS), move |p, v| {
-            own(p, v[0]) + out(v[0]) * stand(0.0) * by(p) * DVec2::Y
-        });
         part.deforms.push(self.squinted(opens));
 
-        let from = move |p: DVec2| {
-            let p = roll.to_aligned(p);
-            roll.to_canvas(dvec2(lash_paint::root(&closure, p), foot(p, 1.0).y))
+        let from = {
+            let foot = foot.clone();
+            move |p: DVec2| {
+                let p = roll.to_aligned(p);
+                roll.to_canvas(dvec2(root(p), place(foot(p), 1.0).y))
+            }
         };
-        let [raised, mood, frown] = rides;
-        let turns = Self::riding(mood, from.clone());
+        let [raised, mood, frown] = rides
+            .each_ref()
+            .map(|ride| Self::riding(ride, from.clone()));
         let axes = [
             Axis::new(&smile(self.side), [-1.0, 0.0, 0.5, 1.0]),
             Axis::new(&self.open, MEETS),
         ];
+        let closure = self.closure.clone();
         let turns = Deform::new(axes, move |points, v| {
-            let moved = (turns.field)(points, v).into_iter().zip(points);
-            let by = out(v[1]) * (stand(v[0]) - stand(0.0));
+            let moved = (mood.field)(points, v).into_iter().zip(points);
+            let out = shutness(v[1]) * (stand(v[0]) - stand(0.0));
+            let thick = shutness(v[1]) * v[0].max(0.0);
             moved
                 .map(|(to, &p)| {
                     let p = roll.to_aligned(p);
-                    to + roll.to_canvas(p + by * off(p) * DVec2::Y) - roll.to_canvas(p)
+                    let down = out * off(p) + thick * closure.swells(foot(p));
+                    to + roll.to_canvas(p + down * DVec2::Y) - roll.to_canvas(p)
                 })
                 .collect()
         });
-        part.deforms.push(turns);
-        let rides = [raised, frown].map(|ride| Self::riding(ride, from.clone()));
-        part.deforms.extend(rides);
+        part.deforms.extend([turns, raised, frown]);
 
         // Folded they are gone, or they would roughen the edge of the lash.
-        let turning = if above {
+        let turning = if smiling {
             [-1.0, 0.0, 0.5, 0.55, 0.6, 0.65, 1.0]
         } else {
             [-1.0, 0.0, 0.35, 0.4, 0.45, 0.5, 1.0]
@@ -375,7 +432,8 @@ impl<'a> Lids<'a> {
             Axis::new(&smile(self.side), turning),
             Axis::new(&self.open, [0.0, 0.1, 0.18, 0.26, HANDOVER, 1.0]),
         ];
-        let shows = move |v: &[f64]| smoothstep(stand(v[0]) / 0.3) * smoothstep(out(v[1]) / 0.5);
+        let shows =
+            move |v: &[f64]| smoothstep(stand(v[0]) / 0.3) * smoothstep(shutness(v[1]) / 0.5);
         part.fades.push(Fade::new(axes, shows));
     }
 
@@ -806,7 +864,11 @@ mod tests {
                 *lash = with_hair(lash, dvec2(x, 89.0), dvec2(x + 3.0 * way, 85.0));
             }
         }
-        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        // Drawn so large that its hairs count in a smile.
+        for layer in &mut layers {
+            layer.place = layer.place.map(|v| 2.0 * v);
+        }
+        let rig = Rig::new(&Stack::new(2.0 * character().world, layers), None).unwrap();
         let posed = Posed::of(&rig);
         let closure = lids(&rig).closure;
         let kinds = FINS.map(|kind| format!("{kind}-r"));
@@ -818,22 +880,25 @@ mod tests {
         assert_eq!(shown(&[(OPEN, HANDOVER as f32)]), [0.0; 2]);
 
         // How far the fins go below and above the stroke.
-        let far = |part: &str, pose: &[(&str, f64)]| {
-            let smile = pose.iter().find(|(name, _)| *name == SMILE_AT);
-            let smile = smile.map_or(0.0, |(_, smile)| *smile);
-            let verts = posed.shape(part, &[&[(OPEN, 0.0)], pose].concat()).1;
+        let far = |part: &str, smile: f64| {
+            let verts = posed.shape(part, &[(OPEN, 0.0), (SMILE_AT, smile)]).1;
             let off = verts.iter().map(|p| {
-                let [top, bottom] = closure.edges(p.x).map(|y| y + closure.mood(p.x, smile));
+                let (shut, smiling) = (closure.edges(p.x), closure.smile_edges(p.x));
+                let [top, bottom] = [0, 1].map(|i| shut[i] + smile * (smiling[i] - shut[i]));
                 [p.y - bottom, top - p.y]
             });
             off.fold([0.0; 2], |[a, b], [c, d]| [f64::max(a, c), f64::max(b, d)])
         };
         let [below, above] = &kinds;
-        let [hangs, _] = far(below, &[]);
-        let [_, stands] = far(above, &[(SMILE_AT, 1.0)]);
+        let [hangs, _] = far(below, 0.0);
+        let [_, stands] = far(above, 1.0);
         assert!(hangs > 0.6 && stands > 0.6, "{hangs} {stands}");
-        assert!(far(below, &[(SMILE_AT, 0.5)])[0] < 0.3 * hangs);
-        assert!(far(above, &[(SMILE_AT, 0.5)])[1] < 0.3 * stands);
+        assert!(far(below, 0.5)[0] < 0.3 * hangs);
+        assert!(far(above, 0.5)[1] < 0.3 * stands);
+        // Those of the smile stand on its edge, and so does the row of their mesh there.
+        let verts = posed.shape(above, &[(OPEN, 0.0), (SMILE_AT, 1.0)]).1;
+        let on = |p: &&DVec2| (p.y - closure.smile_edges(p.x)[0]).abs() < 0.02;
+        assert!(verts.iter().filter(on).count() > 30);
     }
 
     /// The lash with one more hair on it.
@@ -889,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_crease_takes_over_as_the_eye_shuts_and_stays_clear_of_a_smile() {
+    fn a_clean_crease_takes_over_as_the_eye_shuts_and_goes_along_a_smile() {
         let mut layers = character().layers;
         let at = layers.iter().position(|l| l.tag == "eyelash-r").unwrap();
         layers.insert(at, solid("eyelid-crease-r", [112.0, 86.0, 24.0, 1.0]));
@@ -903,13 +968,16 @@ mod tests {
             assert!(drawn.max(clean) > 0.85, "{step}: {drawn} {clean}");
         }
         let (posed, closure) = (Posed::of(&rig), lids(&rig).closure);
-        for (part, ys) in [("eyelid-crease-r", 86.5), (&*clean, 86.5)] {
-            for x in [116.0, 124.0, 132.0] {
-                let pose = [(OPEN, 0.0), (SMILE_AT, 1.0)];
-                let y = posed.place(&pose, part, dvec2(x, ys)).y;
-                let lash = closure.edges(x)[0] + closure.mood(x, 1.0);
-                assert!(lash - y > (CLEAR - 0.02) * closure.width(), "{part} {x}");
-            }
+        let height = rig.anchors.eyes["r"].opening.h();
+        let clear = CLEAR[0] * closure.width() + CLEAR[1] * height;
+        for part in ["eyelid-crease-r", &*clean] {
+            let ends = [112.5, 116.0, 124.0, 132.0, 135.5].map(|x| {
+                let p = posed.place(&[(OPEN, 0.0), (SMILE_AT, 1.0)], part, dvec2(x, 86.5));
+                let up = closure.smile_edges(p.x)[0] - p.y;
+                assert!((up - clear).abs() < 0.15, "{part} {x}: {up} {clear}");
+                closure.inward(p.x)
+            });
+            assert!(ends[0] < 0.25 && ends[4] > 0.9, "{part}: {ends:?}");
         }
     }
 
