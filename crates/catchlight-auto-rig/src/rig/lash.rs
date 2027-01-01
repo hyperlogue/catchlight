@@ -2,7 +2,7 @@
 //! is made for it, so that no picture of a shut eye is needed. All of it is in
 //! the frame in which the head is upright.
 
-use std::ops::Range;
+use std::ops::{Add, Mul, Range};
 
 use glam::{DVec2, dvec2};
 
@@ -12,8 +12,8 @@ use super::layers::{Layer, Rect, Stack, opacity};
 use crate::grid::Grid;
 use crate::ops::filter::{Edge, gaussian_1d, grey_closing, grey_closing_1d};
 use crate::ops::label::{label, runs};
-use crate::ops::math::{argmax, gradient, interp, linspace, median, percentile};
-use crate::ops::morph::{dilate, disk, open, square};
+use crate::ops::math::{argmax, argmin, gradient, interp, linspace, median, pad_odd, percentile};
+use crate::ops::morph::{dilate, disk};
 use crate::ops::sample::nearest;
 
 /// How far the outer and the inner end of a lash go down as the eye shuts, in
@@ -29,10 +29,10 @@ const SAG: [f64; 2] = [0.07, 0.16];
 /// runs out flat.
 const FLAT: f64 = 0.35;
 /// A shut eye smiles in an arch. How far down the opening its top lies, how high it
-/// is, in widths of the lash and in heights of the opening, and how much more of
-/// that is in its outer half.
+/// is, in heights of the opening, so that a narrow eye bends less, and how much more
+/// of that is in its outer half.
 const TOP: f64 = 0.3;
-const RISE: [f64; 2] = [0.1, 0.17];
+const RISE: f64 = 0.37;
 const SKEW: f64 = -0.1;
 /// How far its outer end hangs below its inner one, in widths of the lash, and how
 /// much of the slant that the lash is drawn with is added to that.
@@ -40,15 +40,17 @@ const SLANT: [f64; 2] = [0.06, 0.47];
 /// How many times as thick the lash lies in it as on the shut line.
 const SWELL: f64 = 1.1;
 /// It is thick up to the wing that it runs out in. Which share of the lash that is,
-/// and how far its tip lies below the upper edge where it starts, in those widths.
-const WING: [f64; 2] = [0.12, 0.03];
+/// how far its tip lies below the upper edge where it starts, in those widths, and how
+/// round it starts, as a share of it.
+const WING: [f64; 3] = [0.12, 0.03, 0.1];
 /// How far the outer and the inner end of the shut line go down in sadness, in
 /// heights of the opening.
 const DROOP: [f64; 2] = [0.19, 0.05];
 /// How thick the lash lies once shut, in its own widths, and how much of the
 /// thickness it is drawn with is added to that. Heavy lashes get lighter.
 const SHUT_WEIGHT: [f64; 2] = [0.04, 0.45];
-/// That thickness from the outer end to the inner one, as shares of the most.
+/// That thickness from the outer end to the inner one, as shares of the most, and
+/// how much less and more than those it may be if it is drawn that way.
 const TAPER: [[f64; 2]; 14] = [
     [0.0, 0.0],
     [0.05, 0.36],
@@ -65,20 +67,20 @@ const TAPER: [[f64; 2]; 14] = [
     [0.97, 0.2],
     [1.0, 0.0],
 ];
-/// How high above it the split of its outer end goes at most, in those, and over
-/// which share of the lash that comes down to it.
-const SPLIT: [f64; 2] = [1.5, 0.2];
-/// How far around the lash the room for it goes, for a soft edge, in those.
+const DRAWN: [f64; 2] = [0.85, 1.25];
+/// How far around the lash the room for it goes, for a soft edge, in halves of the
+/// most.
 const SOFT: f64 = 0.1;
 /// How far the eye is open where the hairs start to fold faster or slower. Shut,
 /// nothing is left of them.
 pub const FOLDS: [f64; 4] = [0.0, 0.3, 0.6, 1.0];
 /// Spikes narrower than this share of the lash stand off its stroke.
 const SPIKE: f64 = 0.09;
-/// Over how much of the lash the upper edge of the stroke is evened out.
-const EVEN: f64 = 0.015;
-/// How long a hair is at least and at most, in widths of the lash.
-const HAIR: [f64; 2] = [0.025, 0.25];
+/// Over how much of the lash the upper edge of the stroke is evened out, its middle,
+/// how thick it is, and how thick it is once shut.
+const EVEN: [f64; 4] = [0.015, 0.035, 0.02, 0.035];
+/// At how many places a stroke is measured along its middle.
+const PLACES: usize = 161;
 
 /// Puts the two halves of each lash back into one picture. They were cut apart
 /// across the wing at the outer corner, and a cut there shows.
@@ -137,8 +139,8 @@ pub struct Line {
     /// outer half.
     sag: f64,
     flat: f64,
-    /// How far its outer end bends up, over the share of a wing: in step with how
-    /// near one is to the end, and with the square of that.
+    /// How far its outer end bends up in a wing: in step with how near one is to the
+    /// end, and with the square of that.
     wing: [f64; 2],
     outer_left: bool,
 }
@@ -188,20 +190,32 @@ impl Line {
     pub fn y(&self, x: f64) -> f64 {
         let u = self.inward(x);
         let hangs = self.arch(x) * (1.0 + self.flat * (1.0 - 2.0 * u.clamp(0.0, 1.0)));
-        let [near, squared] = Self::near(u);
-        self.chord(x) + self.sag * hangs - self.wing[0] * near - self.wing[1] * squared
+        let near = Self::near(u);
+        self.chord(x) + self.sag * hangs - (self.wing[0] + self.wing[1] * near) * near
     }
 
-    /// How near to the outer end it is in a wing there, and the square of that.
-    fn near(inward: f64) -> [f64; 2] {
-        let near = (1.0 - inward.max(0.0) / WING[0]).max(0.0);
-        [near, near * near]
+    /// How near to the outer end it is in a wing there, from 0 to 1.
+    fn near(inward: f64) -> f64 {
+        let near = 1.0 - inward.max(0.0) / WING[0];
+        0.5 * (near + near.hypot(WING[2]))
     }
 
     #[must_use]
     pub fn slope(&self, x: f64) -> f64 {
         let step = 0.01 * self.width();
         (self.y(x + step) - self.y(x - step)) / (2.0 * step)
+    }
+
+    /// Where on it the nearest place to `p` is, and how far below that it lies.
+    #[must_use]
+    pub fn foot(&self, p: DVec2) -> (f64, f64) {
+        let mut x = p.x;
+        for _ in 0..6 {
+            let slope = self.slope(x);
+            x += (p.x - x + slope * (p.y - self.y(x))) / (1.0 + slope * slope);
+        }
+        let down = dvec2(-self.slope(x), 1.0).normalize();
+        (x, (p - dvec2(x, self.y(x))).dot(down))
     }
 
     /// Goes down by `ends` at its outer and at its inner end.
@@ -224,8 +238,9 @@ impl Line {
 pub struct Closure {
     /// As it is, as the eye smiles and as it is sad.
     lines: [Line; 3],
-    /// At its thickest, across the line.
-    weight: f64,
+    /// Half of how thick the lash is across the first two, from its outer to its
+    /// inner end.
+    halves: [Vec<f64>; 2],
     height: f64,
 }
 
@@ -259,7 +274,7 @@ impl Closure {
             flat: FLAT,
             ..line.lowered([meet - sag - level; 2])
         };
-        let rise = RISE[0] * width + RISE[1] * height;
+        let rise = RISE * height;
         let level = lids[0] + TOP * (lids[1] - lids[0]) + rise;
         let outer = usize::from(!outer_left);
         let hangs = SLANT[0] * width + SLANT[1] * (ends[outer].y - ends[1 - outer].y);
@@ -272,19 +287,50 @@ impl Closure {
         };
         let arch = arch.lowered([0.5 * hangs, -0.5 * hangs]);
         let [own, drawn] = SHUT_WEIGHT;
-        let weight = stroke.map_or(0.0, |stroke| own * width + drawn * stroke.thick);
+        let most = stroke.map_or(0.0, |stroke| 0.5 * (own * width + drawn * stroke.thick));
         // The upper edge bends up to the tip, and the lower one goes straight there.
         let [tip, start] = [0.0, WING[0]].map(|inward| arch.at(inward));
-        let thick = SWELL * weight * arch.slope(tip).hypot(1.0);
+        let half = SWELL * most * arch.slope(tip).hypot(1.0);
         let bends = (arch.y(tip) - arch.y(start) - WING[1] * width).max(0.0);
-        let smile = Line {
-            wing: [0.5 * (bends + thick), 0.5 * bends],
-            ..arch
-        };
+        let wing = [0.5 * bends + half, 0.5 * bends];
+        let smile = Line { wing, ..arch };
         let sad = shut.lowered(DROOP.map(|by| by * height));
+
+        let inward = linspace(0.0, 1.0, PLACES);
+        let drawn: Vec<f64> = stroke.map_or_else(
+            || vec![1.0; PLACES],
+            |stroke| {
+                let spine = stroke.spine(outer_left);
+                let thick = inward.iter().map(|&inward| 2.0 * spine.half(inward));
+                thick.map(|thick| thick / stroke.thick).collect()
+            },
+        );
+        // As thick here and thin there as it is drawn, within bounds, but for a wing that
+        // goes up to `from`.
+        let halves = |most: f64, from: f64, shares: Vec<f64>| -> Vec<f64> {
+            let own = (0..PLACES).map(|i| {
+                if inward[i] < from {
+                    return 1.0;
+                }
+                (drawn[i] / shares[i].max(1e-6)).clamp(DRAWN[0], DRAWN[1])
+            });
+            let own = evened(&own.collect::<Vec<_>>(), EVEN[3]);
+            let both = shares.iter().zip(own);
+            both.map(|(share, own)| most * share * own).collect()
+        };
+        let winged = inward.iter().map(|&inward| {
+            let near = Line::near(inward);
+            let less = (wing[0] - wing[1] * near) * near / half.max(1e-6);
+            (1.0 - less).max(0.0) * taper(inward.max(0.3))
+        });
+        let winged = winged.collect();
+        let tapered = inward.iter().map(|&inward| taper(inward)).collect();
         Self {
+            halves: [
+                halves(most, 0.0, tapered),
+                halves(SWELL * most, WING[0], winged),
+            ],
             lines: [shut, smile, sad],
-            weight,
             height,
         }
     }
@@ -293,6 +339,15 @@ impl Closure {
     #[must_use]
     pub fn line(&self, smiling: bool) -> &Line {
         &self.lines[usize::from(smiling)]
+    }
+
+    /// What the hairs on the lash of a smile stand on: its line without the wing, which
+    /// would bend them, and from where on that is the same.
+    #[must_use]
+    pub fn arch(&self) -> (Line, f64) {
+        let wing = [0.0; 2];
+        let line = self.lines[1].clone();
+        (Line { wing, ..line }, WING[0])
     }
 
     #[must_use]
@@ -332,69 +387,56 @@ impl Closure {
         xs.map(|x| dvec2(x, self.y(x))).collect()
     }
 
-    /// Half of how thick it is where it is thickest.
+    /// Half of how thick the lash is `inward` of its outer end, across the line.
     #[must_use]
-    pub fn half(&self) -> f64 {
-        0.5 * self.weight
+    pub fn half(&self, inward: f64, smiling: bool) -> f64 {
+        along(&self.halves[usize::from(smiling)], inward)
     }
 
-    /// How thick it is `inward` of its outer end, as a share of the most.
+    /// That where it is thickest.
     #[must_use]
-    pub fn taper(inward: f64) -> f64 {
-        let [at, share] = [0, 1].map(|i| TAPER.map(|point| point[i]));
-        interp(inward, &at, &share)
+    pub fn most(&self) -> f64 {
+        self.halves[0].iter().copied().fold(0.0, f64::max)
     }
 
-    /// What is `up` above and `down` below the shut line at `x`, in the most half
-    /// thickness of the lash and across the line.
-    fn around(&self, x: f64, [up, down]: [f64; 2]) -> [f64; 2] {
-        let line = &self.lines[0];
-        let half = self.half() * line.slope(x).hypot(1.0);
-        [line.y(x) - up * half, line.y(x) + down * half]
+    /// Its upper and its lower edge at `x`, `more` out.
+    #[must_use]
+    pub fn around(&self, x: f64, smiling: bool, more: f64) -> [f64; 2] {
+        let line = self.line(smiling);
+        let half = self.half(line.inward(x), smiling) + more;
+        let across = half * line.slope(x).hypot(1.0);
+        [line.y(x) - across, line.y(x) + across]
     }
 
     /// The upper and the lower edge of the shut lash at `x`.
     #[must_use]
     pub fn edges(&self, x: f64) -> [f64; 2] {
-        self.around(x, [Self::taper(self.inward(x)); 2])
+        self.around(x, false, 0.0)
     }
 
     /// Those of the lash of a smile.
     #[must_use]
     pub fn smile_edges(&self, x: f64) -> [f64; 2] {
-        self.edges(x).map(|y| self.smiled(dvec2(x, y)).y)
+        self.around(x, true, 0.0)
     }
 
     /// Between what the shut lash lies at `x` with its soft edge.
     #[must_use]
     pub fn room(&self, x: f64) -> [f64; 2] {
-        self.around(x, [Self::taper(self.inward(x)) + SOFT; 2])
-    }
-
-    /// How high the split of its outer end goes there at most.
-    #[must_use]
-    pub fn split(&self, x: f64) -> f64 {
-        let up = SPLIT[0] * (1.0 - self.inward(x) / SPLIT[1]).clamp(0.0, 1.0);
-        self.around(x, [Self::taper(self.inward(x)) + SOFT + up, 0.0])[0]
+        self.around(x, false, SOFT * self.most())
     }
 
     /// Where a place on the shut lash, or beside it, lies on that of a smile.
     #[must_use]
     pub fn smiled(&self, p: DVec2) -> DVec2 {
-        let [shut, smile, _] = &self.lines;
-        let arch = Line {
-            wing: [0.0; 2],
-            ..smile.clone()
-        };
         // At the very ends neither is thick.
-        let inward = self.inward(p.x).clamp(0.01, 0.99);
-        let x = shut.at(inward);
-        let own = self.half() * Self::taper(inward) * shut.slope(x).hypot(1.0);
-        let thick = SWELL * self.half() * Self::taper(inward.max(0.3)) * arch.slope(x).hypot(1.0);
-        let [near, squared] = Line::near(inward);
-        let half = thick - smile.wing[0] * near + smile.wing[1] * squared;
-        let times = if own > 0.0 { half / own } else { 1.0 };
-        dvec2(p.x, smile.y(p.x) + times * (p.y - shut.y(p.x)))
+        let x = self.lines[0].at(self.inward(p.x).clamp(0.01, 0.99));
+        let [own, thick] = [false, true].map(|smiling| {
+            let [top, bottom] = self.around(x, smiling, 0.0);
+            bottom - top
+        });
+        let times = if own > 0.0 { thick / own } else { 1.0 };
+        dvec2(p.x, self.lines[1].y(p.x) + times * (p.y - self.y(p.x)))
     }
 
     /// How much farther down it goes there than the line.
@@ -477,13 +519,77 @@ impl Smiling {
     }
 }
 
-/// A hair that stands off the stroke.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Hair {
-    pub root: DVec2,
-    pub tip: DVec2,
-    /// Where it is rooted.
-    pub width: f64,
+/// How thick a shut lash is `inward` of its outer end, as a share of the most.
+fn taper(inward: f64) -> f64 {
+    let [at, share] = [0, 1].map(|i| TAPER.map(|point| point[i]));
+    interp(inward, &at, &share)
+}
+
+/// What `values` are at a share of the way from the first to the last.
+fn along<T: Copy + Add<Output = T> + Mul<f64, Output = T>>(values: &[T], share: f64) -> T {
+    let last = values.len() - 1;
+    let at = share.clamp(0.0, 1.0) * last as f64;
+    let from = (at as usize).min(last - 1);
+    let by = at - from as f64;
+    values[from] * (1.0 - by) + values[from + 1] * by
+}
+
+/// `values` without what is shorter than a `share` of them. Both ends stay.
+fn evened(values: &[f64], share: f64) -> Vec<f64> {
+    let by = values.len() / 4;
+    let wide = gaussian_1d(
+        &pad_odd(values, by),
+        share * values.len() as f64,
+        Edge::Nearest,
+    );
+    wide[by..by + values.len()].to_vec()
+}
+
+/// The middle of a stroke, from its outer to its inner end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spine {
+    /// Places as far from one another, and which way it goes on there.
+    places: Vec<DVec2>,
+    ways: Vec<DVec2>,
+    /// Half of how thick the stroke is there.
+    halves: Vec<f64>,
+    pub long: f64,
+}
+
+impl Spine {
+    /// What is `above` the place a `share` of the way along it. Past its ends it goes
+    /// on straight.
+    #[must_use]
+    pub fn at(&self, share: f64, above: f64) -> DVec2 {
+        let [on, way] = [&self.places, &self.ways].map(|values| along(values, share));
+        let past = (share - share.clamp(0.0, 1.0)) * self.long;
+        on + past * way - above * down(way)
+    }
+
+    #[must_use]
+    pub fn half(&self, share: f64) -> f64 {
+        along(&self.halves, share)
+    }
+
+    /// How far along it the nearest place to `p` is, which is less than 0 or more
+    /// than 1 past its ends, and how far above it `p` lies.
+    #[must_use]
+    pub fn place(&self, p: DVec2) -> [f64; 2] {
+        let far: Vec<f64> = self
+            .places
+            .iter()
+            .map(|on| on.distance_squared(p))
+            .collect();
+        let i = argmin(&far);
+        let (by, way) = (p - self.places[i], self.ways[i]);
+        let share = i as f64 / (self.places.len() - 1) as f64;
+        [share + by.dot(way) / self.long, -by.dot(down(way))]
+    }
+}
+
+/// Which way is down across a line that goes on that `way`.
+fn down(way: DVec2) -> DVec2 {
+    way.perp() * way.x.signum()
 }
 
 /// The stroke of the lashes as drawn, by columns.
@@ -498,7 +604,6 @@ pub struct Stroke {
     pub ends: [DVec2; 2],
     /// How thick it is across, in its middle.
     pub thick: f64,
-    pub hairs: Vec<Hair>,
 }
 
 impl Stroke {
@@ -608,7 +713,7 @@ impl Stroke {
         let even =
             |edge: &[f64], share| gaussian_1d(edge, share * along.len() as f64, Edge::Nearest);
         let spike = (SPIKE * along.len() as f64) as usize | 1;
-        let mut crest = even(&grey_closing_1d(&top, spike), EVEN);
+        let mut crest = even(&grey_closing_1d(&top, spike), EVEN[0]);
         for (crest, lid) in crest.iter_mut().zip(&lid) {
             *crest = crest.min(lid - 0.5 * step);
         }
@@ -618,50 +723,7 @@ impl Stroke {
             .map(|x| (lid[x] - crest[x]) / slope[x].hypot(1.0))
             .collect();
         let thick = median(&across);
-        let place = |(row, x): (usize, usize)| dvec2(xs[x], ys[row]);
-        // What a disk as wide as half the stroke cannot reach is a hair or an end.
-        let core = open(
-            &stroke,
-            &disk((0.25 * thick / step).round().max(1.0) as usize),
-            1,
-        );
-        let reached = dilate(&core, &disk(1), 1);
-        let thin = ink.map(|&alpha| alpha >= 0.35).and_not(&reached);
-        let marks = label(&thin, true);
-        let rooted = dilate(&reached, &square(3), 1);
-        let mut cells = vec![Vec::new(); marks.count];
-        for (row, x, &mark) in marks.map.cells().filter(|cell| *cell.2 > 0) {
-            cells[mark as usize - 1].push((row, x));
-        }
-        let hairs = cells.into_iter().filter_map(|cells| {
-            let near: Vec<DVec2> = cells
-                .iter()
-                .filter(|&&at| rooted[at])
-                .map(|&at| place(at))
-                .collect();
-            if near.is_empty() {
-                return None;
-            }
-            let root = near.iter().sum::<DVec2>() / near.len() as f64;
-            let far = |p: &DVec2| p.distance(root);
-            let tip = cells.iter().map(|&at| place(at));
-            let tip = tip.max_by(|a, b| far(a).total_cmp(&far(b)))?;
-            let long = far(&tip);
-            let [least, most] = HAIR.map(|share| share * width);
-            let end = ends.iter().any(|end| end.distance(tip) < 0.5 * long);
-            let i = ((root.x - along[0]) / step).round().max(0.0) as usize;
-            let i = i.min(along.len() - 1);
-            let above = root.y < f64::midpoint(crest[i], lid[i]);
-            let area = step * step * cells.len() as f64;
-            let hair = Hair {
-                root,
-                tip,
-                width: 2.0 * area / long.max(step),
-            };
-            (above && !end && (least..most).contains(&long) && hair.width < long).then_some(hair)
-        });
         Some(Self {
-            hairs: hairs.collect(),
             xs: along.to_vec(),
             crest,
             lids: [lid, under],
@@ -677,24 +739,63 @@ impl Stroke {
         [&self.crest, &self.lids[0], &self.lids[1]].map(|edge| interp(x, &self.xs, edge))
     }
 
-    /// `count` lines across it from its upper to its lower edge, each as far along
-    /// the one as along the other. A steep stroke is cut across that way too.
+    /// Its middle, for an eye with its outer corner on the viewer's left if
+    /// `outer_left`.
     #[must_use]
-    pub fn ribs(&self, count: usize) -> Vec<[DVec2; 2]> {
-        let [upper, lower] = [&self.crest, &self.lids[0]].map(|edge| {
-            let mut along = vec![0.0];
-            for (x, y) in self.xs.windows(2).zip(edge.windows(2)) {
-                along.push(along[along.len() - 1] + (x[1] - x[0]).hypot(y[1] - y[0]));
+    pub fn spine(&self, outer_left: bool) -> Spine {
+        let count = self.xs.len();
+        let edges = || self.crest.iter().zip(&self.lids[0]);
+        let tall: Vec<f64> = edges().map(|(crest, lid)| (lid - crest).max(0.0)).collect();
+        let middle: Vec<f64> = edges().map(|(a, b)| f64::midpoint(*a, *b)).collect();
+        // Where only a strand is left of it, it goes on from where it is thick.
+        let weight = |tall: f64| (tall / self.thick).min(1.0).powi(2) + 1e-4;
+        let reach = EVEN[1] * (self.xs[count - 1] - self.xs[0]);
+        let even = |x: f64| {
+            let mut sums = [0.0; 5];
+            for ((&at, &y), &tall) in self.xs.iter().zip(&middle).zip(&tall) {
+                let by = (at - x) / reach;
+                let weight = weight(tall) * (-0.5 * by * by).exp();
+                let terms = [1.0, by, by * by, y, y * by];
+                for (sum, term) in sums.iter_mut().zip(terms) {
+                    *sum += weight * term;
+                }
             }
-            let places = linspace(0.0, along[along.len() - 1], count).into_iter();
-            let at = |place| dvec2(interp(place, &along, &self.xs), interp(place, &along, edge));
-            places.map(at).collect::<Vec<_>>()
+            let [s, sx, sxx, sy, sxy] = sums;
+            (sxx * sy - sx * sxy) / (s * sxx - sx * sx).max(1e-12)
+        };
+        let ys: Vec<f64> = self.xs.iter().map(|&x| even(x)).collect();
+        let slopes = gradient(&ys, (self.xs[count - 1] - self.xs[0]) / (count - 1) as f64);
+        let halves: Vec<f64> = tall
+            .iter()
+            .zip(slopes)
+            .map(|(tall, slope)| 0.5 * tall / slope.hypot(1.0))
+            .collect();
+        let mut far = vec![0.0];
+        for (x, y) in self.xs.windows(2).zip(ys.windows(2)) {
+            far.push(far[far.len() - 1] + (x[1] - x[0]).hypot(y[1] - y[0]));
+        }
+        let long = far[count - 1];
+        let mut at = linspace(0.0, long, PLACES);
+        if !outer_left {
+            at.reverse();
+        }
+        let of = |values: &[f64]| {
+            at.iter()
+                .map(|&at| interp(at, &far, values))
+                .collect::<Vec<_>>()
+        };
+        let places = of(&self.xs).into_iter().zip(of(&ys)).map(DVec2::from);
+        let places: Vec<DVec2> = places.collect();
+        let ways = (0..PLACES).map(|i| {
+            let [from, to] = [i.saturating_sub(1), (i + 1).min(PLACES - 1)];
+            (places[to] - places[from]).normalize()
         });
-        upper
-            .into_iter()
-            .zip(lower)
-            .map(<[DVec2; 2]>::from)
-            .collect()
+        Spine {
+            ways: ways.collect(),
+            halves: evened(&of(&halves), EVEN[2]),
+            places,
+            long,
+        }
     }
 
     /// Columns and rows of a mesh that bends where the stroke does.
@@ -873,12 +974,6 @@ pub mod tests {
             near(lid, top + 2.5, 0.8);
             near(under, 107.0 - 8.0 * ((x - 125.0) / 18.0_f64).powi(2), 1.2);
         }
-        let [hair] = stroke.hairs[..] else {
-            panic!("{:?}", stroke.hairs);
-        };
-        assert!(hair.tip.distance(HAIR_AT[1]) < 0.7, "{hair:?}");
-        assert!(hair.root.distance(HAIR_AT[0]) < 2.5, "{hair:?}");
-        assert!(hair.width < 2.0, "{hair:?}");
         for width in [0.0, 0.3, 12.0] {
             let scrap = drawn("eyelash-r", |p| {
                 (112.0..112.0 + width).contains(&p.x) && (88.0..91.0).contains(&p.y)
@@ -914,24 +1009,56 @@ pub mod tests {
                 near(f64::midpoint(top, bottom), closure.y(x), 1e-9);
                 (bottom - top) / closure.line(false).slope(x).hypot(1.0)
             };
-            let [own, drawn] = SHUT_WEIGHT;
-            let most = own * 44.0 + drawn * stroke.thick;
-            near(thick(0.4), most, 0.02);
+            let most = weight(&stroke);
+            near(thick(0.4), most, 0.02 * most);
             assert!(thick(0.15) > 0.8 * most && thick(0.75) > 0.7 * most);
             assert!(thick(0.0) < 1e-9 && thick(1.0) < 1e-9);
-            // There is room for more than its soft edge only above its outer end.
+            // There is room for its soft edge.
             for inward in [0.0, 0.1, 0.5, 1.0] {
                 let x = line.at(inward);
                 let ([a, b], [high, low]) = (closure.edges(x), closure.room(x));
                 assert!(high < a && low > b);
                 assert!(a - high < 0.1 * most && low - b < 0.1 * most);
-                let split = closure.split(x);
-                assert_eq!(a - split > 0.3 * most, inward < 0.15, "{inward}");
             }
         }
         let bare = Closure::of(&eye, None, true);
         assert_eq!(bare.edges(120.0)[0], bare.y(120.0));
         near(bare.y(125.0), 87.0 + 20.0 * MEET, 1e-9);
+    }
+
+    /// How thick it lies once shut, where it is thickest.
+    fn weight(stroke: &Stroke) -> f64 {
+        let [own, drawn] = SHUT_WEIGHT;
+        own * 44.0 + drawn * stroke.thick
+    }
+
+    #[test]
+    fn a_shut_lash_is_as_uneven_as_it_is_drawn_within_bounds() {
+        let ([_, opening], eye) = eye();
+        // How thick it is toward the nose, where the others are 3.
+        let halves = |thick: f64| {
+            let lash = drawn("eyelash-r", |p| {
+                let crest = 85.0 + 10.0 * ((p.x - 125.0) / 22.0).powi(2);
+                let thick = if p.x > 133.0 { thick } else { 3.0 };
+                (103.0..147.0).contains(&p.x) && (0.0..thick).contains(&(p.y - crest))
+            });
+            let stroke = Stroke::of(&lash, &opening, &LEVEL).unwrap();
+            let closure = Closure::of(&eye, Some(&stroke), true);
+            let share = |inward: f64, smiling: bool| {
+                let most = 0.5 * weight(&stroke) * if smiling { SWELL } else { 1.0 };
+                closure.half(inward, smiling) / (most * taper(inward))
+            };
+            [false, true].map(|smiling| [0.4, 0.8].map(|inward| share(inward, smiling)))
+        };
+        let [plain, thin, heavy] = [3.0, 1.0, 5.0].map(halves);
+        for smiling in [0, 1] {
+            let [[_, plain], [_, thin], [_, heavy]] =
+                [plain, thin, heavy].map(|halves| halves[smiling]);
+            assert!(thin < plain && plain < heavy, "{thin} {plain} {heavy}");
+            near(thin, DRAWN[0], 0.02);
+            near(heavy, DRAWN[1], 0.02);
+        }
+        near(plain[0][0], 1.0, 0.03);
     }
 
     #[test]
@@ -957,11 +1084,13 @@ pub mod tests {
                 assert!(outer.min(inner) > highest + 0.08 * width);
             }
         }
-        // A narrow one smiles lower, and no higher than it opens either.
+        // A narrow one smiles lower, in an arch that is as much flatter.
         let mut narrow = eye.clone();
         narrow.opening.y0 = 99.0;
         let [(_, wide, [_, a]), (_, highest, [_, b])] = [&eye, &narrow].map(|eye| arch(eye, true));
-        assert!(highest > 99.0 && b - highest < 0.8 * (a - wide));
+        assert!(highest > 99.0);
+        let hangs = 0.5 * SLANT[0] * width;
+        near((b + hangs - highest) / (a + hangs - wide), 8.0 / 20.0, 0.02);
     }
 
     #[test]
@@ -976,20 +1105,28 @@ pub mod tests {
                 let [top, bottom] = edges(inward);
                 (bottom - top) / line.slope(line.at(inward)).hypot(1.0)
             };
-            let most = 2.0 * SWELL * closure.half();
-            for inward in [0.15_f64, 0.2, 0.3, 0.5, 0.8, 0.95] {
-                let taper = Closure::taper(inward.max(0.3));
-                near(thick(inward), most * taper, 0.01 * most);
+            let most = SWELL * weight(&stroke);
+            for inward in [0.15_f64, 0.2, 0.3, 0.5, 0.8] {
+                let share = thick(inward) / (most * taper(inward.max(0.3)));
+                let least = DRAWN[0] - 0.02;
+                assert!((least..DRAWN[1]).contains(&share), "{inward}: {share}");
             }
 
             let width = closure.width();
             let [start, tip] = [WING[0], 0.01].map(edges);
             assert!(tip[1] - tip[0] < 0.15 * most);
-            near(tip[0] - start[0], WING[1] * width, 0.01 * width);
+            near(tip[0] - start[0], WING[1] * width, 0.015 * width);
             // Its lower edge goes straight to the tip, and its upper one in a bend.
             let middle = edges(0.5 * WING[0]);
             near(middle[1], f64::midpoint(start[1], tip[1]), 0.01 * width);
             assert!(middle[0] > f64::midpoint(start[0], tip[0]) + 0.005 * width);
+
+            // Hairs stand on it as if there were none.
+            let (arch, from) = closure.arch();
+            for inward in [0.0, 0.05, 0.3, 0.6, 1.0] {
+                let by = arch.y(line.at(inward)) - line.y(line.at(inward));
+                assert_eq!(by > 0.01 * width, inward < from, "{inward}: {by}");
+            }
 
             let on = dvec2(125.0, closure.y(125.0));
             near(closure.swells(on), 0.0, 1e-9);
@@ -1001,21 +1138,60 @@ pub mod tests {
     }
 
     #[test]
-    fn ribs_go_across_a_lash_as_far_along_its_lower_as_along_its_upper_edge() {
-        let ([lash, opening], _) = eye();
-        let stroke = Stroke::of(&lash, &opening, &LEVEL).unwrap();
-        let ribs = stroke.ribs(9);
-        assert_eq!(ribs.len(), 9);
-        for side in [0, 1] {
-            let places: Vec<DVec2> = ribs.iter().map(|rib| rib[side]).collect();
-            for p in &places {
-                near(p.y, stroke.at(p.x)[side], 1e-6);
+    fn the_nearest_place_on_a_line_is_found_from_both_sides_of_it() {
+        let (_, eye) = eye();
+        let closure = Closure::of(&eye, None, true);
+        for (smiling, x) in [(false, 110.0), (false, 138.0), (true, 116.0), (true, 139.0)] {
+            let line = closure.line(smiling);
+            let down = dvec2(-line.slope(x), 1.0).normalize();
+            for by in [-3.0, 0.0, 2.0] {
+                let (at, below) = line.foot(dvec2(x, line.y(x)) + by * down);
+                near(at, x, 0.02);
+                near(below, by, 0.02);
             }
-            let steps = places.windows(2).map(|pair| pair[0].distance(pair[1]));
-            let (least, most) = steps.fold((f64::MAX, 0.0), |(least, most), step| {
-                (f64::min(least, step), f64::max(most, step))
-            });
-            assert!(most < 1.1 * least, "{least} {most}");
+        }
+    }
+
+    #[test]
+    fn a_spine_runs_along_the_middle_of_a_stroke_and_follows_no_strand_at_its_end() {
+        let crest = |x: f64| 85.0 + 10.0 * ((x - 125.0) / 22.0).powi(2);
+        let ([lash, opening], _) = eye();
+        // It runs out in a thin strand that bends up.
+        let strand = drawn("eyelash-r", |p| {
+            let on = p.y - crest(p.x);
+            let out = p.y - crest(145.0) + 0.8 * (p.x - 145.0);
+            (103.0..145.0).contains(&p.x) && (0.0..3.0).contains(&on)
+                || (145.0..147.0).contains(&p.x) && (0.0..0.7).contains(&out)
+        });
+        for outer_left in [true, false] {
+            let spine = Stroke::of(&lash, &opening, &LEVEL)
+                .unwrap()
+                .spine(outer_left);
+            let places = [0.0, 0.2, 0.5, 0.9, 1.0].map(|share| spine.at(share, 0.0));
+            assert_eq!(places[0].x < places[4].x, outer_left);
+            for p in &places[1..4] {
+                near(p.y, crest(p.x) + 1.5, 0.3);
+            }
+            let steps = [0.2, 0.4, 0.6, 0.8, 1.0];
+            let steps = steps.map(|to| spine.at(to, 0.0).distance(spine.at(to - 0.2, 0.0)));
+            for step in steps {
+                near(step, 0.2 * spine.long, 0.01 * spine.long);
+            }
+            near(spine.half(0.5), 1.5, 0.15);
+            for (share, above) in [(0.3, 0.0), (0.3, 4.0), (0.7, -2.0), (-0.1, 1.0), (1.1, 1.0)] {
+                let [a, b] = spine.place(spine.at(share, above));
+                near(a, share, 0.02);
+                near(b, above, 0.15);
+            }
+            assert!(spine.at(0.5, 2.0).y < spine.at(0.5, 0.0).y);
+
+            let spine = Stroke::of(&strand, &opening, &LEVEL)
+                .unwrap()
+                .spine(outer_left);
+            let end = spine.at(if outer_left { 1.0 } else { 0.0 }, 0.0);
+            near(end.x, 147.0, 0.5);
+            // The strand itself ends at 92.
+            assert!(end.y > 93.7, "{end}");
         }
     }
 

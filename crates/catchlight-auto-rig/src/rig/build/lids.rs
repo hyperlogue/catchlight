@@ -207,7 +207,9 @@ impl<'a> Lids<'a> {
 
         // In a smile it goes along the lash, as far above it from end to end.
         let (closure, line) = (self.closure.clone(), line.clone());
+        // That is from the line in its middle: its edges are not as smooth.
         let clear = CLEAR[0] * closure.width() + CLEAR[1] * self.opening.h();
+        let clear = clear + closure.half(0.3, true);
         let covers = {
             let [a, b] = [from, to].map(|x| closure.inward(x));
             let [outer, inner] = [a.min(b).min(COVERS[0]), a.max(b).max(COVERS[1])];
@@ -222,7 +224,7 @@ impl<'a> Lids<'a> {
             let x = x.clamp(from, to);
             let to = covers[0] + (x - from) / (to - from).max(1e-6) * (covers[1] - covers[0]);
             let shut = line.centre_at(x) + by(x) + CREASE[2] * closure.mood(x, 1.0);
-            dvec2(to - x, closure.smile_edges(to)[0] - clear - shut)
+            dvec2(to - x, closure.line(true).y(to) - clear - shut)
         };
         let mood = self.mood([CREASE[2], CREASE[3]]);
         let bends = Deform::new(self.moods(), {
@@ -314,8 +316,10 @@ impl<'a> Lids<'a> {
             let [top, bottom] = closure.room(p.x);
             let [crest, lid, _] = stroke.at(p.x);
             let [up, down] = [(top, crest), (bottom, lid)].map(|(a, b)| a + (b - a) * open);
-            let t = ((p.y - top) / (bottom - top).max(1e-6)).clamp(0.0, 1.0);
-            dvec2(p.x, up + (down - up) * t)
+            // Strands stand off it as far as before.
+            let on = p.y.clamp(top, bottom);
+            let t = (on - top) / (bottom - top).max(1e-6);
+            dvec2(p.x, up + (down - up) * t + p.y - on)
         }
     }
 
@@ -970,10 +974,11 @@ mod tests {
         let (posed, closure) = (Posed::of(&rig), lids(&rig).closure);
         let height = rig.anchors.eyes["r"].opening.h();
         let clear = CLEAR[0] * closure.width() + CLEAR[1] * height;
+        let clear = clear + closure.half(0.3, true);
         for part in ["eyelid-crease-r", &*clean] {
             let ends = [112.5, 116.0, 124.0, 132.0, 135.5].map(|x| {
                 let p = posed.place(&[(OPEN, 0.0), (SMILE_AT, 1.0)], part, dvec2(x, 86.5));
-                let up = closure.smile_edges(p.x)[0] - p.y;
+                let up = closure.line(true).y(p.x) - p.y;
                 assert!((up - clear).abs() < 0.15, "{part} {x}: {up} {clear}");
                 closure.inward(p.x)
             });

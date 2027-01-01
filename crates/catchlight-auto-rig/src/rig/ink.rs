@@ -7,14 +7,6 @@ use super::layers::{Layer, Rect};
 use super::mouth_art::texels;
 use crate::grid::{Grid, Mask};
 
-/// A smooth bend from `a` past `b` to `c`.
-pub fn bend([a, b, c]: [DVec2; 3]) -> impl Iterator<Item = DVec2> {
-    (0..=12).map(move |i| {
-        let t = f64::from(i) / 12.0;
-        a.lerp(b, t).lerp(b.lerp(c, t), t)
-    })
-}
-
 /// Around what is as far above and below a line as `edges` says for each x.
 pub fn band([from, to]: [f64; 2], edges: impl Fn(f64) -> [f64; 2]) -> Vec<DVec2> {
     const STEPS: i32 = 128;

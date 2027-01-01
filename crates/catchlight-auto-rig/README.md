@@ -244,11 +244,12 @@ Leave out the pieces of an eye hidden by an eyepatch or a blindfold, and give
 that as `eyewear`. An eye needs its `eyewhite-*` to blink and look. Without
 one, as with dot eyes or eyes drawn shut, it only follows the head. Paint the
 white only where the open eye shows it, and the lash in one piece: the rig makes
-the `eye-aperture-*` the lids close and cuts off the lid crease. From the open
-lash and the crease it paints what a shut eye shows: `eyelash-shut-*`, with the
-hairs that stand off it (`eyelash-shut-below-*`) and those that do in a
-smile (`eyelash-shut-above-*`), and a clean `eyelid-crease-shut-*`.
-`eyelid-smile-*` is the edge of the lower lid as a smile pushes it up.
+the `eye-aperture-*` the lids close and cuts off the lid crease. For a shut eye
+it lays the paint of the open lash along the line the lids meet in:
+`eyelash-shut-*`, with the hairs that hang from it (`eyelash-shut-below-*`) and
+those that stand on it in a smile (`eyelash-shut-above-*`). It draws a clean
+`eyelid-crease-shut-*` over that, and `eyelid-smile-*` is the edge of the lower
+lid as a smile pushes it up.
 
 A missing `face`, an unknown name or paint given twice, such as
 `arm-l` beside `forearm-l`, is refused. `Character::notes` says what the
