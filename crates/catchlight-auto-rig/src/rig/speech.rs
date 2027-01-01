@@ -52,7 +52,8 @@ const VISEMES: [Viseme; 20] = [
     viseme("th", [0.83, 0.19, 0.48, 0.3, TONGUE_UP]),
     viseme("ff", [0.58, 0.05, 0.92, 0.85, -1.0]),
     viseme("dd", [0.90, 0.17, 0.26, 0.0, TONGUE_UP]),
-    viseme("kk", [0.98, 0.26, 0.04, 0.0, 0.0]),
+    // The back of the tongue makes it, so the mouth opens no farther than for an e.
+    viseme("kk", [0.93, 0.20, 0.27, 0.0, 0.0]),
 ];
 const CLOSED: &str = "pp";
 
