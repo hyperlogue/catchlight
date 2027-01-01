@@ -19,7 +19,7 @@ use crate::paint::column_span;
 use crate::rig::expr::arch;
 use crate::rig::expression_art::teeth_art;
 use crate::rig::expression_guides::{
-    Contour, MouthArtwork, MouthGuide, MouthName, MouthShape, bow, lip_depth,
+    ClosedFrom, Contour, MouthArtwork, MouthGuide, MouthName, MouthShape, bow, lip_depth,
 };
 
 pub const SIZE: (usize, usize) = (1536, 1024);
@@ -179,7 +179,7 @@ pub fn read(sheet: &Rgb8) -> Result<Reading> {
                 Some(row.paint.clone())
             }),
             closed_image,
-            closed_own: false,
+            closed_from: ClosedFrom::Sheet,
             lip: Some(raw[MouthName::Closed as usize].below.lip.map(|y| y / span)),
             teeth: [None, None],
             open_corners,

@@ -126,14 +126,24 @@ pub struct TeethArt {
     pub edge: Vec<f64>,
 }
 
+/// Where the picture of the closed lips is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedFrom {
+    /// The drawing's own mouth, which is no picture for the rig.
+    Drawing,
+    /// A sheet of all mouths, which has them smaller and softer than pictures of
+    /// their own.
+    Sheet,
+    Picture,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MouthArtwork {
     pub open_image: Rgba8,
     /// Where `open_image` shows the upper teeth and the lower ones.
     pub open_teeth: [Option<Mask>; 2],
     pub closed_image: Rgba8,
-    /// Whether that is the drawing's own mouth and no picture for the rig.
-    pub closed_own: bool,
+    pub closed_from: ClosedFrom,
     /// How deep the closed lower lip is across the mouth, in widths of that, if an
     /// open mouth keeps no more of what is drawn below the lips.
     pub lip: Option<Contour>,
@@ -266,7 +276,7 @@ impl MouthGuide {
         let drawn = [Half, Wide, Round, Open].map(|name| &self[name]);
         let deepest = drawn.iter().map(|shape| shape.lip).fold(0.0, f64::max);
         let shadows = drawn.map(|shape| shape.shadow);
-        let known = closed > SHOWN[0] && !self.art.closed_own;
+        let known = closed > SHOWN[0] && self.art.closed_from != ClosedFrom::Drawing;
         let told = known && deepest > SHOWN[1] * closed;
         if !known || median(&shadows) > SHADOW {
             self.art.lip = None;
@@ -541,7 +551,7 @@ pub mod tests {
                 open_image: Rgba8::new(1, 1, [0; 4]),
                 open_teeth: [None, None],
                 closed_image: Rgba8::new(1, 1, [0; 4]),
-                closed_own: false,
+                closed_from: ClosedFrom::Picture,
                 lip: None,
                 teeth: [None, None],
                 open_corners: [DVec2::ZERO, DVec2::X],

@@ -82,8 +82,8 @@ tuning! {
     /// Multiplier on how far the brow comes down and the cheek up as an eye
     /// shuts, and on how far the iris then lies up.
     lid_pull: 1.0,
-    /// How far the closed mouth goes from the one that is drawn, at 0, to that of
-    /// its picture or the mouth sheet, at 1.
+    /// How far the closed mouth goes from the one that is drawn, at 0, to a picture
+    /// of it, at 1. Those of a mouth sheet are too small and soft for that.
     mouth_picture: 0.8,
 }
 

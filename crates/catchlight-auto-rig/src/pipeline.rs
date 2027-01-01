@@ -1336,6 +1336,26 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_leaves_the_closed_mouth_as_it_is_drawn() {
+        let art = ExpressionArt {
+            mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
+        };
+        let lips = |strength: f64| {
+            let tuning = vec![Override::of("mouth_picture", strength).unwrap()];
+            let character = portrait().with_tuning(tuning);
+            let guides = character.guides(&art).unwrap();
+            let rig = character.uncut(&guides).unwrap();
+            let lips = rig
+                .pieces()
+                .iter()
+                .filter(|piece| piece.tag == "mouth-lower");
+            lips.map(|lip| lip.image.clone()).collect::<Vec<_>>()
+        };
+        let [drawn, sheet] = [0.0, 1.0].map(lips);
+        assert!(!drawn.is_empty() && drawn == sheet);
+    }
+
+    #[test]
     fn a_drawn_grin_rests_as_it_is_where_no_picture_shows_it_closed() {
         let mut stack = character();
         let at = stack.position("mouth").unwrap();

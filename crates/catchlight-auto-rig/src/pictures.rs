@@ -16,8 +16,8 @@ use crate::paint::contact;
 use crate::rig::expr::{self, Curve};
 use crate::rig::expression_art::teeth_art;
 use crate::rig::expression_guides::{
-    Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape, bow, lip_depth,
-    open_smile,
+    ClosedFrom, Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape, bow,
+    lip_depth, open_smile,
 };
 use crate::rig::frame::{Anchors, Roll};
 use crate::rig::layers::{Layer, Rect, SOLID, Stack};
@@ -273,7 +273,11 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Picture>, stack: &Stack) -> Res
     let open_picture = pictures
         .remove(&Open)
         .ok_or_else(|| refused("mouth pictures need an open mouth"))?;
-    let closed_own = !pictures.contains_key(&Closed);
+    let closed_from = if pictures.contains_key(&Closed) {
+        ClosedFrom::Picture
+    } else {
+        ClosedFrom::Drawing
+    };
     let closed_picture = match pictures.remove(&Closed) {
         Some(picture) => picture,
         None => Picture {
@@ -338,7 +342,7 @@ fn mouth_guide(mut pictures: BTreeMap<MouthName, Picture>, stack: &Stack) -> Res
                 Some(row.paint.clone())
             }),
             closed_image: closed_picture.image,
-            closed_own,
+            closed_from,
             lip: Some(seam.below.lip.map(|depth| depth / reference_width)),
             teeth: [None, None],
             open_corners: aperture.corners,

@@ -950,8 +950,7 @@ pub fn mouth(
         let (lips, face) = (lips.at(&on), under(&on).paint);
         lips.zip(&face, |&lips, &face| picture_lips::takes(lips, face))
     };
-    let drawn = guides.art.closed_own || share == 0.0 && own.is_some();
-    let picture = (!drawn).then(|| {
+    let picture = (own.is_none() || share > 0.0).then(|| {
         let own = own.as_ref().map(|_| &taken as &dyn Fn(&Grid<DVec2>) -> _);
         PictureLips::new(guides, hole, under(&points).skin, own, share)
     });
@@ -1541,18 +1540,18 @@ mod tests {
         let face = Layer::new("face", [0.0, 0.0, 40.0, 80.0], face);
         let pale = Rgba8::new(6, 14, [255, 250, 246, 255]);
         let lip = Layer::new("mouth", [3.0, 49.0, 14.0, 6.0], pale);
-        let mut lower = |own: bool| {
-            guides.art.closed_own = own;
+        let lower = |own: bool| {
+            let share = if own { 0.0 } else { 1.0 };
             let rest = own.then_some(RestLip {
                 layer: &lip,
                 lined: false,
             });
             let stack = Stack::new(dvec2(40.0, 80.0), vec![face.clone(), lip.clone()]);
-            let drawn = mouth(stack, &roll, &hole, &guides, rest, 1.0).unwrap();
+            let drawn = mouth(stack, &roll, &hole, &guides, rest, share).unwrap();
             let lower = &drawn.get("mouth-lower").unwrap().image;
             lower.data().iter().filter(|p| p[3] > 200).count()
         };
-        let [rigs, own] = [false, true].map(&mut lower);
+        let [rigs, own] = [false, true].map(lower);
         assert!(rigs == 0 && own > 100, "{rigs} {own}");
     }
 
