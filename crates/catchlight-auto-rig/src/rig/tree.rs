@@ -265,7 +265,8 @@ pub struct Group<'a> {
 impl<'a> Group<'a> {
     /// One triangle around all of it, for what moves without a bend. It has one
     /// affine map, even when the parent bends. A rectangular cell has two and
-    /// can kink at the diagonal.
+    /// can kink at the diagonal. All of it goes where the parent takes the
+    /// corners, which lie as far again outside.
     pub const TRIANGLE: (usize, usize) = (0, 0);
 
     /// A grid of `cells` around `children` that `deforms` move.
@@ -416,7 +417,9 @@ fn layout(group: &Group<'_>) -> Result<Placed> {
         Node::Part(part) => {
             // A row can slide under several controls at once, and several
             // springs swing a strand. It can never leave the grid.
-            let together = group.cells == Group::TRIANGLE || HairPiece::of(part.layer).is_some();
+            let together = group.cells == Group::TRIANGLE
+                || part.layer.tag == "mouth-teeth"
+                || HairPiece::of(part.layer).is_some();
             let (reach, samples) = moved(&part.mesh.verts, &part.deforms, together);
             Ok(Held::Part(reach, samples))
         }

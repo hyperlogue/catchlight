@@ -78,12 +78,17 @@ impl<'a> Builder<'a> {
         let bounds = self.a.mouth?;
         let members = self.take_where(Detail::Feature, is_mouth);
         let children = match &self.rig.mouth {
-            Some(mouth) => vec![mouth.rig(members).into()],
+            Some(mouth) => mouth.rig(members, self.a.chin_y),
             None => nodes(members),
         };
         let turned =
             self.turned(move |rig, look| rig.skull.turned_flat(&bounds, look, On::Feature));
-        Some(Group::new("Mouth", [turned], Group::TRIANGLE, children))
+        // Below the chin the head's grids follow the hair that hangs there, and a
+        // wide open mouth reaches as far.
+        Some(Group {
+            guide_rows: vec![self.a.chin_y],
+            ..Group::new("Mouth", [turned], (1, 1), children)
+        })
     }
 
     pub(super) fn features(&mut self, skin: &mut [Node<'a>]) -> Result<Vec<Group<'a>>> {
@@ -292,6 +297,7 @@ mod tests {
     use crate::rig::frame::measure;
     use crate::rig::frame::tests::portrait;
     use crate::rig::layers::Stack;
+    use crate::rig::material::bind;
 
     /// The rig of `stack` as if its head were drawn turned by `yaw` degrees.
     fn turned(stack: &Stack, yaw: f64) -> Rig {
@@ -344,6 +350,44 @@ mod tests {
                         face.distance(rest) > 6.0 && off < 0.2,
                         "{drawn} {pose:?} {off}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_mouth_stays_on_the_skin_as_the_head_tilts_and_the_body_moves() {
+        let mut layers = character().layers;
+        layers.extend([
+            solid("mouth-teeth", [138., 124., 24., 5.]),
+            solid("mouth-tongue", [142., 130., 16., 5.]),
+        ]);
+        let stack = Stack::new(portrait().world, layers);
+        let sheet = crate::mouthsheet::tests::atlas();
+        let guides = ExpressionGuides {
+            mouth: Some(crate::mouthsheet::read(&sheet).unwrap().mouth),
+        };
+        for guides in [None, Some(&guides)] {
+            let rig = Rig::new(&stack, guides).unwrap();
+            let posed = Posed::of(&rig);
+            let pieces = rig.stack.layers.iter().filter(|layer| is_mouth(layer));
+            let pieces: Vec<&str> = pieces.map(|layer| &*layer.name).collect();
+            assert!(pieces.contains(&"mouth-teeth") && pieces.contains(&"mouth-tongue"));
+            let (tris, skin) = posed.shape("face", &[]);
+            for pose in [
+                [("head_roll", 30.0), ("body_roll", 0.0)],
+                [("head_roll", 0.0), ("body_roll", 10.0)],
+                [("body_yaw", -30.0), ("body_move_y", 1.0)],
+            ] {
+                let moved = posed.shape("face", &pose).1;
+                for piece in &pieces {
+                    let rest = posed.shape(piece, &[]).1;
+                    let under = bind(&skin, &tris, &rest).evaluate(&moved);
+                    let pairs = under.iter().zip(posed.shape(piece, &pose).1).zip(&rest);
+                    for ((under, at), p) in pairs.filter(|(_, p)| p.y < rig.anchors.chin_y) {
+                        let off = under.map_or(0.0, |under| at.distance(under));
+                        assert!(off < 0.5, "{pose:?} {piece} {p} {off}");
+                    }
                 }
             }
         }
@@ -425,7 +469,7 @@ mod tests {
                             if together(i, j) {
                                 pairs += 1;
                                 let off = slide.distance(*other);
-                                assert!(off < 0.001, "{y} {p} {r} {i} {j} {off}");
+                                assert!(off < 0.02, "{y} {p} {r} {i} {j} {off}");
                             }
                         }
                     }

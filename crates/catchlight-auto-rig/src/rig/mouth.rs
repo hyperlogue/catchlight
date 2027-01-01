@@ -781,8 +781,9 @@ impl Mouth {
         }
     }
 
+    /// What moves the pieces of a mouth above a chin at `chin_y`.
     #[must_use]
-    pub fn rig<'a>(&'a self, members: Vec<Part<'a>>) -> Group<'a> {
+    pub fn rig<'a>(&'a self, members: Vec<Part<'a>>, chin_y: f64) -> Vec<Node<'a>> {
         let texels = members.iter().map(|p| p.layer.texels_per_unit());
         let finest = texels.map(DVec2::max_element).fold(0.0, f64::max);
         let columns = self.columns(0.5 / finest);
@@ -820,12 +821,12 @@ impl Mouth {
             }
         }
         lips.extend(front);
-        let speech = self.group(&columns, lips, interiors);
-        if teeth.is_empty() {
-            return speech;
-        }
-        let row = Group::new("Tooth Row", [], Group::TRIANGLE, teeth);
-        Group::new("Mouth Parts", [], (1, 1), vec![speech.into(), row.into()])
+        let speech = Group {
+            guide_rows: vec![chin_y],
+            ..self.group(&columns, lips, interiors)
+        };
+        teeth.insert(0, speech.into());
+        teeth
     }
 
     fn group<'a>(
@@ -992,7 +993,8 @@ mod tests {
         let stack = Stack::new(dvec2(20., 100.), vec![layer]);
         let layer = &stack.layers[0];
         let part = Part::new(layer, mesh(layer, Detail::Feature));
-        let rig = flatten(&mouth.rig(vec![part]), &stack).unwrap();
+        let group = Group::new("Mouth", [], (1, 1), mouth.rig(vec![part], 100.0));
+        let rig = flatten(&group, &stack).unwrap();
         let textures = vec![compact::png(&layer.image).unwrap()];
         let file = crate::clm::file(rig.structure().unwrap(), textures).unwrap();
         Model::from_clm_file(&file).unwrap()
@@ -1235,7 +1237,7 @@ mod tests {
             let parts = layers
                 .iter()
                 .map(|l| Part::new(l, mesh(l, Detail::Feature)));
-            let group = mouth.rig(parts.collect());
+            let group = Group::new("Mouth", [], (1, 1), mouth.rig(parts.collect(), 100.0));
             let mut pending = vec![&group];
             let mut checked = 0;
             while let Some(group) = pending.pop() {
