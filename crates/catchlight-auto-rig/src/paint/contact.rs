@@ -2,7 +2,7 @@ use glam::{DVec2, dvec2};
 
 use crate::grid::{Mask, Rgba8, Window};
 use crate::ops::color::luma;
-use crate::ops::filter::{Edge, gaussian_1d};
+use crate::ops::filter::{Edge, gaussian_1d, smooth};
 use crate::ops::math::{percentiles_f32, quantile};
 
 /// The line where drawn lips meet, by the texels it passes through, and how
@@ -24,8 +24,10 @@ impl Seam {
 
 /// Follows the darkest way across closed lips that bends gently. The line can
 /// fade in the middle, where the lips catch light and their shadow on the
-/// chin is the darker of the two.
+/// chin is the darker of the two. Where it is gone, it runs on evenly.
 pub fn seam(image: &Rgba8) -> Option<Seam> {
+    /// Over what share of its length it bends.
+    const BENDS: f64 = 0.126;
     const STEEPEST: usize = 2;
     const BEND: f64 = 0.15;
     /// The palest line that lips can be drawn as without any paint beside it.
@@ -60,8 +62,9 @@ pub fn seam(image: &Rgba8) -> Option<Seam> {
         came.push(ways.into_iter().map(|(_, from)| from).collect());
     }
     let mut y = (0..h).min_by(|&a, &b| total[a].total_cmp(&total[b]))?;
-    let (mut line, mut below) = (Vec::new(), Vec::new());
+    let (mut line, mut below, mut sure) = (Vec::new(), Vec::new(), Vec::new());
     for x in (x0..x1).rev() {
+        sure.push(((0.8 - shade[(y, x)]) / 0.4).clamp(0.0, 1.0));
         let inked = |y: &usize| ink[(*y, x)];
         let top = y - (0..y).rev().take_while(inked).count();
         let bottom = (y + 1..h).take_while(inked).last().unwrap_or(y);
@@ -72,8 +75,15 @@ pub fn seam(image: &Rgba8) -> Option<Seam> {
             y = came[x - x0 - 1][y];
         }
     }
+    for values in [&mut below, &mut sure] {
+        values.reverse();
+    }
     line.reverse();
-    below.reverse();
+    let rows: Vec<_> = line.iter().map(|p: &DVec2| [p.y]).collect();
+    let even = smooth(&rows, &sure, BENDS * rows.len() as f64);
+    for ((p, [even]), sure) in line.iter_mut().zip(even).zip(sure) {
+        p.y = even + sure * (p.y - even);
+    }
     Some(Seam { line, below })
 }
 
@@ -215,6 +225,25 @@ mod tests {
             assert!((0.5..2.0).contains(below), "{p} {below}");
         }
         assert!(super::seam(&Rgba8::new(20, 64, [0; 4])).is_none());
+    }
+
+    #[test]
+    fn a_line_runs_on_evenly_where_it_is_gone() {
+        // The edge of the lower lip is the darkest there.
+        let image = Rgba8::from_fn(24, 64, |y, x| {
+            let (below, x) = (y as f64 - 10.0, x as f64);
+            match (x - 32.0).abs() {
+                30.0.. => [0; 4],
+                6.0.. if below.abs() < 1.2 => [50, 40, 40, 255],
+                ..6.0 if (below - 3.0).abs() < 1.2 => [225, 190, 180, 255],
+                _ if (0.0..10.0).contains(&below) => [250, 215, 205, 255],
+                _ => [0; 4],
+            }
+        });
+        let seam = seam(&image).unwrap();
+        let off = seam.line.iter().map(|p| (p.y - 10.0).abs());
+        let most = off.fold(0.0, f64::max);
+        assert!(most < 1.0, "{most}");
     }
 
     #[test]
