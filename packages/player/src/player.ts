@@ -110,22 +110,26 @@ export class Player extends Playback {
 
   /**
    * Draws the model in `clm` on `canvas` and frames all of it. `wasm` is the
-   * initialized `@catchlight/player/wasm`, or the editor's module. Rejects
+   * initialized `@catchlight/player/wasm`, or the editor's module. Given a
+   * promise of the file, it opens the GPU while that is downloaded. Rejects
    * when the file cannot be read, or the browser has neither WebGPU nor
    * WebGL2.
    */
   static async create(
     wasm: PlayerModule,
     canvas: HTMLCanvasElement,
-    clm: Uint8Array | ArrayBuffer,
+    clm: Uint8Array | ArrayBuffer | Promise<Uint8Array | ArrayBuffer>,
     { background }: PlayerOptions = {},
   ): Promise<Player> {
-    const bytes = new Uint8Array(clm);
     fitBackingStore(canvas);
     const acquiring = wasm.Gpu.acquire(canvas);
-    const textures = new TextureLoader(wasm, bytes);
+    // Told of below, once there is a file.
+    acquiring.catch(() => {});
+    let textures: TextureLoader | undefined;
     let model: WasmPlayer | undefined;
     try {
+      const bytes = new Uint8Array(await clm);
+      textures = new TextureLoader(wasm, bytes);
       // Lets the browser open the GPU and compile shaders while the file is read.
       await Promise.race([acquiring, nextTask()]);
       const read = asError(() => new wasm.Player(bytes));
@@ -140,7 +144,7 @@ export class Player extends Playback {
       player.frame();
       return player;
     } catch (cause) {
-      textures.dispose();
+      textures?.dispose();
       acquiring.then((gpu) => gpu.free(), () => {});
       model?.free();
       throw cause instanceof Error ? cause : new Error(String(cause));

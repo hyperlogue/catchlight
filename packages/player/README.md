@@ -19,8 +19,8 @@ import init, * as wasm from '@catchlight/player/wasm';
 await init();
 const canvas = document.querySelector('canvas')!;
 const button = document.querySelector('button')!;
-const file = await fetch('/character.clm');
-const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
+const file = fetch('/character.clm').then((response) => response.arrayBuffer());
+const player = await Player.create(wasm, canvas, file, {
   background: [1, 1, 1],
 });
 const [clip] = player.clips();

@@ -511,6 +511,26 @@ describe("a player", () => {
     expect(wasm.players[0]?.freed).toBe(true);
   });
 
+  test("opens the GPU while the file is downloaded, and frees it if that fails", async () => {
+    const wasm = fakePlayerWasm();
+    let acquired = 0;
+    const acquire = async () => (acquired++, wasm.gpu);
+    const module = { ...wasm.module, Gpu: { acquire } };
+    const canvas = {} as HTMLCanvasElement;
+    let arrive: (file: ArrayBuffer) => void = () => {};
+    const download = new Promise<ArrayBuffer>((resolve) => (arrive = resolve));
+    const opening = Player.create(module, canvas, download);
+    expect([acquired, wasm.players.length]).toEqual([1, 0]);
+    arrive(new ArrayBuffer(4));
+    (await opening).dispose();
+    expect(wasm.players.length).toBe(1);
+
+    wasm.gpu.freed = false;
+    const offline = Player.create(module, canvas, Promise.reject(new Error("offline")));
+    await expect(offline).rejects.toThrow("offline");
+    expect(wasm.gpu.freed).toBe(true);
+  });
+
   test("opens the GPU on a canvas of its final size, and reads the model meanwhile", async () => {
     const wasm = fakePlayerWasm();
     const canvas = { clientWidth: 200, clientHeight: 100, width: 300, height: 150 } as HTMLCanvasElement;

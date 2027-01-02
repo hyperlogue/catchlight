@@ -122,13 +122,15 @@ export function HeroStage() {
     const canvas = document.createElement("canvas");
     canvas.setAttribute("aria-label", "An interactive Catchlight character who follows your cursor");
     const url = new URL(lan.file, new URL(import.meta.env.BASE_URL, location.href)).href;
+    const file = downloadModel(url, lan.name, lan.size, (_label, _detail, fraction) => setProgress(fraction));
+    // Told of by the player, which opens the GPU meanwhile.
+    file.catch(() => {});
     Promise.all([
       import("@catchlight/player"),
       import("@catchlight/wasm/player.js").then(async wasm => { await wasm.default(); return wasm; }),
-      downloadModel(url, lan.name, lan.size, (_label, _detail, fraction) => setProgress(fraction)),
-    ]).then(async ([{ Player }, wasm, bytes]) => {
+    ]).then(async ([{ Player }, wasm]) => {
       if (disposed) return;
-      const created = await Player.create(wasm, canvas, bytes, { background: "transparent" });
+      const created = await Player.create(wasm, canvas, file, { background: "transparent" });
       if (disposed) { created.dispose(); return; }
       made = created;
       created.setCamera(BUST);

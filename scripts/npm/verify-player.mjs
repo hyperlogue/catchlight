@@ -47,7 +47,7 @@ window.start = async () => {
     loadTexture.call(this, index, prepared);
     loaded[0]++;
   };
-  const player = await Player.create(wasm, canvas, clm, { background: [1, 0, 0] });
+  const player = await Player.create(wasm, canvas, Promise.resolve(clm), { background: [1, 0, 0] });
   player.setMotionPaused(true);
   await sleep(1000);
   // A readback advances nothing, so a pose shows only after a frame.
