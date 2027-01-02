@@ -110,25 +110,17 @@ impl GpuContext {
         height: u32,
     ) -> RendererResult<SurfaceContext> {
         let caps = surface.get_capabilities(&self.adapter);
-        let (Some(&first_format), Some(&first_alpha)) =
-            (caps.formats.first(), caps.alpha_modes.first())
+        let (Some(surface_format), Some(&first_alpha)) =
+            (preferred_format(&caps), caps.alpha_modes.first())
         else {
             return Err(RendererError::SurfaceUnsupported);
         };
-        // WebGPU canvases advertise only non-sRGB formats, so render through
-        // an sRGB view of the native format.
-        let (surface_format, render_format, view_formats) =
-            if let Some(&fmt) = caps.formats.iter().find(|f| f.is_srgb()) {
-                (fmt, fmt, Vec::<wgpu::TextureFormat>::new())
-            } else {
-                let base = *caps
-                    .formats
-                    .iter()
-                    .find(|f| f.add_srgb_suffix() != **f)
-                    .unwrap_or(&first_format);
-                let srgb = base.add_srgb_suffix();
-                (base, srgb, vec![srgb])
-            };
+        let render_format = surface_format.add_srgb_suffix();
+        let view_formats = if render_format == surface_format {
+            Vec::new()
+        } else {
+            vec![render_format]
+        };
 
         // The frame clear writes alpha 1.0, so Opaque lets the compositor skip
         // blending against the page.
@@ -159,6 +151,23 @@ impl GpuContext {
             render_format,
         })
     }
+
+    /// What [`Self::configure_surface`] would have `surface` rendered in.
+    #[must_use]
+    pub fn render_format(&self, surface: &wgpu::Surface<'_>) -> Option<wgpu::TextureFormat> {
+        let format = preferred_format(&surface.get_capabilities(&self.adapter))?;
+        Some(format.add_srgb_suffix())
+    }
+}
+
+/// An sRGB format, or one with an sRGB view: WebGPU canvases advertise only
+/// non-sRGB formats.
+fn preferred_format(caps: &wgpu::SurfaceCapabilities) -> Option<wgpu::TextureFormat> {
+    let formats = || caps.formats.iter().copied();
+    formats()
+        .find(wgpu::TextureFormat::is_srgb)
+        .or_else(|| formats().find(|f| f.add_srgb_suffix() != *f))
+        .or_else(|| formats().next())
 }
 
 #[derive(Debug)]

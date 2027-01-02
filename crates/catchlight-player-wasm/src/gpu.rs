@@ -7,8 +7,9 @@
 
 use std::cell::OnceCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use catchlight_wgpu::GpuContext;
+use catchlight_wgpu::{GpuContext, PipelineOptions, Pipelines};
 use wasm_bindgen::prelude::*;
 
 use crate::viewport::{GlStage, SurfaceBlit};
@@ -25,6 +26,8 @@ pub struct Gpu {
     pub(crate) gl: Option<Rc<GlStage>>,
     /// WebGPU's, made with the first viewport; the WebGL2 tier holds its own.
     blit: OnceCell<Rc<SurfaceBlit>>,
+    /// For every player of the tab.
+    pipelines: OnceCell<Arc<Pipelines>>,
 }
 
 impl std::fmt::Debug for Gpu {
@@ -43,7 +46,7 @@ impl Gpu {
     pub async fn acquire(canvas: web_sys::HtmlCanvasElement) -> Result<Self, JsValue> {
         console_error_panic_hook::set_once();
 
-        let webgpu = match Self::request_webgpu().await {
+        let webgpu = match Self::request_webgpu(&canvas).await {
             Ok(gpu) => return Ok(gpu),
             Err(message) => message,
         };
@@ -70,15 +73,28 @@ impl Gpu {
 }
 
 impl Gpu {
-    async fn request_webgpu() -> Result<Self, String> {
+    async fn request_webgpu(canvas: &web_sys::HtmlCanvasElement) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = request_adapter(&instance, None).await?;
         let context = request_device(instance, adapter).await?;
-        Ok(Self {
+        let gpu = Self::of(context, None);
+        // Only to learn the format. A canvas that refuses a surface does so
+        // again when it is drawn on, and is told of then.
+        if let Ok(surface) = gpu.surface_for(canvas.clone())
+            && let Some(format) = gpu.context.render_format(&surface)
+        {
+            gpu.pipelines(format);
+        }
+        Ok(gpu)
+    }
+
+    const fn of(context: GpuContext, gl: Option<Rc<GlStage>>) -> Self {
+        Self {
             context,
-            gl: None,
+            gl,
             blit: OnceCell::new(),
-        })
+            pipelines: OnceCell::new(),
+        }
     }
 
     /// Phase two: WebGL2, whose adapter is `canvas`'s context, so the surface
@@ -109,11 +125,29 @@ impl Gpu {
             .configure_surface(surface, width, height)
             .map_err(|e| unavailable(e.to_string()))?;
         let stage = GlStage::new(canvas, surface, &context.device);
-        Ok(Self {
-            context,
-            gl: Some(Rc::new(stage)),
-            blit: OnceCell::new(),
-        })
+        let format = stage.render_format();
+        let gpu = Self::of(context, Some(Rc::new(stage)));
+        gpu.pipelines(format);
+        Ok(gpu)
+    }
+
+    /// Made while the device is acquired, so that the browser compiles the
+    /// usual ones while the page reads a model.
+    pub(crate) fn pipelines(&self, format: wgpu::TextureFormat) -> Arc<Pipelines> {
+        // `Arc` because that is what a renderer shares pipelines through; on
+        // wasm there is one thread and nothing to send, exactly as in
+        // `WgpuRenderer::new`.
+        #[allow(
+            clippy::arc_with_non_send_sync,
+            reason = "fires only on wasm32, where wgpu types are not Send"
+        )]
+        let build = || {
+            let options = PipelineOptions::default();
+            let pipelines = Pipelines::new(&self.context.device, format, options);
+            pipelines.build_usual();
+            Arc::new(pipelines)
+        };
+        self.pipelines.get_or_init(build).clone()
     }
 
     /// The passes that read a frame rendered in `format`, which every canvas

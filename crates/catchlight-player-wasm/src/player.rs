@@ -2,12 +2,11 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use catchlight_core::ParamId;
 use catchlight_core::geometry::Bounds2;
 use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
-use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
+use catchlight_wgpu::{PrepareOptions, RenderCache, RenderList, WgpuRenderer};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -125,25 +124,19 @@ impl<S: Scene + ?Sized> Drawn<S> {
         gpu: &Gpu,
         format: wgpu::TextureFormat,
     ) -> Result<(), String> {
-        let render = self.render.get_or_insert_with(|| Render {
-            // `Arc` because that is what a renderer shares pipelines
-            // through; on wasm there is one thread and nothing to send,
-            // exactly as in `WgpuRenderer::new`.
-            #[allow(
-                clippy::arc_with_non_send_sync,
-                reason = "fires only on wasm32, where wgpu types are not Send"
-            )]
-            renderer: WgpuRenderer::from_pipelines(
-                gpu.context.device.clone(),
-                gpu.context.queue.clone(),
-                Arc::new(Pipelines::new(
-                    &gpu.context.device,
-                    format,
-                    catchlight_wgpu::PipelineOptions::default(),
-                )),
-            ),
-            cache: None,
-            composition: None,
+        let render = self.render.get_or_insert_with(|| {
+            let pipelines = gpu.pipelines(format);
+            // Before its textures, so that the browser compiles them meanwhile.
+            pipelines.build_for_model(self.scene.playback().model());
+            Render {
+                renderer: WgpuRenderer::from_pipelines(
+                    gpu.context.device.clone(),
+                    gpu.context.queue.clone(),
+                    pipelines,
+                ),
+                cache: None,
+                composition: None,
+            }
         });
         if render.renderer.device != gpu.context.device {
             return Err("this player is already drawing on another device; \
@@ -182,8 +175,13 @@ impl<S: Scene + ?Sized> Drawn<S> {
         let (model, puppet) = self.scene.playback().model_and_puppet();
         if render.cache.is_none() {
             render.cache = Some(
-                RenderCache::prepare(&mut render.renderer, model, PrepareOptions::default())
-                    .map_err(|e| format!("preparing the render cache: {e}"))?,
+                RenderCache::prepare_for(
+                    &mut render.renderer,
+                    model,
+                    PrepareOptions::default(),
+                    puppet,
+                )
+                .map_err(|e| format!("preparing the render cache: {e}"))?,
             );
         }
         let Some(cache) = render.cache.as_mut() else {

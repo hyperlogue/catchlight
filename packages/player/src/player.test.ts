@@ -504,8 +504,30 @@ describe("a player", () => {
     const opening = Player.create(unreadable, canvas, new Uint8Array());
     await expect(opening).rejects.toThrow("not a model");
 
-    const noGpu = { ...wasm.module, Gpu: { acquire: () => Promise.reject("no gpu") } };
+    expect(wasm.gpu.freed).toBe(true);
+
+    const noGpu = { ...wasm.module, Gpu: { acquire: () => Bun.sleep(5).then(() => Promise.reject("no gpu")) } };
     await expect(Player.create(noGpu, canvas, new Uint8Array())).rejects.toThrow("no gpu");
     expect(wasm.players[0]?.freed).toBe(true);
+  });
+
+  test("opens the GPU on a canvas of its final size, and reads the model meanwhile", async () => {
+    const wasm = fakePlayerWasm();
+    const canvas = { clientWidth: 200, clientHeight: 100, width: 300, height: 150 } as HTMLCanvasElement;
+    let open: () => void = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    const sizes: number[] = [];
+    const acquire = async (canvas: HTMLCanvasElement) => {
+      sizes.push(canvas.width, canvas.height);
+      await opened;
+      return wasm.gpu;
+    };
+    const opening = Player.create({ ...wasm.module, Gpu: { acquire } }, canvas, new Uint8Array());
+    expect(sizes).toEqual([200, 100]);
+    await Bun.sleep(5);
+    expect([wasm.players.length, wasm.viewports.length]).toEqual([1, 0]);
+    open();
+    (await opening).dispose();
+    expect(wasm.viewports.length).toBe(1);
   });
 });

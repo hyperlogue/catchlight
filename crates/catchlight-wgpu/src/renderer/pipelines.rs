@@ -5,7 +5,7 @@ use super::geometry::VERTEX_LAYOUTS;
 use super::table::PAGE_BYTES;
 use super::textures::PUPPET_TEXTURE_FORMAT;
 use crate::shaders;
-use catchlight_core::{BlendMode, MaskMode, ModelMask, ModelNodeKind};
+use catchlight_core::{BlendMode, MaskMode, Model, ModelMask, ModelNodeKind};
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt as _;
 
@@ -320,6 +320,21 @@ impl Pipelines {
         self.built[shape as usize][paint.index()].get_or_init(|| self.build(shape, paint))
     }
 
+    /// Builds what nearly every character takes, for which no model is needed:
+    /// whoever has yet to read one lets the GPU begin meanwhile.
+    pub fn build_usual(&self) {
+        for clip in [Clip::Open, Clip::Inside] {
+            self.get(Shape::Part, Paint::Color(BlendMode::Normal, clip));
+        }
+        if self.has_stencil() {
+            self.get(Shape::Part, Paint::Stencil);
+        } else {
+            for channel in 0..CHANNELS {
+                self.get(Shape::Part, Paint::Channel(channel as u8, true));
+            }
+        }
+    }
+
     /// Builds what a drawable with these masks takes, so that its first frame
     /// does not have to.
     fn build_for(&self, shape: Shape, blend: BlendMode, masks: &[ModelMask]) {
@@ -343,13 +358,13 @@ impl Pipelines {
 
     /// Builds what a model's nodes are drawn with. What is left out, such as
     /// for a composite that masks, is built when it is first drawn.
-    pub(crate) fn build_for_nodes<'m>(&self, nodes: impl IntoIterator<Item = &'m ModelNodeKind>) {
-        for node in nodes {
-            match node {
-                ModelNodeKind::Part(part) => {
+    pub fn build_for_model(&self, model: &Model) {
+        for id in &model.nodes_in_order() {
+            match model.node(id).map(|node| &node.kind) {
+                Some(ModelNodeKind::Part(part)) => {
                     self.build_for(Shape::Part, part.blend_mode, part.masks());
                 }
-                ModelNodeKind::Composite(composite) => {
+                Some(ModelNodeKind::Composite(composite)) => {
                     self.build_for(Shape::Blit, composite.blend_mode, composite.masks());
                 }
                 _ => {}

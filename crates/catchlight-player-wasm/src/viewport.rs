@@ -17,7 +17,7 @@
 //! in linear light, and a page composites canvases premultiplied in sRGB
 //! bytes, so the pass onto the surface converts between the two.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -56,6 +56,8 @@ pub struct GlStage {
     members: RefCell<Vec<Member>>,
     /// Whether an extra has drawn into the surface since the main view last had it.
     clobbered: Cell<bool>,
+    /// Whether a viewport was ever made on it.
+    used: Cell<bool>,
     tick: FrameClosure,
     pending: Cell<Option<i32>>,
 }
@@ -68,8 +70,12 @@ struct Member {
 impl Drop for GlStage {
     /// A browser keeps a canvas's context until the element is collected,
     /// and wgpu never gives one back; a page holding too many has its oldest
-    /// taken, which may be one still drawing.
+    /// taken, which may be one still drawing. A canvas that no viewport came
+    /// to, because the model could not be read, can be used again.
     fn drop(&mut self) {
+        if !self.used.get() {
+            return;
+        }
         let lose = Self::canvas_context(&self.canvas)
             .and_then(|context| context.get_extension("WEBGL_lose_context").ok().flatten());
         if let Some(lose) = lose {
@@ -98,6 +104,7 @@ impl GlStage {
             blit,
             members: RefCell::new(Vec::new()),
             clobbered: Cell::new(false),
+            used: Cell::new(false),
             tick: RefCell::new(None),
             pending: Cell::new(None),
         }
@@ -263,9 +270,12 @@ impl GlStage {
 /// for the page. Render passes, not copies: a GL surface advertises only
 /// `COLOR_TARGET`.
 pub struct SurfaceBlit {
-    pipeline: wgpu::RenderPipeline,
-    /// As `pipeline`, converting to what a page composites.
-    page: wgpu::RenderPipeline,
+    device: wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: wgpu::ShaderModule,
+    /// As it is, and converted to what a page composites. Most pages take
+    /// neither, so each is built when it is first drawn.
+    pipelines: [OnceCell<wgpu::RenderPipeline>; 2],
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
 }
@@ -297,40 +307,6 @@ impl SurfaceBlit {
                 },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("catchlight surface blit"),
-            immediate_size: 0,
-            bind_group_layouts: &[Some(&layout)],
-        });
-        let fullscreen = |label: &str, entry_point: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry_point),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let pipeline = fullscreen("catchlight surface blit", "fs_main");
-        let page = fullscreen("catchlight page blit", "fs_page");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("catchlight surface blit"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -338,11 +314,57 @@ impl SurfaceBlit {
             ..Default::default()
         });
         Self {
-            pipeline,
-            page,
+            device: device.clone(),
+            format,
+            shader,
+            pipelines: [const { OnceCell::new() }; 2],
             layout,
             sampler,
         }
+    }
+
+    fn pipeline(&self, for_page: bool) -> &wgpu::RenderPipeline {
+        let (label, entry_point) = if for_page {
+            ("catchlight page blit", "fs_page")
+        } else {
+            ("catchlight surface blit", "fs_main")
+        };
+        let build = || {
+            let layout = self
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    immediate_size: 0,
+                    bind_group_layouts: &[Some(&self.layout)],
+                });
+            self.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader,
+                        entry_point: Some("vs_main"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader,
+                        entry_point: Some(entry_point),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: self.format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+        };
+        self.pipelines[usize::from(for_page)].get_or_init(build)
     }
 
     fn bind(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -391,7 +413,7 @@ impl SurfaceBlit {
             multiview_mask: None,
         });
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-        pass.set_pipeline(if for_page { &self.page } else { &self.pipeline });
+        pass.set_pipeline(self.pipeline(for_page));
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -1062,6 +1084,9 @@ impl Viewport {
     ) -> Result<Self, JsValue> {
         let max_dimension = gpu.context.device.limits().max_texture_dimension_2d;
         let size = fit_device((canvas.width(), canvas.height()), max_dimension);
+        if let Some(stage) = &gpu.gl {
+            stage.used.set(true);
+        }
 
         let (target, frames) = match &gpu.gl {
             // WebGL2, on the device's own canvas. The surface was configured

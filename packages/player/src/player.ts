@@ -6,7 +6,7 @@ import type { HitTesterOptions } from "./hit.js";
 import type { Bounds, Camera, CameraTransition } from "./camera.js";
 import { boundsOf, Playback } from "./playback.js";
 import type { Param } from "./playback.js";
-import { Viewport } from "./viewport.js";
+import { fitBackingStore, Viewport } from "./viewport.js";
 import type { PlayerModule, WasmGpu, WasmPlayer, WasmViewport } from "./wasm.js";
 
 /**
@@ -119,21 +119,25 @@ export class Player extends Playback {
     clm: Uint8Array | ArrayBuffer,
     { background }: PlayerOptions = {},
   ): Promise<Player> {
-    const model = asError(() => new wasm.Player(new Uint8Array(clm)));
-    let gpu: WasmGpu | undefined;
+    fitBackingStore(canvas);
+    const acquiring = wasm.Gpu.acquire(canvas);
+    let model: WasmPlayer | undefined;
     try {
-      gpu = await wasm.Gpu.acquire(canvas);
-      const device = gpu;
-      const view = asError(() => new wasm.Viewport(device, model, canvas));
-      const viewport = new Viewport(view, canvas, undefined, device.maxSize());
+      // Lets the browser open the GPU and compile shaders while the file is read.
+      await Promise.race([acquiring, nextTask()]);
+      const read = asError(() => new wasm.Player(new Uint8Array(clm)));
+      model = read;
+      const gpu = await acquiring;
+      const view = asError(() => new wasm.Viewport(gpu, read, canvas));
+      const viewport = new Viewport(view, canvas, undefined, gpu.maxSize());
       if (background) setBackground(viewport, background);
-      const player = new Player(wasm, model, device, viewport, view, canvas);
+      const player = new Player(wasm, read, gpu, viewport, view, canvas);
       viewport.start();
       player.frame();
       return player;
     } catch (cause) {
-      gpu?.free();
-      model.free();
+      acquiring.then((gpu) => gpu.free(), () => {});
+      model?.free();
       throw cause instanceof Error ? cause : new Error(String(cause));
     }
   }
@@ -470,6 +474,11 @@ async function takeSnapshot(
 function setBackground(viewport: Viewport, background: Background): void {
   if (background === "transparent") viewport.setTransparent();
   else viewport.setBackground(...background);
+}
+
+/** Settles in a later task, before which the browser does what was asked of it. */
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 /** The wasm module throws strings. */

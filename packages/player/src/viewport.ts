@@ -186,23 +186,39 @@ export class Viewport {
     }
     this.#observer = observer;
     // The observer's first report waits a frame; measure now.
-    this.#resize({
-      width: this.#canvas.clientWidth * window.devicePixelRatio,
-      height: this.#canvas.clientHeight * window.devicePixelRatio,
-    });
+    this.#resize(measured(this.#canvas));
   }
 
   #resize(size: { width: number; height: number }): void {
-    const width = clampBackingStore(size.width, this.#maxSize);
-    const height = clampBackingStore(size.height, this.#maxSize);
+    const { width, height } = clampBackingStore(size, this.#maxSize);
     if (width === this.#size.width && height === this.#size.height) return;
     this.#size = { width, height };
-    // Assigning clears the canvas, so only on change, and before reconfiguring.
-    this.#canvas.width = width;
-    this.#canvas.height = height;
+    // Before reconfiguring.
+    setBackingStore(this.#canvas, this.#size);
     this.#wasm.resize(width, height);
     for (const listener of [...this.#resized]) listener(this.#size);
   }
+}
+
+/**
+ * Gives `canvas` the size it will be drawn at. Before a context is made on it
+ * this costs nothing; later, a WebGL2 canvas waits for the GPU.
+ */
+export function fitBackingStore(canvas: HTMLCanvasElement): void {
+  setBackingStore(canvas, clampBackingStore(measured(canvas), FALLBACK_MAX_BACKING_STORE));
+}
+
+/** Only on change, because assigning clears the canvas. */
+function setBackingStore(canvas: HTMLCanvasElement, { width, height }: Size): void {
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+}
+
+function measured(canvas: HTMLCanvasElement): Size {
+  return {
+    width: canvas.clientWidth * window.devicePixelRatio,
+    height: canvas.clientHeight * window.devicePixelRatio,
+  };
 }
 
 /** Prefers the browser-measured device pixels over `devicePixelRatio` math. */
@@ -232,7 +248,8 @@ function pageIsVisible(): boolean {
   return globalThis.document?.visibilityState !== "hidden";
 }
 
-function clampBackingStore(value: number, max: number): number {
-  if (!Number.isFinite(value)) return 1;
-  return Math.min(max, Math.max(1, Math.round(value)));
+function clampBackingStore({ width, height }: Size, max: number): Size {
+  const clamped = (value: number): number =>
+    Number.isFinite(value) ? Math.min(max, Math.max(1, Math.round(value))) : 1;
+  return { width: clamped(width), height: clamped(height) };
 }

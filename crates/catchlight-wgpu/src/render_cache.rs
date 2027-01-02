@@ -495,10 +495,7 @@ impl RenderCache {
             };
             Ok((uploaded, upload))
         };
-        let build = || {
-            let kinds = nodes.iter().filter_map(|id| Some(&model.node(id)?.kind));
-            renderer.pipelines().build_for_nodes(kinds);
-        };
+        let build = || renderer.pipelines().build_for_model(model);
         #[cfg(not(target_arch = "wasm32"))]
         let ((), fresh): (_, RendererResult<Vec<_>>) = {
             use rayon::prelude::*;
