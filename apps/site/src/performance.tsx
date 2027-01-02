@@ -8,7 +8,7 @@ import { LipSyncDemo } from "./lipsync-demo.js";
 import { openScene } from "./scene-demo.js";
 
 async function openCharacter(mode: "face" | "lipsync", canvas: HTMLCanvasElement) {
-  const player = await Player.create(wasm, canvas, await loadExample(lan));
+  const player = await Player.create(wasm, canvas, loadExample(lan));
   return {
     player,
     title: mode === "face" ? "Face tracking" : "Lip sync",
