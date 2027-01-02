@@ -1,5 +1,7 @@
 //! Reads the lossless kind, VP8L.
 
+use std::ops::Range;
+
 use super::{CUT_SHORT, Pixel, Result};
 
 const BAD_CODE: &str = "a prefix code in it is broken";
@@ -430,7 +432,6 @@ fn read_pixels(
     } else {
         None
     };
-    let group_of = |block: &Pixel| usize::from(u16::from_be_bytes([block[0], block[1]]));
     let blocks_in = blocks.iter().flat_map(|blocks| &blocks.pixels);
     let last = blocks_in.map(group_of).max().unwrap_or(0);
     // The codes a pixel is written in: one for a green, how many pixels to copy
@@ -444,21 +445,50 @@ fn read_pixels(
     let codes: Vec<_> = places.iter().map(|place| tables.code(*place)).collect();
     let groups = codes.as_chunks::<5>().0;
 
-    let from = bits;
-    let bits = &mut from.clone();
     let count = width * height;
     let mut pixels = vec![[0; 4]; count];
-    let (mut at, mut x, mut y) = (0, 0, 0);
+    let mut at = 0;
     while at < count {
+        let to = (at + AT_ONCE).min(count);
+        let blocks = blocks.as_ref();
+        at = read_part(bits, &mut cache, blocks, groups, &mut pixels, width, at..to)?;
+    }
+    Ok(pixels)
+}
+
+/// How many pixels are read by one call. A browser runs code of its slow kind
+/// at first, and changes to the fast kind only where a function is called anew.
+const AT_ONCE: usize = 1 << 14;
+
+fn group_of(block: &Pixel) -> usize {
+    u16::from_be_bytes([block[0], block[1]]).into()
+}
+
+/// Reads the next pixels, and says how far it got: a copy may go on beyond.
+#[inline(never)]
+fn read_part(
+    from: &mut Bits<'_>,
+    cache: &mut Cache,
+    blocks: Option<&Blocks>,
+    groups: &[[Code<'_>; 5]],
+    pixels: &mut [Pixel],
+    width: usize,
+    part: Range<usize>,
+) -> Result<usize> {
+    let bits = &mut from.clone();
+    let count = pixels.len();
+    let mut at = part.start;
+    let (mut x, mut y) = (at % width, at / width);
+    while at < part.end {
         let start = at;
         // As far as the group stays the same, unless a copy goes on beyond.
-        let (group, end) = match &blocks {
+        let (group, end) = match blocks {
             Some(blocks) => {
                 let block = x >> blocks.side;
                 let end = ((block + 1) << blocks.side).min(width);
                 (&groups[group_of(&blocks.row(y)[block])], at + end - x)
             }
-            None => (&groups[0], count),
+            None => (&groups[0], part.end),
         };
         let [greens, reds, blues, alphas, distances] = *group;
         while at < end {
@@ -502,7 +532,7 @@ fn read_pixels(
         bits.check()?;
     }
     *from = *bits;
-    Ok(pixels)
+    Ok(at)
 }
 
 /// What was done to a picture so that it takes less, to be undone.
@@ -706,6 +736,14 @@ fn ungreen(row: &mut [Pixel]) {
 /// Undoes what does not change how many pixels there are, last things first.
 /// Row by row, so that each is still in the cache for the next thing.
 fn undo(transforms: &[Transform], pixels: &mut [Pixel], width: usize) {
+    for y in 0..pixels.len() / width {
+        undo_row(transforms, pixels, width, y);
+    }
+}
+
+/// Called for each row, for the reason [`AT_ONCE`] gives.
+#[inline(never)]
+fn undo_row(transforms: &[Transform], pixels: &mut [Pixel], width: usize, y: usize) {
     let each = |transforms: &[Transform], row: &mut [Pixel], y: usize| {
         for transform in transforms.iter().rev() {
             match transform {
@@ -721,18 +759,16 @@ fn undo(transforms: &[Transform], pixels: &mut [Pixel], width: usize) {
     let (after, before) = guess.map_or((&[][..], transforms), |at| {
         (&transforms[..at], &transforms[at + 1..])
     });
-    for y in 0..pixels.len() / width {
-        let start = y * width;
-        each(before, &mut pixels[start..start + width], y);
-        if let Some(Transform::Predict(blocks)) = guess.map(|at| &transforms[at]) {
-            unguess(blocks, pixels, start, width);
-            // The next row's guesses are from this one as it is now.
-            if y > 0 {
-                each(after, &mut pixels[start - width..start], y - 1);
-            }
-            if start + width == pixels.len() {
-                each(after, &mut pixels[start..], y);
-            }
+    let start = y * width;
+    each(before, &mut pixels[start..start + width], y);
+    if let Some(Transform::Predict(blocks)) = guess.map(|at| &transforms[at]) {
+        unguess(blocks, pixels, start, width);
+        // The next row's guesses are from this one as it is now.
+        if y > 0 {
+            each(after, &mut pixels[start - width..start], y - 1);
+        }
+        if start + width == pixels.len() {
+            each(after, &mut pixels[start..], y);
         }
     }
 }

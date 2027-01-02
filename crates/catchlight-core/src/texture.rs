@@ -287,6 +287,14 @@ fn premultiply_lut(source: TextureAlpha) -> Box<PremultiplyLut> {
 
 fn apply_premultiply_lut(rgba: &mut [u8], lut: &PremultiplyLut) {
     debug_assert_eq!(rgba.len() % 4, 0, "rgba buffer must be a multiple of 4");
+    // A browser changes to fast code only where a function is called anew.
+    for part in rgba.chunks_mut(1 << 16) {
+        premultiply_part(part, lut);
+    }
+}
+
+#[inline(never)]
+fn premultiply_part(rgba: &mut [u8], lut: &PremultiplyLut) {
     const ALPHA: u128 =
         u128::from_le_bytes([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]);
     let each = |pixels: &mut [u8]| {
