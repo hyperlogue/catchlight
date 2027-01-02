@@ -44,7 +44,7 @@ impl Rig {
     }
 
     /// Whether hair hangs behind the head, or goes behind the clothes.
-    fn hangs_behind(&self, layer: &Layer) -> bool {
+    pub(super) fn hangs_behind(&self, layer: &Layer) -> bool {
         self.strand_of(layer).map_or_else(
             || !HairPiece::of(layer).is_some_and(HairPiece::front),
             Strand::hangs_behind,
@@ -137,9 +137,10 @@ impl Rig {
     pub(super) fn drape(&self) -> Option<&Drape> {
         let drape = self.known.drape.get_or_init(|| {
             let hair: Vec<_> = self.hair().collect();
+            let strands: Vec<_> = self.strands.iter().map(Strand::parts).collect();
             let joints = SIDES.map(|side| self.body.shoulder(side).y);
             let joint = joints.into_iter().fold(f64::NEG_INFINITY, f64::max);
-            Drape::of(&hair, &self.stack, &self.anchors, joint)
+            Drape::of(&hair, &strands, &self.stack, &self.anchors, joint)
         });
         drape.as_ref()
     }
@@ -245,6 +246,7 @@ impl<'a> Builder<'a> {
             let mesh = mesh.unwrap_or_else(|| painted_grid(layer, cells.ceil().max(1.0) as usize));
             let mut deforms = vec![self.turns[self.rig.alike(layer)].clone()];
             deforms.extend(swings(layer, &mesh.verts));
+            deforms.extend(self.hair_lifts(layer).into_iter().flatten());
             Part {
                 deforms,
                 ..Part::new(layer, mesh)
@@ -265,11 +267,7 @@ impl<'a> Builder<'a> {
             rig.tilted(p, v[0] / 30.0).lerp(p, held)
         });
         let parts = parts.into_iter().map(Node::from).collect();
-        let lifts = self.hair_lifts(true);
-        let rows = if lifts.is_some() { 36 } else { 24 };
-        let lifts = lifts.into_iter().flatten();
-        let moves: Vec<_> = std::iter::once(tilted).chain(lifts).collect();
-        Some(Group::new("Hair Behind", moves, (12, rows), parts))
+        Some(Group::new("Hair Behind", [tilted], (12, 24), parts))
     }
 
     /// How a layer of hair turns with the head, and all that is `alike`.
@@ -371,7 +369,11 @@ impl<'a> Builder<'a> {
         let face = self.a.face.w();
         let ride = Arc::new(Ride::of(&hair, sheet, face));
         let mesh = hair_ride::mesh(sheet, face);
-        let swings = |layer, points: &[DVec2]| self.swings_on_head(layer, points);
+        let moves = |layer, points: &[DVec2]| {
+            let mut moves = self.swings_on_head(layer, points);
+            moves.extend(self.hair_lifts(layer).into_iter().flatten());
+            moves
+        };
         let turn = |layer| {
             let alike = self.rig.alike(layer);
             (alike, self.turns[alike].clone())
@@ -382,7 +384,7 @@ impl<'a> Builder<'a> {
             Arc::new(|_: &[Axis], _: &[f64], _| DVec2::ZERO)
         };
         Part {
-            deforms: ride.deforms(&mesh.verts, turn, swings, &slide),
+            deforms: ride.deforms(&mesh.verts, turn, moves, &slide),
             fades: if gloss {
                 self.shine(sheet, &ride, &mesh.verts)
             } else {
@@ -818,10 +820,42 @@ mod tests {
         }
     }
 
-    /// A lock hangs down before the clothes, with no line between it and the
-    /// hair that goes behind them.
+    #[test]
+    fn the_body_slides_up_under_hair_that_hangs_far_down() {
+        let rig = tucked_to(330.0);
+        let posed = Posed::of(&rig);
+        let lock = {
+            let shows = |piece: &&Layer| {
+                piece.tag == "front hair" && piece.sample(dvec2(93.0, 300.0)) > 0.5
+            };
+            &*rig.pieces().iter().rfind(shows).unwrap().name
+        };
+        for lift in [1.0, -1.0] {
+            let pose = [("shoulder_left_lift", lift), ("shoulder_right_lift", lift)];
+            let moved = |part: &str, at: DVec2| posed.place(&pose, part, at) - at;
+            let body = moved("torso", dvec2(93.0, 184.0));
+            assert!(body.y.abs() > 3.0, "{body}");
+            for y in [85.0, 120.0, 184.0, 250.0, 320.0] {
+                let strays = moved(lock, dvec2(93.0, y)).y;
+                assert!(strays.abs() < 0.2, "{lift} {y}: {strays}");
+            }
+            // It still covers what it covered of clothes that lean in.
+            let aside = moved(lock, dvec2(93.0, 184.0)).x;
+            assert!(
+                (aside - body.x).abs() < 0.4 * body.x.abs() + 0.05,
+                "{aside}"
+            );
+        }
+    }
+
     fn tucked() -> Rig {
-        let lock = Rgba8::from_fn(210, 130, |y, x| match (y, x) {
+        tucked_to(230.0)
+    }
+
+    /// A lock hangs before the clothes down to `end`, with no line between it and
+    /// the hair that goes behind them.
+    fn tucked_to(end: f64) -> Rig {
+        let lock = Rgba8::from_fn(end as usize - 20, 130, |y, x| match (y, x) {
             (..40, _) | (_, ..16) => [120, 80, 60, 255],
             _ => [0; 4],
         });
@@ -830,7 +864,8 @@ mod tests {
         layers.retain(|layer| layer.tag != "back hair" && layer.tag != "front hair");
         layers.insert(0, Layer::new("back hair", [85.0, 20.0, 130.0, 210.0], hair));
         layers.insert(1, solid("back-hair-gloss", [180.0, 160.0, 30.0, 12.0]));
-        layers.push(Layer::new("front hair", [85.0, 20.0, 130.0, 210.0], lock));
+        let place = [85.0, 20.0, 130.0, end - 20.0];
+        layers.push(Layer::new("front hair", place, lock));
         Rig::new(&Stack::new(character().world, layers), None).unwrap()
     }
 

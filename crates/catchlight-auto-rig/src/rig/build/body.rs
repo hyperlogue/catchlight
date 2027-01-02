@@ -9,7 +9,7 @@ use super::{BODY_PITCH, BODY_ROLL, Builder, ENDS, Rig, UNIT};
 use crate::error::Result;
 use crate::rig::body::{Lean, Role};
 use crate::rig::frame::{self, SIDES};
-use crate::rig::layers::HairPiece;
+use crate::rig::layers::{HairPiece, Layer};
 use crate::rig::parts::{COVER, Detail, split_at_row};
 use crate::rig::posture::{self, Grip, Hold, Limb};
 use crate::rig::tree::{Axis, Deform, Group, Node, Param, Part, Weld};
@@ -209,29 +209,33 @@ impl<'a> Builder<'a> {
         })
     }
 
-    /// How the body takes long hair along that hangs before it or `behind` it, if
-    /// there is any. A dropped shoulder also takes what the clothes hide, for that
-    /// is often painted no farther than to their edge.
-    pub(super) fn hair_lifts(&self, behind: bool) -> Option<[Deform<'a>; 2]> {
+    /// How the body takes a layer of hair along, if some hair is long enough for
+    /// that. A dropped shoulder also takes what the clothes hide, for that is often
+    /// painted no farther than to their edge.
+    pub(super) fn hair_lifts(&self, layer: &Layer) -> Option<[Deform<'a>; 2]> {
         let rig = self.rig;
-        let drape = rig.drape()?;
-        let hidden = rig.tuck().and_then(|tuck| tuck.held(None));
+        let behind = rig.hangs_behind(layer);
+        let lock = rig.drape()?.lock(&layer.name, behind);
         let tuck = rig.tuck().filter(|_| behind);
+        let hidden = tuck.and_then(|tuck| tuck.held(None));
         let lifts = self.lifts(Carrier::Body(Role::Torso));
         Some(lifts.map(|lift| {
             let Deform { axes, field } = lift;
             let hidden = hidden.clone();
             Deform::new(axes, move |points, v| {
                 let hidden = hidden.as_ref().filter(|_| v[0] < 0.0);
-                let share = |p| drape.share(p).max(hidden.map_or(0.0, |held| held(p)));
+                let hidden = |p| DVec2::splat(hidden.map_or(0.0, |held| held(p)));
                 let bow = |p: DVec2, rise| {
                     let clear = tuck.map_or(1.0, |tuck| tuck.clear(p));
                     let out = (p.x - rig.body.middle(p.y)).signum();
-                    DVec2::X * out * clear * drape.bow(p, rise, behind)
+                    DVec2::X * out * clear * lock.bow(p, rise)
                 };
                 let pairs = points.iter().zip(field(points, v));
                 pairs
-                    .map(|(&p, q)| p.lerp(q, share(p)) + bow(p, p.y - q.y))
+                    .map(|(&p, q)| {
+                        let share = lock.share(p).max(hidden(p));
+                        p + (q - p) * share + bow(p, p.y - q.y)
+                    })
                     .collect()
             })
         }))

@@ -379,15 +379,7 @@ impl<'a> Builder<'a> {
         let (behind, hair) = self.hair();
         let mut hair = nodes(hair);
         hair.extend(self.hair_light().into_iter().map(Node::from));
-        if let Some(lifts) = self.hair_lifts(false).filter(|_| !hair.is_empty()) {
-            let hair = Group {
-                guide_rows: self.rig.body.hanging_rows(),
-                ..Group::new("Hair", lifts, (12, 36), hair)
-            };
-            children.push(hair.into());
-        } else {
-            children.append(&mut hair);
-        }
+        children.append(&mut hair);
         children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();
         let features = self.features(&mut face.children)?;

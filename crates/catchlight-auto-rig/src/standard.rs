@@ -245,11 +245,11 @@ fn body_marks(model: &Model, at: &Waypoints) -> Result<Marks> {
     puppet.tick(model, 0.0);
     let geometry = EvaluatedGeometry::new(model, &puppet).map_err(authoring)?;
     let id = |name: &str| NodeId::new(name).ok();
-    let groups = [HEAD, HAIR, HAIR_BEHIND].into_iter().filter_map(id);
+    let groups = [HEAD, HAIR_BEHIND].into_iter().filter_map(id);
     let groups = groups.filter_map(|group| model.node(&group));
     let mut children: Vec<NodeId> = groups.flat_map(|group| group.children().to_vec()).collect();
     let draws = |node: &ModelNode| !matches!(node.kind, ModelNodeKind::MotionResponse(_));
-    children.retain(|id| id.as_str() != HAIR && model.node(id).is_some_and(draws));
+    children.retain(|id| model.node(id).is_some_and(draws));
     if !children.is_empty() {
         let around: Vec<NodeId> = [HEAD_SIDE, "mg-ear-l", "mg-ear-r", "mg-headwear"]
             .into_iter()
@@ -304,7 +304,6 @@ fn body_marks(model: &Model, at: &Waypoints) -> Result<Marks> {
 
 /// The rig's own groups and parts the zones are found from.
 const HEAD: &str = "mg-head";
-const HAIR: &str = "mg-hair";
 const HAIR_BEHIND: &str = "mg-hair-behind";
 const HEAD_SIDE: &str = "mg-head-side";
 const JAW_SHADOW: &str = "mg-jaw-shadow";

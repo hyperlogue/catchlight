@@ -318,6 +318,14 @@ pub fn heads(stack: &Stack) -> impl Iterator<Item = &Layer> {
     layers.filter(|layer| layer.tag == "face" || layer.tag == HEADBACK)
 }
 
+/// The face with all of its outline, and the ears.
+pub fn face_and_ears(stack: &Stack) -> Vec<&Layer> {
+    let layers = stack.layers.iter();
+    layers
+        .filter(|layer| Under::of(layer) == Some(Under::Skin) || layer.tag == HEADBACK)
+        .collect()
+}
+
 /// How opaque skin, the neck and the clothes are under a sheet of hair.
 pub struct Cover {
     /// The ears are skin too.
