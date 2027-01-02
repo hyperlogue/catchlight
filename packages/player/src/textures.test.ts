@@ -14,6 +14,7 @@ class FakeWorker {
   static refuses = false;
   /** Whether they answer, each job in a task of its own. */
   static works = true;
+  static answers: Uint8Array[] = [];
   jobs: Job[] = [];
   ended = false;
   onmessage: (event: { data: Uint8Array | undefined }) => void = () => {};
@@ -30,7 +31,9 @@ class FakeWorker {
   /** A texture decodes to the byte it is stored as, and 0 cannot be decoded. */
   answer(): void {
     const job = this.jobs.shift();
-    if (job && !this.ended) this.onmessage({ data: job.bytes[0] ? job.bytes : undefined });
+    if (!job || this.ended) return;
+    if (job.bytes[0]) FakeWorker.answers.push(job.bytes);
+    this.onmessage({ data: job.bytes[0] ? job.bytes : undefined });
   }
   terminate(): void {
     this.ended = true;
@@ -45,6 +48,7 @@ beforeEach(() => {
   FakeWorker.made = [];
   FakeWorker.refuses = false;
   FakeWorker.works = true;
+  FakeWorker.answers = [];
   globalThis.Worker = FakeWorker as unknown as typeof Worker;
 });
 afterEach(() => {
@@ -87,13 +91,16 @@ test("workers take the largest textures, and the page's thread the smallest mean
   expect(FakeWorker.made.every(({ ended }) => ended)).toBe(true);
 });
 
-test("workers go on by themselves until what they decoded takes too much memory", async () => {
+test("a worker decodes no further ahead than it is allowed memory for, which is given back", async () => {
   const { open, player, loaded } = file(...Array.from({ length: 24 }, () => 4));
   const textures = open();
   await Bun.sleep(30);
   expect(jobs().flat()).toEqual([]);
+  expect(FakeWorker.answers.length).toBe(4);
   await textures.load(player);
-  expect(loaded.slice(0, 8).every(([, byte]) => byte !== undefined)).toBe(true);
+  expect(loaded.slice(0, 4).every(([, byte]) => byte !== undefined)).toBe(true);
+  expect(FakeWorker.answers.length).toBeGreaterThan(4);
+  expect(FakeWorker.answers.every(({ byteLength }) => byteLength === 0)).toBe(true);
   expect(places(loaded)).toEqual(Array.from({ length: 24 }, (_, k) => k));
 });
 

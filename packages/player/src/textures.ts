@@ -12,10 +12,8 @@ import type { PlayerModule, WasmPlayer } from "./wasm.js";
 const MOST_WORKERS = 4;
 /** What is worth a worker: one takes a while to start. */
 const TEXELS_A_WORKER = 4_000_000;
-/** What a worker has to do until it hears from the page again. */
+/** How far a worker may be ahead of the GPU: memory for it against time it waits. */
 const TEXELS_AHEAD = 2_000_000;
-/** How much workers may decode before the GPU has it. */
-const MOST_TEXELS = 32_000_000;
 const PAUSE_MS = 5;
 /** For how long the workers may be silent with nothing else to do. */
 const PATIENCE_MS = 3000;
@@ -53,12 +51,13 @@ interface Helper {
   worker: Worker;
   /** What it was asked for and has not given yet, in order. */
   asked: Texture[];
-  /** In all of them. */
+  /** Of what it was asked for and the GPU does not have yet. */
   texels: number;
 }
 
 interface Decoded {
   texture: Texture;
+  helper: Helper;
   /** Nothing when it could not be decoded. */
   prepared: Uint8Array | undefined;
 }
@@ -69,8 +68,6 @@ export class TextureLoader {
   #textures: Texture[] = [];
   #helpers: Helper[] = [];
   #decoded: Decoded[] = [];
-  /** What workers were asked for and the GPU does not have yet. */
-  #waiting = 0;
   #heard: () => void = () => {};
   /** The script's, kept until the workers end, as not every engine reads it at once. */
   #url: string | undefined;
@@ -109,7 +106,10 @@ export class TextureLoader {
         } catch {
           // The first frame tries again, and then tells what is wrong.
         }
-        if (decoded) this.#waiting -= texture.texels;
+        if (decoded) {
+          decoded.helper.texels -= texture.texels;
+          release(decoded.prepared);
+        }
         this.#ask();
       } else if (this.#helpers.some(({ asked }) => asked.length > 0)) {
         await this.#next();
@@ -138,9 +138,7 @@ export class TextureLoader {
     worker.onmessage = ({ data }: MessageEvent<Uint8Array | undefined>) => {
       const texture = helper.asked.shift();
       if (!texture) return;
-      helper.texels -= texture.texels;
-      this.#decoded.push({ texture, prepared: data });
-      this.#ask();
+      this.#decoded.push({ texture, helper, prepared: data });
       this.#heard();
     };
     worker.onerror = () => this.dispose();
@@ -151,12 +149,11 @@ export class TextureLoader {
   /** Gives every worker enough to do. */
   #ask(): void {
     for (const helper of this.#helpers) {
-      while (helper.texels < TEXELS_AHEAD && this.#waiting < MOST_TEXELS) {
+      while (helper.texels < TEXELS_AHEAD) {
         const texture = this.#textures.shift();
         if (!texture) return;
         helper.asked.push(texture);
         helper.texels += texture.texels;
-        this.#waiting += texture.texels;
         const bytes = this.#clm.slice(texture.start, texture.end);
         helper.worker.postMessage({ bytes, stored: texture.stored }, [bytes.buffer]);
       }
@@ -173,6 +170,12 @@ export class TextureLoader {
       };
     });
   }
+}
+
+/** Gives memory back at once, which the garbage collector would do much later. */
+function release(bytes: Uint8Array | undefined): void {
+  const buffer = bytes?.buffer as { transfer?(length: number): unknown } | undefined;
+  buffer?.transfer?.(0);
 }
 
 /**
