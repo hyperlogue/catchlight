@@ -7,6 +7,7 @@ use std::sync::Arc;
 use glam::{DVec2, dvec2};
 
 use super::{BODY_ROLL, Builder, HEAD_ROLL, HEAD_YAW, ROLL_KEYS, Rig};
+use crate::ops::math::linspace;
 use crate::ops::par;
 use crate::rig::body::{Lean, Role};
 use crate::rig::drape::Drape;
@@ -189,6 +190,13 @@ impl Rig {
         })
     }
 
+    /// The rows from the chin down where hanging hair leaves the tilt of the head,
+    /// close enough to bend it smoothly.
+    pub(super) fn tilt_rows(&self) -> Vec<f64> {
+        let (chin, (_, reach)) = (self.chin().y, self.tilt());
+        linspace(chin, chin + reach, 9)
+    }
+
     /// How the head tilts by itself, and `role` with the body.
     pub(super) fn tilts<'a>(&'a self, role: Role<'a>) -> Tilts<'a> {
         let lean = Lean {
@@ -267,7 +275,10 @@ impl<'a> Builder<'a> {
             rig.tilted(p, v[0] / 30.0).lerp(p, held)
         });
         let parts = parts.into_iter().map(Node::from).collect();
-        Some(Group::new("Hair Behind", [tilted], (12, 24), parts))
+        Some(Group {
+            guide_rows: rig.tilt_rows(),
+            ..Group::new("Hair Behind", [tilted], (12, 24), parts)
+        })
     }
 
     /// How a layer of hair turns with the head, and all that is `alike`.
@@ -765,6 +776,35 @@ mod tests {
                     let head = posed.place(&pose, "face", at);
                     assert!(hair(at).distance(head) < 0.1, "{end} {tilt} {at}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn hanging_hair_bends_smoothly_as_the_head_tilts() {
+        // Beside the body, which would hold it back.
+        let locks = Rgba8::from_fn(600, 176, |y, x| match (y, x) {
+            (..40, _) | (_, ..18 | 158..) => [120, 80, 60, 255],
+            _ => [0; 4],
+        });
+        for tag in ["front hair", "back hair"] {
+            let mut layers = character().layers;
+            layers.retain(|layer| HairPiece::of(layer).is_none());
+            let at = if tag == "back hair" { 0 } else { layers.len() };
+            let place = [62.0, 20.0, 176.0, 600.0];
+            layers.insert(at, Layer::new(tag, place, locks.clone()));
+            let stack = Stack::new(dvec2(300.0, 650.0), layers);
+            let rig = rigged(&stack, &[Step::HairStrands]);
+            let posed = Posed::of(&rig);
+            let hair = rig.pieces().iter().filter(|piece| piece.tag == tag);
+            let hair: Vec<_> = hair.map(|piece| &*piece.name).collect();
+            assert!(!hair.is_empty());
+            for (part, tilt) in hair.iter().flat_map(|part| [(part, -30.0), (part, 30.0)]) {
+                let pose = [("head_roll", tilt)];
+                let [rest, tilted] = [&[][..], &pose].map(|pose| posed.shape(part, pose).1);
+                let off = |(&p, q): (&DVec2, DVec2)| q.distance(rig.tilted(p, tilt / 30.0));
+                let most = rest.iter().zip(tilted).map(off).fold(0.0, f64::max);
+                assert!(most < 0.004 * rig.anchors.face.h(), "{part} {tilt} {most}");
             }
         }
     }
