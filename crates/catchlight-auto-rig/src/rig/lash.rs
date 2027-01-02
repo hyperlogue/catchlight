@@ -31,12 +31,12 @@ const FLAT: f64 = 0.35;
 /// A shut eye smiles in an arch. How far down the opening its top lies, how high it
 /// is, in heights of the opening, so that a narrow eye bends less, and how much more
 /// of that is in its outer half.
-const TOP: f64 = 0.3;
-const RISE: f64 = 0.37;
+const TOP: f64 = 0.33;
+const RISE: f64 = 0.28;
 const SKEW: f64 = -0.1;
 /// How far its outer end hangs below its inner one, in widths of the lash, and how
 /// much of the slant that the lash is drawn with is added to that.
-const SLANT: [f64; 2] = [0.06, 0.47];
+const SLANT: [f64; 2] = [0.045, 0.35];
 /// How many times as thick the lash lies in it as on the shut line.
 const SWELL: f64 = 1.1;
 /// It is thick up to the wing that it runs out in. Which share of the lash that is,
@@ -1119,7 +1119,7 @@ pub mod tests {
             // Its lower edge goes straight to the tip, and its upper one in a bend.
             let middle = edges(0.5 * WING[0]);
             near(middle[1], f64::midpoint(start[1], tip[1]), 0.01 * width);
-            assert!(middle[0] > f64::midpoint(start[0], tip[0]) + 0.005 * width);
+            assert!(middle[0] > f64::midpoint(start[0], tip[0]) + 0.003 * width);
 
             // Hairs stand on it as if there were none.
             let (arch, from) = closure.arch();
