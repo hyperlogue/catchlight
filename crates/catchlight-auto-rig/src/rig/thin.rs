@@ -28,10 +28,11 @@ use crate::rigmeasure;
 
 /// How far paint may land from its place at a key, in face heights: on the
 /// face, and on the rest of the figure. The lids shut to thin dark lines and the
-/// teeth end in one, on which a kink shows long before that. The lips' line and
-/// what is drawn below it bend as they go, and one grid carries all the lines of
-/// the mouth.
+/// teeth end in one, on which a kink shows long before that, and soonest on those of
+/// a shut eye, which a smile bends the most. The lips' line and what is drawn below
+/// it bend as they go, and one grid carries all the lines of the mouth.
 const ON_LINE: f64 = 0.000_4;
+const ON_ARCH: f64 = 0.000_1;
 const ON_LIPS: f64 = 0.000_8;
 const ON_FACE: f64 = 0.0012;
 const ELSEWHERE: f64 = 0.0028;
@@ -614,9 +615,12 @@ impl Thinner<'_> {
             "mg-mouth",
         ];
         let lips = ["mouth-cavity", "mouth-rim", "mouth-lower"];
+        let arches = ["eyelash-shut", "eyelid-crease-shut"];
         let one = |kinds: &[&str]| kinds.iter().any(|kind| mesh.id.as_str().starts_with(kind));
         self.face
-            * if one(&lines) {
+            * if one(&arches) {
+                ON_ARCH
+            } else if one(&lines) {
                 ON_LINE
             } else if one(&lips) {
                 ON_LIPS
@@ -816,7 +820,7 @@ fn install(model: &mut Model, mesh: &Mesh, done: &Thinned, fitted: Vec<Vec<f32>>
 
 #[cfg(test)]
 mod tests {
-    use catchlight_core::formats::clm::{ClmIndices, TextureAlpha, TextureEncoding};
+    use catchlight_core::formats::clm::{ClmIndices, ClmMesh, TextureAlpha, TextureEncoding};
     use catchlight_core::{ModelError, ModelMeshGroup, ModelNode, ModelPart, ModelTexture, TexId};
 
     use super::*;
@@ -911,6 +915,38 @@ mod tests {
     }
 
     #[test]
+    fn a_shut_lash_keeps_as_much_of_its_mesh_as_its_arch_needs() -> Result<()> {
+        let mut model = head()?;
+        let name = "eyelash-shut-r";
+        let full = sheet(Rect::new(-20.0, -2.0, 20.0, 2.0), 48);
+        pictured(
+            &mut model,
+            name,
+            full,
+            &Rgba8::new(8, 80, [60, 40, 30, 255]),
+        )?;
+        add_param(&mut model, "smile", 1.0)?;
+        let arch = |x: f64| 6.0 * (1.0 - (x / 20.0).powi(2));
+        bend(&mut model, &deform("smile", name)?, &[0.5, 1.0], |i, p| {
+            dvec2(0.0, i as f64 * arch(p.x))
+        })?;
+        meshes(&mut model)?;
+        let (id, smile) = (node(name)?, param("smile")?);
+        let shape = mesh(&model, &id)?;
+        let posed = &geometry(&model, &[(&smile, 1.0)], [&id])?[&id];
+        let locator = Locator::new(&shape.verts, &shape.tris, 1e-6);
+        for x in -38..=38 {
+            let at = dvec2(0.5 * f64::from(x), 0.0);
+            let (t, w) = locator.find(at).unwrap();
+            let corners = shape.tris[t].iter().zip(w);
+            let to: DVec2 = corners.map(|(&i, w)| posed[i] * w).sum();
+            let off = to.y - arch(to.x);
+            assert!(off.abs() < 0.008, "{at}: {off}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn copies_that_move_as_one_keep_one_mesh() -> Result<()> {
         let mut model = nested()?;
         meshes(&mut model)?;
@@ -918,6 +954,21 @@ mod tests {
         assert_eq!(lock, copy);
         assert!(lock.verts.len() > 4);
         Ok(())
+    }
+
+    /// Adds a part with that mesh and picture.
+    fn pictured(model: &mut Model, name: &str, mesh: ClmMesh, picture: &Rgba8) -> Result<NodeId> {
+        let (id, root) = (node(name)?, model.roots()[0].clone());
+        let part = ModelNodeKind::Part(ModelPart::new(mesh));
+        model.add_node_with_id(id.clone(), &root, ModelNode::new(name, part))?;
+        let texture = ModelTexture {
+            encoding: TextureEncoding::Png,
+            alpha: TextureAlpha::Straight,
+            data: pil::encode_png(picture)?.into(),
+        };
+        let albedo = TexId::new(format!("tex-{name}")).map_err(ModelError::from)?;
+        model.add_texture_with_id(albedo, &id, texture)?;
+        Ok(id)
     }
 
     /// Which points of a drawing `shown` paints lie under the thinned mesh
@@ -928,7 +979,6 @@ mod tests {
     ) -> Result<impl Fn(f64, f64) -> usize> {
         const CELLS: usize = 20;
         let mut model = head()?;
-        let root = model.roots()[0].clone();
         let mut full = sheet(Rect::new(-40.0, -40.0, 40.0, 40.0), CELLS);
         let ClmIndices::U16(indices) = &full.indices else {
             unreachable!("a small sheet")
@@ -937,19 +987,10 @@ mod tests {
         let cells = cells.filter(|(i, _)| kept(i / CELLS, i % CELLS));
         let indices = cells.flat_map(|(_, cell)| cell).copied().collect();
         full.indices = ClmIndices::U16(indices);
-        let id = node("hand")?;
-        let part = ModelNodeKind::Part(ModelPart::new(full));
-        model.add_node_with_id(id.clone(), &root, ModelNode::new("hand", part))?;
         let picture = Rgba8::from_fn(80, 80, |y, x| {
             [90, 60, 40, if shown(y, x) { 255 } else { 0 }]
         });
-        let texture = ModelTexture {
-            encoding: TextureEncoding::Png,
-            alpha: TextureAlpha::Straight,
-            data: pil::encode_png(&picture)?.into(),
-        };
-        let albedo = TexId::new("tex-hand").map_err(ModelError::from)?;
-        model.add_texture_with_id(albedo, &id, texture)?;
+        let id = pictured(&mut model, "hand", full, &picture)?;
         meshes(&mut model)?;
         let thin = mesh(&model, &id)?;
         Ok(move |y: f64, x: f64| {

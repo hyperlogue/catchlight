@@ -30,6 +30,7 @@ pub mod hair_sway;
 mod ink;
 pub mod jaw_shadow;
 pub mod lash;
+mod lash_hair;
 pub mod lash_paint;
 pub mod layers;
 mod legs;

@@ -1,8 +1,6 @@
 //! The lines of the lids that show once an eye shuts or smiles, drawn clean: the
 //! crease of the upper lid, and the edge of the lower one.
 
-use glam::DVec2;
-
 use super::expr;
 use super::frame::{Anchors, Roll, SIDES};
 use super::ink;
@@ -18,6 +16,8 @@ pub const UNDER: &str = "eyelid-smile";
 /// How many times as fine as the drawing they are painted, and at least how many
 /// texels go across them.
 const FINER: [f64; 2] = [2.0, 6.0];
+/// How soft their edges are, in pixels of the drawing.
+const SOFT: f64 = 1.5;
 /// Between which shares of the lash, from its outer end, a crease shows at least,
 /// and over how much of it one is drawn that is more than a scrap.
 const SHOWS: [f64; 2] = [0.33, 0.9];
@@ -77,10 +77,9 @@ fn edge(
     let [thick, past] = EDGE.map(|share| share * closure.width());
     let [from, to] = smiling.shown()?;
     let [from, to] = [from - past, to + past];
-    let edges = |x: f64| {
+    let course = |x: f64| {
         let half = 0.5 * thick * taper((x - from) / (to - from));
-        let y = smiling.y(x) + 0.2 * thick;
-        [y - half, y + half]
+        [smiling.y(x) + 0.2 * thick, half]
     };
     let solid = lash.image.data().iter().filter(|pixel| pixel[3] > 230);
     let solid: Vec<[f32; 3]> = solid
@@ -91,17 +90,19 @@ fn edge(
     }
     let [r, g, b] = median_rgb(&solid).map(f64::from);
     let density = (0.5 * FINER[0] * lash.texels_per_unit().max_element()).max(FINER[1] / thick);
-    let around = [ink::band([from, to], edges)];
-    ink::fill(name, &around, roll, density, |_| [r, g, b, 1.0])
+    let soft = SOFT / lash.texels_per_unit().max_element();
+    let paint = |_| [r, g, b, 1.0];
+    ink::line(name, [from, to], course, soft, roll, density, paint)
 }
 
 /// The crease that a layer shows, without the scraps beside it.
-struct Fold {
+pub struct Fold {
     line: Polynomial,
     drawn: [f64; 2],
     /// How it bends as a whole, by which it goes on past what is drawn.
     bend: f64,
-    ends: [f64; 2],
+    /// From where to where it is painted.
+    pub ends: [f64; 2],
     thick: f64,
     colour: [f64; 4],
     /// Texels of the drawing for each of its pixels.
@@ -109,7 +110,7 @@ struct Fold {
 }
 
 impl Fold {
-    fn of(layer: &Layer, closure: &Closure, roll: &Roll) -> Option<Self> {
+    pub fn of(layer: &Layer, closure: &Closure, roll: &Roll) -> Option<Self> {
         let density = layer.texels_per_unit().max_element();
         let bounds = roll.box_to_aligned(&layer.bbox(0.05)?);
         let step = 0.5 / density;
@@ -193,7 +194,8 @@ impl Fold {
         })
     }
 
-    fn y(&self, x: f64) -> f64 {
+    /// How low it lies at `x`.
+    pub fn y(&self, x: f64) -> f64 {
         let [from, to] = self.drawn;
         let on = x.clamp(from, to);
         let (past, step) = (x - on, 0.02 * (to - from));
@@ -204,23 +206,19 @@ impl Fold {
     fn painted(&self, name: &str, roll: &Roll) -> Option<Layer> {
         let [from, to] = self.ends;
         let along = |x: f64| (x - from) / (to - from);
-        let edges = |x: f64| {
-            // As much paint as before, with less of it at the ends.
-            let half = 0.55 * self.thick * taper(along(x));
-            [self.y(x) - half, self.y(x) + half]
-        };
+        // As much paint as before, with less of it at the ends.
+        let course = |x: f64| [self.y(x), 0.55 * self.thick * taper(along(x))];
         let density = (FINER[0] * self.density).max(FINER[1] / self.thick.max(1e-6));
-        let around = [ink::band([from, to], edges)];
+        let soft = SOFT / self.density;
         let [r, g, b, a] = self.colour;
-        ink::fill(name, &around, roll, density, |p: DVec2| {
-            [r, g, b, a * (0.5 + 0.5 * taper(along(p.x)))]
-        })
+        let paint = |x: f64| [r, g, b, a * (0.5 + 0.5 * taper(along(x)))];
+        ink::line(name, self.ends, course, soft, roll, density, paint)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use glam::dvec2;
+    use glam::{DVec2, dvec2};
 
     use super::*;
     use crate::grid::Rgba8;
@@ -296,6 +294,31 @@ mod tests {
         let inked = clean.image.data().iter().filter(|pixel| pixel[3] > 0);
         assert!(inked.clone().count() > 500);
         inked.for_each(|pixel| assert_eq!(pixel[..3], INK[..3]));
+    }
+
+    #[test]
+    fn a_line_has_soft_edges_and_no_corner_from_end_to_end() {
+        // It lies aslant, and only its middle is drawn.
+        let slants = |x: f64| crease(x) + 0.2 * (x - 124.0);
+        let layer = drawn(|p| {
+            let on = (118.0..130.0).contains(&p.x) && (p.y - slants(p.x)).abs() < 0.6;
+            on.then_some([120, 70, 60, 255])
+        });
+        let fold = Fold::of(&layer, &closure().0, &LEVEL).unwrap();
+        let clean = fold.painted("clean", &LEVEL).unwrap();
+        let most = clean.alpha.data().iter().copied().fold(0.0, f32::max);
+        for x in 0..clean.alpha.w() {
+            let column = (1..clean.alpha.h()).map(|y| [y - 1, y].map(|y| clean.alpha[(y, x)]));
+            let sharpest = column.map(|[a, b]| (a - b).abs()).fold(0.0, f32::max);
+            assert!(sharpest < 0.45 * most, "{x}: {sharpest} of {most}");
+        }
+        let [from, to] = fold.ends;
+        let slope = |x: f64| (fold.y(x + 0.05) - fold.y(x - 0.05)) / 0.1;
+        for share in 0..100 {
+            let x = from + (to - from) * f64::from(share) / 100.0;
+            let turns = slope(x + 0.01 * (to - from)) - slope(x);
+            assert!((0.0..0.04).contains(&turns), "{x}: {turns}");
+        }
     }
 
     #[test]

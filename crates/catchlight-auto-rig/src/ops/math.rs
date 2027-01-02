@@ -200,6 +200,33 @@ pub fn interp_or(x: f64, xs: &[f64], ys: &[f64], left: f64, right: f64) -> f64 {
     (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) * (x - xs[i]) + ys[i]
 }
 
+/// As [`interp`], but along a curve without corners, which goes past none of the
+/// points.
+#[must_use]
+pub fn interp_smooth(x: f64, xs: &[f64], ys: &[f64]) -> f64 {
+    assert!(xs.len() > 1 && xs.len() == ys.len());
+    let last = xs.len() - 1;
+    let x = x.clamp(xs[0], xs[last]);
+    let i = xs.partition_point(|&at| at <= x).clamp(1, last) - 1;
+    let rise = |i: usize| (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]);
+    let slope = |at: usize| {
+        if at == 0 || at == last {
+            return rise(at.min(last - 1));
+        }
+        let (a, b) = (rise(at - 1), rise(at));
+        if a * b > 0.0 {
+            2.0 * a * b / (a + b)
+        } else {
+            0.0
+        }
+    };
+    let step = xs[i + 1] - xs[i];
+    let t = (x - xs[i]) / step;
+    let (a, b) = (slope(i) * step, slope(i + 1) * step);
+    let by = ys[i + 1] - ys[i];
+    ys[i] + t * (a + t * ((3.0 * by - 2.0 * a - b) + t * (a + b - 2.0 * by)))
+}
+
 #[must_use]
 pub fn interp_periodic(x: &[f64], xs: &[f64], ys: &[f64], period: f64) -> Vec<f64> {
     assert!(!xs.is_empty() && xs.len() == ys.len());
@@ -690,6 +717,34 @@ mod tests {
                 1.4285714285714286,
             ],
         );
+    }
+
+    #[test]
+    fn smooth_interpolation_has_no_corners_and_passes_no_point() {
+        let xs = [0.0, 1.0, 3.0, 4.0, 6.0];
+        let ys = [0.0, 2.0, 3.0, 3.0, 1.0];
+        let at = |x: f64| interp_smooth(x, &xs, &ys);
+        for (x, y) in xs.into_iter().zip(ys) {
+            assert!((at(x) - y).abs() < 1e-12);
+        }
+        assert_eq!([at(-1.0), at(9.0)], [0.0, 1.0]);
+        for x in &xs[1..4] {
+            let step = 1e-5;
+            let [before, after] = [at(*x) - at(x - step), at(x + step) - at(*x)];
+            assert!(
+                (before - after).abs() < 1e-3 * step,
+                "{x}: {before} {after}"
+            );
+        }
+        for (x, y) in xs.windows(2).zip(ys.windows(2)) {
+            for share in [0.1, 0.5, 0.9] {
+                let between = at(x[0] + share * (x[1] - x[0]));
+                assert!(
+                    (y[0].min(y[1])..=y[0].max(y[1])).contains(&between),
+                    "{between}"
+                );
+            }
+        }
     }
 
     #[test]

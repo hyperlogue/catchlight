@@ -12,7 +12,9 @@ use super::layers::{Layer, Rect, Stack, opacity};
 use crate::grid::Grid;
 use crate::ops::filter::{Edge, gaussian_1d, grey_closing, grey_closing_1d};
 use crate::ops::label::{label, runs};
-use crate::ops::math::{argmax, argmin, gradient, interp, linspace, median, pad_odd, percentile};
+use crate::ops::math::{
+    argmax, argmin, gradient, interp, interp_smooth, linspace, median, pad_odd, percentile,
+};
 use crate::ops::morph::{dilate, disk};
 use crate::ops::sample::nearest;
 
@@ -78,7 +80,7 @@ pub const FOLDS: [f64; 4] = [0.0, 0.3, 0.6, 1.0];
 const SPIKE: f64 = 0.09;
 /// Over how much of the lash the upper edge of the stroke is evened out, its middle,
 /// how thick it is, and how thick it is once shut.
-const EVEN: [f64; 4] = [0.015, 0.035, 0.02, 0.035];
+const EVEN: [f64; 4] = [0.015, 0.035, 0.02, 0.08];
 /// At how many places a stroke is measured along its middle.
 const PLACES: usize = 161;
 
@@ -522,7 +524,7 @@ impl Smiling {
 /// How thick a shut lash is `inward` of its outer end, as a share of the most.
 fn taper(inward: f64) -> f64 {
     let [at, share] = [0, 1].map(|i| TAPER.map(|point| point[i]));
-    interp(inward, &at, &share)
+    interp_smooth(inward, &at, &share)
 }
 
 /// What `values` are at a share of the way from the first to the last.
@@ -1024,6 +1026,16 @@ pub mod tests {
         let bare = Closure::of(&eye, None, true);
         assert_eq!(bare.edges(120.0)[0], bare.y(120.0));
         near(bare.y(125.0), 87.0 + 20.0 * MEET, 1e-9);
+    }
+
+    #[test]
+    fn a_shut_lash_gets_thinner_without_a_corner() {
+        let slope = |from: f64, to: f64| (taper(to) - taper(from)) / (to - from);
+        for [at, share] in &TAPER[1..TAPER.len() - 1] {
+            near(taper(*at), *share, 1e-9);
+            let step = 1e-4;
+            near(slope(at - step, *at), slope(*at, at + step), 0.05);
+        }
     }
 
     /// How thick it lies once shut, where it is thickest.

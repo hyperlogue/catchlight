@@ -13,7 +13,7 @@ use crate::rig::frame::{Anchors, Eye, Roll};
 use crate::rig::lash::{Closure, FOLDS, Smiling, Stroke};
 use crate::rig::lash_paint::{self, FINS, SHUT};
 use crate::rig::layers::{Layer, Rect, Stack};
-use crate::rig::lid_paint;
+use crate::rig::lid_paint::{self, Fold};
 use crate::rig::parts::{Detail, band_mesh, row_mesh};
 use crate::rig::response::Trail;
 use crate::rig::tree::{Axis, Deform, Fade, Param, Part};
@@ -66,6 +66,30 @@ const IRIS_UP: f64 = 0.06;
 /// The period in seconds and the damping of what follows by and by. Half of it is
 /// there after a fifth of a second and all after one.
 const SLOW: [f64; 2] = [6.0, 1.4];
+
+/// The crease of a lid: from where to where it goes, and how low it lies at each x, but
+/// for the bumps that it is drawn with.
+struct Crease {
+    ends: [f64; 2],
+    y: Arc<dyn Fn(f64) -> f64 + Send + Sync>,
+}
+
+impl Crease {
+    fn painted(fold: Fold) -> Self {
+        Self {
+            ends: fold.ends,
+            y: Arc::new(move |x| fold.y(x)),
+        }
+    }
+
+    fn drawn(line: &Profile) -> Self {
+        let even = Polynomial::fit(&line.xs, &line.centre, 3);
+        Self {
+            ends: [line.xs[0], line.xs[line.xs.len() - 1]],
+            y: Arc::new(move |x| even.at(x)),
+        }
+    }
+}
 
 /// How much of what only a shut eye has is there with it that far open.
 fn shutness(open: f64) -> f64 {
@@ -190,15 +214,13 @@ impl<'a> Lids<'a> {
         self.squinted(shuts)
     }
 
-    /// Lets the crease of the lid follow it a part of the way, by its own smooth
-    /// `line`, so that it keeps what bumps it has.
-    fn folding(&self, line: &Profile) -> [Deform<'a>; 2] {
-        let (from, to) = (line.xs[0], line.xs[line.xs.len() - 1]);
-        let drawn = Polynomial::fit(&line.xs, &line.centre, 3);
-        let closure = self.closure.clone();
+    /// Lets the crease of the lid follow it a part of the way.
+    fn folding(&self, crease: &Crease) -> [Deform<'a>; 2] {
+        let [from, to] = crease.ends;
+        let (closure, y) = (self.closure.clone(), Arc::clone(&crease.y));
         let by = move |x: f64| {
             let x = x.clamp(from, to);
-            CREASE[0] * (closure.over(x, CREASE[1]) - drawn.at(x))
+            CREASE[0] * (closure.over(x, CREASE[1]) - y(x))
         };
         let goes = by.clone();
         let shuts = aligned(self.roll, self.axis(&UNIT), move |p, v| {
@@ -206,7 +228,7 @@ impl<'a> Lids<'a> {
         });
 
         // In a smile it goes along the lash, as far above it from end to end.
-        let (closure, line) = (self.closure.clone(), line.clone());
+        let (closure, y) = (self.closure.clone(), Arc::clone(&crease.y));
         // That is from the line in its middle: its edges are not as smooth.
         let clear = CLEAR[0] * closure.width() + CLEAR[1] * self.opening.h();
         let clear = clear + closure.half(0.3, true);
@@ -223,7 +245,7 @@ impl<'a> Lids<'a> {
         let smiles = move |x: f64| {
             let x = x.clamp(from, to);
             let to = covers[0] + (x - from) / (to - from).max(1e-6) * (covers[1] - covers[0]);
-            let shut = line.centre_at(x) + by(x) + CREASE[2] * closure.mood(x, 1.0);
+            let shut = y(x) + by(x) + CREASE[2] * closure.mood(x, 1.0);
             dvec2(to - x, closure.line(true).y(to) - clear - shut)
         };
         let mood = self.mood([CREASE[2], CREASE[3]]);
@@ -685,13 +707,22 @@ impl<'a> Builder<'a> {
                 out.push(part);
             }
         }
-        let clean = lids.get(lid_paint::CREASE);
-        let clean = clean.and_then(|layer| lids.profile(layer));
+        let painted = lids.get(lid_paint::CREASE).is_some();
+        let clean = lids.get("eyelid-crease").filter(|_| painted);
+        let clean = clean.and_then(|layer| Fold::of(layer, &lids.closure, &lids.roll));
+        let clean = clean.map(Crease::painted);
         for mut part in self.take_side(Detail::Feature, &["eyelid-crease", lid_paint::CREASE], side)
         {
-            let line = clean.clone().or_else(|| lids.profile(part.layer));
-            if let Some(line) = line {
-                part.deforms.extend(lids.folding(&line));
+            let drawn = || lids.profile(part.layer).map(|line| Crease::drawn(&line));
+            let own = clean.is_none().then(drawn).flatten();
+            if let Some(line) = clean.as_ref().or(own.as_ref()) {
+                if part.layer.tag.starts_with(lid_paint::CREASE) {
+                    let bounds = part.bounds(&lids.roll);
+                    let xs = linspace(bounds.x0, bounds.x1, 65);
+                    let ys = [bounds.y0, bounds.y1].map(|y| vec![y; xs.len()]);
+                    part.mesh = row_mesh(part.layer, &lids.roll, &xs, &ys);
+                }
+                part.deforms.extend(lids.folding(line));
             }
             part.deforms.push(lids.frown());
             if clean.is_some() {
@@ -984,6 +1015,34 @@ mod tests {
             });
             assert!(ends[0] < 0.25 && ends[4] > 0.9, "{part}: {ends:?}");
         }
+    }
+
+    #[test]
+    fn a_crease_goes_along_a_smile_to_its_very_ends_though_those_were_not_drawn() {
+        let low = |x: f64| 83.0 + 3.0 * ((x - 124.0) / 12.0).powi(2);
+        let image = Rgba8::from_fn(64, 224, |y, x| {
+            let p = dvec2(110.0, 80.0) + dvec2(x as f64 + 0.5, y as f64 + 0.5) / 8.0;
+            let on = (122.0..131.0).contains(&p.x) && (p.y - low(p.x)).abs() < 0.5;
+            [90, 50, 50, if on { 255 } else { 0 }]
+        });
+        let drawn = Layer::new("eyelid-crease-r", [110.0, 80.0, 28.0, 8.0], image);
+        let mut layers = character().layers;
+        let at = layers.iter().position(|l| l.tag == "eyelash-r").unwrap();
+        layers.insert(at, drawn.clone());
+        let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+        let (posed, closure) = (Posed::of(&rig), lids(&rig).closure);
+        let fold = Fold::of(&drawn, &closure, &rig.anchors.roll).unwrap();
+        let [from, to] = fold.ends;
+        assert!(from < 120.0 && to > 134.0, "{from} {to}");
+        let clean = format!("{}-r", lid_paint::CREASE);
+        let pose = [(OPEN, 0.0), (SMILE_AT, 1.0)];
+        let up = linspace(from, to, 41).into_iter().map(|x| {
+            let p = posed.place(&pose, &clean, dvec2(x, fold.y(x)));
+            closure.line(true).y(p.x) - p.y
+        });
+        let up: Vec<f64> = up.collect();
+        let [least, most] = [f64::min, f64::max].map(|of| up.iter().copied().reduce(of).unwrap());
+        assert!(most - least < 0.04, "{least} {most}");
     }
 
     #[test]

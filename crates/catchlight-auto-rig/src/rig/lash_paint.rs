@@ -3,18 +3,17 @@
 //! nose, and the hairs that stand off it. They hang from it, and stand on it in a
 //! smile.
 
-use glam::{DVec2, Vec2, Vec3, dvec2, vec2};
+use glam::{DVec2, DVec4, Vec2, Vec3, dvec2, vec2};
 
 use super::frame::{Anchors, Eye, Roll, SIDES};
 use super::lash::{Closure, Spine, Stroke};
+use super::lash_hair::{Above, Hair};
 use super::layers::{Layer, Rect, Stack};
 use super::mouth_art::texels;
-use crate::grid::{Grid, Mask};
+use crate::grid::Grid;
 use crate::ops::color::{luma, straight};
 use crate::ops::filter::Edge;
-use crate::ops::label::label;
 use crate::ops::math::{linspace, median_rgb, percentile_f32, smoothstep, smoothstep_f32};
-use crate::ops::morph::{cross, dilate, square};
 use crate::ops::sample::{self, spread};
 
 /// The kind of the stroke, and those of the hairs that hang from it and that stand
@@ -34,22 +33,9 @@ const RIM: [f64; 2] = [2.5, 0.5];
 /// much farther it counts in full.
 const DARK: [f32; 2] = [0.45, 0.25];
 
-/// What is rooted this far in from its outer end is a strand, and not a hair.
-const STRANDS: f64 = 0.56;
-/// How long a hair is at least, and how long hairs and strands are at most, in widths
-/// of the lash.
-const LEAST: f64 = 0.04;
-const MOST: [f64; 2] = [0.11, 0.25];
-/// How long one is drawn at least, in pixels. What is shorter may be a bump of a
-/// coarse edge.
-const SEEN: f64 = 3.0;
-/// How many times as long as it is wide a hair is, if it does not get narrower to its
-/// tip. What is neither is a blot.
-const SLENDER: f64 = 3.5;
-/// How much of how far they stand off it is left once it is shut. Strands lie flat.
+/// How much of how far hairs and strands stand off it is left once it is shut. Strands
+/// lie flat.
 const LEFT: [f64; 2] = [0.85, 0.5];
-/// How deep into the stroke they go, in pixels.
-const ROOT: usize = 3;
 /// How far past the end of the lash strands may go, in its widths.
 const PAST: f64 = 0.05;
 /// How far to the outside a hair reaches for each step off the stroke.
@@ -58,8 +44,8 @@ const LEAN: f64 = 1.6;
 /// How many times as fine as the drawing it is painted, and at least how many
 /// texels go into half of its thickness. A smile bends it a lot.
 const FINER: [f64; 2] = [2.0, 14.0];
-/// How soft its edge is at least, in widths of the lash.
-const SOFT: f64 = 0.006;
+/// How soft its edge is at least, in widths of the lash and in pixels.
+const SOFT: [f64; 2] = [0.006, 1.5];
 
 /// What an eye with a lash shuts by.
 pub fn shutting(stack: &Stack, eye: &Eye, side: &str, roll: &Roll) -> (Closure, Option<Stroke>) {
@@ -120,14 +106,6 @@ pub fn root(closure: &Closure, p: DVec2, smiling: bool) -> f64 {
     p.x - 0.5 * LEAN * closure.outward() * off(closure, p, smiling).abs()
 }
 
-/// What stands off the lash of an open eye.
-struct Tuft {
-    /// Its paint, times its opacity.
-    paint: Grid<[f32; 4]>,
-    /// How far it goes from the stroke at most.
-    high: f64,
-}
-
 /// The lash of an open eye as it is laid along another line.
 struct Paint<'a> {
     lash: &'a Layer,
@@ -137,7 +115,7 @@ struct Paint<'a> {
     /// elsewhere.
     tones: Grid<[f32; 3]>,
     /// The hairs of its outer part and the strands of its inner end.
-    tufts: [Option<Tuft>; 2],
+    hairs: [Vec<Hair>; 2],
     /// How large a pixel of the drawing is.
     pixel: f64,
 }
@@ -187,39 +165,34 @@ impl<'a> Paint<'a> {
 
         // What is nearer to the skin than to the stroke is no hair.
         let most = Vec3::from(median_rgb(&inked));
-        let ink = rgb.zip(&lash.alpha, |&colour, &alpha| {
+        let shown = rgb.zip(&lash.alpha, |&colour, &alpha| {
             let like = skin.map_or(1.0, |skin| {
                 let (way, skin) = (most - Vec3::from(skin), Vec3::from(skin));
                 (Vec3::from(colour) - skin).dot(way) / way.length_squared().max(1.0)
             });
-            alpha * smoothstep_f32((like - DARK[0]) / DARK[1])
+            let alpha = alpha / full;
+            let own = alpha * smoothstep_f32((like - DARK[0]) / DARK[1]);
+            let [r, g, b] = colour;
+            [own, alpha * like.clamp(0.0, 1.0), alpha, r, g, b]
         });
         let width = (spine.at(1.0, 0.0) - spine.at(0.0, 0.0)).x.abs();
-        let tufts = tufts(&places, &ink, width / pixel, pixel).map(|kept| {
-            let [near, rooted] = [1, ROOT].map(|by| dilate(&kept, &square(3), by));
-            let high = kept.points().into_iter().map(|at| places[at][1]);
-            let high = high.reduce(f64::max)?;
-            let tints = spread(&rgb, &kept.to_gray());
-            let paint = kept.like(|at| {
-                let above = places[at][1];
-                let other = !kept[at] && ink[at] > 0.5 * full;
-                let shown = if above > 0.0 {
-                    near[at] && !other
-                } else {
-                    rooted[at] && above > -(ROOT as f64) * pixel
-                };
-                let alpha = if shown { lash.alpha[at] } else { 0.0 };
-                let [r, g, b] = if above > 0.0 { tints[at] } else { tones[at] };
-                [r, g, b, 255.0].map(|v| v / 255.0 * alpha)
-            });
-            Some(Tuft { paint, high })
+        let above = Above::of([width, spine.long], pixel, |p| {
+            let share = p.x / spine.long;
+            let on = spine.at(share, spine.half(share) + p.y);
+            // Where the stroke bends, other places of it may be nearer.
+            if (spine.place(on)[0] - share).abs() * spine.long > 2.0 * pixel {
+                return [0.0; 6];
+            }
+            let at = lash.to_texel(roll.to_canvas(on)) - 0.5;
+            sample::at_rgb(&shown, at.y, at.x, Edge::Constant)
         });
+        let hairs = above.hairs();
         Some(Self {
             lash,
             roll,
             spine,
             tones,
-            tufts,
+            hairs,
             pixel,
         })
     }
@@ -243,20 +216,28 @@ impl<'a> Paint<'a> {
     /// The `stroke` with its strands, or the hairs, which hang from it unless it is
     /// `smiling`.
     fn laid(&self, closure: &Closure, [stroke, smiling]: [bool; 2]) -> Option<Layer> {
-        let (tuft, left) = (&self.tufts[usize::from(stroke)], LEFT[usize::from(stroke)]);
         let hangs = !stroke && !smiling;
-        let high = match tuft {
-            Some(tuft) => left * tuft.high + 2.0 * self.pixel,
-            None if stroke => 0.0,
-            None => return None,
-        };
+        let width = closure.width();
+        let scale = dvec2(width / self.spine.long, LEFT[usize::from(stroke)]);
+        // With the colour of the stroke where each is rooted.
+        let hairs = self.hairs[usize::from(stroke)].iter().map(|hair| {
+            let share = hair.root() / self.spine.long;
+            let edge = self.within(self.spine.half(share));
+            let root = self.sampled(&self.tones, [share, edge], Edge::Nearest);
+            (hair.scaled(scale), Vec3::from(root.map(|v| v as f32)))
+        });
+        let hairs: Vec<(Hair, Vec3)> = hairs.collect();
+        if hairs.is_empty() && !stroke {
+            return None;
+        }
+        let high = hairs.iter().map(|(hair, _)| hair.high());
+        let high = high.fold(0.0, f64::max);
         let (line, from) = if smiling {
             closure.arch()
         } else {
             (closure.line(false).clone(), 0.0)
         };
-        let width = closure.width();
-        let soft = (SOFT * width).max(self.pixel);
+        let soft = (SOFT[0] * width).max(SOFT[1] * self.pixel);
         let around = linspace(-PAST, 1.0 + PAST, 129)
             .into_iter()
             .flat_map(|inward| {
@@ -280,25 +261,30 @@ impl<'a> Paint<'a> {
             let own = self.spine.half(inward);
             let above = if hangs { below } else { -below };
             let on = above * own / half.max(1e-6);
-            let near = (-PAST..=1.0 + PAST).contains(&inward) && above > -half;
-            let off = tuft.as_ref().filter(|_| near);
-            let off = off.map_or([0.0; 4], |tuft| {
-                let from = if above > half {
-                    own + (above - half) / left
-                } else {
-                    on
-                };
-                self.sampled(&tuft.paint, [inward, from], Edge::Constant)
-            });
+            let mut off = [0.0; 4];
+            if above > 0.0 {
+                let p = dvec2(inward * width, above - half);
+                for (hair, root) in &hairs {
+                    let covers = hair.covers(p, soft);
+                    let tone = root.lerp(hair.tone, smoothstep(2.0 * p.y / hair.high()) as f32);
+                    let own = tone.extend(255.0).as_dvec4() / 255.0 * covers;
+                    off = (own + (1.0 - covers) * DVec4::from(off)).to_array();
+                }
+            }
             if !stroke || !(0.0..=1.0).contains(&inward) {
                 return straight(off.map(|v| v as f32));
             }
-            let within = own - (RIM[0] * self.pixel).min(RIM[1] * own);
-            let [r, g, b] = self.sampled(
-                &self.tones,
-                [inward, on.clamp(-within, within)],
-                Edge::Nearest,
-            );
+            let within = self.within(own);
+            let level = on.clamp(-within, within);
+            // Past that it runs along, or it would show in stripes across.
+            let past = (on - level).abs().min(RIM[0] * self.pixel) / self.spine.long;
+            let mut tone = [0.0; 3];
+            for by in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                let at = [inward + by * past, level];
+                let own = self.sampled(&self.tones, at, Edge::Nearest);
+                tone = std::array::from_fn(|i| tone[i] + 0.2 * own[i]);
+            }
+            let [r, g, b] = tone;
             let covers =
                 smoothstep(0.5 + (half - above.abs()) / soft) * smoothstep(2.0 * half / soft);
             let tone = [r, g, b, 255.0].map(|v| v / 255.0 * covers);
@@ -307,6 +293,12 @@ impl<'a> Paint<'a> {
             }))
         });
         Some(Layer::new("", place, image))
+    }
+
+    /// How far from its middle it is free of what it borders on, where it is `half` as
+    /// thick.
+    fn within(&self, half: f64) -> f64 {
+        half - (RIM[0] * self.pixel).min(RIM[1] * half)
     }
 
     /// What a picture of the open lash holds `above` its spine, that far along it.
@@ -320,65 +312,6 @@ impl<'a> Paint<'a> {
         let at = self.lash.to_texel(p) - 0.5;
         sample::at_rgb(picture, at.y, at.x, edge)
     }
-}
-
-/// Which texels are of the hairs and which of the strands that stand off a lash,
-/// `width` texels wide. `places` has how far along it each lies and how far above it.
-fn tufts(places: &Grid<[f64; 2]>, ink: &Grid<f32>, width: f64, pixel: f64) -> [Mask; 2] {
-    let full = ink.data().iter().copied().fold(0.0, f32::max);
-    let off = ink.zip(places, |&ink, place| ink > 0.5 * full && place[1] > 0.0);
-    let marks = label(&off, true);
-    let mut kept = [(); 2].map(|()| off.map(|_| false));
-    for (i, window) in marks.windows().into_iter().enumerate() {
-        let piece = marks.map.crop(window).map(|&mark| mark as usize == i + 1);
-        let places = places.crop(window);
-        let low = piece.zip(
-            &places,
-            |&piece, place| if piece { place[1] } else { f64::MAX },
-        );
-        let low = low.data().iter().copied().fold(f64::MAX, f64::min);
-        if low > 2.0 * pixel {
-            continue;
-        }
-        let root = piece.zip(&places, |&piece, &[share, above]| {
-            piece && above < low + pixel && (0.03..0.97).contains(&share)
-        });
-        let on: Vec<f64> = places.select(&root).iter().map(|place| place[0]).collect();
-        let strand = on.iter().sum::<f64>() / on.len().max(1) as f64 > STRANDS;
-        let most = MOST[usize::from(strand)] * width;
-        if let Some(hair) = hair(&piece, root, [(LEAST * width).max(SEEN), most]) {
-            let kept = &mut kept[usize::from(strand)];
-            for (y, x) in hair.points() {
-                kept[(window.y0 + y, window.x0 + x)] = true;
-            }
-        }
-    }
-    kept
-}
-
-/// What is a hair of a `piece`, from its `root` on, if it is `least` texels long and up
-/// to `most`. It ends where it gets wider again. A blot does not get narrower.
-fn hair(piece: &Mask, root: Mask, [least, most]: [f64; 2]) -> Option<Mask> {
-    // Both together go two texels on, straight and aslant.
-    let (steps, long) = ([cross(), square(3)], 2.0);
-    let mut kept = root;
-    let mut wide: Vec<f64> = Vec::new();
-    while long * (wide.len() as f64) < most {
-        let on = |kept: Mask, step: &Mask| dilate(&kept, step, 1).and(piece);
-        let more = steps.iter().fold(kept.clone(), on);
-        let new = (more.count() - kept.count()) as f64;
-        let narrowest = wide.iter().copied().fold(f64::MAX, f64::min);
-        if new == 0.0 || new > 1.25 * narrowest + 1.0 {
-            break;
-        }
-        wide.push(new);
-        kept = more;
-    }
-    let long = long * wide.len() as f64;
-    let [near, far] = [0, wide.len().div_ceil(2)]
-        .map(|from| wide.iter().skip(from).take(wide.len() / 2).sum::<f64>());
-    let slender = long * long > SLENDER * wide.iter().sum::<f64>();
-    (long >= least && (slender || far < 0.8 * near)).then_some(kept)
 }
 
 #[cfg(test)]
@@ -449,8 +382,8 @@ mod tests {
         for x in (105..=145).map(f64::from) {
             let [top, bottom] = closure.edges(x);
             assert!(stroke.sample(dvec2(x, closure.y(x))) > 0.95, "{x}");
-            assert!(stroke.sample(dvec2(x, top - 0.3)) < 0.05, "{x}");
-            assert!(stroke.sample(dvec2(x, bottom + 0.3)) < 0.05, "{x}");
+            assert!(stroke.sample(dvec2(x, top - 0.4)) < 0.05, "{x}");
+            assert!(stroke.sample(dvec2(x, bottom + 0.4)) < 0.05, "{x}");
         }
         for x in [102.5, 147.5] {
             assert!(stroke.sample(dvec2(x, closure.y(x))) < 0.05, "{x}");
@@ -529,23 +462,28 @@ mod tests {
     }
 
     #[test]
-    fn a_hair_keeps_its_own_colour_and_how_solid_it_is() {
+    fn a_hair_runs_from_the_colour_of_the_stroke_into_its_own_and_is_as_solid_as_drawn() {
         let ([mut lash, opening], eye) = eye();
         repaint(
             &mut lash,
             |p, own| if on_hair(p) { [95, 62, 44, 180] } else { own },
         );
         let (pieces, closure) = shut(&lash, &opening, &eye, true);
-        let mut most = 0;
+        let high = farthest(&standing(&pieces[1], &closure, true));
+        let (mut most, mut least) = (0, 255);
         for (y, x, pixel) in pieces[1].image.cells().filter(|(.., pixel)| pixel[3] > 60) {
-            if off(&closure, pieces[1].centre(y, x), true) < -1.0 {
+            let up = -off(&closure, pieces[1].centre(y, x), true);
+            if up > 0.65 * high {
                 for (found, own) in pixel.iter().zip([95, 62, 44]) {
                     assert!(found.abs_diff(own) < 4, "{pixel:?}");
                 }
                 most = most.max(pixel[3]);
+            } else if up > 0.0 {
+                least = least.min(pixel[0]);
             }
         }
         assert!((165..=182).contains(&most), "{most}");
+        assert!(least < 65, "{least}");
     }
 
     #[test]
@@ -569,30 +507,6 @@ mod tests {
             if gap { [0; 4] } else { own }
         };
         assert_eq!(pieces(&apart), 1);
-    }
-
-    #[test]
-    fn a_hair_is_slender_or_narrows_and_ends_where_another_crosses_it() {
-        // How long that is which is kept of what is drawn so far from the middle and so
-        // far up.
-        let long = |ink: &dyn Fn(f64, f64) -> bool| {
-            let piece = Mask::from_fn(40, 41, |y, x| ink((x as f64 - 20.0).abs(), 39.0 - y as f64));
-            let root = piece.like(|at| at.0 == 39 && piece[at]);
-            hair(&piece, root, [6.0, 24.0]).map(|kept| kept.bounds().unwrap().h() - 1)
-        };
-        assert_eq!(long(&|across, up| across < 1.5 && up < 15.0), Some(14));
-        // No longer than it may be.
-        assert_eq!(long(&|across, _| across < 1.5), Some(24));
-        assert_eq!(long(&|across, up| across < 1.5 && up < 4.0), None);
-        let spike = long(&|across, up| across < 6.0 * (1.0 - up / 14.0));
-        assert!(spike.is_some_and(|long| long > 10), "{spike:?}");
-        assert_eq!(long(&|across, up| across < 6.0 && up < 12.0), None);
-        let crossed =
-            long(&|across, up| across < if (12.0..15.0).contains(&up) { 9.0 } else { 1.5 });
-        assert!(
-            crossed.is_some_and(|long| (10..=13).contains(&long)),
-            "{crossed:?}"
-        );
     }
 
     #[test]
