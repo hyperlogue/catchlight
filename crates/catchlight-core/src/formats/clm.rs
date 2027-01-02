@@ -1041,6 +1041,39 @@ fn decode_textures(section: &[u8]) -> Result<Vec<ClmTextureSpan<'_>>, ClmError> 
         .collect())
 }
 
+/// Where a file holds a texture, and what there is to know of it without the
+/// rest of the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TexturePlace {
+    pub bytes: std::ops::Range<usize>,
+    pub format: crate::texture::TextureFormat,
+    pub premultiplied: bool,
+    pub size: (u32, u32),
+}
+
+/// The textures of a complete `.clm` in the order of
+/// [`Model::texture_ids`](crate::Model::texture_ids), for whoever decodes them
+/// while the model is read. `None`, which is not a verdict, for a file that is
+/// not laid out as [`encode`] writes it or whose textures are too large.
+#[must_use]
+pub fn texture_places(bytes: &[u8]) -> Option<Vec<TexturePlace>> {
+    let mut budget = crate::load_budget::LoadBudget::default();
+    let textures = texture_spans(read_container(bytes).ok()?.section(SECTION_TEXTURES)?)?;
+    let places = textures.into_iter().map(|texture| {
+        let format = crate::texture::TextureFormat::from(texture.encoding);
+        let size = format.dimensions(&texture.data).ok()?;
+        budget.check_texture_dimensions(size.0, size.1).ok()?;
+        let start = texture.data.as_ptr().addr() - bytes.as_ptr().addr();
+        Some(TexturePlace {
+            bytes: start..start + texture.data.len(),
+            format,
+            premultiplied: texture.alpha == TextureAlpha::PremultipliedSrgb,
+            size,
+        })
+    });
+    places.collect()
+}
+
 const CBOR_BYTES: u8 = 2;
 const CBOR_TEXT: u8 = 3;
 const CBOR_ARRAY: u8 = 4;
@@ -1296,6 +1329,53 @@ mod tests {
         let file = decode(&bytes).unwrap();
         assert_eq!(file.doc, doc);
         assert_eq!(file.textures, textures);
+    }
+
+    #[test]
+    fn texture_places_say_where_and_what_each_payload_is() {
+        let (doc, _) = sample();
+        let image = |width, height, format| {
+            let mut data = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(width, height)
+                .write_to(&mut data, format)
+                .unwrap();
+            data.into_inner()
+        };
+        let texture = |id: &str, encoding, alpha, data| ClmTexture {
+            id: TexId::new(id).unwrap(),
+            encoding,
+            alpha,
+            data,
+        };
+        let textures = [
+            texture(
+                "b",
+                TextureEncoding::Png,
+                TextureAlpha::PremultipliedSrgb,
+                image(3, 5, image::ImageFormat::Png),
+            ),
+            texture(
+                "a",
+                TextureEncoding::Webp,
+                TextureAlpha::Straight,
+                image(7, 2, image::ImageFormat::WebP),
+            ),
+        ];
+        let bytes = encode(&doc, &textures, &[]).unwrap();
+        let places = texture_places(&bytes).unwrap();
+        let held = decode(&bytes).unwrap().textures;
+        assert_eq!(places.len(), held.len());
+        for (place, texture) in places.iter().zip(&held) {
+            assert_eq!(bytes[place.bytes.clone()], texture.data);
+            assert_eq!(place.format, texture.encoding.into());
+        }
+        let about = places.iter().map(|place| (place.premultiplied, place.size));
+        assert_eq!(about.collect::<Vec<_>>(), [(true, (3, 5)), (false, (7, 2))]);
+
+        assert_eq!(texture_places(b"not a model"), None);
+        let (doc, unreadable) = sample();
+        let bytes = encode(&doc, &unreadable, &[]).unwrap();
+        assert_eq!(texture_places(&bytes), None);
     }
 
     #[test]

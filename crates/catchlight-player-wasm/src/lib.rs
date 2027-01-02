@@ -20,6 +20,11 @@ mod player;
 pub use player::{CastPlayer, Drawn, Player, Scene, SharedScene};
 
 #[cfg(target_arch = "wasm32")]
+mod textures;
+#[cfg(target_arch = "wasm32")]
+pub use textures::{places, prepare_texture};
+
+#[cfg(target_arch = "wasm32")]
 mod viewport;
 #[cfg(target_arch = "wasm32")]
 pub use viewport::Viewport;

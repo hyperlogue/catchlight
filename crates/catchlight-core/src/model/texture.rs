@@ -25,11 +25,7 @@ impl std::fmt::Debug for ModelTexture {
 impl From<&ModelTexture> for crate::texture::EncodedTexture {
     fn from(tex: &ModelTexture) -> Self {
         Self {
-            format: match tex.encoding {
-                TextureEncoding::Png => crate::texture::TextureFormat::Png,
-                TextureEncoding::Tga => crate::texture::TextureFormat::Tga,
-                TextureEncoding::Webp => crate::texture::TextureFormat::Webp,
-            },
+            format: tex.encoding.into(),
             data: Arc::clone(&tex.data),
             premultiplied: tex.alpha == TextureAlpha::PremultipliedSrgb,
         }

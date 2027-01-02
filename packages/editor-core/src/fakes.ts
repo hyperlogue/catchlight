@@ -1759,6 +1759,7 @@ export function fakeWasm(options: { room?: (request: string) => string } = {}): 
         if (psd === undefined) throw new Error("expected a colour PSD");
         return ["psd", psd, ...(names.includes("head.png") ? ["head", "head.png"] : [])];
       },
+      texturePlaces: () => new Uint32Array(),
       Gpu: {
         acquire: (canvas: HTMLCanvasElement) => {
           const failure = made.failNextAcquire;

@@ -64,6 +64,10 @@ pass `{ module_or_path: url }` to `init`. They are exported as
 `@catchlight/player/wasm/catchlight_simd_bg.wasm` and
 `@catchlight/player/wasm/catchlight_bg.wasm`.
 
+Up to four workers help to decode the textures of a large model. They are
+started from `blob:` URLs, which a page with a content security policy has to
+allow in `worker-src`. Where it does not, the model takes longer to appear.
+
 [Project and demo](https://github.com/hyperlogue/catchlight#readme).
 Licensed under MIT OR Apache-2.0; license texts and third-party notices are
 included in the published package.

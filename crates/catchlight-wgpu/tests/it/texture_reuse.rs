@@ -13,9 +13,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use catchlight_core::{
-    Model, ModelNode, ModelNodeKind, ModelTexture, NodeId, Puppet, SeededHex, TexId,
+    EncodedTexture, Model, ModelNode, ModelNodeKind, ModelTexture, NodeId, Puppet, SeededHex, TexId,
 };
-use catchlight_wgpu::{PrepareOptions, RenderCache, RenderContext, WgpuRenderer};
+use catchlight_wgpu::{
+    Framing, PrepareOptions, RenderCache, RenderContext, RenderList, WgpuRenderer,
+};
 
 const W: u32 = 64;
 const H: u32 = 64;
@@ -168,6 +170,53 @@ async fn replica_sync(options: PrepareOptions) {
     assert_eq!(after.textures_kept - before.textures_kept, 1);
     assert_eq!(after.mesh_uploads, before.mesh_uploads);
     assert_eq!(after.meshes_kept - before.meshes_kept, 2);
+}
+
+#[test]
+fn a_file_holds_its_textures_in_the_order_of_its_model() {
+    let (model, _) = three_texture_model();
+    let bytes = model.to_clm_bytes().unwrap();
+    let read = Model::from_clm_bytes(&bytes).unwrap();
+    let places = catchlight_core::formats::clm::texture_places(&bytes).unwrap();
+    assert_eq!(places.len(), 3);
+    for (place, id) in places.into_iter().zip(read.texture_ids()) {
+        assert_eq!(bytes[place.bytes], *read.texture(id).unwrap().data);
+    }
+}
+
+#[test]
+fn a_texture_loaded_before_is_drawn_as_one_the_cache_loads() {
+    pollster::block_on(async {
+        let (model, _) = two_texture_model();
+        let mut puppet = Puppet::new(&model);
+        puppet.tick(&model, 0.0);
+        let mut pictures = Vec::new();
+        for (loaded, elsewhere) in [(0, false), (1, false), (2, false), (1, true), (2, true)] {
+            let mut ctx = context().await;
+            let mut cache = RenderCache::new(&model, PrepareOptions::default());
+            // The last first: they come in any order.
+            for index in (0..loaded).rev() {
+                let texture = model.texture(&model.texture_ids()[index]).unwrap();
+                let prepare = || EncodedTexture::from(texture).prepare(0, u32::MAX).unwrap();
+                cache
+                    .load_texture(&mut ctx.renderer, &model, index, elsewhere.then(prepare))
+                    .unwrap();
+            }
+            assert_eq!(cache.stats().texture_uploads, loaded as u64);
+            cache.refresh(&mut ctx.renderer, &model, &puppet).unwrap();
+            assert_eq!(cache.stats().texture_uploads, 2);
+            assert_eq!(cache.stats().textures_kept, loaded as u64);
+            let mut list = RenderList::default();
+            cache.collect_into(&puppet, &mut list);
+            let framing = Framing {
+                center: glam::Vec2::ZERO,
+                height: 4.0,
+            };
+            pictures.push(ctx.render_rgba(&list, framing, W, H, None).unwrap());
+        }
+        assert!(pictures[0].iter().any(|byte| *byte != pictures[0][0]));
+        assert!(pictures.iter().all(|picture| *picture == pictures[0]));
+    });
 }
 
 /// Kept textures count against the decoded-texture limit too.
@@ -348,7 +397,7 @@ fn inactive_meshes_are_resident_only_while_needed_and_failed_activation_is_atomi
     assert_eq!(cache.texture_count(), 2);
     cache.refresh(renderer, &model, &a).unwrap();
     let set = renderer.acquire_deform_set();
-    let mut list = catchlight_wgpu::RenderList::default();
+    let mut list = RenderList::default();
     assert!(
         cache
             .refresh_puppet(renderer, &model, &b, set, &mut list)

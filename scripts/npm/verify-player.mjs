@@ -39,6 +39,14 @@ window.start = async () => {
   const canvas = document.querySelector('canvas');
   const clm = await (await fetch('/lan.clm')).arrayBuffer();
   const unreadable = await Player.create(wasm, canvas, clm.slice(0, 1000)).then(() => '', String);
+  // The textures loaded before the first frame, and those that workers decoded.
+  const loaded = [0, 0];
+  const { loadTexture } = wasm.Player.prototype;
+  wasm.Player.prototype.loadTexture = function (index, prepared) {
+    if (prepared) loaded[1]++;
+    loadTexture.call(this, index, prepared);
+    loaded[0]++;
+  };
   const player = await Player.create(wasm, canvas, clm, { background: [1, 0, 0] });
   player.setMotionPaused(true);
   await sleep(1000);
@@ -58,6 +66,7 @@ window.start = async () => {
   const red = new Uint8Array(rest.length).map((_, i) => (i % 4 === 0 || i % 4 === 3 ? 255 : 0));
   const result = {
     unreadable,
+    loaded: [...loaded, player.modelStats().textures],
     still: changed(rest, await picture()),
     tier: canvas.getContext('webgl2') ? 'webgl2' : 'webgpu',
     corner: [...rest.slice(0, 4)],
@@ -252,6 +261,8 @@ export async function playerDraws(root, output, releases) {
           assert(loaded.length === 1 && loaded[0].startsWith(`${WASM[tier]}-`),
             `The loader must fetch ${WASM[tier]} alone, not ${loaded}`);
           assert.match(result.unreadable, /^Error/, 'A file cut short is refused, and its canvas can be used again');
+          assert.equal(result.loaded[0], result.loaded[2], 'Every texture is loaded before the first frame');
+          assert(result.loaded[1] > 0, 'Workers decode textures of a large model');
           if (tier === 'webgl2') assert.match(result.reuse, /^WebGL2 context lost.*fresh canvas/);
           assert(result.cast.left[0] > 0 && !result.cast.left[1], 'Only the left actor opens her mouth');
           assert(!result.cast.right[0] && result.cast.right[1] > 0, 'Only the right actor opens her mouth');

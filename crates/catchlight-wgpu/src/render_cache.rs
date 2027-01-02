@@ -20,8 +20,8 @@ use catchlight_core::components::{NodeIdx, NodeKind, PartData};
 use catchlight_core::formats::clm::ClmMesh;
 use catchlight_core::load_budget::{LoadBudget, LoadLimits};
 use catchlight_core::{
-    DenseSet, Model, ModelMesh, ModelNodeKind, ModelTexture, NodeId, Puppet, SortedMap, TexId,
-    UvCrop, sort_by_rank,
+    DenseSet, EncodedTexture, Model, ModelMesh, ModelNodeKind, ModelTexture, NodeId,
+    PreppedTexture, Puppet, SortedMap, TexId, UvCrop, sort_by_rank,
 };
 
 use crate::collect::{Collector, DrawableContent, DrawableInfo, RenderList};
@@ -61,6 +61,31 @@ pub struct CacheStats {
     pub meshes_kept: u64,
     /// Parts left undrawn because their mesh failed to upload.
     pub meshes_skipped: u64,
+}
+
+/// Uploads `texture`, decoded as `prepped` or else here.
+fn upload(
+    renderer: &WgpuRenderer,
+    options: PrepareOptions,
+    id: &TexId,
+    texture: &ModelTexture,
+    slot: u32,
+    prepped: Option<PreppedTexture>,
+) -> RendererResult<(UploadedTexture, Upload)> {
+    let prepped = match prepped {
+        Some(prepped) => prepped,
+        None => EncodedTexture::from(texture)
+            .prepare(options.texture_halvings, renderer.max_texture_dimension())?,
+    };
+    let upload = renderer.upload_texture(&prepped.texture)?;
+    let uploaded = UploadedTexture {
+        id: id.clone(),
+        slot,
+        payload: texture.data.clone(),
+        uv_crop: prepped.uv_crop,
+        source_size: prepped.source_size,
+    };
+    Ok((uploaded, upload))
 }
 
 struct UploadedMesh {
@@ -135,6 +160,53 @@ impl std::fmt::Debug for RenderCache {
 }
 
 impl RenderCache {
+    /// Holds nothing until it is first refreshed, which prepares it, or given
+    /// textures.
+    #[must_use]
+    pub fn new(model: &Model, options: PrepareOptions) -> Self {
+        Self {
+            identity: model.identity(),
+            generation: model.generation(),
+            options,
+            node_ids: Vec::new(),
+            mesh_of_node: Vec::new(),
+            users: SortedMap::new(),
+            resident: DenseSet::default(),
+            texture_slots: Vec::new(),
+            uploaded: Vec::new(),
+            meshes: Vec::new(),
+            stats: CacheStats::default(),
+            collector: Collector::default(),
+            retained_scratch: Vec::new(),
+        }
+    }
+
+    /// Puts texture `index` of `model` on the GPU for a cache that is not
+    /// prepared yet, which then need not load it. `prepped` is what
+    /// [`EncodedTexture::prepare`] made of it, without halving it, if that was
+    /// done elsewhere.
+    pub fn load_texture(
+        &mut self,
+        renderer: &mut WgpuRenderer,
+        model: &Model,
+        index: usize,
+        prepped: Option<PreppedTexture>,
+    ) -> RendererResult<()> {
+        debug_assert_eq!(self.stats.rebuilds, 0, "the cache is prepared already");
+        let Some(id) = model.texture_ids().get(index) else {
+            return Ok(());
+        };
+        let Some(texture) = model.texture(id) else {
+            return Ok(());
+        };
+        let slot = index as u32;
+        let (texture, upload) = upload(renderer, self.options, id, texture, slot, prepped)?;
+        renderer.install_textures([(slot, upload)]);
+        self.uploaded.push(texture);
+        self.stats.texture_uploads += 1;
+        Ok(())
+    }
+
     pub fn prepare(
         renderer: &mut WgpuRenderer,
         model: &Model,
@@ -160,19 +232,8 @@ impl RenderCache {
         puppet: &Puppet,
     ) -> RendererResult<Self> {
         let mut cache = Self {
-            identity: model.identity(),
-            generation: model.generation(),
-            options,
-            node_ids: Vec::new(),
-            mesh_of_node: Vec::new(),
             users,
-            resident: DenseSet::default(),
-            texture_slots: Vec::new(),
-            uploaded: Vec::new(),
-            meshes: Vec::new(),
-            stats: CacheStats::default(),
-            collector: Collector::default(),
-            retained_scratch: Vec::new(),
+            ..Self::new(model, options)
         };
         let initial = cache.stage(
             renderer,
@@ -472,28 +533,17 @@ impl RenderCache {
                 moved.push((up.slot, slot));
                 uploaded.push(UploadedTexture { slot, ..up.clone() });
             } else {
-                let encoded = catchlight_core::EncodedTexture::from(texture);
-                encoded.charge(&mut budget)?;
-                fresh.push((id, texture, slot, encoded));
+                EncodedTexture::from(texture).charge(&mut budget)?;
+                fresh.push((id, texture, slot));
             }
         }
 
         // Each is uploaded as soon as it is decoded, so that not all of them
         // are in memory at once. Nothing is released yet: a failed rebuild
         // leaves the previous build resident.
-        let limit = renderer.max_texture_dimension();
-        let upload = |(id, texture, slot, encoded): &(&TexId, &ModelTexture, u32, _)| {
-            let encoded: &catchlight_core::EncodedTexture = encoded;
-            let prepped = encoded.prepare(self.options.texture_halvings, limit)?;
-            let upload = renderer.upload_texture(&prepped.texture)?;
-            let uploaded = UploadedTexture {
-                id: TexId::clone(id),
-                slot: *slot,
-                payload: texture.data.clone(),
-                uv_crop: prepped.uv_crop,
-                source_size: prepped.source_size,
-            };
-            Ok((uploaded, upload))
+        let options = self.options;
+        let upload = |&(id, texture, slot): &(&TexId, &ModelTexture, u32)| {
+            upload(renderer, options, id, texture, slot, None)
         };
         let build = || renderer.pipelines().build_for_model(model);
         #[cfg(not(target_arch = "wasm32"))]

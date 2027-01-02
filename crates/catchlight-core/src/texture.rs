@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use crate::formats::clm::TextureAlpha;
+use crate::formats::clm::{TextureAlpha, TextureEncoding};
 use crate::load_budget::{LoadBudget, LoadLimitError};
 use crate::srgb;
 
@@ -105,6 +105,26 @@ pub enum TextureFormat {
     Webp,
 }
 
+impl From<TextureEncoding> for TextureFormat {
+    fn from(encoding: TextureEncoding) -> Self {
+        match encoding {
+            TextureEncoding::Png => Self::Png,
+            TextureEncoding::Tga => Self::Tga,
+            TextureEncoding::Webp => Self::Webp,
+        }
+    }
+}
+
+impl TextureFormat {
+    pub(crate) fn dimensions(self, data: &[u8]) -> Result<(u32, u32), &'static str> {
+        match self {
+            Self::Png => png::dimensions(data),
+            Self::Tga => tga::dimensions(data),
+            Self::Webp => webp::dimensions(data),
+        }
+    }
+}
+
 /// An image as stored, before anything is made of its alpha.
 struct Pixels {
     image: DecodedTexture,
@@ -151,11 +171,9 @@ impl EncodedTexture {
 
     /// From the image header alone, without a pixel decode.
     pub fn dimensions(&self) -> Result<(u32, u32), TextureError> {
-        match self.format {
-            TextureFormat::Png => png::dimensions(&self.data).map_err(|e| self.unread(e)),
-            TextureFormat::Tga => tga::dimensions(&self.data).map_err(|e| self.unread(e)),
-            TextureFormat::Webp => webp::dimensions(&self.data).map_err(|e| self.unread(e)),
-        }
+        self.format
+            .dimensions(&self.data)
+            .map_err(|e| self.unread(e))
     }
 
     /// Charges `budget` for the texture as full-size RGBA8 by its header alone,
@@ -423,6 +441,82 @@ pub struct PreppedTexture {
     pub source_size: [u32; 2],
 }
 
+impl PreppedTexture {
+    const TRAILER: usize = 10 * 4;
+
+    /// In one piece, to go from one program's memory to another's: the texels,
+    /// then what there is to know of them.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        let DecodedTexture {
+            width,
+            height,
+            mut rgba,
+        } = self.texture;
+        let [source_width, source_height] = self.source_size;
+        // No crop is an empty one.
+        let (src_w, src_h, x, y, w, h) = self.uv_crop.map_or_else(Default::default, |crop| {
+            let Crop { x, y, w, h } = crop.crop;
+            (crop.src_w, crop.src_h, x as u32, y as u32, w, h)
+        });
+        let about = [
+            width,
+            height,
+            source_width,
+            source_height,
+            src_w,
+            src_h,
+            x,
+            y,
+            w,
+            h,
+        ];
+        // Not twice the room, as it would take by itself.
+        rgba.reserve_exact(Self::TRAILER);
+        rgba.extend(about.iter().flat_map(|number| number.to_le_bytes()));
+        rgba
+    }
+
+    /// What [`Self::into_bytes`] wrote, or nothing if it did not write this.
+    #[must_use]
+    pub fn from_bytes(mut bytes: Vec<u8>) -> Option<Self> {
+        let texels = bytes.len().checked_sub(Self::TRAILER)?;
+        let about = bytes[texels..].as_chunks::<4>().0;
+        let about: [u32; 10] = std::array::from_fn(|k| u32::from_le_bytes(about[k]));
+        let [
+            width,
+            height,
+            source_width,
+            source_height,
+            src_w,
+            src_h,
+            x,
+            y,
+            w,
+            h,
+        ] = about;
+        if image_len(width, height) != Ok(texels) {
+            return None;
+        }
+        bytes.truncate(texels);
+        let crop = Crop {
+            x: (x as i32).into(),
+            y: (y as i32).into(),
+            w,
+            h,
+        };
+        Some(Self {
+            texture: DecodedTexture {
+                width,
+                height,
+                rgba: bytes,
+            },
+            uv_crop: (w > 0).then_some(UvCrop { src_w, src_h, crop }),
+            source_size: [source_width, source_height],
+        })
+    }
+}
+
 /// None when every texel is fully transparent.
 fn alpha_crop(tex: &DecodedTexture, max_dimension: u32) -> Option<Crop> {
     let shows = |px: &[u8; 4]| px[3] > 0;
@@ -535,6 +629,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_prepared_texture_comes_back_from_its_bytes() {
+        let crop = UvCrop {
+            src_w: 9,
+            src_h: 7,
+            crop: rect(-3, 2, 4, 5),
+        };
+        for uv_crop in [None, Some(crop)] {
+            let prepped = PreppedTexture {
+                texture: tex(4, 5, &[(1, 2), (3, 4)]),
+                uv_crop,
+                source_size: [9, 7],
+            };
+            let rgba = prepped.texture.rgba.clone();
+            let bytes = prepped.into_bytes();
+            let cut_short = bytes[4..].to_vec();
+            let back = PreppedTexture::from_bytes(bytes).unwrap();
+            assert_eq!((back.texture.width, back.texture.height), (4, 5));
+            assert_eq!(back.texture.rgba, rgba);
+            assert_eq!(back.uv_crop, uv_crop);
+            assert_eq!(back.source_size, [9, 7]);
+            assert!(PreppedTexture::from_bytes(cut_short).is_none());
+        }
+        assert!(PreppedTexture::from_bytes(Vec::new()).is_none());
+    }
+
+    #[test]
     fn a_cut_keeps_the_source_where_it_lies_and_is_transparent_past_it() {
         let source = DecodedTexture {
             width: 4,
@@ -572,7 +692,7 @@ pub(crate) mod tests {
     #[test]
     fn the_decoders_view_of_a_model_texture_shares_its_bytes() {
         let model_texture = crate::ModelTexture {
-            encoding: crate::formats::clm::TextureEncoding::Png,
+            encoding: TextureEncoding::Png,
             alpha: TextureAlpha::Straight,
             data: vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4].into(),
         };

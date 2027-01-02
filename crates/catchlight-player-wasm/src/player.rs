@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use catchlight_core::ParamId;
 use catchlight_core::geometry::Bounds2;
+use catchlight_core::{ParamId, PreppedTexture};
 use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 use catchlight_wgpu::{PrepareOptions, RenderCache, RenderList, WgpuRenderer};
 use serde::Serialize;
@@ -112,6 +112,28 @@ impl<S: Scene + ?Sized> Drawn<S> {
         self.render.as_mut().map(|r| &mut r.renderer)
     }
 
+    /// See [`RenderCache::load_texture`].
+    fn load_texture(
+        &mut self,
+        index: usize,
+        prepped: Option<PreppedTexture>,
+    ) -> Result<(), String> {
+        let render = self.render.as_mut().ok_or("no viewport was made yet")?;
+        if render
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.stats().rebuilds > 0)
+        {
+            return Err("it is being drawn already".to_string());
+        }
+        let model = self.scene.playback().model();
+        render
+            .cache
+            .get_or_insert_with(|| RenderCache::new(model, PrepareOptions::default()))
+            .load_texture(&mut render.renderer, model, index, prepped)
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn device(&self) -> Option<&wgpu::Device> {
         self.render.as_ref().map(|r| &r.renderer.device)
     }
@@ -173,20 +195,9 @@ impl<S: Scene + ?Sized> Drawn<S> {
             .as_mut()
             .ok_or("this player has no renderer; a viewport builds one")?;
         let (model, puppet) = self.scene.playback().model_and_puppet();
-        if render.cache.is_none() {
-            render.cache = Some(
-                RenderCache::prepare_for(
-                    &mut render.renderer,
-                    model,
-                    PrepareOptions::default(),
-                    puppet,
-                )
-                .map_err(|e| format!("preparing the render cache: {e}"))?,
-            );
-        }
-        let Some(cache) = render.cache.as_mut() else {
-            return Ok(moving);
-        };
+        let cache = render
+            .cache
+            .get_or_insert_with(|| RenderCache::new(model, PrepareOptions::default()));
         // Rebuilds itself when the model moved, keeping every texture payload it
         // already holds.
         cache
@@ -233,6 +244,18 @@ impl Player {
         console_error_panic_hook::set_once();
         let playback = Playback::from_clm(clm).map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(Self::of(Rc::new(RefCell::new(Drawn::new(playback)))))
+    }
+
+    /// Puts texture `index` of the file where the first frame finds it:
+    /// `prepared`, if [`crate::prepare_texture`] has decoded it, or else from
+    /// the file. Needs the first viewport, and its first frame still to come,
+    /// which loads what was not.
+    #[wasm_bindgen(js_name = loadTexture)]
+    pub fn load_texture(&self, index: usize, prepared: Option<Vec<u8>>) -> Result<(), JsValue> {
+        self.scene
+            .borrow_mut()
+            .load_texture(index, prepared.and_then(PreppedTexture::from_bytes))
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     /// What reading an older file changed to open it.

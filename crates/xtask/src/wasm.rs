@@ -68,6 +68,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let wasm = compile(&cargo, &root, &target_dir, SIMD_PROFILE, PLAYER)?;
         add_simd_player(&root, &wasm, &out)?;
     }
+    share_player_module(&out)?;
     std::fs::write(out.join("package.json"), PACKAGE_JSON)?;
     Ok(())
 }
@@ -175,6 +176,23 @@ fn choosing_simd(loader: &str) -> Result<String> {
             ? new URL('player_simd_bg.wasm', import.meta.url)
             : {PLAIN}{after}"
     ))
+}
+
+/// Has the player's loader give out the module it compiled, for the player to
+/// decode textures with in workers.
+fn share_player_module(out: &Path) -> Result<()> {
+    let loader = std::fs::read_to_string(out.join("player.js"))?;
+    ensure!(
+        loader.contains("\n    wasmModule = module;\n"),
+        "player.js does not keep its module in `wasmModule`, as wasm-bindgen used to"
+    );
+    let loader = format!("{loader}\nexport const compiledModule = () => wasmModule;\n");
+    std::fs::write(out.join("player.js"), loader)?;
+    let types = std::fs::read_to_string(out.join("player.d.ts"))?;
+    let types =
+        format!("{types}\nexport function compiledModule(): WebAssembly.Module | undefined;\n");
+    std::fs::write(out.join("player.d.ts"), types)?;
+    Ok(())
 }
 
 /// The rustflags a WASM build takes, in cargo's encoded form: those the

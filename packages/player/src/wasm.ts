@@ -29,6 +29,8 @@ export interface WasmGpu extends WasmOwned {
 /** Every handle on one puppet is freed apart from the rest. */
 export interface WasmPlayer extends WasmOwned {
   loadWarnings(): string[];
+  /** Puts a texture of the file on the GPU, as a worker decoded it or from the file. Before the first frame only. */
+  loadTexture(index: number, prepared?: Uint8Array): void;
   modelStats(): string;
   clips(): string[];
   expressions(): string[];
@@ -176,4 +178,8 @@ export interface PlayerModule {
   ) => WasmViewport;
   /** `threshold` is 1..255; `detail` is texture texels per one kept, per axis. */
   HitTester: new (player: WasmPlayer, threshold: number, detail: number) => WasmHitTester;
+  /** For workers to run it too; the editor's module has none. */
+  compiledModule?: () => WebAssembly.Module | undefined;
+  /** Start, end, encoding and texel count of each texture in a `.clm` file. */
+  texturePlaces(clm: Uint8Array): Uint32Array;
 }
