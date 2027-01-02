@@ -219,6 +219,43 @@ fn a_texture_loaded_before_is_drawn_as_one_the_cache_loads() {
     });
 }
 
+/// Whoever decoded it did not know the limit, with which it comes out smaller.
+#[test]
+fn a_texture_decoded_too_large_for_the_gpu_is_decoded_again() {
+    pollster::block_on(async {
+        let mut ctx = context().await;
+        let (model, _) = two_texture_model();
+        let texture = model.texture(&model.texture_ids()[0]).unwrap();
+        let mut prepped = EncodedTexture::from(texture).prepare(0, u32::MAX).unwrap();
+        prepped.texture.width = ctx.renderer.max_texture_dimension() + 1;
+        prepped.texture.height = 1;
+        prepped.texture.rgba = vec![0; 4 * prepped.texture.width as usize];
+        let mut cache = RenderCache::new(&model, PrepareOptions::default());
+        cache
+            .load_texture(&mut ctx.renderer, &model, 0, Some(prepped))
+            .unwrap();
+        let puppet = Puppet::new(&model);
+        cache.refresh(&mut ctx.renderer, &model, &puppet).unwrap();
+        assert_eq!(cache.stats().textures_kept, 1);
+    });
+}
+
+#[test]
+fn only_the_textures_of_shown_parts_are_loaded_first() {
+    let (mut model, parts) = three_texture_model();
+    let places =
+        |model: &Model| RenderCache::textures_for(model, &Puppet::new(model)).collect::<Vec<_>>();
+    assert_eq!(places(&model), [0, 1, 2]);
+    model.update_node(&parts[1], |n| n.enabled = false).unwrap();
+    assert_eq!(places(&model), [0, 2]);
+    pollster::block_on(async {
+        let mut ctx = context().await;
+        let options = PrepareOptions::default();
+        let cache = RenderCache::prepare(&mut ctx.renderer, &model, options).unwrap();
+        assert_eq!(cache.texture_count(), 2);
+    });
+}
+
 /// Kept textures count against the decoded-texture limit too.
 #[test]
 fn the_decoded_texture_limit_counts_the_textures_a_rebuild_keeps() {

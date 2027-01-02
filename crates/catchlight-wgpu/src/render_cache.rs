@@ -63,6 +63,22 @@ pub struct CacheStats {
     pub meshes_skipped: u64,
 }
 
+/// The textures that the parts at `places` among `nodes` are drawn with.
+fn albedos<'a>(
+    model: &'a Model,
+    nodes: &[NodeId],
+    places: impl Iterator<Item = u32>,
+) -> HashSet<&'a str> {
+    let albedo = |place: u32| {
+        let node = model.node(nodes.get(place as usize)?)?;
+        match &node.kind {
+            ModelNodeKind::Part(part) => part.albedo().map(TexId::as_str),
+            _ => None,
+        }
+    };
+    places.filter_map(albedo).collect()
+}
+
 /// Uploads `texture`, decoded as `prepped` or else here.
 fn upload(
     renderer: &WgpuRenderer,
@@ -72,10 +88,12 @@ fn upload(
     slot: u32,
     prepped: Option<PreppedTexture>,
 ) -> RendererResult<(UploadedTexture, Upload)> {
-    let prepped = match prepped {
+    let limit = renderer.max_texture_dimension();
+    let fits =
+        |prepped: &PreppedTexture| prepped.texture.width.max(prepped.texture.height) <= limit;
+    let prepped = match prepped.filter(fits) {
         Some(prepped) => prepped,
-        None => EncodedTexture::from(texture)
-            .prepare(options.texture_halvings, renderer.max_texture_dimension())?,
+        None => EncodedTexture::from(texture).prepare(options.texture_halvings, limit)?,
     };
     let upload = renderer.upload_texture(&prepped.texture)?;
     let uploaded = UploadedTexture {
@@ -181,10 +199,19 @@ impl RenderCache {
         }
     }
 
+    /// Which of [`Model::texture_ids`] a cache prepared for `puppet` loads, by
+    /// their places.
+    pub fn textures_for(model: &Model, puppet: &Puppet) -> impl Iterator<Item = usize> {
+        let shown = puppet.render_nodes().iter().map(|node| node.0);
+        let used = albedos(model, &model.nodes_in_order(), shown);
+        let ids = model.texture_ids().iter().enumerate();
+        ids.filter_map(move |(index, id)| used.contains(id.as_str()).then_some(index))
+    }
+
     /// Puts texture `index` of `model` on the GPU for a cache that is not
     /// prepared yet, which then need not load it. `prepped` is what
     /// [`EncodedTexture::prepare`] made of it, without halving it, if that was
-    /// done elsewhere.
+    /// done elsewhere; one that is too large for this GPU is prepared again.
     pub fn load_texture(
         &mut self,
         renderer: &mut WgpuRenderer,
@@ -491,17 +518,7 @@ impl RenderCache {
         let _span = tracing::trace_span!("render_cache::rebuild").entered();
 
         let nodes = model.nodes_in_order();
-        let textures: HashSet<_> = resident
-            .iter()
-            .filter_map(|index| {
-                let node = model.node(nodes.get(index as usize)?)?;
-                if let ModelNodeKind::Part(part) = &node.kind {
-                    part.albedo().map(TexId::as_str)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let textures = albedos(model, &nodes, resident.iter());
         let wanted: Vec<_> = model
             .texture_ids()
             .iter()

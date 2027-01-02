@@ -42,11 +42,21 @@ window.start = async () => {
   // The textures loaded before the first frame, and those that workers decoded.
   const loaded = [0, 0];
   const { loadTexture } = wasm.Player.prototype;
-  wasm.Player.prototype.loadTexture = function (index, prepared) {
+  wasm.Player.prototype.loadTexture = function (gpu, index, prepared) {
     if (prepared) loaded[1]++;
-    loadTexture.call(this, index, prepared);
+    loadTexture.call(this, gpu, index, prepared);
     loaded[0]++;
   };
+  // Configuring a canvas clears it.
+  let before;
+  const context = window.GPUCanvasContext?.prototype;
+  if (context) {
+    const { configure } = context;
+    context.configure = function (...options) {
+      if (this.canvas === canvas) before ??= loaded[0];
+      configure.apply(this, options);
+    };
+  }
   const player = await Player.create(wasm, canvas, Promise.resolve(clm), { background: [1, 0, 0] });
   player.setMotionPaused(true);
   await sleep(1000);
@@ -67,6 +77,7 @@ window.start = async () => {
   const result = {
     unreadable,
     loaded: [...loaded, player.modelStats().textures],
+    before,
     still: changed(rest, await picture()),
     tier: canvas.getContext('webgl2') ? 'webgl2' : 'webgpu',
     corner: [...rest.slice(0, 4)],
@@ -263,6 +274,7 @@ export async function playerDraws(root, output, releases) {
           assert.match(result.unreadable, /^Error/, 'A file cut short is refused, and its canvas can be used again');
           assert.equal(result.loaded[0], result.loaded[2], 'Every texture is loaded before the first frame');
           assert(result.loaded[1] > 0, 'Workers decode textures of a large model');
+          if (tier === 'webgpu') assert.equal(result.before, result.loaded[2], 'The canvas keeps what it shows while textures load');
           if (tier === 'webgl2') assert.match(result.reuse, /^WebGL2 context lost.*fresh canvas/);
           assert(result.cast.left[0] > 0 && !result.cast.left[1], 'Only the left actor opens her mouth');
           assert(!result.cast.right[0] && result.cast.right[1] > 0, 'Only the right actor opens her mouth');

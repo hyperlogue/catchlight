@@ -6,7 +6,7 @@
  * they give nothing. It pauses every few milliseconds for the page.
  */
 
-import type { PlayerModule, WasmPlayer } from "./wasm.js";
+import type { PlayerModule, WasmGpu, WasmPlayer } from "./wasm.js";
 
 /** More are hardly faster, and each takes memory. */
 const MOST_WORKERS = 4;
@@ -94,15 +94,17 @@ export class TextureLoader {
     this.#ask();
   }
 
-  /** Puts the textures on the GPU for `player`, which has a viewport, and ends the workers. */
-  async load(player: WasmPlayer): Promise<void> {
+  /** Puts the textures on `gpu` that the first frame of `player` needs, and ends the workers. */
+  async load(player: WasmPlayer, gpu: WasmGpu): Promise<void> {
+    const needed = new Set(player.texturesToLoad());
+    this.#textures = this.#textures.filter(({ index }) => needed.has(index));
     let pause = performance.now() + PAUSE_MS;
     for (;;) {
       const decoded = this.#decoded.shift();
       const texture = decoded?.texture ?? this.#textures.pop();
       if (texture) {
         try {
-          player.loadTexture(texture.index, decoded?.prepared);
+          if (needed.has(texture.index)) player.loadTexture(gpu, texture.index, decoded?.prepared);
         } catch {
           // The first frame tries again, and then tells what is wrong.
         }

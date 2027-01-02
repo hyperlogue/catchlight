@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { fakePlayerWasm } from "./fakes.js";
+import { FakePlayer, fakePlayerWasm } from "./fakes.js";
 import type { Touch } from "./hit.js";
 import { Player } from "./player.js";
 
@@ -549,5 +549,33 @@ describe("a player", () => {
     open();
     (await opening).dispose();
     expect(wasm.viewports.length).toBe(1);
+  });
+
+  test("touches the canvas only once the textures are loaded", async () => {
+    const wasm = fakePlayerWasm();
+    const viewports: number[] = [];
+    class Model extends FakePlayer {
+      override texturesToLoad() {
+        return Uint32Array.of(0, 1);
+      }
+      override loadTexture() {
+        viewports.push(wasm.viewports.length);
+      }
+    }
+    const module = { ...wasm.module, Player: Model, texturePlaces: () => new Uint32Array(8) };
+    (await Player.create(module, {} as HTMLCanvasElement, new Uint8Array())).dispose();
+    expect(viewports).toEqual([0, 0]);
+    expect(wasm.viewports.length).toBe(1);
+  });
+
+  test("lets the page have its file back at once", async () => {
+    const wasm = fakePlayerWasm();
+    const read: number[] = [];
+    const module = { ...wasm.module, texturePlaces: (clm: Uint8Array) => (read.push(...clm), new Uint32Array()) };
+    const file = Uint8Array.of(1, 2, 3);
+    const opening = Player.create(module, {} as HTMLCanvasElement, file.buffer);
+    structuredClone(file.buffer, { transfer: [file.buffer] });
+    (await opening).dispose();
+    expect(read).toEqual([1, 2, 3]);
   });
 });

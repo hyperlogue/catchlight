@@ -41,6 +41,7 @@ pub fn prepare_texture(data: Vec<u8>, stored: u32) -> Option<Vec<u8>> {
         data: data.into(),
         premultiplied: stored % 2 == 1,
     };
-    // Only what a device cannot hold anyway comes out otherwise with its limit.
+    // No worker knows the GPU's limit. Whoever loads it does, and decodes the
+    // few again that come out too large without one.
     Some(texture.prepare(0, u32::MAX).ok()?.into_bytes())
 }

@@ -115,10 +115,13 @@ impl<S: Scene + ?Sized> Drawn<S> {
     /// See [`RenderCache::load_texture`].
     fn load_texture(
         &mut self,
+        gpu: &Gpu,
         index: usize,
         prepped: Option<PreppedTexture>,
     ) -> Result<(), String> {
-        let render = self.render.as_mut().ok_or("no viewport was made yet")?;
+        let format = gpu.render_format().ok_or("the canvas has no surface")?;
+        self.ensure_renderer(gpu, format)?;
+        let render = self.render.as_mut().ok_or("it has no renderer")?;
         if render
             .cache
             .as_ref()
@@ -246,15 +249,32 @@ impl Player {
         Ok(Self::of(Rc::new(RefCell::new(Drawn::new(playback)))))
     }
 
+    /// Which textures of the file the first frame needs, by their places in
+    /// it. Hidden parts have theirs loaded when they are first shown.
+    #[must_use]
+    #[wasm_bindgen(js_name = texturesToLoad)]
+    pub fn textures_to_load(&self) -> Vec<u32> {
+        let scene = self.scene.borrow();
+        let (model, puppet) = scene.scene.playback().model_and_puppet();
+        RenderCache::textures_for(model, puppet)
+            .map(|index| index as u32)
+            .collect()
+    }
+
     /// Puts texture `index` of the file where the first frame finds it:
     /// `prepared`, if [`crate::prepare_texture`] has decoded it, or else from
-    /// the file. Needs the first viewport, and its first frame still to come,
-    /// which loads what was not.
+    /// the file. Before the first frame, which loads what was not. No viewport
+    /// is needed yet: one clears its canvas.
     #[wasm_bindgen(js_name = loadTexture)]
-    pub fn load_texture(&self, index: usize, prepared: Option<Vec<u8>>) -> Result<(), JsValue> {
+    pub fn load_texture(
+        &self,
+        gpu: &Gpu,
+        index: usize,
+        prepared: Option<Vec<u8>>,
+    ) -> Result<(), JsValue> {
         self.scene
             .borrow_mut()
-            .load_texture(index, prepared.and_then(PreppedTexture::from_bytes))
+            .load_texture(gpu, index, prepared.and_then(PreppedTexture::from_bytes))
             .map_err(|e| JsValue::from_str(&e))
     }
 

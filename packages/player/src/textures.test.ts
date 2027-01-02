@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
-import { FakePlayer, fakePlayerWasm } from "./fakes.js";
+import { FakeGpu, FakePlayer, fakePlayerWasm } from "./fakes.js";
 import { TextureLoader } from "./textures.js";
-import type { PlayerModule } from "./wasm.js";
+import type { PlayerModule, WasmGpu } from "./wasm.js";
 
 interface Job {
   bytes: Uint8Array;
@@ -69,20 +69,22 @@ function file(...sizes: number[]) {
   /** By place in the file: what a worker gave, or nothing where the page's thread decoded it. */
   const loaded: [number, number | undefined][] = [];
   const player = Object.assign(new FakePlayer(), {
-    loadTexture: (index: number, prepared?: Uint8Array) => void loaded.push([index, prepared?.[0]]),
+    texturesToLoad: () => Uint32Array.from(sizes.keys()),
+    loadTexture: (_gpu: WasmGpu, index: number, prepared?: Uint8Array) => void loaded.push([index, prepared?.[0]]),
   });
-  return { wasm, clm, player, loaded, open: () => new TextureLoader(wasm, clm) };
+  const load = async (textures: TextureLoader) => await textures.load(player, new FakeGpu());
+  return { wasm, clm, player, loaded, load, open: () => new TextureLoader(wasm, clm) };
 }
 
 const places = (loaded: [number, number | undefined][]) => loaded.map(([index]) => index).sort((a, b) => a - b);
 const jobs = () => FakeWorker.made.map((worker) => worker.jobs.map(({ bytes }) => bytes[0]));
 
 test("workers take the largest textures, and the page's thread the smallest meanwhile", async () => {
-  const { open, player, loaded } = file(1, 6, 2, 5, 0.5, 4, 3, 0.2);
+  const { open, load, loaded } = file(1, 6, 2, 5, 0.5, 4, 3, 0.2);
   const textures = open();
   expect(jobs()).toEqual([[2], [4], [6], [7]]);
   expect(FakeWorker.made[0]?.jobs[0]?.stored).toBe(4);
-  await textures.load(player);
+  await load(textures);
   expect(loaded.slice(0, 2)).toEqual([[7, undefined], [4, undefined]]);
   expect(places(loaded)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   const given = loaded.filter(([, byte]) => byte !== undefined);
@@ -92,16 +94,23 @@ test("workers take the largest textures, and the page's thread the smallest mean
 });
 
 test("a worker decodes no further ahead than it is allowed memory for, which is given back", async () => {
-  const { open, player, loaded } = file(...Array.from({ length: 24 }, () => 4));
+  const { open, load, loaded } = file(...Array.from({ length: 24 }, () => 4));
   const textures = open();
   await Bun.sleep(30);
   expect(jobs().flat()).toEqual([]);
   expect(FakeWorker.answers.length).toBe(4);
-  await textures.load(player);
+  await load(textures);
   expect(loaded.slice(0, 4).every(([, byte]) => byte !== undefined)).toBe(true);
   expect(FakeWorker.answers.length).toBeGreaterThan(4);
   expect(FakeWorker.answers.every(({ byteLength }) => byteLength === 0)).toBe(true);
   expect(places(loaded)).toEqual(Array.from({ length: 24 }, (_, k) => k));
+});
+
+test("loads nothing that the first frame does without", async () => {
+  const { open, load, player, loaded } = file(6, 5, 1, 0.5);
+  player.texturesToLoad = () => Uint32Array.of(1, 2);
+  await load(open());
+  expect(places(loaded)).toEqual([1, 2]);
 });
 
 test("has as many workers as there is work and cores for", () => {
@@ -117,26 +126,26 @@ test("has as many workers as there is work and cores for", () => {
 test("loads every texture where there are no workers, or no module for them", async () => {
   FakeWorker.refuses = true;
   const refused = file(5, 6, 7);
-  await refused.open().load(refused.player);
+  await refused.load(refused.open());
   expect(refused.loaded).toEqual([[0, undefined], [1, undefined], [2, undefined]]);
 
   globalThis.Worker = undefined as unknown as typeof Worker;
   const without = file(5, 6, 7);
-  await without.open().load(without.player);
+  await without.load(without.open());
   expect(places(without.loaded)).toEqual([0, 1, 2]);
 
-  const { wasm, clm, player, loaded } = file(5, 6, 7);
-  await new TextureLoader({ ...wasm, compiledModule: () => undefined }, clm).load(player);
+  const { wasm, clm, load, loaded } = file(5, 6, 7);
+  await load(new TextureLoader({ ...wasm, compiledModule: () => undefined }, clm));
   expect(places(loaded)).toEqual([0, 1, 2]);
 });
 
 test("leaves what a failed worker had begun to the first frame", async () => {
   FakeWorker.works = false;
-  const { open, player, loaded } = file(5, 6, 3, 0.5);
+  const { open, load, loaded } = file(5, 6, 3, 0.5);
   const textures = open();
   expect(jobs()).toEqual([[2], [1], [3]]);
   FakeWorker.made[1]?.onerror();
-  await textures.load(player);
+  await load(textures);
   expect(places(loaded)).toEqual([3]);
   expect(FakeWorker.made.every(({ ended }) => ended)).toBe(true);
 });
@@ -147,11 +156,11 @@ test("gives up workers that never answer, and what cannot be loaded", async () =
   const waits: number[] = [];
   globalThis.setTimeout = ((run: () => void, ms: number) => (waits.push(ms), setTimeout(run, 0))) as typeof setTimeout;
   try {
-    const { open, player } = file(5, 6);
+    const { open, load, player } = file(5, 6);
     player.loadTexture = () => {
       throw new Error("too large");
     };
-    await open().load(player);
+    await load(open());
     expect(waits).toEqual([3000]);
   } finally {
     globalThis.setTimeout = setTimeout;

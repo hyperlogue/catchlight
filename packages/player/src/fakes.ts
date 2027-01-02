@@ -55,7 +55,10 @@ export class FakePlayer implements WasmPlayer {
   modelStats(): string {
     return JSON.stringify({ nodes: 0, textures: 0, texels: 0 });
   }
-  loadTexture(_index: number, _prepared?: Uint8Array): void {}
+  texturesToLoad(): Uint32Array {
+    return new Uint32Array();
+  }
+  loadTexture(_gpu: WasmGpu, _index: number, _prepared?: Uint8Array): void {}
   loadWarnings(): string[] {
     return this.warnings;
   }

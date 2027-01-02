@@ -111,9 +111,10 @@ export class Player extends Playback {
   /**
    * Draws the model in `clm` on `canvas` and frames all of it. `wasm` is the
    * initialized `@catchlight/player/wasm`, or the editor's module. Given a
-   * promise of the file, it opens the GPU while that is downloaded. Rejects
-   * when the file cannot be read, or the browser has neither WebGPU nor
-   * WebGL2.
+   * promise of the file, it opens the GPU while that is downloaded. Until the
+   * first frame is there the canvas shows what it did. Rejects when the file
+   * cannot be read, or the browser has neither WebGPU nor WebGL2; the canvas
+   * then takes another player, but no context of another kind.
    */
   static async create(
     wasm: PlayerModule,
@@ -121,6 +122,8 @@ export class Player extends Playback {
     clm: Uint8Array | ArrayBuffer | Promise<Uint8Array | ArrayBuffer>,
     { background }: PlayerOptions = {},
   ): Promise<Player> {
+    // The page may have another use for its buffer at once.
+    const file = "slice" in clm ? clm.slice(0) : clm;
     fitBackingStore(canvas);
     const acquiring = wasm.Gpu.acquire(canvas);
     // Told of below, once there is a file.
@@ -128,17 +131,18 @@ export class Player extends Playback {
     let textures: TextureLoader | undefined;
     let model: WasmPlayer | undefined;
     try {
-      const bytes = new Uint8Array(await clm);
+      const bytes = new Uint8Array(await file);
       textures = new TextureLoader(wasm, bytes);
       // Lets the browser open the GPU and compile shaders while the file is read.
       await Promise.race([acquiring, nextTask()]);
       const read = asError(() => new wasm.Player(bytes));
       model = read;
       const gpu = await acquiring;
+      await textures.load(read, gpu);
+      // Clears the canvas, so in one go with what asks for the first frame.
       const view = asError(() => new wasm.Viewport(gpu, read, canvas));
       const viewport = new Viewport(view, canvas, undefined, gpu.maxSize());
       if (background) setBackground(viewport, background);
-      await textures.load(read);
       const player = new Player(wasm, read, gpu, viewport, view, canvas);
       viewport.start();
       player.frame();

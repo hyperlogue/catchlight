@@ -17,7 +17,7 @@ export interface WasmOwned {
 
 /**
  * Acquired from the first canvas. On WebGL2 the device is that canvas's
- * context and later canvases are fed pixels; WebGPU ignores the canvas.
+ * context and later canvases are fed pixels; WebGPU only asks for its format.
  */
 export interface WasmGpu extends WasmOwned {
   /** `max_texture_dimension_2d`; the viewport goes black silently past it. */
@@ -29,8 +29,10 @@ export interface WasmGpu extends WasmOwned {
 /** Every handle on one puppet is freed apart from the rest. */
 export interface WasmPlayer extends WasmOwned {
   loadWarnings(): string[];
+  /** The textures of the file that the first frame needs, by their places in it. */
+  texturesToLoad(): Uint32Array;
   /** Puts a texture of the file on the GPU, as a worker decoded it or from the file. Before the first frame only. */
-  loadTexture(index: number, prepared?: Uint8Array): void;
+  loadTexture(gpu: WasmGpu, index: number, prepared?: Uint8Array): void;
   modelStats(): string;
   clips(): string[];
   expressions(): string[];

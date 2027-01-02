@@ -150,6 +150,12 @@ impl Gpu {
         self.pipelines.get_or_init(build).clone()
     }
 
+    /// What canvases are rendered in, known once the first was asked. `None`
+    /// when it refused.
+    pub(crate) fn render_format(&self) -> Option<wgpu::TextureFormat> {
+        Some(self.pipelines.get()?.surface_format)
+    }
+
     /// The passes that read a frame rendered in `format`, which every canvas
     /// of the tab shares.
     pub(crate) fn blit(&self, format: wgpu::TextureFormat) -> Rc<SurfaceBlit> {
